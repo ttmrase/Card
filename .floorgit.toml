@@ -1,0 +1,37 @@
+# CardForge 用 floorgit 設定（floorgit 0.3.1）
+[models]
+planner = "claude-fable-5-2"
+implementer = "claude-opus-5-5"
+max_tokens = 32000
+thinking = "adaptive"
+max_turns = 60
+
+[checks]
+build = ""
+# コンパイルエラーは寿命切れにせず止める区分なので test と分ける
+typecheck = "{python} tools/floorgit/card_junit.py --compile"
+test = "{python} tools/floorgit/card_junit.py {junit}"
+junit = "{junit}"
+lint = ""
+lint_blocking = false
+timeout_sec = 1800
+
+[hidden]
+# 既定（tests/, *.spec.*, logs/, .github/ など）に追加。app/src/test は既定では隠れない
+paths = [
+  "app/src/test/**",
+  "app/build/**",
+  "build/**",
+  ".gradle/**",
+  "tools/floorgit/**",
+  ".floorgit.toml",
+  "local.properties",
+]
+extend_defaults = true
+
+[run]
+retries = 2
+on_expire = "commit_and_report"
+read_scope = "step"
+budget_usd_task = 0
+budget_usd_step = 0
