@@ -14,7 +14,8 @@ if [ ! -f "$SDK/platforms/android-34/android.jar" ]; then
   unzip -q -o "$tmp/clt.zip" -d "$tmp"
   rm -rf "$SDK/cmdline-tools/latest"
   mv "$tmp/cmdline-tools" "$SDK/cmdline-tools/latest"
-  yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+  # pipefail の下では、sdkmanager が終わった時点で yes が SIGPIPE で落ちて 141 になるので、yes の失敗は見ない
+  { yes || true; } | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" >/dev/null
 fi
 export ANDROID_HOME="$SDK"
 
