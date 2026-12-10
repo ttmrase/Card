@@ -1,8 +1,42 @@
 package render
 
 import androidx.activity.compose.BackPresses
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.dp
 import com.cardforge.ui.AppRoot
+import com.cardforge.ui.NavEntry
+import com.cardforge.ui.NavStack
+import com.cardforge.ui.NavStackHost
+import com.cardforge.ui.Screen
+import com.cardforge.ui.theme.Gold
+import com.cardforge.ui.theme.Ink
+import com.cardforge.ui.theme.Surface1
 
 /** 画面遷移・設定・ヘルプの場面。書き方は Scenes.kt と README を参照。 */
 object ShellScenes {
@@ -33,6 +67,60 @@ object ShellScenes {
         println("NOTE $text")
     }
 
+    /**
+     * [text] の要素をつかんで、縦に [dyDp] だけなぞる（負で上へ＝下へスクロール）。そのあと惰性が止まるまで待つ。
+     * Scene.swipe は座標が半分になるので、要素を基準にした自前のものを使う。
+     */
+    private fun Scene.drag(text: String, dyDp: Float, index: Int = 0) {
+        val px = dyDp * density
+        node(text, index).performTouchInput { swipe(center, center + Offset(0f, px), 300) }
+        advance(1200)
+    }
+
+    /** [text] の要素の上端（dp）。 */
+    private fun Scene.yOf(text: String, index: Int = 0): Float =
+        node(text, index).fetchSemanticsNode().positionInWindow.y / density
+
+    /** 画面に出ている文字（上から順）。一覧の位置が同じかどうかを比べるのに使う。 */
+    private fun Scene.visibleTexts(): List<String> = dumpTexts().filter { it.isNotBlank() }
+
+    /**
+     * 状態が残るかを見るための小さな画面。
+     * 「残る数」は rememberSaveable、「消える数」はただの remember。一覧の位置も rememberSaveable（LazyColumn の既定）。
+     */
+    @Composable
+    private fun StateProbe(entry: NavEntry, onOpen: () -> Unit, onBack: () -> Unit) {
+        var kept by rememberSaveable { mutableIntStateOf(0) }
+        var lost by remember { mutableIntStateOf(0) }
+        val name = if (entry.depth == 0) "一覧の画面" else "編集の画面"
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(if (entry.depth == 0) Ink else Surface1)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("$name（段 ${entry.key}・深さ ${entry.depth}）", style = MaterialTheme.typography.titleLarge, color = Gold)
+            Text("残る数（rememberSaveable）＝ $kept", style = MaterialTheme.typography.titleMedium)
+            Text("消える数（remember）＝ $lost", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { kept++; lost++ }) { Text("数を足す") }
+                if (entry.depth == 0) Button(onClick = onOpen) { Text("次を開く") }
+                else OutlinedButton(onClick = onBack) { Text("前へ戻る") }
+            }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                items((1..80).toList()) { n ->
+                    Text("${n}行目", Modifier.fillMaxWidth().padding(vertical = 10.dp))
+                }
+            }
+        }
+    }
+
+    /** 保存される状態のうち、段ごとの置き場（SaveableStateHolder）が持っている段の名前。 */
+    private fun heldKeys(registry: SaveableStateRegistry): List<String> =
+        registry.performSave().values.flatten().filterIsInstance<Map<*, *>>()
+            .flatMap { it.keys }.map { it.toString() }.filter { it.matches(Regex("n\\d+")) }.sorted()
+
     fun all(): Map<String, () -> Unit> = linkedMapOf(
         // ホーム → カード一覧 → カード編集 → 戻る（上の矢印）→ 戻る（端末の戻る）。
         // 止まった画面を撮り、1枚にまとめる。動きの途中は shell-nav-motion で見る。
@@ -59,6 +147,74 @@ object ShellScenes {
             scene("shell-nav-motion", { AppRoot(repo) }) {
                 film("a-forward") { press("カードを作る") }
                 film("b-back") { back() }
+                strip(scale = 0.3f)
+            }
+        },
+
+        // 状態が残ること。上に画面を開いて戻ると、rememberSaveable の数と一覧の位置は元のまま、
+        // ただの remember の数は 0 に戻る。戻って外した段の置き場は、消える動きが終わってから無くなる。
+        "shell-state" to {
+            val stack = NavStack()
+            val registry = SaveableStateRegistry(restoredValues = null, canBeSaved = { true })
+            scene("shell-state", {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    NavStackHost(stack) { entry ->
+                        StateProbe(
+                            entry,
+                            onOpen = { stack.push(Screen.CardEdit("x"), from = entry) },
+                            onBack = { stack.pop(from = entry) }
+                        )
+                    }
+                }
+            }) {
+                repeat(3) { tap("数を足す") }
+                drag("5行目", -420f)
+                shot("0-list-changed")
+                val before = visibleTexts()
+                tap("次を開く"); advance(400)
+                repeat(2) { tap("数を足す") }
+                shot("1-editor")
+                note("held while the editor is open: ${heldKeys(registry)}")
+                // 戻る。去っていく画面は、動きの間も自分の数（2）を見せたままでいる。
+                press("前へ戻る")
+                advance(96)
+                shot("2-leaving-096ms")
+                note("held 96 ms into the pop (the editor is still on screen): ${heldKeys(registry)}")
+                advance(400)
+                shot("3-back-on-list")
+                val after = visibleTexts()
+                note("list screen identical after coming back except the plain remember counter: " +
+                    "${before.filterNot { "消える数" in it } == after.filterNot { "消える数" in it }}")
+                note("before: ${before.take(4)}")
+                note("after:  ${after.take(4)}")
+                note("held after the pop finished: ${heldKeys(registry)}")
+                // 開き直した編集の画面は、前の続きではなく新しい段。
+                tap("次を開く"); advance(400)
+                shot("4-editor-again")
+                note("held with a new editor: ${heldKeys(registry)}")
+                strip(scale = 0.3f)
+            }
+        },
+
+        // 本物の画面で。カード一覧を下へ送ってからカードを開き、戻る。一覧は同じ位置のまま。
+        // （検索の文字や絞り込みは、一覧の画面が rememberSaveable に替えたあとで残るようになる。）
+        "shell-state-cards" to {
+            val repo = freshRepository()
+            val names = repo.library.cards.map { it.name }.toSet()
+            scene("shell-state-cards", { AppRoot(repo) }) {
+                tap("カードを作る"); advance(400)
+                drag("アララギの守護竜", -500f)
+                shot("0-scrolled")
+                // 画面の中ほどに見えているカードを開く（端のカードは、押す前に一覧が動いてしまう）。
+                val onScreen = { visibleTexts().filter { it in names && yOf(it) in 200f..(hDp - 200f) } }
+                val before = onScreen()
+                press(before[before.size / 2]); advance(500)
+                shot("1-editor")
+                tapDesc("戻る"); advance(500)
+                shot("2-back")
+                val after = onScreen()
+                note("cards in the middle of the screen before: ${before.size}, the same ones in the same order after coming back: ${before == after}")
+                note("top of them at y=${yOf(before.first())} dp before and after: ${yOf(after.first())} dp")
                 strip(scale = 0.3f)
             }
         },

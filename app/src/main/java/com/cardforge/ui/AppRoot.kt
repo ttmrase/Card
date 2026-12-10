@@ -18,10 +18,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -157,6 +159,10 @@ private fun AnimatedContentTransitionScope<NavEntry>.navTransition(): ContentTra
  * [stack] のいちばん上の画面を、切り替えの動きを付けて表示する。
  *
  * [content] には表示する段が渡る。動きの間は、去る段と来る段の両方が呼ばれる。
+ *
+ * 段ごとに状態の置き場を持つ。画面の中で rememberSaveable に入れたもの（絞り込み、検索の文字、
+ * 一覧のスクロール位置など）は、上に別の画面を開いて戻ってきても元のまま残る。
+ * ただの remember に入れたものは、上に画面が重なった時点で消える。
  */
 @Composable
 fun NavStackHost(
@@ -164,6 +170,7 @@ fun NavStackHost(
     modifier: Modifier = Modifier,
     content: @Composable (NavEntry) -> Unit
 ) {
+    val holder = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = stack.top,
         // 下地は一番暗い色。デュエルの出入りは、この色を一度見せてから現れる。
@@ -175,21 +182,31 @@ fun NavStackHost(
         contentKey = { it.key },
         label = "画面の切り替え"
     ) { entry ->
-        val leaving = !stack.isTop(entry)
-        Box(
-            Modifier
-                .fillMaxSize()
-                // 去っていく画面は、読み上げにも操作にも出さない。
-                .then(if (leaving) Modifier.clearAndSetSemantics { } else Modifier)
-        ) {
-            content(entry)
-            // 消えていく途中のボタンが押せると、もう無い画面の操作が通ってしまう。
-            if (leaving) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .pointerInput(Unit) { }
-                )
+        // 戻って外された段の状態は、消える動きが終わって画面から外れたときに捨てる。
+        // 動きの途中で捨てると、去っていく画面がまだ使っている置き場を先に空にしてしまう。
+        // 上に画面が重なっただけの段（まだ重なりの中にある）は、捨てずに取っておく。
+        DisposableEffect(entry.key) {
+            onDispose {
+                if (!stack.contains(entry.key)) holder.removeState(entry.key)
+            }
+        }
+        holder.SaveableStateProvider(entry.key) {
+            val leaving = !stack.isTop(entry)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    // 去っていく画面は、読み上げにも操作にも出さない。
+                    .then(if (leaving) Modifier.clearAndSetSemantics { } else Modifier)
+            ) {
+                content(entry)
+                // 消えていく途中のボタンが押せると、もう無い画面の操作が通ってしまう。
+                if (leaving) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .pointerInput(Unit) { }
+                    )
+                }
             }
         }
     }
