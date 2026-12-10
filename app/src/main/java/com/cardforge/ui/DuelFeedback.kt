@@ -1,12 +1,10 @@
 package com.cardforge.ui
 
-import android.media.AudioManager
-import android.media.ToneGenerator
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import com.cardforge.audio.Sfx
+import com.cardforge.game.BoardSignal
 import com.cardforge.game.BoardSignalKind
+import com.cardforge.model.CardKind
 import com.cardforge.ui.theme.Accent
 import com.cardforge.ui.theme.Boost
 import com.cardforge.ui.theme.Danger
@@ -14,46 +12,107 @@ import com.cardforge.ui.theme.Gold
 
 /** 出来事ごとの色。短い字幕の色に使う。 */
 fun signalColor(kind: BoardSignalKind): Color = when (kind) {
-    BoardSignalKind.DESTROYED, BoardSignalKind.DAMAGE, BoardSignalKind.ATTACK -> Danger
+    BoardSignalKind.DESTROYED, BoardSignalKind.DAMAGE, BoardSignalKind.ATTACK,
+    BoardSignalKind.STRIKE, BoardSignalKind.NEGATED -> Danger
+
     BoardSignalKind.RECOVER -> Boost
-    BoardSignalKind.BANISHED, BoardSignalKind.SENT_TO_GRAVEYARD, BoardSignalKind.TURN_START -> Gold
+    BoardSignalKind.BANISHED, BoardSignalKind.SENT_TO_GRAVEYARD, BoardSignalKind.TURN_START,
+    BoardSignalKind.FLIPPED -> Gold
+
     else -> Accent
 }
 
-/** 出来事ごとの音。高さと長さを変えて聞き分けられるようにする。 */
-private fun signalTone(kind: BoardSignalKind): Pair<Int, Int> = when (kind) {
-    BoardSignalKind.TURN_START -> ToneGenerator.TONE_PROP_ACK to 160
-    BoardSignalKind.DESTROYED -> ToneGenerator.TONE_CDMA_ABBR_ALERT to 220
-    BoardSignalKind.DAMAGE -> ToneGenerator.TONE_CDMA_LOW_L to 200
-    BoardSignalKind.RECOVER -> ToneGenerator.TONE_CDMA_HIGH_L to 160
-    BoardSignalKind.ATTACK -> ToneGenerator.TONE_CDMA_MED_SS to 200
-    BoardSignalKind.BANISHED -> ToneGenerator.TONE_CDMA_MED_L to 180
-    BoardSignalKind.SENT_TO_GRAVEYARD -> ToneGenerator.TONE_CDMA_LOW_SS to 160
-    BoardSignalKind.SUMMONED -> ToneGenerator.TONE_CDMA_HIGH_SS to 140
-    BoardSignalKind.ACTIVATED -> ToneGenerator.TONE_PROP_BEEP to 120
-    BoardSignalKind.DRAW -> ToneGenerator.TONE_PROP_ACK to 100
-    BoardSignalKind.TARGETED -> ToneGenerator.TONE_PROP_BEEP to 80
-    BoardSignalKind.RETURNED, BoardSignalKind.VANISHED -> ToneGenerator.TONE_CDMA_MED_L to 140
+// ---------------------------------------------------------------------------
+// 盤面の出来事 → 音と振動
+//
+// 音は演出の「始まり」と「山場」（攻撃が当たる瞬間など）の2か所で出す。
+// どちらも DuelFx が画面のコマを数えて知らせるので、絵とずれない。
+// ---------------------------------------------------------------------------
+
+/** 鳴らす音と、その高さの倍率（1.0 が元の高さ）。 */
+class SoundCue(val sfx: Sfx, val rate: Float = 1f)
+
+/** ダメージを「大きい」として扱うか。盤面を揺らす大きさか、とどめの一撃。 */
+private fun isBigHit(signal: BoardSignal): Boolean {
+    val lethal = signal.lifeBefore?.let { it - signal.amount <= 0 } ?: false
+    return signal.amount >= DuelFx.BIG_HIT || lethal
 }
 
 /**
- * 盤面の出来事の音。端末の内蔵トーンを使うので、音源ファイルは要らない。
- * 鳴らすのは演出が始まる瞬間なので、音と絵がずれない。
+ * 演出が始まる瞬間に鳴らす音。無ければ null。
+ *
+ * [viewer] は「自分」の側のプレイヤー（AI 戦では人間）。2人で1台を使うときは null を渡す
+ * （どちらの番も「自分の番」の音にし、振動も両方に同じように返す）。
  */
-class DuelSounds internal constructor(private val tones: ToneGenerator?) {
-    fun play(kind: BoardSignalKind) {
-        val (tone, ms) = signalTone(kind)
-        runCatching { tones?.startTone(tone, ms) }
+fun startSoundOf(signal: BoardSignal, viewer: Int?): SoundCue? = when (signal.kind) {
+    BoardSignalKind.TURN_START ->
+        SoundCue(if (viewer == null || signal.playerIndex == viewer) Sfx.TURN_MINE else Sfx.TURN_OPP)
+
+    BoardSignalKind.SUMMONED -> SoundCue(Sfx.SUMMON)
+    BoardSignalKind.ACTIVATED ->
+        SoundCue(if (signal.card?.card?.kind == CardKind.TRAP) Sfx.ACTIVATE_TRAP else Sfx.ACTIVATE)
+
+    // 振りかぶる音。当たる音は山場で鳴らす（cueSoundOf）。
+    BoardSignalKind.ATTACK -> SoundCue(Sfx.ATTACK_SWING)
+    BoardSignalKind.TARGETED -> SoundCue(Sfx.TARGET)
+    BoardSignalKind.DESTROYED -> SoundCue(Sfx.DESTROY)
+    BoardSignalKind.SENT_TO_GRAVEYARD -> SoundCue(Sfx.GRAVEYARD)
+    BoardSignalKind.BANISHED -> SoundCue(Sfx.BANISH)
+    BoardSignalKind.RETURNED -> SoundCue(Sfx.RETURN)
+    BoardSignalKind.VANISHED -> SoundCue(Sfx.VANISH)
+    BoardSignalKind.DAMAGE -> SoundCue(if (isBigHit(signal)) Sfx.DAMAGE_BIG else Sfx.DAMAGE)
+    BoardSignalKind.RECOVER -> SoundCue(Sfx.RECOVER)
+    BoardSignalKind.DRAW -> SoundCue(Sfx.DRAW)
+    BoardSignalKind.SET -> SoundCue(Sfx.SET)
+    BoardSignalKind.FLIPPED -> SoundCue(Sfx.FLIP)
+    // 攻撃が当たった瞬間そのものの合図。これが出るようになったら、
+    // ATTACK の山場で鳴らしている当たる音（cueSoundOf）は外すこと。二重に鳴らさないため。
+    BoardSignalKind.STRIKE -> SoundCue(Sfx.ATTACK_HIT)
+    BoardSignalKind.NEGATED -> SoundCue(Sfx.NEGATE)
+    // ドローと同じ紙の音を少し高くして、「引いた」のではなく「加えた」と聞き分けられるようにする。
+    BoardSignalKind.ADDED_TO_HAND -> SoundCue(Sfx.DRAW, rate = 1.15f)
+}
+
+/** 演出の始まりに合わせる振動。無ければ null。手応えのある出来事にだけ付ける。 */
+fun startHapticOf(signal: BoardSignal, viewer: Int?): Haptic? {
+    val mine = viewer == null || signal.playerIndex == viewer
+    return when (signal.kind) {
+        BoardSignalKind.DESTROYED -> Haptic.TAP
+        BoardSignalKind.DAMAGE -> when {
+            isBigHit(signal) -> Haptic.HEAVY
+            mine -> Haptic.TAP
+            else -> Haptic.TICK
+        }
+
+        BoardSignalKind.TURN_START -> if (mine) Haptic.TICK else null
+        BoardSignalKind.STRIKE -> Haptic.TAP
+        BoardSignalKind.NEGATED -> Haptic.TICK
+        else -> null
     }
 }
 
-@Composable
-fun rememberDuelSounds(): DuelSounds {
-    val tones = remember {
-        runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull()
-    }
-    DisposableEffect(Unit) {
-        onDispose { runCatching { tones?.release() } }
-    }
-    return remember(tones) { DuelSounds(tones) }
+/** 演出の山場（攻撃が当たる瞬間）で鳴らす音。無ければ null。 */
+fun cueSoundOf(signal: BoardSignal): SoundCue? = when (signal.kind) {
+    BoardSignalKind.ATTACK -> SoundCue(Sfx.ATTACK_HIT)
+    else -> null
+}
+
+/** 演出の山場に合わせる振動。無ければ null。 */
+fun cueHapticOf(signal: BoardSignal): Haptic? = when (signal.kind) {
+    BoardSignalKind.ATTACK -> Haptic.TAP
+    // 召喚されたカードが場に降りる瞬間。
+    BoardSignalKind.SUMMONED -> Haptic.TICK
+    else -> null
+}
+
+/** 演出の始まりの音と振動を出す。DuelFx.run の onStart から呼ぶ。 */
+fun Feedback.signalStarted(signal: BoardSignal, viewer: Int?) {
+    startSoundOf(signal, viewer)?.let { sound(it.sfx, rate = it.rate) }
+    startHapticOf(signal, viewer)?.let { haptic(it) }
+}
+
+/** 演出の山場の音と振動を出す。DuelFx.run の onCue から呼ぶ。 */
+fun Feedback.signalPeaked(signal: BoardSignal) {
+    cueSoundOf(signal)?.let { sound(it.sfx, rate = it.rate) }
+    cueHapticOf(signal)?.let { haptic(it) }
 }

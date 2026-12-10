@@ -10,12 +10,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.MusicOff
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,11 +29,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cardforge.audio.Sfx
+import com.cardforge.data.AppSettings
 import com.cardforge.data.LibraryRepository
 import com.cardforge.game.BoardSignal
 import com.cardforge.game.BoardSignalKind
@@ -43,10 +50,8 @@ import com.cardforge.model.MasterData
 import com.cardforge.model.Phase
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.*
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.cos
@@ -59,6 +64,8 @@ fun DuelScreen(
     onExit: () -> Unit
 ) {
     val library = repository.library
+    val feedback = LocalFeedback.current
+    var showSettings by remember { mutableStateOf(false) }
     // 「もう一度」で数を進めると、新しいデュエルとして作り直す。
     var round by remember { mutableIntStateOf(0) }
     key(round) {
@@ -67,8 +74,20 @@ fun DuelScreen(
             controller = controller,
             master = library.master,
             onExit = onExit,
-            onRematch = { round++ }
+            onRematch = { round++ },
+            // 音の入切は設定に残す。次のデュエルや「もう一度」でも戻らない。
+            settings = repository.settings,
+            onToggleSound = {
+                repository.updateSettings { it.copy(soundOn = !it.soundOn) }
+                feedback.haptic(Haptic.TICK)
+                // 入れたときは、その音で確かめられるようにする。
+                if (repository.settings.soundOn) feedback.sound(Sfx.UI_CONFIRM)
+            },
+            onOpenSettings = { showSettings = true }
         )
+    }
+    if (showSettings) {
+        SettingsSheet(repository, onDismiss = { showSettings = false })
     }
 }
 
@@ -81,24 +100,48 @@ fun DuelTable(
     controller: DuelController,
     master: MasterData,
     onExit: () -> Unit,
-    onRematch: () -> Unit
+    onRematch: () -> Unit,
+    /** 音・振動・演出の速さなどの好み。 */
+    settings: AppSettings = AppSettings(),
+    onToggleSound: () -> Unit = {},
+    /** 設定を開く。渡さなければ、設定のボタンは出さない。 */
+    onOpenSettings: (() -> Unit)? = null
 ) {
     val state = controller.state
     val engine = controller.engine
     val config = controller.config
     val scope = rememberCoroutineScope()
 
-    val fx = remember(controller) { DuelFx(state) }
-    val sounds = rememberDuelSounds()
-    var soundOn by remember { mutableStateOf(true) }
-    var caption by remember { mutableStateOf<BoardSignal?>(null) }
+    // エンジンを動かす処理は、この画面の置き場で動かす。画面を離れれば一緒に止まる。
+    DisposableEffect(controller, scope) {
+        controller.attach(scope)
+        onDispose { controller.detach(scope) }
+    }
+    // 描き終えた盤面の番号を知らせる。描き直す前の古いボタンからの操作を、入口で弾くため。
+    val revision = controller.revision
+    SideEffect { controller.markShown(revision) }
 
-    // 盤面の出来事を演出にする。音は演出の始まりに合わせて鳴らす。
+    val fx = remember(controller) { DuelFx(state) }
+    // 設定の「演出の速さ」。次に始まる演出から効く。AI が1手ごとに置く間も同じ割合で縮める。
+    SideEffect {
+        fx.speed = settings.fxSpeed.factor
+        controller.aiPauseScale = settings.fxSpeed.factor
+    }
+    // 演出の処理は画面にいる間ずっと回り続けるので、いつも最新の窓口を使うようにする。
+    val feedback by rememberUpdatedState(LocalFeedback.current)
+    var caption by remember { mutableStateOf<BoardSignal?>(null) }
+    // 音と振動を選ぶときの「自分」。AI 戦では人間の側。2人で1台なら、どちらも自分として扱う。
+    val viewer: Int? = if (config.versusAi) controller.humanIndex else null
+
+    // 盤面の出来事を演出にする。音と振動は、演出の始まりと山場（当たる瞬間）に合わせる。
     LaunchedEffect(fx) {
-        fx.run { signal ->
-            if (soundOn) sounds.play(signal.kind)
-            if (signal.kind !in quietKinds) caption = signal
-        }
+        fx.run(
+            onStart = { signal ->
+                feedback.signalStarted(signal, viewer)
+                if (signal.kind !in quietKinds) caption = signal
+            },
+            onCue = { signal -> feedback.signalPeaked(signal) }
+        )
     }
     // AI は演出が追いつくのを待ってから次の手を打つ。
     SideEffect {
@@ -109,7 +152,7 @@ fun DuelTable(
     // 相手の手番になったら AI に打たせる。
     LaunchedEffect(state.turnPlayerIndex) {
         if (config.versusAi && state.turnPlayerIndex == controller.aiIndex && !state.finished) {
-            controller.runAiTurn()
+            controller.startAiTurn()
         }
     }
 
@@ -127,6 +170,8 @@ fun DuelTable(
 
     val interactive = state.turnPlayerIndex == bottomIndex &&
         !controller.aiThinking &&
+        // 前の操作を処理している間は、次の操作を受け付けない。
+        !controller.busy &&
         controller.pendingPrompt == null &&
         !state.finished &&
         settled
@@ -138,8 +183,22 @@ fun DuelTable(
     var zoneViewer by remember { mutableStateOf<Pair<String, List<CardInstance>>?>(null) }
     var showSurrender by remember { mutableStateOf(false) }
 
+    // 長押しでカードの詳細を開く。指を離す前に開くので、振動で「開いた」と伝える。
+    val inspectByHold: (CardInstance) -> Unit = { card ->
+        feedback.haptic(Haptic.HEAVY)
+        detail = card
+    }
+
     // 攻撃を選んでいる途中でフェイズや手番が変わったら取り消す。
     LaunchedEffect(state.phase, state.turnPlayerIndex) { attacker = null }
+
+    // デュエルの間は画面を消さない。考えている間や相手の番を見ている間に暗くなると、流れが切れる。
+    // 画面を離れたら元に戻す（ホームやカードの編集では、端末の設定どおりに消える）。
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
 
     // 端末の「戻る」でいきなりデュエルを抜けないようにする。
     // 攻撃の相手を選んでいる途中なら、まずそれを取り消す。
@@ -166,8 +225,9 @@ fun DuelTable(
                 turn = state.turn,
                 turnOwner = state.turnPlayer.name,
                 mine = state.turnPlayerIndex == bottomIndex,
-                soundOn = soundOn,
-                onToggleSound = { soundOn = !soundOn },
+                soundOn = settings.soundOn,
+                onToggleSound = onToggleSound,
+                onOpenSettings = onOpenSettings,
                 onShowLog = { showLog = true },
                 onBack = { showSurrender = true }
             )
@@ -223,12 +283,12 @@ fun DuelTable(
                             val current = attacker
                             if (current != null && attackTargets.any { it === card }) {
                                 attacker = null
-                                scope.launch { engine.declareAttack(current, card) }
+                                controller.act { declareAttack(current, card) }
                             } else {
                                 detail = card
                             }
                         },
-                        onLongClick = { detail = it }
+                        onLongClick = inspectByHold
                     )
 
                     PhaseStrip(
@@ -243,10 +303,10 @@ fun DuelTable(
                         onDirectAttack = {
                             val current = attacker
                             attacker = null
-                            if (current != null) scope.launch { engine.declareAttack(current, null) }
+                            if (current != null) controller.act { declareAttack(current, null) }
                         },
-                        onNextPhase = { scope.launch { engine.advancePhase() } },
-                        onEndTurn = { scope.launch { engine.endTurnImmediately() } }
+                        onNextPhase = { controller.act { advancePhase() } },
+                        onEndTurn = { controller.act { endTurnImmediately() } }
                     )
 
                     ZoneRow(
@@ -264,7 +324,7 @@ fun DuelTable(
                             }
                         },
                         onClick = { if (interactive) selected = it else detail = it },
-                        onLongClick = { detail = it }
+                        onLongClick = inspectByHold
                     )
                     ZoneRow(
                         zones = bottom.spellTrapZones,
@@ -274,7 +334,7 @@ fun DuelTable(
                         modifier = Modifier.weight(1f),
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
                         onClick = { if (interactive) selected = it else detail = it },
-                        onLongClick = { detail = it }
+                        onLongClick = inspectByHold
                     )
                     PlayerPanel(
                         player = bottom,
@@ -289,7 +349,7 @@ fun DuelTable(
                         engine = engine,
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
                         onClick = { card -> if (interactive) selected = card else detail = card },
-                        onLongClick = { detail = it },
+                        onLongClick = inspectByHold,
                         modifier = Modifier.height(98.dp)
                     )
                 }
@@ -327,7 +387,6 @@ fun DuelTable(
             player = bottom,
             controller = controller,
             master = master,
-            scope = scope,
             onDismiss = { selected = null },
             onShowDetail = {
                 selected = null
@@ -404,7 +463,12 @@ private val quietKinds = setOf(
     BoardSignalKind.DRAW,
     BoardSignalKind.TARGETED,
     BoardSignalKind.DAMAGE,
-    BoardSignalKind.RECOVER
+    BoardSignalKind.RECOVER,
+    // 当たった瞬間は、攻撃の字幕がもう出ている。
+    BoardSignalKind.STRIKE,
+    // 裏向きに置いたカードや、手札に加えたカードの名前を、字幕で相手に見せない。
+    BoardSignalKind.SET,
+    BoardSignalKind.ADDED_TO_HAND
 )
 
 /** 操作できるときに光らせるカード。発動できるもの、召喚できるもの、攻撃できるもの。 */
@@ -432,6 +496,7 @@ private fun DuelHeader(
     mine: Boolean,
     soundOn: Boolean,
     onToggleSound: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
     onShowLog: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -445,25 +510,42 @@ private fun DuelHeader(
         IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "デュエルを終了")
         }
-        Text("ターン $turn", fontSize = 16.sp, fontWeight = FontWeight.Black, color = Color.White)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            "${turnOwner}のターン",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (mine) Gold else Danger,
-            maxLines = 1,
-            modifier = Modifier
-                .background((if (mine) Gold else Danger).copy(alpha = 0.14f), RoundedCornerShape(10.dp))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
-        Spacer(Modifier.weight(1f))
+        // ターンの数と誰の番かを2段に重ねる。右のボタン3つを置いても、狭い画面で名前が切れない。
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(end = 4.dp)
+        ) {
+            Text(
+                "ターン $turn",
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White.copy(alpha = 0.7f),
+                maxLines = 1
+            )
+            Text(
+                "${turnOwner}のターン",
+                fontSize = 14.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Black,
+                color = if (mine) Gold else Danger,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         IconButton(onClick = onToggleSound) {
+            // 音楽は無いので、音符ではなくスピーカーの絵にする。
             Icon(
-                if (soundOn) Icons.Filled.MusicNote else Icons.Filled.MusicOff,
-                contentDescription = if (soundOn) "音を消す" else "音を出す",
+                if (soundOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                contentDescription = if (soundOn) "効果音を消す" else "効果音を出す",
                 tint = if (soundOn) Accent else Color.White.copy(alpha = 0.5f)
             )
+        }
+        if (onOpenSettings != null) {
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Filled.Settings, contentDescription = "設定")
+            }
         }
         IconButton(onClick = onShowLog) {
             Icon(Icons.Filled.History, contentDescription = "デュエルログ")
@@ -567,7 +649,13 @@ private fun DuelResult(
         else -> Danger
     }
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(1400)) }
+    val feedback = LocalFeedback.current
+    LaunchedEffect(Unit) {
+        // 決着の音。2人で遊ぶときは、どちらが勝っても勝利の音にする。引き分けは敗北の側。
+        if (winner != null && (!versusAi || won)) feedback.both(Sfx.VICTORY, Haptic.CONFIRM)
+        else feedback.both(Sfx.DEFEAT, Haptic.REJECT)
+        progress.animateTo(1f, tween(1400))
+    }
 
     Box(
         Modifier
@@ -656,15 +744,12 @@ private fun CardActionDialog(
     player: PlayerState,
     controller: DuelController,
     master: MasterData,
-    /**
-     * 画面側のスコープを受け取る。ダイアログ内で rememberCoroutineScope() を使うと、
-     * 閉じた瞬間にスコープごと解約されて、発動処理が走る前に打ち切られてしまう。
-     */
-    scope: CoroutineScope,
     onDismiss: () -> Unit,
     onShowDetail: () -> Unit,
     onStartAttack: () -> Unit
 ) {
+    // 行動は controller.act に通す。ダイアログを閉じても処理が止まらないよう、
+    // 画面本体の置き場で動く（ダイアログの中の置き場だと、閉じた瞬間に打ち切られる）。
     val engine = controller.engine
     val inHand = player.hand.any { it === inst }
     val canActivate = engine.activatableCards(player).any { it === inst }
@@ -706,21 +791,21 @@ private fun CardActionDialog(
                         enabled = engine.canNormalSummon(inst, player)
                     ) {
                         onDismiss()
-                        scope.launch { engine.normalSummon(inst, player, asSet = false) }
+                        controller.act { normalSummon(inst, player, asSet = false) }
                     }
                     ActionButton(
                         "裏側守備でセットする" + tributeSuffix(inst),
                         enabled = engine.canNormalSummon(inst, player, asSet = true)
                     ) {
                         onDismiss()
-                        scope.launch { engine.normalSummon(inst, player, asSet = true) }
+                        controller.act { normalSummon(inst, player, asSet = true) }
                     }
                     // 【場所】に手札を指定した効果（手札誘発や自己特殊召喚）は
                     // 召喚せずにここから発動する。
                     if (inst.card.hasEffect) {
                         ActionButton("効果を発動する", enabled = canActivate) {
                             onDismiss()
-                            scope.launch { engine.activateCard(inst, player) }
+                            controller.act { activateCard(inst, player) }
                         }
                     }
                 }
@@ -728,21 +813,21 @@ private fun CardActionDialog(
                 if (inHand && inst.card.kind != CardKind.MONSTER) {
                     ActionButton("発動する", enabled = canActivate) {
                         onDismiss()
-                        scope.launch { engine.activateCard(inst, player) }
+                        controller.act { activateCard(inst, player) }
                     }
                     ActionButton(
                         "セットする",
                         enabled = engine.canSetSpellTrap(inst, player)
                     ) {
                         onDismiss()
-                        engine.setSpellTrap(inst, player)
+                        controller.act { setSpellTrap(inst, player) }
                     }
                 }
 
                 if (!inHand) {
                     ActionButton("効果を発動する", enabled = canActivate) {
                         onDismiss()
-                        scope.launch { engine.activateCard(inst, player) }
+                        controller.act { activateCard(inst, player) }
                     }
                 }
 
@@ -755,7 +840,7 @@ private fun CardActionDialog(
                         enabled = engine.canChangePosition(inst, player)
                     ) {
                         onDismiss()
-                        engine.changePosition(inst, player)
+                        controller.act { changePosition(inst, player) }
                     }
                 }
 
@@ -788,38 +873,74 @@ private fun PromptDialog(
 ) {
     val who = controller.state.players[prompt.playerIndex].name
 
+    // 問い合わせが出た瞬間に知らせる。相手のターン中に目を離していても気づけるように。
+    val feedback = LocalFeedback.current
+    LaunchedEffect(prompt) { feedback.both(Sfx.PROMPT, Haptic.TICK) }
+
     when (prompt) {
         is DuelPrompt.Confirm -> AlertDialog(
-            onDismissRequest = { controller.resolveConfirm(false) },
+            onDismissRequest = { controller.resolveConfirm(false, prompt) },
             title = { Text(who) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(prompt.message)
                     PromptSubject(prompt.subject, master)
+                    // 「①を発動しますか？」だけでは中身が分からないので、その効果の文を添える。
+                    prompt.info.optionTexts.firstOrNull()?.takeIf { it.isNotBlank() }?.let { body ->
+                        Text(
+                            body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { controller.resolveConfirm(true) }) { Text("はい") }
+                TextButton(onClick = { controller.resolveConfirm(true, prompt) }) { Text("はい") }
             },
             dismissButton = {
-                TextButton(onClick = { controller.resolveConfirm(false) }) { Text("いいえ") }
+                TextButton(onClick = { controller.resolveConfirm(false, prompt) }) { Text("いいえ") }
             }
         )
 
         is DuelPrompt.Options -> AlertDialog(
-            onDismissRequest = { controller.resolveOption(0) },
-            title = { Text(prompt.message) },
+            // 外側を押しても、勝手に1つ目を選ばない。やめられる問い合わせなら、やめる。
+            onDismissRequest = { controller.cancelPrompt(prompt) },
+            title = { Text("${who}：${prompt.message}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // 何のカードについての選択かを見せる。
+                    PromptSubject(prompt.subject, master)
                     prompt.options.forEachIndexed { index, label ->
+                        val body = prompt.textOf(index)
                         Button(
-                            onClick = { controller.resolveOption(index) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(label) }
+                            onClick = { controller.resolveOption(index, prompt) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(label, fontWeight = FontWeight.Bold)
+                                // 番号だけでは選べないので、その効果の文をそのまま添える。
+                                if (body != null) {
+                                    Text(body, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                     }
                 }
             },
-            confirmButton = {}
+            confirmButton = {},
+            dismissButton = {
+                if (prompt.cancellable) {
+                    TextButton(onClick = { controller.cancelPrompt(prompt) }) { Text("やめる") }
+                }
+            }
         )
 
         is DuelPrompt.CardSelection -> CardSelectionDialog(prompt, master, controller, who)
@@ -835,6 +956,7 @@ private fun CardSelectionDialog(
 ) {
     val picked = remember(prompt) { mutableStateListOf<CardInstance>() }
     var preview by remember(prompt) { mutableStateOf<CardInstance?>(null) }
+    val feedback = LocalFeedback.current
 
     AlertDialog(
         onDismissRequest = {},
@@ -867,7 +989,10 @@ private fun CardSelectionDialog(
                                         }
                                     },
                                     // デッキをサーチしているときなどに効果を確かめられる。
-                                    onLongClick = { preview = card }
+                                    onLongClick = {
+                                        feedback.haptic(Haptic.HEAVY)
+                                        preview = card
+                                    }
                                 )
                         ) {
                             Row(
@@ -900,13 +1025,18 @@ private fun CardSelectionDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { controller.resolveSelection(picked.toList()) },
+                onClick = { controller.resolveSelection(picked.toList(), prompt) },
                 enabled = picked.size >= prompt.min
             ) { Text("決定") }
         },
         dismissButton = {
-            if (prompt.min == 0) {
-                TextButton(onClick = { controller.resolveSelection(emptyList()) }) {
+            if (prompt.cancellable) {
+                // コストやリリースの選択は、まだ何も払っていない間ならやめられる。
+                TextButton(onClick = { controller.cancelPrompt(prompt) }) {
+                    Text("やめる")
+                }
+            } else if (prompt.min == 0) {
+                TextButton(onClick = { controller.resolveSelection(emptyList(), prompt) }) {
                     Text("発動しない")
                 }
             }

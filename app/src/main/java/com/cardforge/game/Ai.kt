@@ -77,7 +77,9 @@ class AiController(
      */
     private val pauseMillis: Long = 0L,
     /** 1手ごとに、画面の演出が追いつくのを待つ。テストでは何もしない。 */
-    private val pacer: suspend () -> Unit = {}
+    private val pacer: suspend () -> Unit = {},
+    /** 間を縮める倍率。設定の「演出の速さ」に合わせるためのもの。2 なら間は半分。 */
+    private val pauseScale: () -> Float = { 1f }
 ) {
 
     private val state get() = engine.state
@@ -87,7 +89,8 @@ class AiController(
     private suspend fun pause() {
         if (state.finished) return
         pacer()
-        if (pauseMillis > 0) delay(pauseMillis)
+        val wait = (pauseMillis / pauseScale().coerceAtLeast(0.1f)).toLong()
+        if (wait > 0) delay(wait)
     }
 
     suspend fun playTurn() {

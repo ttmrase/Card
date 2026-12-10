@@ -1,5 +1,106 @@
 package com.cardforge.game
 
+import com.cardforge.model.Phase
+
+/** その問い合わせが何のためのものか。画面が見出しや並べ方を決めるのに使う。 */
+enum class PromptPurpose {
+    /** 効果の対象を選ぶなど、ふつうの問い合わせ。 */
+    GENERAL,
+
+    /** 発動のコストとして払うカードを選ぶ。 */
+    COST,
+
+    /** 通常召喚のためにリリースするモンスターを選ぶ。 */
+    TRIBUTE,
+
+    /** コストを払う前に、特殊召喚するモンスターを先に選ぶ。 */
+    SUMMON_TARGET,
+
+    /**
+     * 相手の行動（発動・召喚・攻撃）に対して発動するかどうか。
+     * カードを1枚まで選ぶ問い合わせで、選ばなければ「発動しない」。
+     * 何に対するものかは [PromptInfo.trigger] に入っている。
+     */
+    RESPONSE,
+
+    /** フェイズの切れ目で、いま使える効果を発動するかどうか。 */
+    PHASE_ACTIVATION,
+
+    /** 「〜できる」と書かれた誘発効果を使うかどうか。 */
+    OPTIONAL_TRIGGER,
+
+    /** 効果の途中の「〜できる」処理を行うかどうか。 */
+    OPTIONAL_STEP,
+
+    /** 1枚のカードの、どの効果を発動するか。 */
+    CHOOSE_EFFECT,
+
+    /** 「次の中から1つを選ぶ」効果の選択。 */
+    CHOOSE_BRANCH,
+
+    /** 出すときの表示形式の選択。 */
+    CHOOSE_POSITION,
+
+    /** エンドフェイズに、手札の上限を超えた分を捨てる。 */
+    HAND_LIMIT
+}
+
+/** 応答の問い合わせが、どの種類の行動に対するものか。 */
+enum class PromptTriggerKind(val label: String) {
+    ACTIVATION("発動"),
+    SUMMON("召喚"),
+    ATTACK("攻撃"),
+    PHASE("フェイズ"),
+
+    /** 破壊された、ドローした、など、上のどれでもない出来事。 */
+    EVENT("出来事")
+}
+
+/**
+ * 応答の問い合わせのきっかけになった行動。
+ *
+ * 「何に対して発動するのか」を、文章ではなくデータで渡す。
+ * 画面はここから「相手の〇〇の発動」「〇〇が△△を攻撃」と組み立てて見せられる。
+ * 相手から中身が見えていないカードは入れない（[card] も [target] も null にする）。
+ */
+data class PromptTrigger(
+    val kind: PromptTriggerKind,
+    /** その行動をしたプレイヤー。 */
+    val playerIndex: Int,
+    /** 発動されたカード・召喚されたモンスター・攻撃するモンスター。 */
+    val card: CardInstance? = null,
+    /** 攻撃の対象。直接攻撃や、攻撃以外では null。 */
+    val target: CardInstance? = null,
+    /** 直接攻撃かどうか。 */
+    val directAttack: Boolean = false,
+    /** フェイズの切れ目での問い合わせなら、そのフェイズ。 */
+    val phase: Phase? = null,
+    /** 「〇〇の発動」のような、そのまま読める短い説明。 */
+    val summary: String = ""
+)
+
+/**
+ * 問い合わせに付ける、画面のための説明。
+ *
+ * 文面（prompt）だけでは「何のカードの、何のための選択か」「やめられるのか」が伝わらないので、
+ * それらをデータで渡す。受け取らない実装（AI やテスト）は無視してよい。
+ */
+data class PromptInfo(
+    val purpose: PromptPurpose = PromptPurpose.GENERAL,
+    /** その問い合わせのもとになったカード。 */
+    val subject: CardInstance? = null,
+    /**
+     * プレイヤーがこの選択をやめられるか。
+     * やめるときは、カードの選択なら空のリスト、選択肢なら [Interaction.OPTION_CANCELLED] を返す。
+     * エンジンは、まだ何も払っていない・何も動かしていない場面でだけ true にする。
+     */
+    val cancellable: Boolean = false,
+    /** 応答の問い合わせなら、何に対するものか。 */
+    val trigger: PromptTrigger? = null,
+    /** 選択肢ごとの効果の文。選択肢と同じ並び。無ければ空。 */
+    val optionTexts: List<String> = emptyList()
+)
+
 /**
  * エンジンがプレイヤーに選択を求めるための窓口。
  *
@@ -55,4 +156,49 @@ interface Interaction {
 
     /** 情報を伝えるだけのメッセージ（AI 実装では何もしない）。 */
     suspend fun notify(playerIndex: Int, message: String) {}
+
+    // -- 説明付きの問い合わせ ------------------------------------------------
+    //
+    // エンジンはこちらを呼ぶ。受け取らない実装は、説明を捨ててこれまでの関数へ流す。
+    // そのため、すでにある実装（AI・テスト）は何も変えなくてよい。
+
+    /**
+     * [info] 付きの [chooseCards]。
+     * [PromptInfo.cancellable] のとき、空のリストを返すと「やめる」になる。
+     */
+    suspend fun chooseCards(
+        playerIndex: Int,
+        prompt: String,
+        candidates: List<CardInstance>,
+        min: Int,
+        max: Int,
+        info: PromptInfo
+    ): List<CardInstance> = chooseCards(playerIndex, prompt, candidates, min, max, info.subject)
+
+    /** [info] 付きの [confirm]。 */
+    suspend fun confirm(playerIndex: Int, prompt: String, info: PromptInfo): Boolean =
+        confirm(playerIndex, prompt, info.subject)
+
+    /**
+     * [info] 付きの [chooseOption]。
+     * [PromptInfo.cancellable] のとき、[OPTION_CANCELLED] を返すと「やめる」になる。
+     */
+    suspend fun chooseOption(
+        playerIndex: Int,
+        prompt: String,
+        options: List<String>,
+        info: PromptInfo
+    ): Int = chooseOption(playerIndex, prompt, options)
+
+    /**
+     * このプレイヤーが「このターンは、相手の行動に対して発動するかを聞かないでほしい」と
+     * しているか。true の間、エンジンは任意の応答の問い合わせを出さない。
+     * 強制の効果や、自分から発動する操作には影響しない。
+     */
+    fun skipsResponses(playerIndex: Int): Boolean = false
+
+    companion object {
+        /** やめられる選択肢の問い合わせで「やめる」を選んだときの返り値。 */
+        const val OPTION_CANCELLED = -1
+    }
 }

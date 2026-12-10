@@ -14,6 +14,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -45,6 +46,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -123,6 +126,29 @@ class DuelFx(private val state: GameState) {
 
     val playing: SnapshotStateList<FxPlay> = mutableStateListOf()
 
+    /**
+     * 演出の速さ（設定の「演出の速さ」の倍率）。1 が標準で、大きいほど演出も間も短い。
+     * 次に始まる演出から効く。再生中のものは、始めたときの速さのまま終える。
+     */
+    var speed: Float = 1f
+
+    /** 端末側のアニメーションの倍率。[run] を始めるときに、外側の文脈から受け取る。 */
+    private var systemMotion: MotionDurationScale? = null
+
+    /**
+     * 端末の「アニメーションを無効にする」が入っているか。
+     * 入っていても演出は消さず（何が起きたかを伝える手段なので）、いちばん速くして、画面は揺らさない。
+     * デュエルの途中で設定を変えても、次の演出から効く。
+     */
+    private val reducedMotion: Boolean get() = systemMotion?.scaleFactor == 0f
+
+    /** 実際に使う速さ。 */
+    private val pace: Float
+        get() {
+            val asked = if (speed.isFinite()) speed.coerceIn(0.25f, 8f) else 1f
+            return if (reducedMotion) max(asked, REDUCED_MOTION_SPEED) else asked
+        }
+
     fun place(
         card: CardInstance,
         rect: Rect,
@@ -194,6 +220,7 @@ class DuelFx(private val state: GameState) {
 
     /** ダメージを受けた側の欄を揺らす量（px）。描画の段階で読む。 */
     fun panelShake(playerIndex: Int): Float {
+        if (reducedMotion) return 0f
         val play = playing.firstOrNull {
             it.signal.kind == BoardSignalKind.DAMAGE && it.signal.playerIndex == playerIndex
         } ?: return 0f
@@ -204,6 +231,7 @@ class DuelFx(private val state: GameState) {
 
     /** 大きなダメージのときに盤面ごと揺らす量（px）。 */
     fun boardShake(): Float {
+        if (reducedMotion) return 0f
         val play = playing.firstOrNull {
             it.signal.kind == BoardSignalKind.DAMAGE && it.signal.amount >= BIG_HIT
         } ?: return 0f
@@ -218,7 +246,15 @@ class DuelFx(private val state: GameState) {
      * 合図を順に取り出して演出を始める。画面にいるあいだ回り続ける。
      * 時間はすべて画面のフレームで数えるので、端末の描画と必ず揃う。
      */
-    suspend fun run(onStart: (BoardSignal) -> Unit) = coroutineScope {
+    suspend fun run(onStart: (BoardSignal) -> Unit, onCue: (BoardSignal) -> Unit = {}) {
+        // 端末の「アニメーションを無効にする」は、Compose のアニメーションの長さを 0 倍にする。
+        // そのまま回すと演出がすべて一瞬で終わり、攻撃もダメージも見えなくなるので、
+        // 演出の中だけは長さを等倍に戻す（代わりに [pace] が最速にし、揺れを止める）。
+        systemMotion = coroutineContext[MotionDurationScale]
+        withContext(FullMotion) { loop(onStart, onCue) }
+    }
+
+    private suspend fun loop(onStart: (BoardSignal) -> Unit, onCue: (BoardSignal) -> Unit) = coroutineScope {
         while (isActive) {
             val next = snapshotFlow { state.signals.firstOrNull() }.filterNotNull().first()
             // 盤面が新しい状態で並べ直されるのを待ってから位置を読む。
@@ -237,14 +273,21 @@ class DuelFx(private val state: GameState) {
                 play.progress.animateTo(1f, tween(play.durationMs, easing = LinearEasing))
                 playing.remove(play)
             }
+            // 山場（攻撃が当たる瞬間など）を知らせる。音と振動をそこに合わせる。
+            // これもコマで数えるので、絵とずれない。
+            val cue = cueOf(next.kind)
+            if (cue > 0f) launch {
+                awaitMillis((play.durationMs * cue).toLong())
+                onCue(next)
+            }
             // 溜まっているときは間を詰めて追いつく。
             val backlog = state.signals.size
-            val pace = when {
+            val catchUp = when {
                 backlog > 6 -> 0.35f
                 backlog > 2 -> 0.7f
                 else -> 1f
             }
-            awaitMillis((gapOf(next.kind) * pace).toLong())
+            awaitMillis((gapOf(next.kind) * catchUp / pace).toLong())
         }
     }
 
@@ -257,7 +300,7 @@ class DuelFx(private val state: GameState) {
         }
         val targetSpot = signal.target?.let(::spotOf)
         val to: Rect? = when (signal.kind) {
-            BoardSignalKind.ATTACK ->
+            BoardSignalKind.ATTACK, BoardSignalKind.STRIKE ->
                 targetSpot?.rect ?: anchorOf(Anchor.lp(1 - owner)) ?: anchorOf(Anchor.panel(1 - owner))
 
             BoardSignalKind.SENT_TO_GRAVEYARD -> anchorOf(Anchor.grave(owner))
@@ -268,11 +311,17 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.DAMAGE, BoardSignalKind.RECOVER ->
                 anchorOf(Anchor.lp(owner)) ?: anchorOf(Anchor.panel(owner))
 
-            BoardSignalKind.DRAW -> anchorOf(Anchor.hand(owner))
+            BoardSignalKind.DRAW, BoardSignalKind.ADDED_TO_HAND -> anchorOf(Anchor.hand(owner))
             BoardSignalKind.TURN_START, BoardSignalKind.ACTIVATED -> anchorOf(Anchor.CENTER)
+            // そのカードのいる場所。もう場に無ければ、盤面の中央で知らせる。
+            BoardSignalKind.SET, BoardSignalKind.FLIPPED, BoardSignalKind.NEGATED ->
+                from?.rect ?: anchorOf(Anchor.CENTER)
+
             else -> null
         }
-        return FxPlay(signal, durationOf(signal.kind), from, to, targetSpot)
+        // 速くしても、目で追える長さは残す。
+        val duration = (durationOf(signal.kind) / pace).roundToInt().coerceAtLeast(MIN_DURATION_MS)
+        return FxPlay(signal, duration, from, to, targetSpot)
     }
 
     companion object {
@@ -281,6 +330,17 @@ class DuelFx(private val state: GameState) {
 
         /** 演出がどこまで進めば、次の操作を受け付けてよいか。 */
         const val SETTLE_AT = 0.6f
+
+        /** 端末がアニメーションを無効にしているときの、最低の速さ（設定の「最速」と同じ）。 */
+        const val REDUCED_MOTION_SPEED = 2.5f
+
+        /** どれだけ速くしても、1つの演出はこれより短くしない。 */
+        const val MIN_DURATION_MS = 120
+
+        /** 演出の中では、アニメーションの長さを端末の設定に関わらず等倍にする。 */
+        private val FullMotion = object : MotionDurationScale {
+            override val scaleFactor: Float = 1f
+        }
 
         fun durationOf(kind: BoardSignalKind): Int = when (kind) {
             BoardSignalKind.TURN_START -> 1400
@@ -296,6 +356,21 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.DAMAGE -> 1000
             BoardSignalKind.RECOVER -> 950
             BoardSignalKind.DRAW -> 460
+            BoardSignalKind.SET -> 420
+            BoardSignalKind.FLIPPED -> 520
+            BoardSignalKind.STRIKE -> 380
+            BoardSignalKind.NEGATED -> 620
+            BoardSignalKind.ADDED_TO_HAND -> 460
+        }
+
+        /**
+         * 演出の山場が、始まりからどれだけ進んだところにあるか（0〜1）。
+         * 0 なら山場は無い（始まりが山場）。攻撃は斬撃が出る瞬間、召喚はカードが降り始める瞬間。
+         */
+        fun cueOf(kind: BoardSignalKind): Float = when (kind) {
+            BoardSignalKind.ATTACK -> 0.4f
+            BoardSignalKind.SUMMONED -> 0.24f
+            else -> 0f
         }
 
         /** 次の演出を始めるまでの間。演出どうしを少し重ねて、流れるように見せる。 */
@@ -313,6 +388,11 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.DAMAGE -> 380
             BoardSignalKind.RECOVER -> 300
             BoardSignalKind.DRAW -> 130
+            BoardSignalKind.SET -> 180
+            BoardSignalKind.FLIPPED -> 260
+            BoardSignalKind.STRIKE -> 160
+            BoardSignalKind.NEGATED -> 320
+            BoardSignalKind.ADDED_TO_HAND -> 130
         }
     }
 }
@@ -396,6 +476,13 @@ private fun FxView(play: FxPlay, state: GameState, bottomIndex: Int) {
         BoardSignalKind.DAMAGE -> LifeFx(play, damage = true)
         BoardSignalKind.RECOVER -> LifeFx(play, damage = false)
         BoardSignalKind.DRAW -> DrawFx(play)
+        // ここから下は、専用の演出がまだ無い出来事。場所を示す光だけで「何かが起きた」と伝える。
+        // カードの表は描かない（裏向きに置いたカードの中身を見せないため）。
+        BoardSignalKind.SET -> PulseFx(play, Accent)
+        BoardSignalKind.FLIPPED -> PulseFx(play, Gold)
+        BoardSignalKind.NEGATED -> PulseFx(play, Danger, crossed = true)
+        BoardSignalKind.STRIKE -> FallbackBurst(play, Danger)
+        BoardSignalKind.ADDED_TO_HAND -> FallbackBurst(play, Boost)
     }
 }
 
@@ -1082,6 +1169,39 @@ private fun FallbackBurst(play: FxPlay, color: Color) {
     val at = play.to?.center ?: return
     Canvas(Modifier.fillMaxSize()) {
         sparks(at, 70f, play.progress.value, color, 10, play.signal.id)
+    }
+}
+
+/**
+ * 専用の演出がまだ無い出来事の、仮の演出。カードの枠に沿った光が広がって消える。
+ * [crossed] なら、打ち消しの斜線を重ねる（無効）。
+ */
+@Composable
+private fun PulseFx(play: FxPlay, color: Color, crossed: Boolean = false) {
+    val rect = play.to ?: return
+    Canvas(Modifier.fillMaxSize()) {
+        val t = play.progress.value
+        if (t <= 0f || t >= 1f) return@Canvas
+        val alpha = envelope(t, 0.12f, 0.55f)
+        val grow = easeOut(t) * 12.dp.toPx()
+        val ring = rect.inflate(grow)
+        val corner = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx() + grow * 0.5f)
+        drawRoundRect(color.copy(alpha = alpha * 0.16f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
+        drawRoundRect(
+            color.lighten(0.25f).copy(alpha = alpha),
+            ring.topLeft, ring.size, corner,
+            style = Stroke(width = (1f - t) * 3.dp.toPx() + 1.dp.toPx())
+        )
+        if (crossed) {
+            // 2本の斜線を、順に引く。
+            val width = 3.dp.toPx()
+            val first = easeOut(seg(t, 0f, 0.22f))
+            val second = easeOut(seg(t, 0.12f, 0.34f))
+            val inner = rect.deflate(rect.width * 0.14f)
+            val line = color.lighten(0.2f).copy(alpha = alpha)
+            drawLine(line, inner.topLeft, lerp(inner.topLeft, inner.bottomRight, first), width)
+            drawLine(line, inner.topRight, lerp(inner.topRight, inner.bottomLeft, second), width)
+        }
     }
 }
 
