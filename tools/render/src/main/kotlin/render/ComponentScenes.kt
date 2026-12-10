@@ -2,6 +2,7 @@
 
 package render
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,9 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
@@ -32,11 +35,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import com.cardforge.ui.*
 import com.cardforge.ui.theme.*
@@ -565,6 +570,169 @@ object ComponentScenes {
         }
     }
 
+    // ------------------------------------------------------------------ セクション・案内・空の状態・一覧の行
+
+    /** セクション・案内の帯・一覧の行・空の状態の見本。[page] で切り替える。 */
+    @Composable
+    private fun ListsHost(page: Int, cards: List<CardDef>) {
+        var last by remember { mutableStateOf("まだ何もしていません") }
+        var copies by remember { mutableIntStateOf(2) }
+        ScreenScaffold(title = "並べる部品の見本", onBack = {}) { padding ->
+            // ページを替えたら、送った位置は先頭に戻す。
+            val scroll = remember(page) { ScrollState(0) }
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                when (page) {
+                    0 -> {
+                        SectionCard("基本情報") {
+                            AppTextField("アララギの守護竜", {}, "カード名")
+                            Text("ふつうのセクション。見出しは金、中身の間隔は12dp。", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        SectionCard("カテゴリ", trailing = { TextAction("追加・編集") { last = "カテゴリの編集" } }) {
+                            Wrap {
+                                Tag("アララギ")
+                                Tag("守護")
+                            }
+                        }
+                        SectionCard("召喚のしかた", subtitle = "レベル5以上は、自分のモンスターをリリースして出します。") {
+                            LabeledSwitch("リリースの数を自分で決める", false) {}
+                        }
+                        SectionCard("フィールドでの枚数", subtitle = "制限なし", collapsible = true, initiallyExpanded = false) {
+                            Text("畳んだ中身。", style = MaterialTheme.typography.bodyMedium)
+                            NumberField("同時に出せる枚数", 1, step = 1, min = 0) {}
+                        }
+                        SectionCard("効果テキストの手直し（任意）", subtitle = "自動の文をそのまま使っています", collapsible = true) {
+                            Text(
+                                "最初から開いている、畳めるセクション。見出しの行のどこを押しても閉じる。",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        Caption("InfoBanner（補足 / 案内 / エラー / 成功 / ボタン付き）")
+                        InfoBanner("効果テキストは、効果の内容から自動で作られます。", tone = BannerTone.Info)
+                        InfoBanner("レベル5以上のモンスターは、出すときにリリースが必要です。")
+                        InfoBanner("カード名が入っていません。名前を入れると保存できます。", tone = BannerTone.Danger)
+                        InfoBanner("デッキは40枚そろっています。", tone = BannerTone.Success)
+                        InfoBanner("絞り込みで12枚を隠しています。", tone = BannerTone.Info, actionLabel = "解除") { last = "絞り込みを解除" }
+                        Text("最後の操作: $last", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                    }
+                    1 -> {
+                        Caption("ListRow（絵・題・補足・タグ・右にメニュー）")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            cards.take(3).forEachIndexed { i, c ->
+                                ListRow(
+                                    title = if (i == 2) c.name + "という、とても長い名前のカード" else c.name,
+                                    supporting = when (c.kind) {
+                                        CardKind.MONSTER -> "★${c.level}  ATK ${c.atk} / DEF ${c.def}"
+                                        CardKind.SPELL -> "魔法カード"
+                                        CardKind.TRAP -> "罠カード"
+                                    },
+                                    leading = { SampleThumb(c) },
+                                    tags = {
+                                        Tag(c.kind.label, color = kindTextColor(c.kind))
+                                        if (i == 0) Tag("効果")
+                                    },
+                                    trailing = {
+                                        RowMenu(
+                                            listOf(
+                                                MenuAction("複製", Icons.Rounded.ContentCopy) { last = "${c.name}を複製" },
+                                                MenuAction("削除", Icons.Rounded.Delete, danger = true) { last = "${c.name}を削除" }
+                                            ),
+                                            description = "${c.name}の操作"
+                                        )
+                                    },
+                                    onClickLabel = "編集",
+                                    onLongClick = { last = "${c.name}の詳細" },
+                                    onClick = { last = "${c.name}を編集" }
+                                )
+                            }
+                        }
+                        Caption("右に枚数の ± / 選ばれた行 / 押せない行 / 題だけ")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ListRow(
+                                title = cards[3].name,
+                                titleMaxLines = 2,
+                                supporting = "デッキに${copies}枚",
+                                leading = { SampleThumb(cards[3]) },
+                                trailing = { Stepper(copies, 0..3, valueText = { "×$it" }) { copies = it } },
+                                onClickLabel = "1枚追加",
+                                onLongClick = { last = "${cards[3].name}の詳細" },
+                                onClick = { if (copies < 3) copies++ }
+                            )
+                            ListRow(
+                                title = "先攻で始めるデッキ",
+                                supporting = "40枚 ・ 最後に使ったデッキ",
+                                selected = true,
+                                onClick = { last = "デッキを選んだ" }
+                            )
+                            ListRow(title = "枚数が足りないデッキ", supporting = "12枚（あと28枚）", enabled = false, onClick = {})
+                            ListRow(title = "題だけの行", onClick = { last = "題だけの行" })
+                            ListCard(onClick = { last = "自由な中身の行" }) {
+                                Text(
+                                    "ListCard は中身を自由に置ける入れ物。押した跡は角の丸みの内側に収まる。",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                        Text("最後の操作: $last", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                    }
+                    2 -> {
+                        EmptyState(
+                            kind = CardKind.MONSTER,
+                            title = "まだカードがありません",
+                            body = "最初の1枚を作ってみましょう。ほかの人が作ったカードを取り込むこともできます。",
+                            actionLabel = "カードを作る",
+                            onAction = { last = "カードを作る" },
+                            secondaryLabel = "ファイルから取り込む",
+                            onSecondary = { last = "取り込む" }
+                        )
+                        EmptyState(
+                            kind = null,
+                            title = "デッキがありません",
+                            body = "カードを選んでデッキを組むと、デュエルを始められます。",
+                            actionLabel = "デッキを作る",
+                            onAction = { last = "デッキを作る" }
+                        )
+                    }
+                    else -> {
+                        EmptyState(
+                            kind = CardKind.SPELL,
+                            title = "当てはまるカードがありません",
+                            body = "「魔法」「カテゴリ: アララギ」で絞り込んでいます。",
+                            actionLabel = "絞り込みを解除",
+                            onAction = { last = "絞り込みを解除" }
+                        )
+                        EmptyState(
+                            kind = CardKind.TRAP,
+                            title = "罠カードはまだありません",
+                            body = "ボタンのない、説明だけの形。"
+                        )
+                        Caption("EmptyHint（1文だけ）")
+                        EmptyHint("保存した効果はまだありません。")
+                    }
+                }
+            }
+        }
+    }
+
+    /** 一覧の行の左に置く絵（カードの小さな見本）。 */
+    @Composable
+    private fun SampleThumb(card: CardDef) {
+        CardArt(
+            imagePath = card.imagePath,
+            kind = card.kind,
+            seed = card.id,
+            modifier = Modifier
+                .size(Dimens.thumbM.width, Dimens.thumbM.height)
+                .clip(MaterialTheme.shapes.extraSmall)
+        )
+    }
+
     fun all(): Map<String, () -> Unit> = linkedMapOf(
         "components-buttons" to {
             gallery("components-buttons", buttonPages) { setPage, setBg ->
@@ -715,6 +883,43 @@ object ComponentScenes {
                     tapNow("決定"); advance(400); shot("full-4-confirmed")
                     tapNow("押せない全画面を開く"); advance(400); shot("full-5-blocked")
                     tapDesc("閉じる"); advance(400); shot("full-6-closed")
+                }
+                // ---- セクション・案内・一覧の行・空の状態 ----
+                val cards = freshRepository().library.cards.let { all ->
+                    listOf(
+                        all.first { it.kind == CardKind.MONSTER },
+                        all.first { it.kind == CardKind.SPELL },
+                        all.first { it.kind == CardKind.TRAP },
+                        all.last { it.kind == CardKind.MONSTER }
+                    )
+                }
+                var page by mutableIntStateOf(0)
+                sceneAt("components-lists-${v.key}", v.w, v.h, v.fs, content = { ListsHost(page, cards) }) {
+                    shot("section-1")
+                    dumpClickables("sections")
+                    // 畳めるセクション: 閉じているものを開き、開いているものを閉じる。
+                    tap("フィールドでの枚数"); advance(120); shot("section-2-opening")
+                    advance(400); shot("section-3-opened")
+                    reveal("並べる部品の見本") { node("効果テキストの手直し") }
+                    tapNow("効果テキストの手直し"); advance(500); shot("section-4-other-closed")
+                    drag("並べる部品の見本", hDp * 0.8f, hDp * 0.2f); shot("section-5-banners")
+                    tapNow("解除"); advance(200); shot("section-6-banner-action")
+                    page = 1; advance(300)
+                    shot("rows-1")
+                    dumpClickables("rows")
+                    // 押している間の跡が、角の丸みの内側に収まっているか。
+                    node(cards[0].name).performTouchInput { down(center) }
+                    advance(180); shot("rows-2-pressed")
+                    node(cards[0].name).performTouchInput { up() }
+                    advance(300)
+                    tapDesc("${cards[0].name}の操作"); advance(300); shot("rows-3-menu")
+                    tapNow("複製"); advance(300); shot("rows-4-menu-picked")
+                    drag("並べる部品の見本", hDp * 0.8f, hDp * 0.2f); shot("rows-5-more")
+                    page = 2; advance(300)
+                    shot("empty-1")
+                    dumpClickables("empty")
+                    page = 3; advance(300)
+                    shot("empty-2")
                 }
             }
         }

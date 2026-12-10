@@ -38,11 +38,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 // 共通部品の置き場所:
-//   Common.kt               … 画面の枠（ScreenScaffold・下のバー・お知らせ）、セクション、細かな道具
+//   Common.kt               … 画面の枠（ScreenScaffold・下のバー・お知らせ）、細かな道具
 //   ComponentsButtons.kt    … ボタン
 //   ComponentsChips.kt      … チップ・タグ（従来の Chip もここ）
 //   ComponentsFields.kt     … チェック・スイッチ・入力欄・選択欄・数値（従来の Dropdown / NumberField もここ）
 //   ComponentsContainers.kt … ダイアログ・下から出るシート・全画面のダイアログ（使い分けはそのファイルの先頭）
+//   ComponentsLists.kt      … セクション・案内の帯・空の状態・一覧の行と行のメニュー
 
 /** 内部ストレージのイラストを、画面サイズに合わせて縮小しつつ読み込む。 */
 @Composable
@@ -253,33 +254,6 @@ fun AppSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-fun SectionCard(
-    title: String,
-    modifier: Modifier = Modifier,
-    trailing: @Composable (() -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Surface1)
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Gold,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                trailing?.invoke()
-            }
-            content()
-        }
-    }
-}
-
 /**
  * タップと長押しを両方受ける修飾子。
  * どの画面でも「長押しでカードの効果を確認できる」ようにするために使う。
@@ -348,22 +322,6 @@ fun CardPreviewDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } }
     )
-}
-
-@Composable
-fun EmptyHint(text: String) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium
-        )
-    }
 }
 
 /**
