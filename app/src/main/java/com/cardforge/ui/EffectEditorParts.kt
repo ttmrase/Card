@@ -1,8 +1,6 @@
 package com.cardforge.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -447,19 +445,5 @@ fun CardScopeEditor(
                 showFilterDialog = false
             }
         )
-    }
-}
-
-/** 折り返しながらチップを並べるための薄いラッパー。 */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun FlowRowSimple(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    // FlowRowScope を公開シグネチャに出さないので、呼び出し側は opt-in 不要。
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        content()
     }
 }

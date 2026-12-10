@@ -387,6 +387,27 @@ fun ConfirmDialog(
 }
 
 /**
+ * 折り返しながらチップを並べるための薄いラッパー。
+ *
+ * この中のチップは「何段にも並ぶ群」として、高さ 40dp・間隔 8dp で詰めて並ぶ
+ * （1つずつ 48dp を確保すると段の間が空きすぎ、チップの多い画面が長くなる）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FlowRowSimple(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    // FlowRowScope を公開シグネチャに出さないので、呼び出し側は opt-in 不要。
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+        verticalArrangement = Arrangement.spacedBy(Space.sm)
+    ) {
+        CompositionLocalProvider(LocalChipGroup provides true) {
+            content()
+        }
+    }
+}
+
+/**
  * 汎用のドロップダウン。効果エディタの「主語」「述語」などを
  * 選択肢から選ばせるのに使う。
  */
@@ -473,28 +494,4 @@ fun NumberField(
         ),
         modifier = modifier
     )
-}
-
-@Composable
-fun Chip(
-    text: String,
-    selected: Boolean = false,
-    color: Color = Accent,
-    onClick: (() -> Unit)? = null
-) {
-    val base = if (selected) color.copy(alpha = 0.28f) else Surface2
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(base)
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) color else Color.Transparent,
-                shape = RoundedCornerShape(14.dp)
-            )
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-    ) {
-        Text(text, fontSize = 12.sp, color = if (selected) color else Color(0xFFC4BCE0))
-    }
 }
