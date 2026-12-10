@@ -2,6 +2,7 @@ package com.cardforge.ui
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +14,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -21,6 +26,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -32,10 +38,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 // 共通部品の置き場所:
-//   Common.kt            … 画面の枠（ScreenScaffold・下のバー・お知らせ）、セクション、ダイアログ、細かな道具
-//   ComponentsButtons.kt … ボタン
-//   ComponentsChips.kt   … チップ・タグ（従来の Chip もここ）
-//   ComponentsFields.kt  … チェック・スイッチ・入力欄・選択欄・数値（従来の Dropdown / NumberField もここ）
+//   Common.kt               … 画面の枠（ScreenScaffold・下のバー・お知らせ）、セクション、細かな道具
+//   ComponentsButtons.kt    … ボタン
+//   ComponentsChips.kt      … チップ・タグ（従来の Chip もここ）
+//   ComponentsFields.kt     … チェック・スイッチ・入力欄・選択欄・数値（従来の Dropdown / NumberField もここ）
+//   ComponentsContainers.kt … ダイアログ・下から出るシート・全画面のダイアログ（使い分けはそのファイルの先頭）
 
 /** 内部ストレージのイラストを、画面サイズに合わせて縮小しつつ読み込む。 */
 @Composable
@@ -359,23 +366,26 @@ fun EmptyHint(text: String) {
     }
 }
 
-@Composable
-fun ConfirmDialog(
-    title: String,
-    message: String,
-    confirmLabel: String = "OK",
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(message) },
-        // 赤い「塗り」の色は文字にすると暗くて読みにくいので、文字用の赤（DangerTextAction）を使う。
-        confirmButton = { DangerTextAction(confirmLabel, onClick = onConfirm) },
-        dismissButton = { TextAction("キャンセル", onClick = onDismiss) }
-    )
-}
+/**
+ * 縦に送れる領域の上下の端を、地の色 [color] へぼかす。まだ続きがある側だけに出るので、
+ * 「この先にも中身がある」ことが分かる。verticalScroll より前（外側）に付ける。
+ *
+ * 送った位置は描くときにだけ読む（送るたびに組み直さない）。
+ */
+fun Modifier.scrollEdgeFade(state: ScrollState, color: Color, height: Dp = 16.dp): Modifier =
+    drawWithCache {
+        val h = height.toPx()
+        val clear = color.copy(alpha = 0f)
+        val top = Brush.verticalGradient(listOf(color, clear), startY = 0f, endY = h)
+        val bottom = Brush.verticalGradient(listOf(clear, color), startY = size.height - h, endY = size.height)
+        onDrawWithContent {
+            drawContent()
+            if (state.value > 0) drawRect(top, size = Size(size.width, h))
+            if (state.value < state.maxValue) {
+                drawRect(bottom, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
+            }
+        }
+    }
 
 /**
  * 折り返しながらチップを並べるための薄いラッパー。

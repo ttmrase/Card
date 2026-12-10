@@ -32,7 +32,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardKind
@@ -93,6 +95,60 @@ object ComponentScenes {
                 }
                 extra({ page = it; advance(250) }, { bg = it; advance(250) })
             }
+        }
+    }
+
+    // ---- 場面の中で使う操作 ----
+    // Scene.tap は押す前に画面をなぞって要素を中ほどへ送ろうとする。シートやダイアログの下端のボタンは
+    // 送れないうえ、なぞった指がシートに当たってしまうので、ここでは「送らずに押す」「要素を基準になぞる」
+    // を別に用意している（要素を基準にするので、画面の大きさが変わってもずれない）。
+
+    /** 送らずに、その文字の要素をそのまま押す。 */
+    private fun Scene.tapNow(text: String, index: Int = 0) {
+        node(text, index).performClick()
+        advance(150)
+    }
+
+    /**
+     * [anchor]（見えている要素）と同じ横位置で、画面の縦位置 [fromYDp] から [toYDp] まで指でなぞる。
+     * 上へなぞれば下へ送られ、シートの見出しを下へなぞればシートを引き下げる。
+     */
+    private fun Scene.drag(anchor: String, fromYDp: Float, toYDp: Float, ms: Long = 300) {
+        val n = node(anchor)
+        val top = n.fetchSemanticsNode().positionInWindow.y
+        val d = density
+        n.performTouchInput {
+            val from = Offset(center.x, fromYDp * d - top)
+            val to = Offset(center.x, toYDp * d - top)
+            val steps = 12
+            down(from)
+            for (i in 1..steps) moveTo(from + (to - from) * (i / steps.toFloat()), delayMillis = ms / steps)
+            // 離す前に少し止める（勢いが残ると、送りが続いている間の次のタップが「止める」だけに使われてしまう）。
+            advanceEventTime(250)
+            moveTo(to)
+            up()
+        }
+        advance(400)
+    }
+
+    /** その文字の要素をつかんで、画面の下の端近くまで引き下げる（シートを引いて閉じる動き）。 */
+    private fun Scene.dragDown(text: String) {
+        val n = node(text).fetchSemanticsNode()
+        val y = (n.positionInWindow.y + n.size.height / 2f) / density
+        drag(text, y, hDp - 8f, ms = 200)
+    }
+
+    /**
+     * [find] の要素が画面の中ほどに来るまで、[anchor] の横位置で画面をなぞって送る。
+     * [anchor] には、送っても動かない見えている要素（ダイアログの題など）を渡す。
+     */
+    private fun Scene.reveal(anchor: String, find: () -> androidx.compose.ui.test.SemanticsNodeInteraction) {
+        repeat(8) {
+            val n = find().fetchSemanticsNode()
+            val centerY = (n.positionInWindow.y + n.size.height / 2f) / density
+            if (centerY in hDp * 0.34f..hDp * 0.78f) return
+            val delta = (centerY - hDp * 0.56f).coerceIn(-hDp * 0.35f, hDp * 0.35f)
+            drag(anchor, hDp * 0.6f, hDp * 0.6f - delta)
         }
     }
 
@@ -343,6 +399,172 @@ object ComponentScenes {
         }
     )
 
+    // ------------------------------------------------------------------ 入れ物（ダイアログ・シート・全画面）
+
+    /** ボタンを押すと、その入れ物が開く見本の画面。 */
+    @Composable
+    private fun ContainersHost() {
+        var open by remember { mutableStateOf<String?>(null) }
+        var picked by remember { mutableStateOf("まだ選んでいません") }
+        val close = { open = null }
+        ScreenScaffold(title = "入れ物の見本", onBack = {}) { padding ->
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Caption("ダイアログ")
+                Wrap {
+                    listOf("確認", "長い確認", "お知らせ", "紫のボタン", "入力つき").forEach { name ->
+                        SecondaryButton("${name}を開く") { open = name }
+                    }
+                }
+                Caption("シート")
+                Wrap {
+                    listOf("シート", "選ぶシート", "固定シート").forEach { name ->
+                        SecondaryButton("${name}を開く") { open = name }
+                    }
+                }
+                Caption("全画面")
+                Wrap {
+                    listOf("全画面", "押せない全画面").forEach { name ->
+                        SecondaryButton("${name}を開く") { open = name }
+                    }
+                }
+                Text("選んだもの: $picked", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        when (open) {
+            "確認" -> ConfirmDialog(
+                title = "カードを削除",
+                message = "「アララギの守護竜」を削除します。このカードを使っているデッキからも取り除かれます。",
+                confirmLabel = "削除",
+                onConfirm = close,
+                onDismiss = close
+            )
+            "長い確認" -> ConfirmDialog(
+                title = "デュエルを終了しますか？",
+                message = "いまのデュエルは記録されずに終わります。" +
+                    "この文は、本文が長いときにボタンが押し出されず、本文だけが送れることを確かめるためのものです。".repeat(6),
+                confirmLabel = "デュエルを終了してデッキの画面に戻る",
+                onConfirm = close,
+                onDismiss = close
+            )
+            "お知らせ" -> AppDialog(title = "書き出しました", onDismiss = close, dismissLabel = "閉じる") {
+                Text("カード20枚とデッキ1個を「ダウンロード」に書き出しました。")
+            }
+            "紫のボタン" -> AppDialog(
+                title = "効果を読み込みますか？",
+                onDismiss = close,
+                confirmLabel = "読み込む",
+                onConfirm = close
+            ) {
+                Text("いまの効果は、保存してある「竜の咆哮」の内容に置き換わります。")
+            }
+            "入力つき" -> {
+                var name by remember { mutableStateOf("") }
+                AppDialog(
+                    title = "カテゴリを追加",
+                    onDismiss = close,
+                    confirmLabel = "保存",
+                    onConfirm = close,
+                    confirmEnabled = name.isNotBlank(),
+                    dismissOnOutsideTap = name.isEmpty()
+                ) {
+                    AppTextField(name, { name = it }, "カテゴリ名", placeholder = "例: アララギ")
+                }
+            }
+            "シート" -> AppSheet(onDismiss = close, title = "デュエルログ", subtitle = "新しいものが上です") {
+                (12 downTo 1).forEach { n ->
+                    Text(
+                        "ターン$n: あなたは「アララギの守護竜」を召喚した。",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+            "選ぶシート" -> AppSheet(
+                onDismiss = close,
+                title = "種族を選ぶ",
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 8.dp)
+            ) { closeSheet ->
+                listOf("ドラゴン族", "魔法使い族", "戦士族", "機械族", "岩石族", "天使族").forEach { race ->
+                    AppMenuItem(race, selected = race == "機械族") {
+                        picked = race
+                        closeSheet()
+                    }
+                }
+            }
+            "固定シート" -> {
+                var chosen by remember { mutableStateOf(setOf("アララギの守護竜", "岩石の門番")) }
+                AppSheet(
+                    onDismiss = close,
+                    title = "書き出すカードを選ぶ",
+                    subtitle = "${chosen.size}枚を選択中",
+                    dismissOnOutsideTap = false,
+                    bottomAction = { closeSheet ->
+                        OutlineButton("やめる") { closeSheet() }
+                        PrimaryButton("${chosen.size}枚を書き出す", Modifier.weight(1f), enabled = chosen.isNotEmpty()) {
+                            picked = "${chosen.size}枚を書き出した"
+                            closeSheet()
+                        }
+                    }
+                ) {
+                    listOf(
+                        "アララギの守護竜", "岩石の門番", "機械騎士アルマ", "機械騎士ヴェル", "不滅の守護者",
+                        "巡りの祈り", "崩落の罠", "静寂の結界", "アララギの旗印", "累なる怨嗟", "アララギの巫女",
+                        "古の番人", "竜の咆哮", "鉄壁の構え", "奈落への誘い"
+                    ).forEach { name ->
+                        LabeledCheckbox(name, name in chosen) { on ->
+                            chosen = if (on) chosen + name else chosen - name
+                        }
+                    }
+                }
+            }
+            "全画面", "押せない全画面" -> {
+                var amount by remember { mutableIntStateOf(500) }
+                var who by remember { mutableStateOf<String?>("相手") }
+                var note by remember { mutableStateOf("") }
+                val blocked = open == "押せない全画面"
+                FullScreenDialog(
+                    title = "効果の文を編集",
+                    breadcrumb = "アララギの守護竜 › 効果① › 効果の文 2",
+                    preview = {
+                        EffectTextView(
+                            "【効果】${who ?: "？"}に${amount}ダメージを与える。その後、自分はデッキから1枚ドローする。" +
+                                if (blocked) "この見本は、文が長くなっても上の欄の高さが決まった割合で止まり、中で送れることを確かめるために、わざと長くしてあります。".repeat(3) else "",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    confirmEnabled = !blocked,
+                    confirmHint = "対象が選ばれていません。「だれに」を選ぶと決定できます。",
+                    onCancel = close,
+                    onConfirm = {
+                        picked = "${who}に${amount}ダメージ"
+                        close()
+                    }
+                ) {
+                    SectionCard("何をするか") {
+                        Dropdown("述語", listOf("ダメージを与える", "ドローする", "破壊する"), "ダメージを与える", { it }) {}
+                        ChoiceChipRow(listOf("自分", "相手", "お互い"), who, { it }, label = "だれに") { who = it }
+                        NumberField("与える量", amount, step = 100, min = 0) { amount = it }
+                    }
+                    SectionCard("そのあと") {
+                        LabeledCheckbox("続けて別の処理をする", true) {}
+                        AppTextField(note, { note = it }, "メモ", placeholder = "自分用の覚え書き")
+                        Text(
+                            "ここから下は、本文が長いときに送れることを確かめるための文です。".repeat(8),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OnSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun all(): Map<String, () -> Unit> = linkedMapOf(
         "components-buttons" to {
             gallery("components-buttons", buttonPages) { setPage, setBg ->
@@ -445,6 +667,54 @@ object ComponentScenes {
                     shot("2-snackbar-undo")
                     advance(5200)
                     shot("3-snackbar-gone")
+                }
+            }
+        },
+        // ダイアログ・シート・全画面のダイアログの見本。
+        "components-containers" to {
+            for (v in variants) {
+                sceneAt("components-containers-${v.key}", v.w, v.h, v.fs, content = { ContainersHost() }) {
+                    shot("0-host")
+                    // ---- ダイアログ ----
+                    tap("確認を開く"); advance(300); shot("dialog-1-confirm")
+                    dumpClickables("dialog-confirm")
+                    tapNow("キャンセル"); advance(300)
+                    tap("長い確認を開く"); advance(300); shot("dialog-2-long")
+                    tapNow("キャンセル"); advance(300)
+                    tap("お知らせを開く"); advance(300); shot("dialog-3-info")
+                    tapNow("閉じる"); advance(300)
+                    tap("紫のボタンを開く"); advance(300); shot("dialog-4-primary")
+                    tapNow("読み込む"); advance(300)
+                    tap("入力つきを開く"); advance(300); shot("dialog-5-input-empty")
+                    type("アララギ", intoNodeWithText = "カテゴリ名"); advance(200); shot("dialog-6-input-typed")
+                    tapNow("保存"); advance(300)
+                    // ---- シート ----
+                    reveal("入れ物の見本") { node("固定シートを開く") }
+                    tapNow("シートを開く", 0); advance(600); shot("sheet-1-log")
+                    // 見出しをつかんで下へ引くと閉じる。
+                    dragDown("デュエルログ"); shot("sheet-2-log-swiped-away")
+                    tapNow("選ぶシートを開く"); advance(600); shot("sheet-3-pick")
+                    tapNow("岩石族"); advance(600); shot("sheet-4-picked")
+                    tapNow("固定シートを開く"); advance(600); shot("sheet-5-locked")
+                    dumpClickables("sheet-locked")
+                    // 外側（上の端）を触っても、見出しを下へ引いても閉じない。
+                    tapAt(wDp / 2f, 12f); advance(500)
+                    dragDown("書き出すカードを選ぶ")
+                    shot("sheet-6-locked-still-open")
+                    tapNow("機械騎士アルマ"); advance(200)
+                    drag("書き出すカードを選ぶ", hDp * 0.7f, hDp * 0.3f); shot("sheet-7-locked-scrolled")
+                    tapNow("枚を書き出す"); advance(600); shot("sheet-8-locked-closed")
+                    // ---- 全画面 ----
+                    reveal("入れ物の見本") { node("全画面を開く", 0) }
+                    tapNow("全画面を開く", 0); advance(400); shot("full-1")
+                    dumpClickables("full")
+                    reveal("効果の文を編集") { node("与える量") }
+                    tapDesc("与える量を100増やす"); advance(200)
+                    tapNow("お互い"); advance(200); shot("full-2-edited")
+                    drag("効果の文を編集", hDp * 0.7f, hDp * 0.25f); shot("full-3-scrolled")
+                    tapNow("決定"); advance(400); shot("full-4-confirmed")
+                    tapNow("押せない全画面を開く"); advance(400); shot("full-5-blocked")
+                    tapDesc("閉じる"); advance(400); shot("full-6-closed")
                 }
             }
         }
