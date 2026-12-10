@@ -9,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -328,6 +327,12 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
 
     // ---- 背景の柄 ----
     private val motifPath: Path? = motifPath()
+
+    // 魔法・罠は紋章が種類ごとに1つしか無く、小さな札どうしの違いは色と柄だけになるので、柄を少し濃くする。
+    // 大きく見せるときは星形や頂点の点でも見分けられるので、濃くしない（濃い柄は大きいとうるさい）。
+    private val boldMotif = plan.kind != CardKind.MONSTER && !fine
+    private val motifLight = if (boldMotif) MotifLightBold else MotifLight
+    private val motifDark = if (boldMotif) MotifDarkBold else MotifDark
     private val motifStroke = Stroke(w * 0.07f)
     private val moonCenter = Offset(if (plan.flip) w * 0.24f else w * 0.76f, h * 0.2f)
     private val arcCenter = Offset(if (plan.flip) 0f else w, h)
@@ -347,6 +352,10 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     )
     private val glyph: GlyphPaths? =
         if (plan.kind == CardKind.MONSTER) buildGlyph(plan.glyph, center, emblemRadius, max(hair * 1.2f, emblemRadius * 0.12f)) else null
+
+    /** 魔法・罠の、種類の紋章。 */
+    private val kindEmblem: EmblemPicture? =
+        if (plan.kind == CardKind.MONSTER) null else EmblemPicture(plan.kind, center, emblemRadius * 0.9f, density)
 
     init {
         if (!plain) {
@@ -451,7 +460,7 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
             drawCircle(emblemShade, radius = emblemRadius * 1.7f, center = center)
             glyph.draw(this, GlyphColor, plan.bottom)
         } else {
-            drawEmblem(plan.kind, center, emblemRadius * 0.9f, GlyphColor)
+            kindEmblem?.draw(this, GlyphColor)
         }
 
         // 左上から差す光沢。
@@ -461,24 +470,24 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     private fun DrawScope.drawMotif() {
         when (plan.motif) {
             MOTIF_MOON -> {
-                drawCircle(MotifLight, least * 0.3f, moonCenter)
-                drawCircle(MotifLight, least * 0.3f, moonCenter, style = line)
+                drawCircle(motifLight, least * 0.3f, moonCenter)
+                drawCircle(motifLight, least * 0.3f, moonCenter, style = line)
             }
 
             MOTIF_ARCS -> {
-                drawCircle(MotifLight, w * 0.52f, arcCenter, style = motifStroke)
-                drawCircle(MotifLight, w * 0.78f, arcCenter, style = motifStroke)
-                drawCircle(MotifLight, w * 1.04f, arcCenter, style = motifStroke)
+                drawCircle(motifLight, w * 0.52f, arcCenter, style = motifStroke)
+                drawCircle(motifLight, w * 0.78f, arcCenter, style = motifStroke)
+                drawCircle(motifLight, w * 1.04f, arcCenter, style = motifStroke)
             }
 
-            MOTIF_PEAKS -> motifPath?.let { drawPath(it, MotifDark) }
+            MOTIF_PEAKS -> motifPath?.let { drawPath(it, motifDark) }
 
             MOTIF_HORIZON -> {
-                motifPath?.let { drawPath(it, MotifLight) }
-                drawRect(MotifDark, topLeft = Offset(0f, horizonY), size = Size(w, h - horizonY))
+                motifPath?.let { drawPath(it, motifLight) }
+                drawRect(motifDark, topLeft = Offset(0f, horizonY), size = Size(w, h - horizonY))
             }
 
-            else -> motifPath?.let { drawPath(it, MotifLight) }
+            else -> motifPath?.let { drawPath(it, motifLight) }
         }
     }
 }
@@ -493,6 +502,8 @@ private val StarColor = Glyph.copy(alpha = 0.22f)
 private val DotColor = Glyph.copy(alpha = 0.7f)
 private val MotifLight = Color.White.copy(alpha = 0.12f)
 private val MotifDark = Color.Black.copy(alpha = 0.28f)
+private val MotifLightBold = Color.White.copy(alpha = 0.2f)
+private val MotifDarkBold = Color.Black.copy(alpha = 0.4f)
 
 // ---------------------------------------------------------------------------
 // 紋章の形
@@ -779,10 +790,16 @@ internal fun RoundBadge(letter: String, fill: Color, ring: Color, diameter: Dp, 
     Box(
         modifier
             .size(diameter)
-            .drawBehind {
+            // 縁の線の形と地の色は大きさが決まったときに1度だけ作る（描くたびに作らない）。
+            .drawWithCache {
                 val edge = max(0.6.dp.toPx(), size.minDimension * 0.07f)
-                drawCircle(fill.copy(alpha = 0.94f))
-                drawCircle(ring, radius = (size.minDimension - edge) / 2f, style = Stroke(edge))
+                val ground = fill.copy(alpha = 0.94f)
+                val rim = Stroke(edge)
+                val rimRadius = (size.minDimension - edge) / 2f
+                onDrawBehind {
+                    drawCircle(ground)
+                    drawCircle(ring, radius = rimRadius, style = rim)
+                }
             },
         contentAlignment = Alignment.Center
     ) {

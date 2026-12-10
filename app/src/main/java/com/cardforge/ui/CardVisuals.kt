@@ -143,62 +143,93 @@ fun CardArt(
 
 /** 種類ごとの紋章。モンスターは盾、魔法は輝き、罠は逆三角。 */
 fun DrawScope.drawEmblem(kind: CardKind, center: Offset, r: Float, color: Color) {
-    when (kind) {
-        CardKind.MONSTER -> {
-            val path = Path().apply {
-                moveTo(center.x - r * 0.8f, center.y - r * 0.8f)
-                lineTo(center.x + r * 0.8f, center.y - r * 0.8f)
-                lineTo(center.x + r * 0.8f, center.y + r * 0.05f)
-                lineTo(center.x, center.y + r)
-                lineTo(center.x - r * 0.8f, center.y + r * 0.05f)
-                close()
-            }
-            drawPath(path, color.copy(alpha = color.alpha * 0.25f))
-            val bar = max(HairLine.toPx(), r * 0.1f)
-            drawPath(path, color, style = Stroke(max(EmblemLine.toPx(), r * 0.12f)))
-            drawLine(color, Offset(center.x, center.y - r * 0.5f), Offset(center.x, center.y + r * 0.55f), bar)
-            drawLine(color, Offset(center.x - r * 0.4f, center.y - r * 0.15f), Offset(center.x + r * 0.4f, center.y - r * 0.15f), bar)
-        }
-
-        CardKind.SPELL -> {
-            val path = Path().apply {
-                val inner = r * 0.22f
-                for (i in 0 until 8) {
-                    val a = PI / 4 * i - PI / 2
-                    val len = if (i % 2 == 0) r else inner
-                    val p = Offset(center.x + (len * cos(a)).toFloat(), center.y + (len * sin(a)).toFloat())
-                    if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
-                }
-                close()
-            }
-            drawPath(path, color)
-            drawCircle(color.copy(alpha = 0.35f), r * 0.55f, center, style = Stroke(max(HairLine.toPx(), r * 0.08f)))
-        }
-
-        CardKind.TRAP -> {
-            val outer = polygon(
-                listOf(
-                    Offset(center.x - r, center.y - r * 0.6f),
-                    Offset(center.x + r, center.y - r * 0.6f),
-                    Offset(center.x, center.y + r)
-                )
-            )
-            val inner = polygon(
-                listOf(
-                    Offset(center.x - r * 0.42f, center.y - r * 0.28f),
-                    Offset(center.x + r * 0.42f, center.y - r * 0.28f),
-                    Offset(center.x, center.y + r * 0.45f)
-                )
-            )
-            drawPath(outer, color, style = Stroke(max(EmblemLine.toPx(), r * 0.12f)))
-            drawPath(inner, color)
-        }
-    }
+    EmblemPicture(kind, center, r, this).draw(this, color)
 }
 
-private fun polygon(points: List<Offset>): Path = Path().apply {
-    points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
-    close()
+/**
+ * 種類の紋章の形（[center] を中心に、半径 [r]）。
+ *
+ * 形を作るたびに線や面を組み立てるので、同じ大きさで何度も描くところ（カードの絵）では、
+ * これを1度作って持っておき、描くときは [draw] だけを呼ぶ。
+ */
+internal class EmblemPicture(private val kind: CardKind, private val center: Offset, private val r: Float, density: Density) {
+    private val hair = with(density) { HairLine.toPx() }
+    private val outline = Stroke(max(with(density) { EmblemLine.toPx() }, r * 0.12f))
+    private val thin = Stroke(max(hair, r * 0.08f))
+    private val bar = max(hair, r * 0.1f)
+
+    /** 盾の輪郭／輝き／外側の三角。 */
+    private val main: Path
+
+    /** 罠の内側の三角。 */
+    private val inner: Path?
+
+    init {
+        when (kind) {
+            CardKind.MONSTER -> {
+                main = Path().apply {
+                    moveTo(center.x - r * 0.8f, center.y - r * 0.8f)
+                    lineTo(center.x + r * 0.8f, center.y - r * 0.8f)
+                    lineTo(center.x + r * 0.8f, center.y + r * 0.05f)
+                    lineTo(center.x, center.y + r)
+                    lineTo(center.x - r * 0.8f, center.y + r * 0.05f)
+                    close()
+                }
+                inner = null
+            }
+
+            CardKind.SPELL -> {
+                main = Path().apply {
+                    val short = r * 0.22f
+                    for (i in 0 until 8) {
+                        val a = PI / 4 * i - PI / 2
+                        val len = if (i % 2 == 0) r else short
+                        val x = center.x + (len * cos(a)).toFloat()
+                        val y = center.y + (len * sin(a)).toFloat()
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                    close()
+                }
+                inner = null
+            }
+
+            CardKind.TRAP -> {
+                main = Path().apply {
+                    moveTo(center.x - r, center.y - r * 0.6f)
+                    lineTo(center.x + r, center.y - r * 0.6f)
+                    lineTo(center.x, center.y + r)
+                    close()
+                }
+                inner = Path().apply {
+                    moveTo(center.x - r * 0.42f, center.y - r * 0.28f)
+                    lineTo(center.x + r * 0.42f, center.y - r * 0.28f)
+                    lineTo(center.x, center.y + r * 0.45f)
+                    close()
+                }
+            }
+        }
+    }
+
+    fun draw(scope: DrawScope, color: Color) = with(scope) {
+        when (kind) {
+            CardKind.MONSTER -> {
+                drawPath(main, color, alpha = 0.25f)
+                drawPath(main, color, style = outline)
+                drawLine(color, Offset(center.x, center.y - r * 0.5f), Offset(center.x, center.y + r * 0.55f), bar)
+                drawLine(color, Offset(center.x - r * 0.4f, center.y - r * 0.15f), Offset(center.x + r * 0.4f, center.y - r * 0.15f), bar)
+            }
+
+            CardKind.SPELL -> {
+                drawPath(main, color)
+                drawCircle(color.copy(alpha = 0.35f), r * 0.55f, center, style = thin)
+            }
+
+            CardKind.TRAP -> {
+                drawPath(main, color, style = outline)
+                inner?.let { drawPath(it, color) }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
