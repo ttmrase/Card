@@ -150,6 +150,28 @@ class GameEngine(
 
     private fun log(message: String) = state.addLog(message)
 
+    /**
+     * 相手から中身が見えていないカードか。
+     * 手札（公開中を除く）とデッキのカード、それに伏せてあるカードが当てはまる。
+     */
+    private fun isHidden(inst: CardInstance): Boolean = when (locate(inst)?.zone) {
+        ZoneType.HAND -> !inst.isRevealed(state.turn)
+        ZoneType.DECK -> true
+        ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE -> inst.faceDown
+        else -> false
+    }
+
+    /**
+     * 発動できなかったことをログに残す。
+     *
+     * ログはどちらのプレイヤーも読めるので、相手から見えていないカードは名前も理由も書かない
+     * （理由にカード名や中身が入ることがある）。本人には [Interaction.notify] で詳しく伝える。
+     */
+    private fun logFailedActivation(inst: CardInstance, controller: PlayerState, reason: String) {
+        if (isHidden(inst)) log("${controller.name}はカードを発動できなかった。")
+        else log("「${inst.card.name}」は発動できなかった：$reason")
+    }
+
     // =======================================================================
     // 位置の特定と移動
     // =======================================================================
@@ -1394,7 +1416,11 @@ class GameEngine(
                     // 「このカードの効果によって特殊召喚された」の判定に使う。
                     target.summonedByUid = source?.uid
                     summoned += target
-                    log("${destination.name}は「${target.card.name}」を特殊召喚した。")
+                    // 裏側で出したモンスターの名前は、相手にも見えるログには書かない。
+                    log(
+                        if (target.faceDown) "${destination.name}はモンスターを1体、裏側守備表示で特殊召喚した。"
+                        else "${destination.name}は「${target.card.name}」を特殊召喚した。"
+                    )
                     emit(
                         GameEvent(GameEventType.SPECIAL_SUMMONED, destination.index, target),
                         GameEvent(GameEventType.SUMMONED, destination.index, target)
@@ -2267,7 +2293,7 @@ class GameEngine(
         val effect = inst.card.effect ?: return false
         if (!limitsAllow(inst, CARD_ACTIVATION, controller)) {
             val reason = "【制限】により、このターンはもう発動できない。"
-            log("「${inst.card.name}」は発動できなかった：$reason")
+            logFailedActivation(inst, controller, reason)
             interaction.notify(controller.index, "「${inst.card.name}」：$reason")
             return false
         }
@@ -2349,7 +2375,7 @@ class GameEngine(
 
         if (clauses.isEmpty() && !cardActivation) {
             val reason = whyCannotActivate(inst, controller) ?: "今は発動できない。"
-            log("「${inst.card.name}」は発動できなかった：$reason")
+            logFailedActivation(inst, controller, reason)
             interaction.notify(controller.index, "「${inst.card.name}」：$reason")
             return false
         }
@@ -2437,7 +2463,7 @@ class GameEngine(
         // 発動の直前にもう一度確かめる。どの入口から来ても回数を超えないようにする。
         if (!limitsAllow(inst, clauseIndex, controller)) {
             val reason = "【制限】により、このターンはもう発動できない。"
-            log("「${inst.card.name}」は発動できなかった：$reason")
+            logFailedActivation(inst, controller, reason)
             interaction.notify(controller.index, "「${inst.card.name}」：$reason")
             return false
         }
@@ -2622,14 +2648,13 @@ class GameEngine(
         }
 
         chosen.forEach { moveForCost(it, action.destination) }
-        log(
-            "${controller.name}は${chosen.size}体を${action.destination.label}、" +
-                "「${target.card.name}」を特殊召喚した。"
-        )
 
         val zone = controller.freeMonsterZones().firstOrNull()
         if (zone == null) {
-            log("モンスターゾーンに空きが無いため特殊召喚できない。")
+            log(
+                "${controller.name}は${chosen.size}体を${action.destination.label}が、" +
+                    "モンスターゾーンに空きが無いため特殊召喚できない。"
+            )
             return
         }
         val choices = action.choices
@@ -2650,6 +2675,12 @@ class GameEngine(
         applyPosition(target, position)
         target.summonedOnTurn = state.turn
         target.summonedByUid = source?.uid
+        // 表示形式が決まってから書く。裏側で出したなら、名前は書かない。
+        log(
+            "${controller.name}は${chosen.size}体を${action.destination.label}、" +
+                if (target.faceDown) "モンスターを裏側守備表示で特殊召喚した。"
+                else "「${target.card.name}」を特殊召喚した。"
+        )
         emit(
             GameEvent(GameEventType.SPECIAL_SUMMONED, controller.index, target),
             GameEvent(GameEventType.SUMMONED, controller.index, target)
@@ -2738,9 +2769,10 @@ class GameEngine(
             controller.spellTrapZones[zone] = target
             target.faceDown = faceDown
             if (faceDown) target.setOnTurn = state.turn
+            // 伏せたカードの名前は、相手にも見えるログには書かない（手札から伏せるときと同じ文にする）。
             log(
-                "${controller.name}は「${target.card.name}」を魔法・罠ゾーンに" +
-                    if (faceDown) "セットした。" else "表側で置いた。"
+                if (faceDown) "${controller.name}はカードを1枚セットした。"
+                else "${controller.name}は「${target.card.name}」を魔法・罠ゾーンに表側で置いた。"
             )
             placedAny = true
         }
@@ -2896,7 +2928,10 @@ class GameEngine(
             if (!shownLeaving.add(card)) return
         }
         val who = state.players.getOrNull(event.playerIndex)?.name.orEmpty()
-        val what = card?.let { "「${it.card.name}」" } ?: who
+        // 字幕に出る文なので、伏せてあるカードの名前は入れない（裏側で特殊召喚したときなど）。
+        val what = card?.let {
+            if (isOnField(it) && it.faceDown) "裏側のカード" else "「${it.card.name}」"
+        } ?: who
         // 攻撃宣言では、攻撃された側のモンスターを添える（直接攻撃なら無し）。
         val target = if (event.type == GameEventType.ATTACK_DECLARED) {
             event.sourceCard?.takeIf { it !== card && state.nonTurnPlayer.monsters.any { m -> m === it } }
