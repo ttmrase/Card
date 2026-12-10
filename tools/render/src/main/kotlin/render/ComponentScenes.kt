@@ -509,18 +509,17 @@ object ComponentScenes {
                     )
                 }
             }
-            "選ぶシート" -> AppSheet(
-                onDismiss = close,
+            "選ぶシート" -> PickerSheet(
                 title = "種族を選ぶ",
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 8.dp)
-            ) { closeSheet ->
-                listOf("ドラゴン族", "魔法使い族", "戦士族", "機械族", "岩石族", "天使族").forEach { race ->
-                    AppMenuItem(race, selected = race == "機械族") {
-                        picked = race
-                        closeSheet()
-                    }
-                }
-            }
+                subtitle = "7つ以上の選択肢は、メニューではなくシートで出す",
+                items = listOf(
+                    "ドラゴン族", "魔法使い族", "戦士族", "機械族", "岩石族", "天使族", "悪魔族", "獣族",
+                    "鳥獣族", "水族", "炎族", "雷族", "植物族", "昆虫族"
+                ),
+                selected = "機械族",
+                itemLabel = { it },
+                onDismiss = close
+            ) { picked = it }
             "固定シート" -> {
                 var chosen by remember { mutableStateOf(setOf("アララギの守護竜", "岩石の門番")) }
                 AppSheet(

@@ -79,6 +79,7 @@ import kotlinx.coroutines.launch
 //                      （削除の確認、保存せずに戻る確認、名前の入力）
 //   AppSheet         … 後ろの画面を見ながら、選ぶ・確かめる。
 //                      （カードの詳細、デッキや属性を選ぶ一覧、書き出すカードの選択、墓地の中身、ログ）
+//                      一覧から1つ選ぶだけなら PickerSheet がそのまま使える。
 //   FullScreenDialog … 入力欄がいくつもある編集。
 //                      （効果の文・条件・コストの編集）
 //   メニュー（OverflowMenu / Dropdown）… 押した場所のそばで、6個までの短い選択肢。
@@ -505,6 +506,43 @@ private fun Modifier.maxHeightFraction(fraction: Float): Modifier = layout { mea
         constraints.copy(minHeight = minOf(constraints.minHeight, limit), maxHeight = limit)
     )
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/**
+ * 一覧から1つ選ぶシート。選択肢が7つ以上あるとき、メニュー（[Dropdown]）の代わりに使う。
+ * 入口は [SelectField] にして、押されたらこのシートを出す。
+ *
+ * 今の項目（[selected]）に印が付く。項目を選ぶと [onSelect] が呼ばれ、シートが下がってから [onDismiss] が呼ばれる。
+ * 行をそのまま全部組むので、数十個までの一覧向け（カード全部のような長い一覧は、AppSheet に自前の
+ * LazyColumn を置く）。
+ */
+@Composable
+fun <T> PickerSheet(
+    title: String,
+    items: List<T>,
+    selected: T?,
+    itemLabel: (T) -> String,
+    onDismiss: () -> Unit,
+    subtitle: String? = null,
+    onSelect: (T) -> Unit
+) {
+    AppSheet(
+        onDismiss = onDismiss,
+        title = title,
+        subtitle = subtitle,
+        contentPadding = PaddingValues(bottom = Space.sm),
+        contentSpacing = 0.dp
+    ) { close ->
+        if (items.isEmpty()) {
+            AppMenuItem("項目がありません", enabled = false) { }
+        }
+        items.forEach { item ->
+            AppMenuItem(itemLabel(item), selected = item == selected) {
+                onSelect(item)
+                close()
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
