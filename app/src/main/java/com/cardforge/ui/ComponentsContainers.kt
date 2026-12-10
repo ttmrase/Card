@@ -108,6 +108,7 @@ private const val DialogMaxHeightFraction = 0.9f
  * - [dismissOnOutsideTap] が false なら、外側を触っても閉じない。入力のあるダイアログで、
  *   入力が消えてしまうときに使う。「戻る」ボタンではどちらでも [onDismiss] が呼ばれる。
  * - 本文が長くて入りきらないときは、本文だけが送れる（ボタンは常に見える）。
+ * - [title] が空なら題の行を出さない。中身が自分で名乗るとき（カードの詳細は札に名前がある）だけ使う。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -142,17 +143,20 @@ fun AppDialog(
         ) {
             val scroll = rememberScrollState()
             Column(Modifier.padding(start = Space.xl, end = Space.xl, top = Space.xl, bottom = Space.lg)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = OnSurface,
-                    modifier = Modifier.semantics { heading() }
-                )
+                // 題が空なら、題の行ごと出さない（中身が自分で名乗る場合。カードの詳細など）。
+                if (title.isNotEmpty()) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = OnSurface,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                }
                 // 本文。入りきらないときはここだけ送る。
                 Column(
                     Modifier
                         .weight(1f, fill = false)
-                        .padding(top = Space.md)
+                        .padding(top = if (title.isNotEmpty()) Space.md else 0.dp)
                         .scrollEdgeFade(scroll, Surface2)
                         .verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(Space.md)
