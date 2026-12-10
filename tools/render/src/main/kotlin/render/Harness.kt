@@ -47,7 +47,22 @@ val outDir: File = File(System.getProperty("render.out", "shots")).apply { mkdir
 fun freshRepository(): LibraryRepository {
     val dir = File("files-${System.nanoTime()}").apply { mkdirs() }
     System.setProperty("cardforge.files", dir.absolutePath)
-    return LibraryRepository(Context()).also { it.load() }
+    return LibraryRepository(Context()).also { it.load(); lastRepository = it }
+}
+
+/** いちばん最後に作ったライブラリ。場面の画面に属性・種族の名前を渡すのに使う。 */
+private var lastRepository: LibraryRepository? = null
+
+/**
+ * アプリでは AppRoot が配るもの（属性・種族の名前）を、画面を直接置く場面にも配る。
+ * これが無いと、カードの絵が属性の色・種族の紋章にならない。
+ */
+@Composable
+private fun AppLocals(content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        com.cardforge.ui.LocalMasterData provides lastRepository?.library?.master,
+        content = content
+    )
 }
 
 /**
@@ -250,7 +265,7 @@ fun scene(name: String, content: @Composable () -> Unit, script: Scene.() -> Uni
         mainClock.autoAdvance = false
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(DENSITY)) {
-                CardForgeTheme { content() }
+                CardForgeTheme { AppLocals(content) }
             }
         }
         val s = Scene(name, this)
@@ -283,7 +298,7 @@ fun sceneAt(
         mainClock.autoAdvance = false
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
-                CardForgeTheme {
+                CardForgeTheme { AppLocals {
                     if (imeDp > 0) {
                         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
                             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f).fillMaxWidth()) { content() }
@@ -294,7 +309,7 @@ fun sceneAt(
                             ) { androidx.compose.material3.Text("[ キーボード ${imeDp}dp ]", color = androidx.compose.ui.graphics.Color.White) }
                         }
                     } else content()
-                }
+                } }
             }
         }
         val s = Scene(name, this, wDp, hDp, density)
