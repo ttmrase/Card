@@ -1,10 +1,32 @@
 package com.cardforge.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.cardforge.data.LibraryRepository
+import com.cardforge.ui.theme.Ink
 
 /** アプリ内の画面。ナビゲーションは単純なスタックで管理する。 */
 sealed interface Screen {
@@ -28,18 +50,184 @@ data class DuelConfig(
     val firstPlayer: Int? = 0
 )
 
-@Composable
-fun AppRoot(repository: LibraryRepository) {
-    val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
+// ===========================================================================
+// 画面の重なり（スタック）
+// ===========================================================================
 
-    fun push(screen: Screen) = stack.add(screen)
-    fun pop() {
-        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+/**
+ * 画面の重なりの1段。
+ *
+ * [key] はその段だけの名前。同じ画面を開き直しても別の名前になるので、
+ * 切り替えの動きと、段ごとの状態の置き場を取り違えない。
+ * [depth] は下から何段目か。進んだのか戻ったのかを、動きの向きに使う。
+ */
+@Immutable
+data class NavEntry(val key: String, val depth: Int, val screen: Screen)
+
+/**
+ * 画面の重なり。いちばん上の段が、いま見えている画面。
+ *
+ * 画面から呼ぶ [push] と [pop] には、呼んだ段を [from] で渡す。
+ * その段がもういちばん上でなければ何もしない。切り替えの動きの間は前の画面もまだ
+ * 残っているので、そこから二度押しされた「戻る」や「開く」で、段が余分に動くのを防ぐ。
+ */
+@Stable
+class NavStack internal constructor(initial: List<NavEntry>, private var nextId: Int) {
+
+    constructor() : this(listOf(NavEntry("n0", 0, Screen.Home)), 1)
+
+    private val entries = mutableStateListOf<NavEntry>().apply { addAll(initial) }
+
+    /** いま見えている画面の段。 */
+    val top: NavEntry get() = entries.last()
+
+    val size: Int get() = entries.size
+
+    /** 戻れる段があるか（ホームより上にいるか）。 */
+    val canPop: Boolean get() = entries.size > 1
+
+    /** 下から順の、いまの段の並び。 */
+    val snapshot: List<NavEntry> get() = entries.toList()
+
+    fun contains(key: String): Boolean = entries.any { it.key == key }
+
+    fun isTop(entry: NavEntry): Boolean = top.key == entry.key
+
+    /** [screen] を上に積む。積んだら true。 */
+    fun push(screen: Screen, from: NavEntry? = null): Boolean {
+        if (from != null && !isTop(from)) return false
+        entries.add(NavEntry("n${nextId++}", entries.size, screen))
+        return true
     }
 
-    BackHandler(enabled = stack.size > 1) { pop() }
+    /** いちばん上の段を外して、1つ前の画面に戻る。戻ったら true。 */
+    fun pop(from: NavEntry? = null): Boolean {
+        if (entries.size <= 1) return false
+        if (from != null && !isTop(from)) return false
+        entries.removeAt(entries.lastIndex)
+        return true
+    }
+}
 
-    when (val current = stack.last()) {
+@Composable
+fun rememberNavStack(): NavStack = remember { NavStack() }
+
+// ===========================================================================
+// 切り替えの動き
+// ===========================================================================
+
+// 着くものは最初に速く、去るものは最後に速く。
+// デザイン仕様の Motion.Enter / Motion.Exit と同じ値。
+private val NavEnter = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+private val NavExit = CubicBezierEasing(0.3f, 0f, 1f, 1f)
+
+/**
+ * 画面の切り替えの動き。
+ *
+ * - 進む: 新しい画面が右から幅の 1/6 だけ滑り込む。前の画面は少し縮みながら消える。
+ * - 戻る: その逆。上にあった画面が右へ抜け、下の画面が戻ってくる。
+ * - デュエルの出入り: 横には動かさず、いったん暗くしてから現れる。
+ *   抜けるときの盤面は動かさずにすぐ片付ける（[AppRoot] を参照）。
+ *
+ * 動きの間も、新しい画面はすぐ操作できる。
+ */
+private fun AnimatedContentTransitionScope<NavEntry>.navTransition(): ContentTransform {
+    val pop = targetState.depth < initialState.depth
+    val transform = when {
+        initialState.screen is Screen.Duel ->
+            fadeIn(tween(300, delayMillis = 120)) togetherWith ExitTransition.None
+
+        targetState.screen is Screen.Duel ->
+            fadeIn(tween(300, delayMillis = 120)) togetherWith fadeOut(tween(120))
+
+        !pop ->
+            (slideInHorizontally(tween(280, easing = NavEnter)) { it / 6 } + fadeIn(tween(200))) togetherWith
+                (fadeOut(tween(120)) + scaleOut(tween(280), targetScale = 0.98f))
+
+        else ->
+            (fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.98f)) togetherWith
+                (slideOutHorizontally(tween(220, easing = NavExit)) { it / 6 } + fadeOut(tween(160)))
+    }
+    // 上の段ほど手前に描く。進むときは新しい画面が、戻るときは去る画面が上になる。
+    transform.targetContentZIndex = targetState.depth.toFloat()
+    return transform
+}
+
+/**
+ * [stack] のいちばん上の画面を、切り替えの動きを付けて表示する。
+ *
+ * [content] には表示する段が渡る。動きの間は、去る段と来る段の両方が呼ばれる。
+ */
+@Composable
+fun NavStackHost(
+    stack: NavStack,
+    modifier: Modifier = Modifier,
+    content: @Composable (NavEntry) -> Unit
+) {
+    AnimatedContent(
+        targetState = stack.top,
+        // 下地は一番暗い色。デュエルの出入りは、この色を一度見せてから現れる。
+        modifier = modifier
+            .fillMaxSize()
+            .background(Ink),
+        // 画面はどれも全面なので、大きさの変化の動きは要らない。
+        transitionSpec = { navTransition() using null },
+        contentKey = { it.key },
+        label = "画面の切り替え"
+    ) { entry ->
+        val leaving = !stack.isTop(entry)
+        Box(
+            Modifier
+                .fillMaxSize()
+                // 去っていく画面は、読み上げにも操作にも出さない。
+                .then(if (leaving) Modifier.clearAndSetSemantics { } else Modifier)
+        ) {
+            content(entry)
+            // 消えていく途中のボタンが押せると、もう無い画面の操作が通ってしまう。
+            if (leaving) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .pointerInput(Unit) { }
+                )
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// アプリの土台
+// ===========================================================================
+
+@Composable
+fun AppRoot(repository: LibraryRepository) {
+    val stack = rememberNavStack()
+
+    // 端末の「戻る」。画面が自分で受けたいとき（デュエル、書きかけの編集）は、
+    // その画面の BackHandler が先に受ける。
+    BackHandler(enabled = stack.canPop) { stack.pop() }
+
+    NavStackHost(stack) { entry ->
+        // 抜けたデュエルは、切り替えの動きを待たずにすぐ片付ける。
+        // 残しておくと、終了の確認の窓・AI の手番・効果音が、抜けたあとの画面に重なって続いてしまう。
+        // 暗い下地だけになり、そこへ次の画面が現れる。
+        if (entry.screen is Screen.Duel && !stack.contains(entry.key)) return@NavStackHost
+        ScreenContent(entry, stack, repository)
+    }
+}
+
+/** 1段ぶんの画面。画面からの「開く」「戻る」は、この段がいちばん上のときだけ通す。 */
+@Composable
+private fun ScreenContent(entry: NavEntry, stack: NavStack, repository: LibraryRepository) {
+    fun push(screen: Screen) {
+        stack.push(screen, from = entry)
+    }
+
+    fun pop() {
+        stack.pop(from = entry)
+    }
+
+    when (val current = entry.screen) {
         Screen.Home -> HomeScreen(
             library = repository.library,
             onOpenCards = { push(Screen.CardList) },
