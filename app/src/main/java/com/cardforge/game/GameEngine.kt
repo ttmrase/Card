@@ -2232,9 +2232,15 @@ class GameEngine(
      * 発動できない理由を日本語で返す。発動できるなら null。
      * 画面や不具合報告で「なぜ出来ないのか」が分かるようにするためのもの。
      */
-    fun whyCannotActivate(inst: CardInstance, controller: PlayerState): String? {
+    fun whyCannotActivate(inst: CardInstance, controller: PlayerState): String? =
+        activationProblem(inst, controller)?.text
+
+    /** [whyCannotActivate] の中身。理由の文に、その種類を付けて返す。 */
+    private fun activationProblem(inst: CardInstance, controller: PlayerState): ActionRefusal? {
         val effect = effectOf(inst)
-        if (effect == null || effect.isEmpty) return "このカードは効果を持っていない。"
+        if (effect == null || effect.isEmpty) {
+            return ActionRefusal("このカードは効果を持っていない。", RefusalKind.NOT_NEEDED)
+        }
         if (activatableClauses(inst, controller).isNotEmpty()) return null
 
         val isOwnTurn = state.turnPlayer === controller
@@ -2243,21 +2249,21 @@ class GameEngine(
         if (inst.card.kind != CardKind.MONSTER && !(isOnField(inst) && !inst.faceDown) &&
             uniqueBlocks(inst, controller)
         ) {
-            return "「${inst.card.name}」は${inst.card.uniqueOnField?.sentence}。"
+            return notAllowed("「${inst.card.name}」は${inst.card.uniqueOnField?.sentence}。")
         }
         if (!activationAllowed(inst, controller)) {
-            return "【制限】により、このカードの効果は発動できない。"
+            return notAllowed("【制限】により、このカードの効果は発動できない。")
         }
         if (inst.card.kind == CardKind.SPELL && !isOwnTurn) {
-            return "魔法カードは自分のターンにしか発動できない。"
+            return notNow("魔法カードは自分のターンにしか発動できない。")
         }
         if (inst.card.kind != CardKind.TRAP && !inMainPhase) {
-            return "メインフェイズにしか発動できない。"
+            return notNow("メインフェイズにしか発動できない。")
         }
         if (inst.card.kind == CardKind.TRAP && locate(inst)?.zone == ZoneType.SPELL_TRAP_ZONE &&
             inst.setOnTurn >= state.turn
         ) {
-            return "伏せたターンには発動できない。"
+            return notNow("伏せたターンには発動できない。")
         }
 
         val reasons = effect.clauses.indices.mapNotNull { index ->
@@ -2287,7 +2293,53 @@ class GameEngine(
                 else -> null
             }
         }
-        return reasons.firstOrNull() ?: "今はこのカードを発動できない。"
+        // 場所・回数・条件・コスト・対象・空きは、どれも「今は」できないだけ。
+        return notNow(reasons.firstOrNull() ?: "今はこのカードを発動できない。")
+    }
+
+    /**
+     * 発動できない理由を、種類つきで返す。発動できるなら null。
+     *
+     * [whyCannotActivate] と違い、誤りではない場合を分けて伝える：
+     * 手札の罠（セットしてから使う）、場に出ている永続効果（発動は要らない）、
+     * 誘発効果（条件を満たすと聞かれる）は [RefusalKind.NOT_NEEDED] になる。
+     * 画面はこれを赤い警告ではなく、ふつうの説明として出せる。
+     */
+    fun activationRefusal(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+        if (activatableCards(controller).any { it === inst }) return null
+        val problem = activationProblem(inst, controller)
+        val effect = effectOf(inst)
+        if (effect == null || effect.isEmpty) return problem
+        // 決まりで止められているなら、それがいちばん大事な理由。
+        if (problem?.kind == RefusalKind.NOT_ALLOWED) return problem
+
+        val working = effect.clauses.indices.filter { effect.clauses[it].hasWork }
+        val zone = locate(inst)?.zone
+        val faceUpOnField = isOnField(inst) && !inst.faceDown
+
+        if (inst.card.kind == CardKind.TRAP && zone == ZoneType.HAND &&
+            working.none { canActivateFrom(inst, effectiveLocations(effect, it)) }
+        ) {
+            return notNeeded("罠カード：セットして、次のターンから発動できる。")
+        }
+        if (faceUpOnField && working.isNotEmpty() && working.all { effect.isContinuous(it) }) {
+            return notNeeded("永続効果：発動は不要。フィールドにある間、ずっと適用されている。")
+        }
+        if (inst.card.kind == CardKind.TRAP && zone == ZoneType.SPELL_TRAP_ZONE &&
+            inst.faceDown && inst.setOnTurn >= state.turn
+        ) {
+            return notNow("伏せたターンには発動できない。")
+        }
+        // 自分から発動する効果を持たず、誘発効果だけのカード。
+        val standalone = working.filterNot { effect.isContinuous(it) || effect.isOnActivation(it) }
+        if (standalone.isNotEmpty() && standalone.all { effect.isTriggered(it) }) {
+            val mandatory = standalone.all { effect.clauses[it].mode == ActivationMode.MANDATORY }
+            return notNeeded(
+                if (mandatory) "誘発効果：条件を満たすと、自動で発動する。"
+                else "誘発効果：条件を満たすと、発動するか確認される。"
+            )
+        }
+        return problem ?: notNow("今はこのカードを発動できない。")
     }
 
     /** いまこのプレイヤーが発動できるカードを、手札・フィールド・墓地から集める。 */
@@ -3979,10 +4031,315 @@ class GameEngine(
     fun surrender(playerIndex: Int) {
         finish(1 - playerIndex, "${state.players[playerIndex].name}が降参した")
     }
+
+    // =======================================================================
+    // 「なぜできないのか」
+    // =======================================================================
+    //
+    // 画面の押せないボタンに理由を添えるためのもの。どれも盤面を変えない。
+    // できるときは null を返す（canNormalSummon などの判定と必ず一致する）。
+    // 決まりで止められている理由を先に、「今はできない」だけの理由を後に見る。
+    // 制限が掛かっているのに「バトルフェイズになればできる」と読める文を出さないため。
+
+    private fun notNow(text: String) = ActionRefusal(text, RefusalKind.NOT_NOW)
+    private fun notAllowed(text: String) = ActionRefusal(text, RefusalKind.NOT_ALLOWED)
+    private fun notNeeded(text: String) = ActionRefusal(text, RefusalKind.NOT_NEEDED)
+
+    /** [untilTurn] まで続く制限・許可が、あとどれだけ続くか。 */
+    private fun durationUntil(untilTurn: Int): StatusDuration =
+        if (untilTurn <= state.turn) StatusDuration.THIS_TURN else StatusDuration.NEXT_TURN
+
+    /**
+     * [player] の [kind] の行動を [card] について止めている制限を1つ、言葉にして返す。
+     * 止めているものが無ければ null。[allowed] と同じ順に見る。
+     */
+    private fun blockingRestriction(
+        player: PlayerState,
+        kind: RestrictionKind,
+        card: CardInstance?
+    ): StatusLine? {
+        fun blocks(restrictionKind: RestrictionKind, filters: List<CardFilter>, except: Boolean): Boolean {
+            if (!coversKind(restrictionKind, kind)) return false
+            if (card == null) return true
+            val matches = matchesAll(card, filters)
+            return if (except) !matches else matches
+        }
+
+        card?.card?.selfRestrictions?.firstOrNull { coversKind(it, kind) }?.let {
+            return StatusLine(
+                StatusKind.RESTRICTION, EffectTextRenderer.selfRestrictionSentence(it),
+                source = card, intrinsic = true
+            )
+        }
+        player.restrictions
+            .firstOrNull { it.untilTurn >= state.turn && blocks(it.kind, it.filters, it.except) }
+            ?.let {
+                return StatusLine(
+                    StatusKind.RESTRICTION,
+                    EffectTextRenderer.restrictionSentence(
+                        player.name, it.kind, it.filters, it.except, state.master
+                    ),
+                    duration = durationUntil(it.untilTurn)
+                )
+            }
+        return withoutRecursion<StatusLine?>(null) {
+            activeContinuous().firstNotNullOfOrNull { (source, owner, clause) ->
+                clause.actions.filterIsInstance<RestrictAction>()
+                    .firstOrNull { action ->
+                        playersFor(action.who, owner).any { it === player } &&
+                            blocks(action.kind, action.filters, action.except)
+                    }
+                    ?.let { action ->
+                        StatusLine(
+                            StatusKind.RESTRICTION,
+                            EffectTextRenderer.restrictionSentence(
+                                player.name, action.kind, action.filters, action.except, state.master
+                            ),
+                            source = source, duration = StatusDuration.WHILE_SOURCE
+                        )
+                    }
+            }
+        }
+    }
+
+    /** [inst] の攻撃を封じているものを言葉にして返す。封じられていなければ null。 */
+    private fun attackLockLine(inst: CardInstance): StatusLine? {
+        if (inst.attackLockedThisTurn) {
+            return StatusLine(StatusKind.ATTACK_LOCK, "攻撃できない", duration = StatusDuration.THIS_TURN)
+        }
+        return withoutRecursion<StatusLine?>(null) {
+            activeContinuous().firstNotNullOfOrNull { (source, owner, clause) ->
+                val locks = clause.actions
+                    .filterIsInstance<PreventAttackAction>()
+                    .any { affects(it.scope, source, owner, inst) }
+                if (!locks) null
+                else StatusLine(
+                    StatusKind.ATTACK_LOCK, "攻撃できない", source = source,
+                    duration = StatusDuration.WHILE_SOURCE, intrinsic = source === inst
+                )
+            }
+        }
+    }
+
+    /**
+     * 通常召喚（[asSet] が true ならセット）できない理由。できるなら null。
+     * 「このターンはもう通常召喚した」「リリースが2体必要（リリースできるのは1体）」など。
+     */
+    fun whyCannotNormalSummon(
+        inst: CardInstance,
+        controller: PlayerState,
+        asSet: Boolean = false
+    ): ActionRefusal? {
+        if (canNormalSummon(inst, controller, asSet)) return null
+        val verb = if (asSet) "セット" else "通常召喚"
+
+        if (inst.card.kind != CardKind.MONSTER) return notAllowed("モンスターカードではない。")
+        if (inst.card.isToken || inst.card.cannotNormalSummon) {
+            return notAllowed("このカードは通常召喚できない。")
+        }
+        if (locate(inst)?.zone != ZoneType.HAND) {
+            return notAllowed("${verb}できるのは、手札のモンスターだけ。")
+        }
+        blockingRestriction(controller, RestrictionKind.NORMAL_SUMMON, inst)
+            ?.let { return notAllowed(it.sentence + "。") }
+        if (!asSet && uniqueBlocks(inst, controller)) {
+            return notAllowed("「${inst.card.name}」は${inst.card.uniqueOnField?.sentence}。")
+        }
+
+        if (state.turnPlayer !== controller) return notNow("自分のターンにしか${verb}できない。")
+        if (!state.phase.isMain) return notNow("メインフェイズにしか${verb}できない。")
+        if (controller.normalSummonUsed) {
+            return notNow(
+                if (controller.normalSummonLimit <= 1) "このターンは、もう通常召喚（セット）を行った。"
+                else "このターンの通常召喚（セット）は、${controller.normalSummonLimit}回とも行った。"
+            )
+        }
+        val need = inst.card.tributesRequired
+        val have = controller.monsters.count { allowed(controller, RestrictionKind.TRIBUTE, it) }
+        if (have < need) {
+            return notNow("リリースが${need}体必要（リリースできるモンスターは${have}体）。")
+        }
+        if (controller.freeMonsterZones().size + need <= 0) {
+            return notNow("モンスターゾーンに空きが無い。")
+        }
+        return notNow("今は${verb}できない。")
+    }
+
+    /** 魔法・罠をセットできない理由。できるなら null。 */
+    fun whyCannotSetSpellTrap(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+        if (canSetSpellTrap(inst, controller)) return null
+        if (inst.card.kind == CardKind.MONSTER) return notAllowed("魔法・罠カードではない。")
+        if (locate(inst)?.zone != ZoneType.HAND) {
+            return notAllowed("セットできるのは、手札のカードだけ。")
+        }
+        if (state.turnPlayer !== controller) return notNow("自分のターンにしかセットできない。")
+        if (!state.phase.isMain) return notNow("メインフェイズにしかセットできない。")
+        if (controller.freeSpellTrapZones().isEmpty()) return notNow("魔法・罠ゾーンに空きが無い。")
+        return notNow("今はセットできない。")
+    }
+
+    /**
+     * 表示形式を変更できない理由。できるなら null。
+     * 裏側のモンスターを表にする（反転召喚）場合も、これで分かる。
+     */
+    fun whyCannotChangePosition(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+        if (canChangePosition(inst, controller)) return null
+        if (locate(inst)?.zone != ZoneType.MONSTER_ZONE) {
+            return notAllowed("表示形式を変更できるのは、フィールドのモンスターだけ。")
+        }
+        blockingRestriction(controller, RestrictionKind.CHANGE_POSITION, inst)
+            ?.let { return notAllowed(it.sentence + "。") }
+        if (inst.faceDown && uniqueBlocks(inst, controller)) {
+            return notAllowed("「${inst.card.name}」は${inst.card.uniqueOnField?.sentence}。")
+        }
+
+        if (state.turnPlayer !== controller) {
+            return notNow("自分のターンにしか表示形式を変更できない。")
+        }
+        if (!state.phase.isMain) return notNow("メインフェイズにしか表示形式を変更できない。")
+        if (inst.summonedOnTurn == state.turn) {
+            return notNow(
+                if (inst.faceDown) "セットしたターンには、表にできない。"
+                else "召喚したターンには、表示形式を変更できない。"
+            )
+        }
+        if (inst.hasAttacked) return notNow("攻撃したモンスターは、このターン表示形式を変更できない。")
+        if (inst.positionChangedThisTurn) return notNow("このターンは、もう表示形式を変更した。")
+        return notNow("今は表示形式を変更できない。")
+    }
+
+    /** 裏側守備表示のモンスターを表にする（反転召喚）ができない理由。できるなら null。 */
+    fun whyCannotFlipSummon(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+        if (!inst.faceDown || locate(inst)?.zone != ZoneType.MONSTER_ZONE) {
+            return notAllowed("裏側守備表示のモンスターではない。")
+        }
+        return whyCannotChangePosition(inst, controller)
+    }
+
+    /**
+     * 攻撃できない理由。できるなら null。
+     * 「最初のターンは攻撃できない」「このターンは、もう攻撃した」など。
+     */
+    fun whyCannotAttack(inst: CardInstance): ActionRefusal? {
+        if (canAttack(inst)) return null
+        if (state.finished) return notNow("デュエルは終わっている。")
+        val loc = locate(inst)
+        if (loc == null || loc.zone != ZoneType.MONSTER_ZONE) {
+            return notAllowed("攻撃できるのは、フィールドのモンスターだけ。")
+        }
+        attackLockLine(inst)?.let { return notAllowed(it.sentence + "。") }
+        blockingRestriction(loc.player, RestrictionKind.ATTACK, inst)
+            ?.let { return notAllowed(it.sentence + "。") }
+
+        if (loc.player !== state.turnPlayer) return notNow("自分のターンにしか攻撃できない。")
+        if (state.turn == 1) return notNow("最初のターンは攻撃できない。")
+        if (inst.faceDown) return notNow("裏側表示のモンスターは攻撃できない。")
+        if (inst.position != Position.ATTACK) return notNow("守備表示のモンスターは攻撃できない。")
+        if (state.phase != Phase.BATTLE) {
+            return notNow(
+                if (state.phase == Phase.MAIN2 || state.phase == Phase.END) {
+                    "このターンのバトルフェイズは終わった。"
+                } else {
+                    "攻撃できるのはバトルフェイズ。"
+                }
+            )
+        }
+        if (inst.hasAttacked) return notNow("このターンは、もう攻撃した。")
+        return notNow("今は攻撃できない。")
+    }
+
+    /**
+     * 直接攻撃できない理由。できるなら null。
+     * そもそも攻撃できないなら、[whyCannotAttack] の理由を返す。
+     */
+    fun whyCannotAttackDirectly(inst: CardInstance): ActionRefusal? {
+        whyCannotAttack(inst)?.let { return it }
+        if (canAttackDirectlyWith(inst)) return null
+        val player = locate(inst)?.player ?: state.turnPlayer
+        blockingRestriction(player, RestrictionKind.DIRECT_ATTACK, inst)
+            ?.let { return notAllowed(it.sentence + "。") }
+        return notNow("相手フィールドにモンスターがいる間は、直接攻撃できない。")
+    }
 }
 
 /** 効果番号のかわりに「カードの発動そのもの」を表す番号。 */
 const val CARD_ACTIVATION = -1
+
+/** ある行動ができない理由の、種類。画面は種類で見せ方（色や言い回し）を変えられる。 */
+enum class RefusalKind {
+    /** 今はできない。フェイズが違う、もう行った、場所が空いていない、など。時が来ればできる。 */
+    NOT_NOW,
+
+    /** できない決まりになっている。カードの性質や、掛かっている制限によるもの。 */
+    NOT_ALLOWED,
+
+    /**
+     * そもそも自分から行う操作ではない。永続効果、条件を満たすと聞かれる誘発効果、
+     * セットしてから使う罠など。誤りではないので、赤い警告にはしない。
+     */
+    NOT_NEEDED
+}
+
+/** できない行動の理由。[text] はそのまま画面に出せる文。 */
+data class ActionRefusal(val text: String, val kind: RefusalKind)
+
+/** いま効いているものの種類。 */
+enum class StatusKind {
+    /** 「戦闘では破壊されない」などの耐性。 */
+    PROTECTION,
+
+    /** 攻撃を封じられている。 */
+    ATTACK_LOCK,
+
+    /** 攻撃力・守備力の増減。 */
+    STAT,
+
+    /** 「〜できない」という制限。 */
+    RESTRICTION,
+
+    /** 「〜できる」という許可。 */
+    PERMISSION
+}
+
+/** いつまで続くか。 */
+enum class StatusDuration(val label: String) {
+    THIS_TURN("このターンの間"),
+    NEXT_TURN("次のターンの終わりまで"),
+
+    /** 出どころのカードが、その場所にある間。 */
+    WHILE_SOURCE("そのカードがある間"),
+
+    /** カード自身の決まりなど、ずっと。 */
+    PERMANENT(""),
+
+    /** フィールドにある間（発動した効果による増減）。 */
+    WHILE_ON_FIELD("フィールドにある間")
+}
+
+/**
+ * 盤面でいま効いているもの1つ。[GameEngine.statusOf] と [GameEngine.playerStatus] が返す。
+ *
+ * [text] は「戦闘では破壊されない」「攻撃力 +500」のような、そのまま出せる文。
+ * [source] はそれを与えているカード（発動した効果によるものなど、分からなければ null）。
+ */
+data class StatusLine(
+    val kind: StatusKind,
+    val text: String,
+    val source: CardInstance? = null,
+    val duration: StatusDuration = StatusDuration.PERMANENT,
+    /** カード自身に書かれている決まりか。そのときは出どころを書かない。 */
+    val intrinsic: Boolean = false,
+    /** 攻撃力・守備力の増減なら、その量。 */
+    val amount: Int = 0
+) {
+    /** 出どころと期間を添えた1行。例：「守りの旗」の効果：戦闘では破壊されない（そのカードがある間） */
+    val sentence: String
+        get() = buildString {
+            if (source != null && !intrinsic) append("「${source.card.name}」の効果：")
+            append(text)
+            if (duration.label.isNotEmpty()) append("（${duration.label}）")
+        }
+}
 
 object EffectNumbers {
     private val CIRCLED = listOf("①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩")
