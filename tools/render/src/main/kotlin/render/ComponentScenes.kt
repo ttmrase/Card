@@ -43,6 +43,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.BoardSignalKind
@@ -560,6 +562,115 @@ object ComponentScenes {
             }
         }
     )
+
+    // ------------------------------------------------------------------ 数値の欄の動き
+
+    /** 数値の欄の動きを確かめる画面。上に今の値を文字で出す（場面から読めるように）。 */
+    @Composable
+    private fun NumberBehaviourHost(page: Int) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when (page) {
+                0 -> {
+                    var atk by remember { mutableIntStateOf(1000) }
+                    var lv by remember { mutableIntStateOf(4) }
+                    Text("攻撃力の値=$atk レベルの値=$lv", color = OnSurface)
+                    NumberField("攻撃力", atk, step = 100, min = 0) { atk = it }
+                    Stepper(lv, 1..12, label = "レベル") { lv = it }
+                }
+                1 -> {
+                    var times by remember { mutableIntStateOf(1) }
+                    Text("回数の値=$times", color = OnSurface)
+                    Caption("この欄だけの画面（確定キーでキーボードが閉じる）")
+                    NumberField("1ターンに発動できる回数", times, max = 9999) { times = it }
+                }
+                2 -> {
+                    var a by remember { mutableIntStateOf(1) }
+                    var b by remember { mutableIntStateOf(2) }
+                    var c by remember { mutableIntStateOf(3) }
+                    Text("値=$a/$b/$c", color = OnSurface)
+                    Caption("「次へ」を渡した欄: 次の欄へ進む。最後の欄はキーボードを閉じる。")
+                    NumberField("上の欄", a, imeAction = androidx.compose.ui.text.input.ImeAction.Next) { a = it }
+                    NumberField("下の欄", b) { b = it }
+                    Caption("「次へ」を渡した、この先に欄が無い欄")
+                    NumberField("最後の欄", c, imeAction = androidx.compose.ui.text.input.ImeAction.Next) { c = it }
+                }
+                else -> {
+                    Caption("− ＋ 付きを2つ並べた形（4桁と5桁）")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumberField("攻撃力", 2500, Modifier.weight(1f), step = 100, min = 0) {}
+                        NumberField("守備力", 12000, Modifier.weight(1f), step = 100, min = 0) {}
+                    }
+                    Caption("1列")
+                    NumberField("ライフ", 12000, step = 100, min = 0) {}
+                    Caption("上限のある小さな数（刻み1）を3つ並べた形")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumberField("枚数", 2, Modifier.weight(1f), step = 1, min = 0, max = 3) {}
+                        NumberField("回数", 1, Modifier.weight(1f), step = 1, min = 1, max = 99) {}
+                        NumberField("自由", 7, Modifier.weight(1f)) {}
+                    }
+                }
+            }
+        }
+    }
+
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.isFocused(): Boolean =
+        fetchSemanticsNode().config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Focused) == true
+
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.typedText(): String =
+        fetchSemanticsNode().config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.EditableText)?.text.orEmpty()
+
+    /** 入力欄（文字を入れられる要素）のうち、その文言（ラベル）を持つもの。 */
+    private fun Scene.field(label: String): androidx.compose.ui.test.SemanticsNodeInteraction =
+        ui().onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText(label))
+
+    private fun Scene.described(description: String): androidx.compose.ui.test.SemanticsNodeInteraction =
+        ui().onNode(androidx.compose.ui.test.hasContentDescription(description))
+
+    /** 画面に出ている「…の値=N」の N。 */
+    private fun Scene.shownValue(prefix: String): Int =
+        Regex(Regex.escape(prefix) + "=(-?\\d+)").find(dumpTexts().joinToString(" "))!!.groupValues[1].toInt()
+
+    /**
+     * 指を置いたまま [ms] ミリ秒。本物の指のように、100ms ごとに 1px ずつ揺らす
+     * （まったく動かない指では、押しっぱなしを横取りされる不具合が出ない）。
+     */
+    private fun Scene.holdWithJitter(target: androidx.compose.ui.test.SemanticsNodeInteraction, ms: Int) {
+        target.performTouchInput { down(center) }
+        repeat(ms / 100) { i ->
+            advance(100)
+            target.performTouchInput { moveBy(Offset(if (i % 2 == 0) 1f else -1f, 0f)) }
+        }
+    }
+
+    /**
+     * − ＋ 付きの数値の欄 [label] で、数字が欠けずに見えているか。
+     * 数字が欄の中に収まっていること、欄が − ＋ のボタンに重なっていないことを確かめる。
+     */
+    private fun Scene.checkNumberVisible(label: String, step: Int) {
+        val node = field(label).fetchSemanticsNode()
+        val out = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        node.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult)?.action?.invoke(out)
+        val layout = out.first()
+        check(layout.getLineLeft(0) >= -0.5f && layout.getLineRight(0) <= layout.size.width + 0.5f) {
+            "「$label」の数字が欄からはみ出している: ${layout.getLineLeft(0)}..${layout.getLineRight(0)} / 幅 ${layout.size.width}"
+        }
+        val bounds = node.boundsInRoot
+        for (side in listOf("減らす", "増やす")) {
+            val button = described("${label}を${step}$side").fetchSemanticsNode().boundsInRoot
+            val overlap = bounds.intersect(button)
+            check(overlap.width <= 1f || overlap.height <= 1f) {
+                "「$label」の欄が「$side」のボタンに重なっている: 欄 $bounds / ボタン $button"
+            }
+        }
+        check(bounds.left >= -0.5f && bounds.right <= wDp * density + 0.5f) { "「$label」の欄が画面からはみ出している: $bounds" }
+    }
 
     // ------------------------------------------------------------------ 入れ物（ダイアログ・シート・全画面）
 
@@ -1340,6 +1451,89 @@ object ComponentScenes {
                 dumpClickables("number")
                 tapDesc("その他の操作"); advance(300)
                 shot("number-overflow-open")
+            }
+        },
+        // 数値の欄の動き: 押しっぱなし・確定キー・長すぎる数字・狭い幅と大きな文字。
+        "components-number" to {
+            var page by mutableIntStateOf(0)
+            sceneAt("components-number", content = { NumberBehaviourHost(page) }) {
+                // ---- ＋ を押しっぱなし: 連続で進み、欄にカーソルが入らない（キーボードが開かない）。
+                val plus = described("攻撃力を100増やす")
+                holdWithJitter(plus, 2000)
+                val held = shownValue("攻撃力の値")
+                shot("1-held-2s")
+                check(held >= 2000) { "＋ を2秒押し続けても 1000 → $held までしか進まない" }
+                check(!field("攻撃力").isFocused()) { "＋ を押し続けたら入力欄にカーソルが入った" }
+                plus.performTouchInput { up() }
+                advance(300)
+                check(shownValue("攻撃力の値") == held) { "指を離したときに、もう1回ぶん進んだ" }
+                // ---- 1回押すと1刻み。
+                tapDesc("攻撃力を100減らす")
+                check(shownValue("攻撃力の値") == held - 100) { "− を1回押して 100 減らない" }
+                // ---- Stepper も同じ押しっぱなし。
+                holdWithJitter(described("レベルを増やす"), 1200)
+                described("レベルを増やす").performTouchInput { up() }
+                advance(300)
+                check(shownValue("レベルの値") >= 9) { "Stepper の押しっぱなしが進まない: ${shownValue("レベルの値")}" }
+                shot("2-after-holds")
+
+                // ---- この欄だけの画面: 確定キーでキーボードが閉じる（カーソルが外れる）。
+                page = 1; advance(200)
+                val lone = field("1ターンに発動できる回数")
+                lone.performClick(); advance(200)
+                check(lone.isFocused()) { "欄を押してもカーソルが入らない" }
+                lone.performTextReplacement("3"); advance(100)
+                check(shownValue("回数の値") == 3) { "3 と打っても値が変わらない" }
+                lone.performImeAction(); advance(300)
+                check(!lone.isFocused()) { "確定キーを押してもカーソルが残る（キーボードが閉じない）" }
+                // ---- Int に入らない長さの数字: エラーにせず、上限に収める。11桁目は入らない。
+                lone.performClick(); advance(200)
+                lone.performTextReplacement("99999999999"); advance(100)
+                shot("3-eleven-digits")
+                check(lone.typedText() == "9999999999") { "11桁目が入った、または数字が消えた: ${lone.typedText()}" }
+                check(shownValue("回数の値") == 9999) { "長い数字が上限に収まらない: ${shownValue("回数の値")}" }
+                check(!exists("数値を入力")) { "数字なのに「数値を入力」と出た" }
+                lone.performTextReplacement(""); advance(100)
+                check(exists("数値を入力")) { "空なのに「数値を入力」と出ない" }
+                shot("4-empty")
+                lone.performImeAction(); advance(300)
+                check(lone.typedText() == "9999") { "欄を離れても、表示が実際の値に戻らない: ${lone.typedText()}" }
+
+                // ---- 「次へ」: 次の欄があれば進み、無ければ閉じる。
+                page = 2; advance(200)
+                field("上の欄").performClick(); advance(200)
+                field("上の欄").performImeAction(); advance(300)
+                check(field("下の欄").isFocused()) { "「次へ」で次の欄に進まない" }
+                field("下の欄").performImeAction(); advance(300)
+                check(!field("下の欄").isFocused()) { "「完了」でカーソルが外れない" }
+                shot("5-next-then-done")
+            }
+            // この先に欄が無い画面で「次へ」を渡した欄: 押すとキーボードが閉じる。
+            sceneAt("components-number-last", content = {
+                var c by remember { mutableIntStateOf(3) }
+                Column(Modifier.fillMaxSize().background(Ink).padding(16.dp)) {
+                    NumberField("最後の欄", c, imeAction = androidx.compose.ui.text.input.ImeAction.Next) { c = it }
+                }
+            }) {
+                field("最後の欄").performClick(); advance(200)
+                check(field("最後の欄").isFocused()) { "欄を押してもカーソルが入らない" }
+                field("最後の欄").performImeAction(); advance(300)
+                check(!field("最後の欄").isFocused()) { "進む先が無い「次へ」で、カーソルが残る" }
+            }
+            // ---- 狭い幅・大きな文字でも、数字が欠けない。
+            for ((key, w, fs) in listOf(
+                Triple("360", 360, 1f), Triple("360fs13", 360, 1.3f), Triple("360fs15", 360, 1.5f),
+                Triple("360fs20", 360, 2f), Triple("400fs13", 400, 1.3f), Triple("320fs20", 320, 2f)
+            )) {
+                sceneAt("components-number-narrow-$key", w, 640, fs, content = { NumberBehaviourHost(3) }) {
+                    shot("0")
+                    dumpClickables()
+                    checkNumberVisible("攻撃力", 100)
+                    checkNumberVisible("守備力", 100)
+                    checkNumberVisible("ライフ", 100)
+                    checkNumberVisible("枚数", 1)
+                    checkNumberVisible("回数", 1)
+                }
             }
         },
         // 画面の枠（下のバー・お知らせ・長い題）の見本。
