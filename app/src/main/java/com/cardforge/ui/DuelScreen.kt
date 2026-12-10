@@ -112,6 +112,8 @@ fun DuelTable(
     val scope = rememberCoroutineScope()
 
     val fx = remember(controller) { DuelFx(state) }
+    // 設定の「演出の速さ」。次に始まる演出から効く。
+    SideEffect { fx.speed = settings.fxSpeed.factor }
     // 演出の処理は画面にいる間ずっと回り続けるので、いつも最新の窓口を使うようにする。
     val feedback by rememberUpdatedState(LocalFeedback.current)
     var caption by remember { mutableStateOf<BoardSignal?>(null) }

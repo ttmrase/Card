@@ -127,6 +127,38 @@ object SoundScenes {
             }
         },
 
+        // 設定の「演出の速さ」を最速にした攻撃。音と振動の位置も、演出と一緒に前へ詰まる。
+        "snd-speed" to {
+            engine
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(fxSpeed = com.cardforge.data.FxSpeed.FASTEST) }
+            val c = stagedDuel(repo)
+            val s = c.state
+            scene("snd-speed", { WithFeedback(repo) { DuelTable(c, repo.library.master, {}, {}, settings = repo.settings) } }) {
+                advance(100)
+                SfxLog.reset()
+                val dragon = s.players[0].monsterZones[1]!!
+                val alma = s.players[1].monsterZones[1]!!
+                s.phase = Phase.BATTLE
+                dragon.hasAttacked = true
+                s.players[1].monsterZones[1] = null
+                s.players[1].graveyard.add(alma)
+                s.players[1].life -= 1400
+                s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0, target = alma)
+                s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 1400, lifeBefore = 8000)
+                s.signal(BoardSignalKind.DESTROYED, "「機械騎士アルマ」", card = alma, playerIndex = 1)
+                var hitShot = false
+                repeat(100) {
+                    advance(16)
+                    if (!hitShot && SfxLog.snapshot().any { "ATTACK_HIT" in it }) {
+                        hitShot = true
+                        shot("hit-frame")
+                    }
+                }
+                dump("snd-speed (same signals as snd-attack, effect speed FASTEST = x2.5)")
+            }
+        },
+
         // とどめの一撃 → 勝利。大きなダメージの音と強い振動、そのあと勝利の音。
         "snd-lethal" to {
             engine

@@ -14,6 +14,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -45,6 +46,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -123,6 +126,25 @@ class DuelFx(private val state: GameState) {
 
     val playing: SnapshotStateList<FxPlay> = mutableStateListOf()
 
+    /**
+     * 演出の速さ（設定の「演出の速さ」の倍率）。1 が標準で、大きいほど演出も間も短い。
+     * 次に始まる演出から効く。再生中のものは、始めたときの速さのまま終える。
+     */
+    var speed: Float = 1f
+
+    /**
+     * 端末の「アニメーションを無効にする」が入っているか。[run] を始めるときに調べる。
+     * 入っていても演出は消さず（何が起きたかを伝える手段なので）、いちばん速くして、画面は揺らさない。
+     */
+    private var reducedMotion = false
+
+    /** 実際に使う速さ。 */
+    private val pace: Float
+        get() {
+            val asked = if (speed.isFinite()) speed.coerceIn(0.25f, 8f) else 1f
+            return if (reducedMotion) max(asked, REDUCED_MOTION_SPEED) else asked
+        }
+
     fun place(
         card: CardInstance,
         rect: Rect,
@@ -194,6 +216,7 @@ class DuelFx(private val state: GameState) {
 
     /** ダメージを受けた側の欄を揺らす量（px）。描画の段階で読む。 */
     fun panelShake(playerIndex: Int): Float {
+        if (reducedMotion) return 0f
         val play = playing.firstOrNull {
             it.signal.kind == BoardSignalKind.DAMAGE && it.signal.playerIndex == playerIndex
         } ?: return 0f
@@ -204,6 +227,7 @@ class DuelFx(private val state: GameState) {
 
     /** 大きなダメージのときに盤面ごと揺らす量（px）。 */
     fun boardShake(): Float {
+        if (reducedMotion) return 0f
         val play = playing.firstOrNull {
             it.signal.kind == BoardSignalKind.DAMAGE && it.signal.amount >= BIG_HIT
         } ?: return 0f
@@ -218,7 +242,15 @@ class DuelFx(private val state: GameState) {
      * 合図を順に取り出して演出を始める。画面にいるあいだ回り続ける。
      * 時間はすべて画面のフレームで数えるので、端末の描画と必ず揃う。
      */
-    suspend fun run(onStart: (BoardSignal) -> Unit, onCue: (BoardSignal) -> Unit = {}) = coroutineScope {
+    suspend fun run(onStart: (BoardSignal) -> Unit, onCue: (BoardSignal) -> Unit = {}) {
+        // 端末の「アニメーションを無効にする」は、Compose のアニメーションの長さを 0 倍にする。
+        // そのまま回すと演出がすべて一瞬で終わり、攻撃もダメージも見えなくなるので、
+        // 演出の中だけは長さを等倍に戻す（代わりに [pace] が最速にし、揺れを止める）。
+        reducedMotion = coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+        withContext(FullMotion) { loop(onStart, onCue) }
+    }
+
+    private suspend fun loop(onStart: (BoardSignal) -> Unit, onCue: (BoardSignal) -> Unit) = coroutineScope {
         while (isActive) {
             val next = snapshotFlow { state.signals.firstOrNull() }.filterNotNull().first()
             // 盤面が新しい状態で並べ直されるのを待ってから位置を読む。
@@ -246,12 +278,12 @@ class DuelFx(private val state: GameState) {
             }
             // 溜まっているときは間を詰めて追いつく。
             val backlog = state.signals.size
-            val pace = when {
+            val catchUp = when {
                 backlog > 6 -> 0.35f
                 backlog > 2 -> 0.7f
                 else -> 1f
             }
-            awaitMillis((gapOf(next.kind) * pace).toLong())
+            awaitMillis((gapOf(next.kind) * catchUp / pace).toLong())
         }
     }
 
@@ -279,7 +311,9 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.TURN_START, BoardSignalKind.ACTIVATED -> anchorOf(Anchor.CENTER)
             else -> null
         }
-        return FxPlay(signal, durationOf(signal.kind), from, to, targetSpot)
+        // 速くしても、目で追える長さは残す。
+        val duration = (durationOf(signal.kind) / pace).roundToInt().coerceAtLeast(MIN_DURATION_MS)
+        return FxPlay(signal, duration, from, to, targetSpot)
     }
 
     companion object {
@@ -288,6 +322,17 @@ class DuelFx(private val state: GameState) {
 
         /** 演出がどこまで進めば、次の操作を受け付けてよいか。 */
         const val SETTLE_AT = 0.6f
+
+        /** 端末がアニメーションを無効にしているときの、最低の速さ（設定の「最速」と同じ）。 */
+        const val REDUCED_MOTION_SPEED = 2.5f
+
+        /** どれだけ速くしても、1つの演出はこれより短くしない。 */
+        const val MIN_DURATION_MS = 120
+
+        /** 演出の中では、アニメーションの長さを端末の設定に関わらず等倍にする。 */
+        private val FullMotion = object : MotionDurationScale {
+            override val scaleFactor: Float = 1f
+        }
 
         fun durationOf(kind: BoardSignalKind): Int = when (kind) {
             BoardSignalKind.TURN_START -> 1400
