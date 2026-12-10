@@ -1,6 +1,7 @@
 package render
 
 import com.cardforge.game.CardInstance
+import com.cardforge.game.PromptPurpose
 import com.cardforge.model.BranchMode
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -10,6 +11,9 @@ import com.cardforge.model.DrawAction
 import com.cardforge.model.EffectBranch
 import com.cardforge.model.EffectClause
 import com.cardforge.model.EffectText
+import com.cardforge.model.EventCondition
+import com.cardforge.model.GameEventType
+import com.cardforge.model.Phase
 import com.cardforge.model.PlayerRef
 import com.cardforge.model.UsageLimit
 import com.cardforge.model.newId
@@ -37,7 +41,122 @@ object DuelScenes {
             }
             put("duel-cancel${size.suffix}") { cancelSelections("duel-cancel${size.suffix}", size) }
             put("duel-options${size.suffix}") { optionPrompts("duel-options${size.suffix}", size) }
+            put("duel-response${size.suffix}") { responsePrompts("duel-response${size.suffix}", size) }
         }
+    }
+
+    /**
+     * 応答まわりの問い合わせ。
+     * 「〜できる」誘発効果の確認に効果の文が添えられること、相手の攻撃への応答に
+     * 「何に対するものか」のデータが付いていること、「このターンは応答しない」で
+     * 同じターンの次の問い合わせが出なくなることを確かめる。2人対戦（1台）で動かす。
+     */
+    private fun responsePrompts(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = false)
+        val s = c.state
+        val me = s.players[0]
+        val foe = s.players[1]
+        foe.hand.clear()
+        // 相手の伏せカードを、いつでも応答できる罠（1枚ドロー）に差し替える。
+        val trap = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "待ち伏せ", kind = CardKind.TRAP,
+                effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))
+            )
+        ).also { it.faceDown = true; it.setOnTurn = 1 }
+        foe.spellTrapZones[2] = trap
+        // 召喚されたときに「1枚ドローできる」モンスター。
+        val scout = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "引く斥候", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            conditions = listOf(EventCondition(event = GameEventType.SUMMONED, selfOnly = true)),
+                            actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                        )
+                    )
+                )
+            )
+        )
+        me.hand.add(0, scout)
+        val notes = mutableListOf<String>()
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(300)
+
+            // --- 召喚 → 相手への応答の問い合わせ → 自分の「〜できる」効果の確認 ---
+            c.act { normalSummon(scout, me, asSet = false) }
+            advance(900)
+            val response = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(response != null && response.info.purpose == PromptPurpose.RESPONSE) { "召喚への応答の問い合わせが出ていない" }
+            val t = response.info.trigger
+            notes += "応答の問い合わせ: 相手=${s.players[response.playerIndex].name} 文面=${response.message}"
+            notes += "  データ: 種類=${t?.kind} した人=${t?.playerIndex} カード=${t?.card?.card?.name} 対象=${t?.target?.card?.name} 要約=${t?.summary}"
+            shot("0-response-to-summon")
+            declineResponse()
+            advance(900)
+
+            val confirm = c.pendingPrompt as? DuelPrompt.Confirm
+            check(confirm != null && confirm.info.purpose == PromptPurpose.OPTIONAL_TRIGGER) { "誘発効果の確認が出ていない" }
+            notes += "確認: ${confirm.message} / 効果の文=${confirm.info.optionTexts} / きっかけ=${confirm.info.trigger?.summary}"
+            check(exists("ドローする")) { "確認に効果の文が出ていない" }
+            shot("1-optional-trigger")
+            tap("いいえ")
+            advance(900)
+            check(!c.busy) { "召喚の処理が終わっていない" }
+
+            // --- 攻撃 → 応答の問い合わせ →「このターンは応答しない」 ---
+            s.phase = Phase.BATTLE
+            val attacker = me.monsterZones[1]!!
+            val defender = foe.monsterZones[1]!!
+            advance(2600)
+            c.act { declareAttack(attacker, defender) }
+            advance(900)
+            val onAttack = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(onAttack != null && onAttack.info.purpose == PromptPurpose.RESPONSE) { "攻撃への応答の問い合わせが出ていない" }
+            val a = onAttack.info.trigger
+            notes += "攻撃への応答: 種類=${a?.kind} 攻撃するカード=${a?.card?.card?.name} 攻撃されるカード=${a?.target?.card?.name} 直接攻撃=${a?.directAttack}"
+            check(a?.target === defender) { "攻撃されるモンスターが伝わっていない" }
+            shot("2-response-to-attack")
+
+            check(c.declineResponsesThisTurn(onAttack)) { "「このターンは応答しない」を受け付けない" }
+            advance(3000)
+            check(!c.busy && c.skipsResponses(1)) { "攻撃の処理が終わっていない" }
+            val lifeAfterFirst = foe.life
+            notes += "「このターンは応答しない」のあと: 相手LP=${foe.life} 罠は伏せたまま=${trap.faceDown}"
+
+            // 同じターンの次の攻撃では、もう聞かれない（相手の伏せモンスターへ攻撃する）。
+            val second = me.monsterZones[0]!!
+            val hidden = foe.monsterZones[3]!!
+            val logFrom = s.log.size
+            c.act { declareAttack(second, hidden) }
+            // 応答は聞かれない。カードの「〜できる」効果の確認など、ほかの問い合わせは出てよい
+            // （手札は毎回ちがうので、出ることも出ないこともある）。断って先へ進める。
+            var guard = 0
+            while (c.busy && guard++ < 60) {
+                advance(200)
+                val p = c.pendingPrompt ?: continue
+                check(p.info.purpose != PromptPurpose.RESPONSE) { "同じターンなのに、また応答を聞かれた" }
+                notes += "  応答ではない問い合わせ: ${p.message}（${p.info.purpose}）"
+                when (p) {
+                    is DuelPrompt.Confirm -> c.resolveConfirm(false, p)
+                    is DuelPrompt.Options -> c.resolveOption(0, p)
+                    is DuelPrompt.CardSelection ->
+                        c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p)
+                }
+            }
+            advance(3000)
+            check(second.hasAttacked && !hidden.faceDown) { "2回目の攻撃が行われていない" }
+            notes += "次の攻撃: 問い合わせなし（相手LP ${lifeAfterFirst} → ${foe.life}）"
+            s.log.drop(logFrom).forEach { notes += "  ログ: $it" }
+            shot("3-no-more-questions")
+            println("$name ok: foeLife=${foe.life} skips=${c.skipsResponses(1)}")
+        }
+        note(name, notes)
     }
 
     /**
@@ -252,6 +371,16 @@ object DuelScenes {
         }
     }
 
+    /**
+     * 応答の問い合わせの「発動しない」を押す。
+     * 見出しの文にも「発動しない」が入っているので、文字で探すと見出しのほうが先に当たる。
+     * ボタンは後ろにあるので、見出しに入っているときは2つ目を押す。
+     */
+    private fun Scene.declineResponse() {
+        val inTitle = exists("発動しない場合は")
+        tap("発動しない", if (inTitle) 1 else 0)
+    }
+
     /** 相手の番が終わって自分の番に戻るまで時間を進める。途中の確認は断る。 */
     private fun Scene.waitForMyTurn(c: DuelController) {
         var guard = 0
@@ -260,7 +389,7 @@ object DuelScenes {
             if (c.pendingPrompt != null) {
                 advance(200)
                 when {
-                    exists("発動しない") -> tap("発動しない")
+                    exists("発動しない") -> declineResponse()
                     exists("いいえ") -> tap("いいえ")
                 }
             }

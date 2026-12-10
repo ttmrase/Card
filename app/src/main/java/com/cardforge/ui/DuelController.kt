@@ -3,6 +3,7 @@ package com.cardforge.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -320,6 +321,46 @@ class DuelController(
         return true
     }
 
+    // -- 「このターンは応答しない」 -------------------------------------------
+
+    /**
+     * プレイヤーごとの、「このターンは応答しない」を選んだターンの番号。
+     * ターンの番号と比べて判定するので、ターンが変わると自然に解ける。
+     */
+    private val skipResponsesTurn = mutableStateMapOf<Int, Int>()
+
+    /**
+     * [playerIndex] が、このターンの間「相手の行動に対して発動するか」を聞かれないようにしているか。
+     * 次のターンになると false に戻る。
+     */
+    fun skipsResponses(playerIndex: Int): Boolean = skipResponsesTurn[playerIndex] == state.turn
+
+    /**
+     * 「このターンは応答しない」を入れる／外す。
+     *
+     * 入れている間、エンジンは相手の発動・召喚・攻撃への応答と、相手のターン中の
+     * 「〇〇フェイズに発動できるカードがあります」を聞かずに進める。
+     * 強制の効果、「〜できる」誘発効果の確認、自分のターンの操作には影響しない。
+     */
+    fun setSkipResponses(playerIndex: Int, skip: Boolean) {
+        if (skip) skipResponsesTurn[playerIndex] = state.turn else skipResponsesTurn.remove(playerIndex)
+    }
+
+    /**
+     * いま出ている応答の問い合わせに「発動しない」と答え、このターンの残りは聞かれないようにする。
+     * 応答の問い合わせ（[PromptPurpose.RESPONSE] か [PromptPurpose.PHASE_ACTIVATION]）で
+     * なければ何もせずに false を返す。
+     */
+    fun declineResponsesThisTurn(of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return false
+        if (of != null && of !== prompt) return false
+        val purpose = prompt.info.purpose
+        if (purpose != PromptPurpose.RESPONSE && purpose != PromptPurpose.PHASE_ACTIVATION) return false
+        setSkipResponses(prompt.playerIndex, true)
+        resolveSelection(emptyList(), prompt)
+        return true
+    }
+
     /**
      * AI の番を始める。画面から、手番が変わったときに呼ぶ。
      *
@@ -451,6 +492,9 @@ class DuelController(
         override suspend fun notify(playerIndex: Int, message: String) {
             toast(message)
         }
+
+        override fun skipsResponses(playerIndex: Int): Boolean =
+            this@DuelController.skipsResponses(playerIndex)
     }
 }
 

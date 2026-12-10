@@ -206,6 +206,48 @@ class GameEngine(
     }
 
     /**
+     * [viewer] がそのカードの中身を見てよいか。
+     * 自分が持っているカードか、相手から見えているカードなら true。
+     */
+    private fun shownTo(viewer: PlayerState, inst: CardInstance): Boolean =
+        locate(inst)?.player === viewer || !isHidden(inst)
+
+    /**
+     * 誘発効果のきっかけになった出来事を、問い合わせに添える形にする。
+     * [viewer] から見えないカードは入れない（相手が引いたカードなど）。
+     */
+    private fun triggerOf(event: GameEvent, viewer: PlayerState): PromptTrigger {
+        val kind = when (event.type) {
+            GameEventType.ACTIVATED -> PromptTriggerKind.ACTIVATION
+            GameEventType.SUMMONED,
+            GameEventType.NORMAL_SUMMONED,
+            GameEventType.SPECIAL_SUMMONED -> PromptTriggerKind.SUMMON
+            GameEventType.ATTACK_DECLARED,
+            GameEventType.ATTACK_TARGETED -> PromptTriggerKind.ATTACK
+            else -> PromptTriggerKind.EVENT
+        }
+        // 攻撃の出来事は「攻撃した側」と「攻撃された側」の2通りで届く。向きをそろえる。
+        val attacked = event.type == GameEventType.ATTACK_TARGETED
+        val card = (if (attacked) event.sourceCard else event.card)?.takeIf { shownTo(viewer, it) }
+        // 攻撃宣言の出来事では、攻撃の対象が sourceCard に入っている（直接攻撃なら対象は無い）。
+        val attackTarget = when (event.type) {
+            GameEventType.ATTACK_DECLARED -> event.sourceCard?.takeIf {
+                it !== event.card && locate(it)?.zone == ZoneType.MONSTER_ZONE
+            }
+            GameEventType.ATTACK_TARGETED -> event.card
+            else -> null
+        }
+        return PromptTrigger(
+            kind = kind,
+            playerIndex = if (attacked) 1 - event.playerIndex else event.playerIndex,
+            card = card,
+            target = attackTarget?.takeIf { shownTo(viewer, it) },
+            directAttack = event.type == GameEventType.ATTACK_DECLARED && attackTarget == null,
+            summary = event.type.label
+        )
+    }
+
+    /**
      * 発動できなかったことをログに残す。
      *
      * ログはどちらのプレイヤーも読めるので、相手から見えていないカードは名前も理由も書かない
@@ -1947,7 +1989,10 @@ class GameEngine(
         val what = EffectTextRenderer.joinLinked(
             unit.indices.map { EffectTextRenderer.actionToText(actions[it], state.master) }
         )
-        return interaction.confirm(controller.index, "${what}か？（任意）", source)
+        return interaction.confirm(
+            controller.index, "${what}か？（任意）",
+            PromptInfo(PromptPurpose.OPTIONAL_STEP, source)
+        )
     }
 
     /**
@@ -3042,7 +3087,10 @@ class GameEngine(
     private suspend fun offerResponse(
         activator: PlayerState,
         description: String,
-        subject: CardInstance? = null
+        subject: CardInstance? = null,
+        kind: PromptTriggerKind = PromptTriggerKind.ACTIVATION,
+        target: CardInstance? = null,
+        directAttack: Boolean = false
     ): Boolean {
         if (responseDepth > 0 || state.finished) return false
         val responder = state.opponentOf(activator)
@@ -3050,6 +3098,21 @@ class GameEngine(
             log("この発動に対しては効果を発動できない。")
             return false
         }
+        // 「このターンは応答しない」としているプレイヤーには、聞かずに先へ進む。
+        if (interaction.skipsResponses(responder.index)) return false
+        // 何に対する応答かを、文面とは別にデータでも渡す。
+        val info = PromptInfo(
+            purpose = PromptPurpose.RESPONSE,
+            subject = subject,
+            trigger = PromptTrigger(
+                kind = kind,
+                playerIndex = activator.index,
+                card = subject?.takeIf { shownTo(responder, it) },
+                target = target?.takeIf { shownTo(responder, it) },
+                directAttack = directAttack,
+                summary = description
+            )
+        )
         // コストの選択でやめたら、もう一度この問い合わせに戻る（別のカードを選び直せる）。
         // 同じ答えを返し続ける相手で回り続けないよう、戻る回数には上限を置く。
         var reoffers = 0
@@ -3060,7 +3123,7 @@ class GameEngine(
             val chosen = interaction.chooseCards(
                 responder.index,
                 "$description に対してカードを発動しますか？（発動しない場合はそのまま決定）",
-                cards, 0, 1, subject
+                cards, 0, 1, info
             )
             val card = chosen.firstOrNull() ?: return false
 
@@ -3236,7 +3299,14 @@ class GameEngine(
                     if (clause.mode == ActivationMode.OPTIONAL) {
                         val label = "「${inst.card.name}」の" +
                             "${EffectNumbers.circled(index)}を発動しますか？"
-                        if (!interaction.confirm(player.index, label, inst)) continue
+                        // 何が起きたから聞いているのかと、その効果の中身を添える。
+                        val info = PromptInfo(
+                            purpose = PromptPurpose.OPTIONAL_TRIGGER,
+                            subject = inst,
+                            trigger = triggerOf(event, player),
+                            optionTexts = listOfNotNull(clauseTexts(inst)[index])
+                        )
+                        if (!interaction.confirm(player.index, label, info)) continue
                     }
                     // 「〜できる」効果は、コストを選ぶところでやめてもよい。強制の効果はやめられない。
                     activateClause(
@@ -3544,7 +3614,7 @@ class GameEngine(
         applyPosition(inst, Position.ATTACK)
         log("${controller.name}は「${inst.card.name}」を召喚した。")
 
-        if (offerResponse(controller, "「${inst.card.name}」の召喚", inst)) {
+        if (offerResponse(controller, "「${inst.card.name}」の召喚", inst, PromptTriggerKind.SUMMON)) {
             log("召喚は無効になった。")
             destroy(inst)
             return true
@@ -3699,7 +3769,11 @@ class GameEngine(
         }
         if (state.finished) return
 
-        if (offerResponse(attackingPlayer, "「${attacker.card.name}」の攻撃", attacker)) {
+        if (offerResponse(
+                attackingPlayer, "「${attacker.card.name}」の攻撃", attacker,
+                PromptTriggerKind.ATTACK, target = target, directAttack = target == null
+            )
+        ) {
             log("攻撃は無効になった。")
             return
         }
@@ -3815,11 +3889,23 @@ class GameEngine(
             while (guard++ < 5 && !state.finished) {
                 val candidates = activatableCards(player).filter { declaresCurrentPhase(it) }
                 if (candidates.isEmpty()) break
+                // 相手のターン中の問い合わせは、応答と同じ扱い。「このターンは応答しない」なら聞かない。
+                // 自分のターンの分は、自分から使う場面なので聞く。
+                if (player !== state.turnPlayer && interaction.skipsResponses(player.index)) break
 
                 val chosen = interaction.chooseCards(
                     player.index,
                     "${state.phase.label}に発動できるカードがあります",
-                    candidates, 0, 1
+                    candidates, 0, 1,
+                    PromptInfo(
+                        purpose = PromptPurpose.PHASE_ACTIVATION,
+                        trigger = PromptTrigger(
+                            kind = PromptTriggerKind.PHASE,
+                            playerIndex = state.turnPlayerIndex,
+                            phase = state.phase,
+                            summary = "${state.turnPlayer.name}の${state.phase.label}"
+                        )
+                    )
                 )
                 val card = chosen.firstOrNull() ?: break
                 activateCard(card, player)
@@ -3840,7 +3926,8 @@ class GameEngine(
         if (excess > 0) {
             val chosen = interaction.chooseCards(
                 player.index, "手札が上限を超えています。捨てるカードを${excess}枚選択",
-                player.hand.toList(), excess, excess
+                player.hand.toList(), excess, excess,
+                PromptInfo(PromptPurpose.HAND_LIMIT)
             )
             chosen.forEach { sendToGraveyard(it) }
             log("${player.name}は手札上限のためカードを${excess}枚捨てた。")

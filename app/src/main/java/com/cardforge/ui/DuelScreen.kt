@@ -885,6 +885,14 @@ private fun PromptDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(prompt.message)
                     PromptSubject(prompt.subject, master)
+                    // 「①を発動しますか？」だけでは中身が分からないので、その効果の文を添える。
+                    prompt.info.optionTexts.firstOrNull()?.takeIf { it.isNotBlank() }?.let { body ->
+                        Text(
+                            body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             },
             confirmButton = {

@@ -16,7 +16,11 @@ enum class PromptPurpose {
     /** コストを払う前に、特殊召喚するモンスターを先に選ぶ。 */
     SUMMON_TARGET,
 
-    /** 相手の行動（発動・召喚・攻撃）に対して発動するかどうか。 */
+    /**
+     * 相手の行動（発動・召喚・攻撃）に対して発動するかどうか。
+     * カードを1枚まで選ぶ問い合わせで、選ばなければ「発動しない」。
+     * 何に対するものかは [PromptInfo.trigger] に入っている。
+     */
     RESPONSE,
 
     /** フェイズの切れ目で、いま使える効果を発動するかどうか。 */
@@ -46,7 +50,10 @@ enum class PromptTriggerKind(val label: String) {
     ACTIVATION("発動"),
     SUMMON("召喚"),
     ATTACK("攻撃"),
-    PHASE("フェイズ")
+    PHASE("フェイズ"),
+
+    /** 破壊された、ドローした、など、上のどれでもない出来事。 */
+    EVENT("出来事")
 }
 
 /**
