@@ -36,6 +36,7 @@ import com.cardforge.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.File
 
 // 共通部品の置き場所:
 //   Common.kt               … 画面の枠（ScreenScaffold・下のバー・お知らせ）、細かな道具
@@ -48,23 +49,125 @@ import kotlinx.coroutines.withContext
 //   ComponentsCards.kt      … カードの詳細（CardDetail・CardPreviewDialog・CardDetailSheet）
 //   CardVisuals.kt          … カードの絵（CardFace・CardThumb・CardBack・CardArt）
 
-/** 内部ストレージのイラストを、画面サイズに合わせて縮小しつつ読み込む。 */
+// ---------------------------------------------------------------------------
+// イラストの読み込み
+// ---------------------------------------------------------------------------
+
+/**
+ * 内部ストレージのイラストを、使う大きさに合わせて縮小しつつ読み込む。
+ *
+ * 一度読んだ絵は [CardImageCache] に置いておき、同じ絵をもう一度出すとき（一覧を送って戻ったとき、
+ * 同じカードが何枚も並ぶとき、盤面が組み直されたとき）は読み直さない。
+ * [maxPx] は絵を出す大きさの目安（px）。小さな絵では小さく渡すと、読み込みが速くメモリも少なくて済む。
+ */
 @Composable
-fun rememberCardImage(path: String?): ImageBitmap? =
-    produceState<ImageBitmap?>(initialValue = null, path) {
-        value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(path, bounds)
-                val widthSample = bounds.outWidth / 640
-                val heightSample = bounds.outHeight / 640
-                val options = BitmapFactory.Options().apply {
-                    inSampleSize = maxOf(1, minOf(widthSample, heightSample))
-                }
-                BitmapFactory.decodeFile(path, options)?.asImageBitmap()
-            }.getOrNull()
+fun rememberCardImage(path: String?, maxPx: Int = 640): ImageBitmap? {
+    val file = path?.takeIf { it.isNotBlank() }
+    val size = CardImageCache.sizeFor(maxPx)
+    // すでに読んであれば、最初のコマからその絵を出す（送って戻ったときに、いったん紋様に戻ってちらつかない）。
+    val state = remember(file, size) {
+        mutableStateOf(if (file == null) null else CardImageCache.peek(file, size))
+    }
+    LaunchedEffect(file, size) {
+        if (file != null) {
+            // ファイルの確かめと読み込みは、画面を止めないよう裏で行う。
+            val loaded = withContext(Dispatchers.IO) { CardImageCache.load(file, size) }
+            if (state.value !== loaded) state.value = loaded
         }
-    }.value
+    }
+    return state.value
+}
+
+/**
+ * 読み込んだイラストの置き場。合計のメモリに上限があり、最後に使ったのが古いものから捨てる。
+ *
+ * 鍵は「読み込む大きさ＋ファイルの場所」。置いたときのファイルの更新時刻を覚えておき、同じ場所の
+ * ファイルが差し替えられていたら読み直す（イラストを入れ替えた直後に、古い絵が出たままにならない）。
+ * なお、取り込みや切り抜きのたびに新しい名前のファイルが作られるので、ふつうは場所そのものが変わる。
+ */
+internal object CardImageCache {
+    private class Entry(val image: ImageBitmap, val stamp: Long, val bytes: Long)
+
+    /** 合計の上限。アプリが使えるメモリの 1/8、ただし 32MB まで。 */
+    private val maxBytes: Long = minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)
+
+    // 第3引数の true で「最後に使った順」に並ぶ（先頭がいちばん古い）。読むだけでも順番が動くので、必ず錠を掛けて触る。
+    private val entries = LinkedHashMap<String, Entry>(32, 0.75f, true)
+    private var totalBytes = 0L
+
+    // 同じ絵を、同時に何か所からも読み込まないための錠（鍵のハッシュで振り分ける）。
+    private val gates = Array(8) { Any() }
+
+    /** 出す大きさの目安を、3段階の読み込む大きさに丸める（少しずつ違う大きさごとに読み直さないように）。 */
+    fun sizeFor(maxPx: Int): Int = when {
+        maxPx <= 160 -> 160
+        maxPx <= 320 -> 320
+        else -> 640
+    }
+
+    private fun keyOf(path: String, size: Int): String = "$size|$path"
+
+    /** すでに置いてあれば、その絵。ファイルが変わっていないかは確かめない（画面を組むときに呼ぶので、ファイルには触らない）。 */
+    fun peek(path: String, size: Int): ImageBitmap? =
+        synchronized(entries) { entries[keyOf(path, size)]?.image }
+
+    /**
+     * 絵を返す。置いてあってファイルが変わっていなければそれを返し、そうでなければ読み込んで置く。
+     * ファイルが無くなっていれば null（置いてあった絵も捨てる）。裏のスレッドで呼ぶこと。
+     */
+    fun load(path: String, size: Int): ImageBitmap? {
+        val key = keyOf(path, size)
+        val file = File(path)
+        // 無いファイルは 0 が返る。
+        val stamp = file.lastModified()
+        synchronized(gates[(key.hashCode() and Int.MAX_VALUE) % gates.size]) {
+            val kept = synchronized(entries) { entries[key] }
+            if (kept != null && kept.stamp == stamp) return kept.image
+            val image = if (stamp == 0L && !file.exists()) null else decode(path, size)
+            synchronized(entries) {
+                entries.remove(key)?.let { totalBytes -= it.bytes }
+                if (image != null) {
+                    val bytes = image.width.toLong() * image.height * 4
+                    entries[key] = Entry(image, stamp, bytes)
+                    totalBytes += bytes
+                    trim()
+                }
+            }
+            return image
+        }
+    }
+
+    /** 上限に収まるまで、古いものから捨てる。いま入れた1枚（いちばん最後）だけは必ず残す。 */
+    private fun trim() {
+        val each = entries.entries.iterator()
+        while (totalBytes > maxBytes && each.hasNext()) {
+            val eldest = each.next()
+            if (!each.hasNext()) break
+            totalBytes -= eldest.value.bytes
+            each.remove()
+        }
+    }
+
+    /** 短い辺が [size] px を下回らない範囲で、できるだけ小さく読み込む。 */
+    private fun decode(path: String, size: Int): ImageBitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val widthSample = bounds.outWidth / size
+        val heightSample = bounds.outHeight / size
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = maxOf(1, minOf(widthSample, heightSample))
+        }
+        BitmapFactory.decodeFile(path, options)?.asImageBitmap()
+    }.getOrNull()
+
+    /** 置いてある絵を全部捨てる。 */
+    fun clear() {
+        synchronized(entries) {
+            entries.clear()
+            totalBytes = 0L
+        }
+    }
+}
 
 /** カードの種類の色（枠・グラデーション・薄い下地用）。文字や縁には [kindTextColor] を使う。 */
 fun kindColor(kind: CardKind): Color = when (kind) {

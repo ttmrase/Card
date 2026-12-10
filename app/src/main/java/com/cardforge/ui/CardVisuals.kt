@@ -76,6 +76,8 @@ private val ThumbArtShape = RoundedCornerShape(2.5.dp)
  *
  * イラストが無いカードは、種類の色を元に [seed] ごとに違う紋様を描く。
  * 同じカードはいつも同じ絵になるので、イラストが無くても見分けがつく。
+ *
+ * [maxImagePx] はイラストを出す大きさの目安（px）。小さく出す場所では小さく渡す（[rememberCardImage]）。
  */
 @Composable
 fun CardArt(
@@ -84,9 +86,10 @@ fun CardArt(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     seed: String? = null,
-    shape: Shape = ArtShape
+    shape: Shape = ArtShape,
+    maxImagePx: Int = 640
 ) {
-    val image = rememberCardImage(imagePath)
+    val image = rememberCardImage(imagePath, maxImagePx)
     Box(
         modifier = modifier
             .clip(shape)
@@ -373,6 +376,8 @@ fun CardFace(
     ) {
         // 幅 64dp を基準にした倍率。
         val unit = (maxWidth.value / 64f).coerceIn(0.75f, 2.4f)
+        // イラストは、カードの幅より細かく読んでも見た目は変わらないので、幅に合わせた大きさで読む。
+        val artPx = constraints.maxWidth
         val density = LocalDensity.current
         val base = LocalTextStyle.current
         val text = remember(unit, density, base) { FaceText(unit, density, base) }
@@ -394,6 +399,7 @@ fun CardFace(
                 imagePath = card.imagePath,
                 kind = card.kind,
                 seed = card.id,
+                maxImagePx = artPx,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -543,6 +549,7 @@ fun CardThumb(
                 kind = card.kind,
                 seed = card.id,
                 shape = ThumbArtShape,
+                maxImagePx = 160,
                 modifier = Modifier.fillMaxSize()
             )
         }
