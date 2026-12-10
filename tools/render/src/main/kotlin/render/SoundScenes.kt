@@ -306,6 +306,37 @@ object SoundScenes {
             }
         },
 
+        // 受け口だけ先に用意した5つの出来事（まだエンジンは出さない）。仮の演出と音が出ること、
+        // 裏向きに置いたカードの名前が字幕に出ないことを見る。
+        "snd-newkinds" to {
+            engine
+            val repo = freshRepository()
+            val c = stagedDuel(repo)
+            val s = c.state
+            scene("snd-newkinds", { WithFeedback(repo) { DuelTable(c, repo.library.master, {}, {}) } }) {
+                advance(100)
+                SfxLog.reset()
+                val me = s.players[0]
+                val cpu = s.players[1]
+                val dragon = me.monsterZones[1]!!
+                val alma = cpu.monsterZones[1]!!
+                val emit: List<Pair<String, () -> Unit>> = listOf(
+                    "set" to { s.signal(BoardSignalKind.SET, "「相手が伏せたカードの名前」", card = cpu.spellTrapZones[2]!!, playerIndex = 1) },
+                    "flipped" to { s.signal(BoardSignalKind.FLIPPED, "「${cpu.monsterZones[3]!!.card.name}」", card = cpu.monsterZones[3]!!, playerIndex = 1) },
+                    "strike" to { s.signal(BoardSignalKind.STRIKE, "「${dragon.card.name}」", card = dragon, playerIndex = 0, target = alma) },
+                    "negated" to { s.signal(BoardSignalKind.NEGATED, "「${me.spellTrapZones[2]!!.card.name}」", card = me.spellTrapZones[2]!!, playerIndex = 0) },
+                    "added" to { s.signal(BoardSignalKind.ADDED_TO_HAND, "「相手に見せないカードの名前」", card = me.deck.first(), playerIndex = 0) }
+                )
+                for ((label, fire) in emit) {
+                    fire()
+                    advance(176)
+                    shot(label)
+                    advance(1400)
+                }
+                dump("snd-newkinds (SET, FLIPPED, STRIKE, NEGATED, ADDED_TO_HAND, one at a time)")
+            }
+        },
+
         // 長押しでカードの詳細を開くと振動が返る。デュエルの間だけ、画面を点けたままにする。
         "snd-hold" to {
             engine

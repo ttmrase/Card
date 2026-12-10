@@ -296,7 +296,7 @@ class DuelFx(private val state: GameState) {
         }
         val targetSpot = signal.target?.let(::spotOf)
         val to: Rect? = when (signal.kind) {
-            BoardSignalKind.ATTACK ->
+            BoardSignalKind.ATTACK, BoardSignalKind.STRIKE ->
                 targetSpot?.rect ?: anchorOf(Anchor.lp(1 - owner)) ?: anchorOf(Anchor.panel(1 - owner))
 
             BoardSignalKind.SENT_TO_GRAVEYARD -> anchorOf(Anchor.grave(owner))
@@ -307,8 +307,12 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.DAMAGE, BoardSignalKind.RECOVER ->
                 anchorOf(Anchor.lp(owner)) ?: anchorOf(Anchor.panel(owner))
 
-            BoardSignalKind.DRAW -> anchorOf(Anchor.hand(owner))
+            BoardSignalKind.DRAW, BoardSignalKind.ADDED_TO_HAND -> anchorOf(Anchor.hand(owner))
             BoardSignalKind.TURN_START, BoardSignalKind.ACTIVATED -> anchorOf(Anchor.CENTER)
+            // そのカードのいる場所。もう場に無ければ、盤面の中央で知らせる。
+            BoardSignalKind.SET, BoardSignalKind.FLIPPED, BoardSignalKind.NEGATED ->
+                from?.rect ?: anchorOf(Anchor.CENTER)
+
             else -> null
         }
         // 速くしても、目で追える長さは残す。
@@ -348,6 +352,11 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.DAMAGE -> 1000
             BoardSignalKind.RECOVER -> 950
             BoardSignalKind.DRAW -> 460
+            BoardSignalKind.SET -> 420
+            BoardSignalKind.FLIPPED -> 520
+            BoardSignalKind.STRIKE -> 380
+            BoardSignalKind.NEGATED -> 620
+            BoardSignalKind.ADDED_TO_HAND -> 460
         }
 
         /**
@@ -375,6 +384,11 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.DAMAGE -> 380
             BoardSignalKind.RECOVER -> 300
             BoardSignalKind.DRAW -> 130
+            BoardSignalKind.SET -> 180
+            BoardSignalKind.FLIPPED -> 260
+            BoardSignalKind.STRIKE -> 160
+            BoardSignalKind.NEGATED -> 320
+            BoardSignalKind.ADDED_TO_HAND -> 130
         }
     }
 }
@@ -458,6 +472,13 @@ private fun FxView(play: FxPlay, state: GameState, bottomIndex: Int) {
         BoardSignalKind.DAMAGE -> LifeFx(play, damage = true)
         BoardSignalKind.RECOVER -> LifeFx(play, damage = false)
         BoardSignalKind.DRAW -> DrawFx(play)
+        // ここから下は、専用の演出がまだ無い出来事。場所を示す光だけで「何かが起きた」と伝える。
+        // カードの表は描かない（裏向きに置いたカードの中身を見せないため）。
+        BoardSignalKind.SET -> PulseFx(play, Accent)
+        BoardSignalKind.FLIPPED -> PulseFx(play, Gold)
+        BoardSignalKind.NEGATED -> PulseFx(play, Danger, crossed = true)
+        BoardSignalKind.STRIKE -> FallbackBurst(play, Danger)
+        BoardSignalKind.ADDED_TO_HAND -> FallbackBurst(play, Boost)
     }
 }
 
@@ -1144,6 +1165,39 @@ private fun FallbackBurst(play: FxPlay, color: Color) {
     val at = play.to?.center ?: return
     Canvas(Modifier.fillMaxSize()) {
         sparks(at, 70f, play.progress.value, color, 10, play.signal.id)
+    }
+}
+
+/**
+ * 専用の演出がまだ無い出来事の、仮の演出。カードの枠に沿った光が広がって消える。
+ * [crossed] なら、打ち消しの斜線を重ねる（無効）。
+ */
+@Composable
+private fun PulseFx(play: FxPlay, color: Color, crossed: Boolean = false) {
+    val rect = play.to ?: return
+    Canvas(Modifier.fillMaxSize()) {
+        val t = play.progress.value
+        if (t <= 0f || t >= 1f) return@Canvas
+        val alpha = envelope(t, 0.12f, 0.55f)
+        val grow = easeOut(t) * 12.dp.toPx()
+        val ring = rect.inflate(grow)
+        val corner = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx() + grow * 0.5f)
+        drawRoundRect(color.copy(alpha = alpha * 0.16f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
+        drawRoundRect(
+            color.lighten(0.25f).copy(alpha = alpha),
+            ring.topLeft, ring.size, corner,
+            style = Stroke(width = (1f - t) * 3.dp.toPx() + 1.dp.toPx())
+        )
+        if (crossed) {
+            // 2本の斜線を、順に引く。
+            val width = 3.dp.toPx()
+            val first = easeOut(seg(t, 0f, 0.22f))
+            val second = easeOut(seg(t, 0.12f, 0.34f))
+            val inner = rect.deflate(rect.width * 0.14f)
+            val line = color.lighten(0.2f).copy(alpha = alpha)
+            drawLine(line, inner.topLeft, lerp(inner.topLeft, inner.bottomRight, first), width)
+            drawLine(line, inner.topRight, lerp(inner.topRight, inner.bottomLeft, second), width)
+        }
     }
 }
 

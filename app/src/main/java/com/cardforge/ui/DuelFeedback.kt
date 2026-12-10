@@ -12,9 +12,13 @@ import com.cardforge.ui.theme.Gold
 
 /** 出来事ごとの色。短い字幕の色に使う。 */
 fun signalColor(kind: BoardSignalKind): Color = when (kind) {
-    BoardSignalKind.DESTROYED, BoardSignalKind.DAMAGE, BoardSignalKind.ATTACK -> Danger
+    BoardSignalKind.DESTROYED, BoardSignalKind.DAMAGE, BoardSignalKind.ATTACK,
+    BoardSignalKind.STRIKE, BoardSignalKind.NEGATED -> Danger
+
     BoardSignalKind.RECOVER -> Boost
-    BoardSignalKind.BANISHED, BoardSignalKind.SENT_TO_GRAVEYARD, BoardSignalKind.TURN_START -> Gold
+    BoardSignalKind.BANISHED, BoardSignalKind.SENT_TO_GRAVEYARD, BoardSignalKind.TURN_START,
+    BoardSignalKind.FLIPPED -> Gold
+
     else -> Accent
 }
 
@@ -59,6 +63,14 @@ fun startSoundOf(signal: BoardSignal, viewer: Int?): SoundCue? = when (signal.ki
     BoardSignalKind.DAMAGE -> SoundCue(if (isBigHit(signal)) Sfx.DAMAGE_BIG else Sfx.DAMAGE)
     BoardSignalKind.RECOVER -> SoundCue(Sfx.RECOVER)
     BoardSignalKind.DRAW -> SoundCue(Sfx.DRAW)
+    BoardSignalKind.SET -> SoundCue(Sfx.SET)
+    BoardSignalKind.FLIPPED -> SoundCue(Sfx.FLIP)
+    // 攻撃が当たった瞬間そのものの合図。これが出るようになったら、
+    // ATTACK の山場で鳴らしている当たる音（cueSoundOf）は外すこと。二重に鳴らさないため。
+    BoardSignalKind.STRIKE -> SoundCue(Sfx.ATTACK_HIT)
+    BoardSignalKind.NEGATED -> SoundCue(Sfx.NEGATE)
+    // ドローと同じ紙の音を少し高くして、「引いた」のではなく「加えた」と聞き分けられるようにする。
+    BoardSignalKind.ADDED_TO_HAND -> SoundCue(Sfx.DRAW, rate = 1.15f)
 }
 
 /** 演出の始まりに合わせる振動。無ければ null。手応えのある出来事にだけ付ける。 */
@@ -73,6 +85,8 @@ fun startHapticOf(signal: BoardSignal, viewer: Int?): Haptic? {
         }
 
         BoardSignalKind.TURN_START -> if (mine) Haptic.TICK else null
+        BoardSignalKind.STRIKE -> Haptic.TAP
+        BoardSignalKind.NEGATED -> Haptic.TICK
         else -> null
     }
 }

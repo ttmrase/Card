@@ -450,7 +450,12 @@ private val quietKinds = setOf(
     BoardSignalKind.DRAW,
     BoardSignalKind.TARGETED,
     BoardSignalKind.DAMAGE,
-    BoardSignalKind.RECOVER
+    BoardSignalKind.RECOVER,
+    // 当たった瞬間は、攻撃の字幕がもう出ている。
+    BoardSignalKind.STRIKE,
+    // 裏向きに置いたカードや、手札に加えたカードの名前を、字幕で相手に見せない。
+    BoardSignalKind.SET,
+    BoardSignalKind.ADDED_TO_HAND
 )
 
 /** 操作できるときに光らせるカード。発動できるもの、召喚できるもの、攻撃できるもの。 */
