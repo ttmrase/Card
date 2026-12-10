@@ -59,27 +59,41 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cardforge.ui.theme.*
 import kotlinx.coroutines.delay
+import kotlin.math.ceil
 
 // ===========================================================================
 // 選ぶ・入れるための部品
@@ -741,9 +755,21 @@ fun OverflowMenu(
 
 /**
  * − ＋ のボタン。押し続けると連続で進む。
+ *
+ * 文字の入力欄（BasicTextField）の飾りの中には置かないこと。入力欄は自分の中で始まった押しっぱなしを
+ * 「文字を選ぶ長押し」として受け取り、指が少しでも動くとこのボタンの押下を取り消してしまう
+ * （連続で進まず、代わりに欄にカーソルが入ってキーボードが開く）。入力欄の隣に並べる。
  */
 @Composable
-private fun StepButton(icon: ImageVector, description: String, enabled: Boolean, onStep: () -> Unit) {
+private fun StepButton(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+        .fillMaxHeight()
+        .width(Dimens.touchMin),
+    onStep: () -> Unit
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val step by rememberUpdatedState(onStep)
@@ -762,9 +788,7 @@ private fun StepButton(icon: ImageVector, description: String, enabled: Boolean,
         }
     }
     Box(
-        modifier = Modifier
-            .fillMaxHeight()
-            .width(Dimens.touchMin)
+        modifier = modifier
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -784,18 +808,53 @@ private fun StepButton(icon: ImageVector, description: String, enabled: Boolean,
 }
 
 /** [step] 刻みで1つ上／下の値。刻みの途中の値（1550 など）は、まず刻みにそろえる（1600 / 1500）。 */
-private fun stepUp(value: Int, step: Int): Int = (Math.floorDiv(value, step) + 1) * step
+private fun stepUp(value: Int, step: Int): Long = (Math.floorDiv(value, step) + 1L) * step
 
-private fun stepDown(value: Int, step: Int): Int =
-    if (Math.floorMod(value, step) == 0) value - step else Math.floorDiv(value, step) * step
+private fun stepDown(value: Int, step: Int): Long =
+    if (Math.floorMod(value, step) == 0) value.toLong() - step else Math.floorDiv(value, step).toLong() * step
+
+/** 入力欄に入れられる数字の桁数の上限（Int に入る最大の桁数）。これより長くは打てない。 */
+private const val NumberMaxDigits = 10
+
+/**
+ * 打たれた文字から、数値として使える部分だけを残す: 先頭の「-」（負の数を許す欄だけ）と数字。
+ * 全角の数字は半角に直す。数字は [NumberMaxDigits] 桁まで（指が乗ったままでも際限なく伸びない）。
+ */
+private fun filterNumber(raw: String, allowNegative: Boolean): String = buildString {
+    var digits = 0
+    raw.forEachIndexed { index, c ->
+        if (c == '-' && index == 0 && allowNegative) {
+            append(c)
+        } else if (c.isDigit() && digits < NumberMaxDigits) {
+            append('0' + Character.digit(c, 10))
+            digits++
+        }
+    }
+}
+
+/**
+ * − ＋ 付きの欄で、数字のために空けておく幅を測る見本の文字列。
+ * いまの文字数と、[max] の桁数（無ければ5桁）の多いほうだけ「0」を並べる。攻撃力と守備力のように
+ * 同じ幅の欄を並べたとき、片方だけ桁が多くても同じ並べ方・同じ大きさになるようにするため。
+ */
+private fun numberSample(text: String, max: Int?): String =
+    "0".repeat(maxOf(text.length, max?.toString()?.length ?: 5))
+
+/** − ＋ 付きの欄で、数字をこの倍率（16sp → 13sp）まで縮めれば横に並ぶなら、縮めて1段に収める。 */
+private const val NumberInlineMinScale = 13f / 16f
 
 /**
  * 数値専用の入力欄。入力途中の状態を壊さないよう、表示文字列を自前で保持する。
  *
  * - [step] を 1 以上にすると、左右に − ＋ のボタンが付く（攻撃力・守備力・ライフは 100、枚数は 1）。
+ *   押し続けると連続で進む。幅が狭くて数字が入りきらないときは、数字を少し縮め、それでも入らなければ
+ *   数字を上の段・ボタンを下の段に分ける（数字は決して欠けさせない）。
  * - [min] / [max] を渡すと、その範囲に収めた値を [onValueChange] に渡す
  *   （打っている途中の表示はそのまま残し、欄を離れたときに収めた値に直す）。
+ *   Int に入らないほど長い数字も「大きすぎる数」として同じように扱う。
  * - 空のままでは値が変わらないので、「数値を入力」と赤く知らせる。欄を離れると元の値に戻る。
+ * - キーボードの確定キーは「完了」で、押すとキーボードが閉じる。続けて次の欄へ進ませたいときは
+ *   [imeAction] に ImeAction.Next を渡す（進む先の欄が無ければ、そのときもキーボードを閉じる）。
  */
 @Composable
 fun NumberField(
@@ -806,93 +865,201 @@ fun NumberField(
     min: Int? = null,
     max: Int? = null,
     supporting: String? = null,
-    imeAction: ImeAction = ImeAction.Next,
+    imeAction: ImeAction = ImeAction.Done,
     onValueChange: (Int) -> Unit
 ) {
-    fun clamp(n: Int): Int = n.coerceIn(min ?: Int.MIN_VALUE, max ?: Int.MAX_VALUE)
+    val low = (min ?: Int.MIN_VALUE).toLong()
+    val high = (max ?: Int.MAX_VALUE).toLong()
+    fun clamp(n: Long): Int = n.coerceIn(low, high).toInt()
 
     var text by remember { mutableStateOf(value.toString()) }
     var focused by remember { mutableStateOf(false) }
     // 外側で値が変わったときだけ表示を追従させる（打っている途中の文字と同じ値なら触らない）。
     LaunchedEffect(value) {
-        if (text.toIntOrNull()?.let(::clamp) != value) text = value.toString()
+        if (text.toLongOrNull()?.let(::clamp) != value) text = value.toString()
     }
-    val invalid = text.toIntOrNull() == null
+    // 桁数を絞ってあるので、数字が1つでもあれば必ず数として読める。読めないのは空と「-」だけ。
+    val invalid = text.toLongOrNull() == null
     val allowNegative = min == null || min < 0
+    val steppers = step > 0
     val focusManager = LocalFocusManager.current
 
-    BasicTextField(
-        value = text,
-        onValueChange = { raw ->
-            val filtered = buildString {
-                raw.forEachIndexed { index, c ->
-                    if (c.isDigit() || (c == '-' && index == 0 && allowNegative)) append(c)
+    val style = MaterialTheme.typography.bodyLarge.tabular().copy(
+        color = OnSurface,
+        // 中央寄せにするのは − ＋ 付きのときだけ。そのときは、下の並べ方が「数字が必ず入る幅」を欄に渡す
+        // （入りきらない1行の欄を中央寄せにすると、数字が見える範囲の外へずれて消える）。
+        textAlign = if (steppers) TextAlign.Center else TextAlign.Start
+    )
+    val innerPadding = if (steppers) Space.xs else FieldPaddingHorizontal
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    // 数字を欠けずに出すのに要る欄の幅（左右の余白と、カーソルぶんのゆとりを含む）。
+    val neededWidthPx = if (!steppers) 0 else remember(text, max, style, density, measurer) {
+        val widest = maxOf(
+            measurer.measure(numberSample(text, max), style, softWrap = false, maxLines = 1).size.width,
+            measurer.measure(text, style, softWrap = false, maxLines = 1).size.width
+        )
+        with(density) { widest + (innerPadding * 2 + NumberCursorRoom).roundToPx() }
+    }
+    val policy = remember(steppers, neededWidthPx) { NumberBoxPolicy(steppers, neededWidthPx) }
+
+    Column(modifier) {
+        // 見えるラベルは箱の外（上）に置く。読み上げでは、下の入力欄がラベルも一緒に名乗る。
+        Box(Modifier.clearAndSetSemantics { }) { FieldLabel(label, error = invalid) }
+        Layout(
+            content = {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { raw ->
+                        val filtered = filterNumber(raw, allowNegative)
+                        text = filtered
+                        filtered.toLongOrNull()?.let { onValueChange(clamp(it)) }
+                    },
+                    modifier = Modifier
+                        .onFocusChanged { state ->
+                            // 欄を離れたら、表示を実際の値にそろえる（空や範囲外のまま残さない）。
+                            if (focused && !state.isFocused) text = value.toString()
+                            focused = state.isFocused
+                        }
+                        .semantics {
+                            // 入力欄の名前。ラベルを飾りの中に置いていたときと同じく、欄と一緒に読まれる。
+                            if (label.isNotBlank()) this.text = AnnotatedString(label)
+                            if (invalid) error(NumberEmptyMessage)
+                        },
+                    textStyle = style,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = imeAction),
+                    keyboardActions = KeyboardActions(
+                        onDone = { focusManager.clearFocus() },
+                        onNext = {
+                            // 進む先の欄が無いと、「次へ」を押しても何も起きず、キーボードが出たままになる。
+                            // 動かしてもまだこの欄にいるなら、キーボードを閉じる。
+                            if (!focusManager.moveFocus(FocusDirection.Next) || focused) focusManager.clearFocus()
+                        }
+                    ),
+                    singleLine = true,
+                    cursorBrush = SolidColor(Accent),
+                    decorationBox = { inner ->
+                        Box(
+                            Modifier.padding(horizontal = innerPadding, vertical = FieldPaddingVertical),
+                            contentAlignment = if (steppers) Alignment.Center else Alignment.CenterStart
+                        ) { inner() }
+                    }
+                )
+                if (steppers) {
+                    // − ＋ は入力欄の「隣」に置く（中に置くと、押しっぱなしを入力欄に取られる。StepButton の説明を参照）。
+                    StepButton(
+                        Icons.Rounded.Remove, "${label}を${step}減らす",
+                        enabled = min == null || value > min, modifier = Modifier
+                    ) {
+                        val next = clamp(stepDown(value, step))
+                        text = next.toString()
+                        onValueChange(next)
+                    }
+                    StepButton(
+                        Icons.Rounded.Add, "${label}を${step}増やす",
+                        enabled = max == null || value < max, modifier = Modifier
+                    ) {
+                        val next = clamp(stepUp(value, step))
+                        text = next.toString()
+                        onValueChange(next)
+                    }
+                    // 2段に分けたときの、数字の段とボタンの段の境目。
+                    Box(Modifier.background(OutlineVariant))
+                }
+            },
+            modifier = Modifier
+                .clip(MaterialTheme.shapes.small)
+                .fieldBorder(focused, invalid, enabled = true),
+            measurePolicy = policy
+        )
+        FieldSupport(supporting, if (invalid) NumberEmptyMessage else null)
+    }
+}
+
+private const val NumberEmptyMessage = "数値を入力"
+
+/** 数字の右に、カーソルのために空けておく幅。 */
+private val NumberCursorRoom: Dp = 3.dp
+
+/**
+ * [NumberField] の箱の中の並べ方。子は順に: 入力欄、（− ＋ 付きなら）−、＋、段の境目の線。
+ *
+ * − ＋ 付きのとき:
+ * - ふつうは1段（− 数字 ＋）。数字が入りきらなければ、[NumberInlineMinScale] まで全体を縮めて収める。
+ * - それでも入らない幅なら2段にする（上に数字、下に − と ＋ を半分ずつ）。
+ * どちらの場合も、入力欄には「数字が必ず入る幅」を渡してから、見える幅に合わせて縮めて置く。
+ * 欄の中で数字が入りきらない状態を作らないので、中央寄せの数字が欠けたり消えたりしない。
+ */
+private class NumberBoxPolicy(private val steppers: Boolean, private val neededWidthPx: Int) : MeasurePolicy {
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val minHeight = Dimens.field.roundToPx()
+        val field = measurables[0]
+        if (!steppers) {
+            // 幅いっぱいの、左寄せの欄。長すぎる数字は欄の中で横に送られる。
+            val placeable = field.measure(
+                Constraints(
+                    minWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth,
+                    maxWidth = constraints.maxWidth,
+                    minHeight = minHeight
+                )
+            )
+            return layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+        }
+
+        val button = Dimens.touchMin.roundToPx()
+        val need = neededWidthPx.coerceAtLeast(1)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth
+        else (button * 2 + need).coerceAtLeast(constraints.minWidth)
+        val inlineRoom = width - button * 2
+        val stacked = inlineRoom < need * NumberInlineMinScale
+        // 数字に使える見た目の幅。1段なら − と ＋ の間、2段なら箱の幅いっぱい。
+        val room = (if (stacked) width else inlineRoom).coerceAtLeast(1)
+        val scale = minOf(1f, room.toFloat() / need)
+        // 縮めて置くぶん、欄そのものは広く（高く）測る。見た目では room × 段の高さ にちょうど収まる。
+        val fieldWidth = maxOf(need, ceil(room / scale).toInt())
+        val fieldPlaceable = field.measure(
+            Constraints(minWidth = fieldWidth, maxWidth = fieldWidth, minHeight = ceil(minHeight / scale).toInt())
+        )
+        val valueHeight = maxOf(minHeight, ceil(fieldPlaceable.height * scale).toInt())
+        val minus: Placeable
+        val plus: Placeable
+        val divider: Placeable
+        val height: Int
+        if (stacked) {
+            val line = Dimens.hairline.roundToPx()
+            divider = measurables[3].measure(Constraints.fixed(width, line))
+            minus = measurables[1].measure(Constraints.fixed(width / 2, button))
+            plus = measurables[2].measure(Constraints.fixed(width - width / 2, button))
+            height = valueHeight + line + button
+        } else {
+            divider = measurables[3].measure(Constraints.fixed(0, 0))
+            minus = measurables[1].measure(Constraints.fixed(button, valueHeight))
+            plus = measurables[2].measure(Constraints.fixed(button, valueHeight))
+            height = valueHeight
+        }
+        return layout(width, height) {
+            val roomLeft = if (stacked) 0 else button
+            // 欄の中心を、数字に使える範囲の中心に合わせる（縮めるときは中心を軸に縮む）。
+            val x = roomLeft + (room - fieldPlaceable.width) / 2
+            val y = (valueHeight - fieldPlaceable.height) / 2
+            if (scale == 1f) {
+                fieldPlaceable.placeRelative(x, y)
+            } else {
+                fieldPlaceable.placeRelativeWithLayer(x, y) {
+                    scaleX = scale
+                    scaleY = scale
                 }
             }
-            text = filtered
-            filtered.toIntOrNull()?.let { onValueChange(clamp(it)) }
-        },
-        modifier = modifier.onFocusChanged { state ->
-            // 欄を離れたら、表示を実際の値にそろえる（空や範囲外のまま残さない）。
-            if (focused && !state.isFocused) text = value.toString()
-            focused = state.isFocused
-        },
-        textStyle = MaterialTheme.typography.bodyLarge.tabular().copy(
-            color = OnSurface,
-            textAlign = if (step > 0) TextAlign.Center else TextAlign.Start
-        ),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = imeAction),
-        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-        singleLine = true,
-        cursorBrush = SolidColor(Accent),
-        decorationBox = { inner ->
-            Column {
-                FieldLabel(label, error = invalid)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .defaultMinSize(minHeight = Dimens.field)
-                        .clip(MaterialTheme.shapes.small)
-                        .fieldBorder(focused, invalid, enabled = true),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (step > 0) {
-                        StepButton(
-                            Icons.Rounded.Remove, "${label}を${step}減らす",
-                            enabled = min == null || value > min
-                        ) {
-                            val next = clamp(stepDown(value, step))
-                            text = next.toString()
-                            onValueChange(next)
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(
-                                horizontal = if (step > 0) Space.xs else FieldPaddingHorizontal,
-                                vertical = FieldPaddingVertical
-                            ),
-                        contentAlignment = if (step > 0) Alignment.Center else Alignment.CenterStart
-                    ) {
-                        inner()
-                    }
-                    if (step > 0) {
-                        StepButton(
-                            Icons.Rounded.Add, "${label}を${step}増やす",
-                            enabled = max == null || value < max
-                        ) {
-                            val next = clamp(stepUp(value, step))
-                            text = next.toString()
-                            onValueChange(next)
-                        }
-                    }
-                }
-                FieldSupport(supporting, if (invalid) "数値を入力" else null)
+            if (stacked) {
+                divider.placeRelative(0, valueHeight)
+                minus.placeRelative(0, valueHeight + divider.height)
+                plus.placeRelative(width / 2, valueHeight + divider.height)
+            } else {
+                minus.placeRelative(0, 0)
+                plus.placeRelative(width - button, 0)
             }
         }
-    )
+    }
 }
 
 /**
