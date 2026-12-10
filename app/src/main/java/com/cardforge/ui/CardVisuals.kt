@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -18,15 +19,28 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import com.cardforge.ui.theme.*
@@ -40,8 +54,15 @@ import kotlin.math.sin
 // カードの見た目。一覧・デッキ編集・デュエルのどこでも同じ部品を使う。
 // ===========================================================================
 
-/** 文字の明るい色。イラストの上に載せる線や紋章に使う。 */
-private val Glyph = Color(0xFFF3EEFF)
+// 線の太さの下限は dp で決める（px で決めると、画素の細かい端末ほど線が細くなって消えてしまう）。
+private val HairLine = 0.5.dp
+private val EmblemLine = 0.6.dp
+
+/** カードの表と裏の角の丸み。 */
+private val FaceShape = RoundedCornerShape(5.dp)
+
+/** イラスト枠の角の丸み。 */
+private val ArtShape = RoundedCornerShape(6.dp)
 
 /**
  * カードのイラスト枠。
@@ -60,7 +81,7 @@ fun CardArt(
     val image = rememberCardImage(imagePath)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(ArtShape)
             .background(kindColor(kind).copy(alpha = 0.35f)),
         contentAlignment = Alignment.Center
     ) {
@@ -113,7 +134,7 @@ fun SigilArt(kind: CardKind, seed: String?, modifier: Modifier = Modifier) {
             center = center
         )
 
-        val stroke = max(1f, r * 0.035f)
+        val stroke = max(HairLine.toPx(), r * 0.035f)
         rotate(plan.rotation, center) {
             drawCircle(Glyph.copy(alpha = 0.3f), r, center, style = Stroke(stroke))
             if (plan.rings > 1) {
@@ -156,9 +177,10 @@ fun DrawScope.drawEmblem(kind: CardKind, center: Offset, r: Float, color: Color)
                 close()
             }
             drawPath(path, color.copy(alpha = color.alpha * 0.25f))
-            drawPath(path, color, style = Stroke(max(1.2f, r * 0.12f)))
-            drawLine(color, Offset(center.x, center.y - r * 0.5f), Offset(center.x, center.y + r * 0.55f), max(1f, r * 0.1f))
-            drawLine(color, Offset(center.x - r * 0.4f, center.y - r * 0.15f), Offset(center.x + r * 0.4f, center.y - r * 0.15f), max(1f, r * 0.1f))
+            val bar = max(HairLine.toPx(), r * 0.1f)
+            drawPath(path, color, style = Stroke(max(EmblemLine.toPx(), r * 0.12f)))
+            drawLine(color, Offset(center.x, center.y - r * 0.5f), Offset(center.x, center.y + r * 0.55f), bar)
+            drawLine(color, Offset(center.x - r * 0.4f, center.y - r * 0.15f), Offset(center.x + r * 0.4f, center.y - r * 0.15f), bar)
         }
 
         CardKind.SPELL -> {
@@ -173,7 +195,7 @@ fun DrawScope.drawEmblem(kind: CardKind, center: Offset, r: Float, color: Color)
                 close()
             }
             drawPath(path, color)
-            drawCircle(color.copy(alpha = 0.35f), r * 0.55f, center, style = Stroke(max(1f, r * 0.08f)))
+            drawCircle(color.copy(alpha = 0.35f), r * 0.55f, center, style = Stroke(max(HairLine.toPx(), r * 0.08f)))
         }
 
         CardKind.TRAP -> {
@@ -191,7 +213,7 @@ fun DrawScope.drawEmblem(kind: CardKind, center: Offset, r: Float, color: Color)
                     Offset(center.x, center.y + r * 0.45f)
                 )
             )
-            drawPath(outer, color, style = Stroke(max(1.2f, r * 0.12f)))
+            drawPath(outer, color, style = Stroke(max(EmblemLine.toPx(), r * 0.12f)))
             drawPath(inner, color)
         }
     }
@@ -227,19 +249,20 @@ private fun hsv(color: Color): Triple<Float, Float, Float> {
 /** カードの裏面。伏せたカードや相手の手札に使う。 */
 @Composable
 fun CardBack(modifier: Modifier = Modifier) {
-    Canvas(modifier.clip(RoundedCornerShape(5.dp))) {
+    Canvas(modifier.clip(FaceShape)) {
         drawCardBack()
     }
 }
 
 fun DrawScope.drawCardBack() {
-    drawRect(Brush.verticalGradient(listOf(Color(0xFF2E2658), Color(0xFF141126))))
+    val hair = HairLine.toPx()
+    drawRect(Brush.verticalGradient(listOf(CardBackTop, CardBackBottom)))
     // 斜めの格子。
-    val step = max(6f, size.width / 5f)
+    val step = max(3.dp.toPx(), size.width / 5f)
     var x = -size.height
     while (x < size.width + size.height) {
-        drawLine(Accent.copy(alpha = 0.12f), Offset(x, 0f), Offset(x + size.height, size.height), 1f)
-        drawLine(Accent.copy(alpha = 0.12f), Offset(x + size.height, 0f), Offset(x, size.height), 1f)
+        drawLine(Accent.copy(alpha = 0.12f), Offset(x, 0f), Offset(x + size.height, size.height), hair)
+        drawLine(Accent.copy(alpha = 0.12f), Offset(x + size.height, 0f), Offset(x, size.height), hair)
         x += step
     }
     val inset = min(size.width, size.height) * 0.08f
@@ -248,7 +271,7 @@ fun DrawScope.drawCardBack() {
         topLeft = Offset(inset, inset),
         size = Size(size.width - inset * 2, size.height - inset * 2),
         cornerRadius = CornerRadius(inset, inset),
-        style = Stroke(max(1f, inset * 0.25f))
+        style = Stroke(max(hair, inset * 0.25f))
     )
     val center = Offset(size.width / 2f, size.height / 2f)
     val r = min(size.width, size.height) * 0.26f
@@ -257,7 +280,7 @@ fun DrawScope.drawCardBack() {
         r * 1.6f,
         center
     )
-    drawCircle(Gold.copy(alpha = 0.75f), r, center, style = Stroke(max(1f, r * 0.08f)))
+    drawCircle(Gold.copy(alpha = 0.75f), r, center, style = Stroke(max(hair, r * 0.08f)))
     // 2枚の正方形を重ねた八芒星。
     for (turn in listOf(0f, 45f)) {
         rotate(turn, center) {
@@ -266,7 +289,7 @@ fun DrawScope.drawCardBack() {
                 Accent.copy(alpha = 0.6f),
                 topLeft = Offset(center.x - side / 2, center.y - side / 2),
                 size = Size(side, side),
-                style = Stroke(max(1f, r * 0.07f))
+                style = Stroke(max(hair, r * 0.07f))
             )
         }
     }
@@ -278,32 +301,73 @@ fun DrawScope.drawCardBack() {
 // ---------------------------------------------------------------------------
 
 /**
+ * 種類ごとの、表の地と縁の塗り。カードを描くたびに作り直さないよう、最初に1度だけ作る。
+ */
+private class FaceLook(kind: CardKind) {
+    private val frame = kindColor(kind)
+    val fill: Brush = Brush.verticalGradient(listOf(frame.darken(0.55f), CardInk))
+    val border: Brush = Brush.linearGradient(listOf(frame.lighten(0.35f), frame, frame.darken(0.3f)))
+
+    /** 「魔法」「罠」の文字の色。 */
+    val label: Color = frame.lighten(0.4f)
+}
+
+private val FaceLooks = CardKind.entries.map { FaceLook(it) }
+
+/**
+ * 表の文字の形。大きさはカードの幅だけで決まり、端末の「文字の大きさ」の設定では変わらない
+ * （決まった大きさの枠に置く文字なので、文字だけ大きくなると「1700」が「170」に欠けてしまう）。
+ *
+ * dp で決めた大きさを、その場の設定での sp に直して持っておく（描くときに元の dp に戻る）。
+ */
+private class FaceText(unit: Float, density: Density, base: TextStyle) {
+    val name: TextStyle
+    val stat: TextStyle
+
+    init {
+        with(density) {
+            name = base.copy(
+                fontSize = (7.5f * unit).dp.toSp(),
+                lineHeight = (8.5f * unit).dp.toSp(),
+                fontWeight = FontWeight.Bold
+            )
+            stat = base.copy(
+                fontSize = (6.5f * unit).dp.toSp(),
+                lineHeight = (7.5f * unit).dp.toSp()
+            )
+        }
+    }
+}
+
+/**
  * 小さなカード1枚の表面。名前・イラスト・レベル・攻守を載せる。
  *
- * 大きさに合わせて文字も伸び縮みするので、手札でも盤面でも同じ部品で描ける。
- * [atk] [def] にはデュエル中の実際の値を渡す。素の値から動いていれば色で示す。
+ * - 大きさに合わせて文字も伸び縮みするので、手札でも盤面でも同じ部品で描ける。
+ *   文字の大きさはカードの幅だけで決まる（端末の文字サイズの設定には左右されない）。
+ * - [atk] [def] にはデュエル中の実際の値を渡す。素の値から動いていれば色で示す。
+ * - 攻守がレベルと並ばないほど幅が狭いときは、先にレベル（★）を消す。攻守の数字は決して欠けさせない。
+ * - [showStats] を false にすると、攻守を載せない（★だけを中央に置く）。攻守を札の外に別に出す場面で使う。
  */
 @Composable
 fun CardFace(
     card: CardDef,
     modifier: Modifier = Modifier,
     atk: Int? = null,
-    def: Int? = null
+    def: Int? = null,
+    showStats: Boolean = true
 ) {
-    val frame = kindColor(card.kind)
-    val shape = RoundedCornerShape(5.dp)
+    val look = FaceLooks[card.kind.ordinal]
     BoxWithConstraints(
         modifier
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(frame.darken(0.55f), Color(0xFF15122A))))
-            .border(
-                1.5.dp,
-                Brush.linearGradient(listOf(frame.lighten(0.35f), frame, frame.darken(0.3f))),
-                shape
-            )
+            .clip(FaceShape)
+            .background(look.fill)
+            .border(1.5.dp, look.border, FaceShape)
     ) {
         // 幅 64dp を基準にした倍率。
         val unit = (maxWidth.value / 64f).coerceIn(0.75f, 2.4f)
+        val density = LocalDensity.current
+        val base = LocalTextStyle.current
+        val text = remember(unit, density, base) { FaceText(unit, density, base) }
         Column(
             Modifier
                 .fillMaxSize()
@@ -312,9 +376,7 @@ fun CardFace(
         ) {
             Text(
                 card.name,
-                fontSize = (7.5f * unit).sp,
-                lineHeight = (8.5f * unit).sp,
-                fontWeight = FontWeight.Bold,
+                style = text.name,
                 color = Glyph,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -328,53 +390,101 @@ fun CardFace(
                     .fillMaxWidth()
                     .weight(1f)
             )
-            if (card.kind == CardKind.MONSTER) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "★${card.level}",
-                        fontSize = (6.5f * unit).sp,
-                        lineHeight = (7.5f * unit).sp,
-                        color = Gold,
-                        maxLines = 1
-                    )
-                    Spacer(Modifier.weight(1f))
-                    StatText(atk ?: card.atk, card.atk, unit)
-                    Text("/", fontSize = (6.5f * unit).sp, lineHeight = (7.5f * unit).sp, color = Gold.copy(alpha = 0.7f))
-                    StatText(def ?: card.def, card.def, unit)
-                }
-            } else {
-                Text(
+            when {
+                card.kind != CardKind.MONSTER -> Text(
                     if (card.kind == CardKind.SPELL) "魔法" else "罠",
-                    fontSize = (6.5f * unit).sp,
-                    lineHeight = (7.5f * unit).sp,
-                    color = frame.lighten(0.4f),
+                    style = text.stat,
+                    color = look.label,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                !showStats -> Text(
+                    remember(card.level) { "★${card.level}" },
+                    style = text.stat,
+                    color = Gold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                else -> {
+                    val atkNow = atk ?: card.atk
+                    val defNow = def ?: card.def
+                    val stats = remember(atkNow, defNow, card.atk, card.def) {
+                        statsText(atkNow, card.atk, defNow, card.def)
+                    }
+                    Layout(
+                        content = {
+                            Text(
+                                remember(card.level) { "★${card.level}" },
+                                style = text.stat,
+                                color = Gold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(stats, style = text.stat, maxLines = 1, softWrap = false)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        measurePolicy = StatRowPolicy
+                    )
+                }
             }
         }
     }
 }
 
-/** 攻守の1つぶん。上がっていれば緑、下がっていれば赤。 */
-@Composable
-private fun StatText(current: Int, base: Int, unit: Float) {
-    Text(
-        current.toString(),
-        fontSize = (6.5f * unit).sp,
-        lineHeight = (7.5f * unit).sp,
-        fontWeight = if (current == base) FontWeight.Normal else FontWeight.Bold,
-        maxLines = 1,
-        color = when {
-            current > base -> Boost
-            current < base -> Danger
-            else -> Glyph
+/** 「1800/1500」の形の攻守。上がっていれば緑、下がっていれば赤、動いていれば太字。 */
+private fun statsText(atk: Int, baseAtk: Int, def: Int, baseDef: Int): AnnotatedString = buildAnnotatedString {
+    withStyle(statSpan(atk, baseAtk)) { append(atk.toString()) }
+    withStyle(SlashSpan) { append("/") }
+    withStyle(statSpan(def, baseDef)) { append(def.toString()) }
+}
+
+private val SlashSpan = SpanStyle(color = Gold.copy(alpha = 0.7f))
+
+private fun statSpan(current: Int, base: Int) = SpanStyle(
+    color = when {
+        current > base -> Boost
+        current < base -> Danger
+        else -> Glyph
+    },
+    fontWeight = if (current == base) FontWeight.Normal else FontWeight.Bold
+)
+
+/**
+ * レベル（左）と攻守（右）の並べ方。
+ *
+ * 攻守は幅を気にせずに測り、レベルと並べて入りきらなければレベルを置かない。
+ * それでも攻守がはみ出すほど狭ければ、欠けさせずに全体を縮めて収める。
+ */
+private object StatRowPolicy : MeasurePolicy {
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val free = Constraints()
+        val level = measurables[0].measure(free)
+        val stats = measurables[1].measure(free)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else level.width + stats.width
+        val height = max(level.height, stats.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        // レベルと攻守の間に最低限あける幅（文字の高さの 1/4）。
+        val gap = stats.height / 4
+        val showLevel = level.width + gap + stats.width <= width
+        return layout(width, height) {
+            if (showLevel) level.place(0, (height - level.height) / 2)
+            val y = (height - stats.height) / 2
+            if (stats.width <= width) {
+                stats.place(width - stats.width, y)
+            } else {
+                val shrink = width.toFloat() / stats.width
+                stats.placeWithLayer(width - stats.width, y) {
+                    scaleX = shrink
+                    scaleY = shrink
+                    transformOrigin = TransformOrigin(1f, 0.5f)
+                }
+            }
         }
-    )
+    }
 }
 
 fun Color.lighten(amount: Float): Color = Color(
