@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -65,7 +66,8 @@ private val EmblemLine = 0.6.dp
 private val FaceShape = RoundedCornerShape(5.dp)
 
 /** イラスト枠の角の丸み。 */
-private val ArtShape = RoundedCornerShape(6.dp)
+private val ArtCorner = 6.dp
+private val ArtShape = RoundedCornerShape(ArtCorner)
 
 /** 小さな絵札（[CardThumb] の S・M）の角と、その中のイラスト枠の角。 */
 private val ThumbShape = RoundedCornerShape(4.dp)
@@ -74,8 +76,10 @@ private val ThumbArtShape = RoundedCornerShape(2.5.dp)
 /**
  * カードのイラスト枠。
  *
- * イラストが無いカードは、種類の色を元に [seed] ごとに違う紋様を描く。
+ * イラストが無いカードは、[seed]（カードのID）ごとに違う絵を描く（[SigilArt]）。
  * 同じカードはいつも同じ絵になるので、イラストが無くても見分けがつく。
+ * [attribute] [race] にモンスターの属性・種族の「名前」を渡すと、絵の色と紋章がそれに合う。
+ * カードがそのまま手元にあるなら、名前を自分で引く [CardArt]（card を渡す形）のほうを使う。
  *
  * [maxImagePx] はイラストを出す大きさの目安（px）。小さく出す場所では小さく渡す（[rememberCardImage]）。
  */
@@ -87,7 +91,9 @@ fun CardArt(
     contentScale: ContentScale = ContentScale.Crop,
     seed: String? = null,
     shape: Shape = ArtShape,
-    maxImagePx: Int = 640
+    maxImagePx: Int = 640,
+    attribute: String? = null,
+    race: String? = null
 ) {
     val image = rememberCardImage(imagePath, maxImagePx)
     Box(
@@ -104,75 +110,35 @@ fun CardArt(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            SigilArt(kind = kind, seed = seed, modifier = Modifier.fillMaxSize())
+            SigilArt(kind = kind, seed = seed, modifier = Modifier.fillMaxSize(), attribute = attribute, race = race)
         }
     }
 }
 
-/** 紋様の組み立てに使う値。種から決まる。 */
-private class SigilPlan(kind: CardKind, seed: String?) {
-    private val rng = java.util.Random((seed ?: kind.name).hashCode().toLong() * 31 + kind.ordinal)
-    val sides = 3 + rng.nextInt(6)
-    val rotation = rng.nextFloat() * 360f
-    val skip = if (sides >= 5) 2 else 1
-    val rings = 1 + rng.nextInt(2)
-    val top: Color
-    val bottom: Color
-
-    init {
-        val (h, _, _) = hsv(kindColor(kind))
-        val shift = (rng.nextFloat() - 0.5f) * 50f
-        val hue = ((h + shift) % 360f + 360f) % 360f
-        top = Color.hsv(hue, 0.55f + rng.nextFloat() * 0.2f, 0.42f + rng.nextFloat() * 0.12f)
-        bottom = Color.hsv((hue + 20f) % 360f, 0.7f, 0.16f + rng.nextFloat() * 0.06f)
-    }
-}
-
+/**
+ * [card] のイラスト枠。属性と種族の名前は [LocalMasterData] から引く
+ * （入っていない場所では、種類の色と盾の紋章になる）。
+ */
 @Composable
-fun SigilArt(kind: CardKind, seed: String?, modifier: Modifier = Modifier) {
-    val plan = remember(kind, seed) { SigilPlan(kind, seed) }
-    Canvas(modifier) {
-        drawRect(Brush.verticalGradient(listOf(plan.top, plan.bottom)))
-        val center = Offset(size.width / 2f, size.height * 0.48f)
-        val r = min(size.width, size.height) * 0.38f
-        drawCircle(
-            Brush.radialGradient(
-                listOf(Glyph.copy(alpha = 0.28f), Color.Transparent),
-                center = center,
-                radius = r * 1.5f
-            ),
-            radius = r * 1.5f,
-            center = center
-        )
-
-        val stroke = max(HairLine.toPx(), r * 0.035f)
-        rotate(plan.rotation, center) {
-            drawCircle(Glyph.copy(alpha = 0.3f), r, center, style = Stroke(stroke))
-            if (plan.rings > 1) {
-                drawCircle(Glyph.copy(alpha = 0.18f), r * 0.72f, center, style = Stroke(stroke))
-            }
-            val points = List(plan.sides) { i ->
-                val a = 2 * PI * i / plan.sides - PI / 2
-                Offset(center.x + (r * cos(a)).toFloat(), center.y + (r * sin(a)).toFloat())
-            }
-            drawPath(polygon(points), Glyph.copy(alpha = 0.42f), style = Stroke(stroke))
-            if (plan.skip > 1) {
-                val star = List(plan.sides) { points[(it * plan.skip) % plan.sides] }
-                drawPath(polygon(star), Glyph.copy(alpha = 0.22f), style = Stroke(stroke))
-            }
-            points.forEach { drawCircle(Glyph.copy(alpha = 0.7f), stroke * 1.6f, it) }
-        }
-        drawEmblem(kind, center, r * 0.42f, Glyph.copy(alpha = 0.9f))
-
-        // 左上から差す光沢。
-        drawRect(
-            Brush.linearGradient(
-                listOf(Color.White.copy(alpha = 0.12f), Color.Transparent),
-                start = Offset.Zero,
-                end = Offset(size.width * 0.6f, size.height * 0.5f)
-            )
-        )
-    }
+fun CardArt(
+    card: CardDef,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    shape: Shape = ArtShape,
+    maxImagePx: Int = 640
+) {
+    val names = rememberCardNames(card)
+    CardArt(
+        imagePath = card.imagePath,
+        kind = card.kind,
+        modifier = modifier,
+        contentScale = contentScale,
+        seed = card.id,
+        shape = shape,
+        maxImagePx = maxImagePx,
+        attribute = names.attribute,
+        race = names.race
+    )
 }
 
 /** 種類ごとの紋章。モンスターは盾、魔法は輝き、罠は逆三角。 */
@@ -233,24 +199,6 @@ fun DrawScope.drawEmblem(kind: CardKind, center: Offset, r: Float, color: Color)
 private fun polygon(points: List<Offset>): Path = Path().apply {
     points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
     close()
-}
-
-/** 色を色相・彩度・明度に分ける。紋様の色をカードの種類から少しずらすのに使う。 */
-private fun hsv(color: Color): Triple<Float, Float, Float> {
-    val r = color.red
-    val g = color.green
-    val b = color.blue
-    val maxC = max(r, max(g, b))
-    val minC = min(r, min(g, b))
-    val delta = maxC - minC
-    val hue = when {
-        delta == 0f -> 0f
-        maxC == r -> 60f * (((g - b) / delta) % 6f)
-        maxC == g -> 60f * (((b - r) / delta) + 2f)
-        else -> 60f * (((r - g) / delta) + 4f)
-    }
-    val saturation = if (maxC == 0f) 0f else delta / maxC
-    return Triple((hue + 360f) % 360f, saturation, maxC)
 }
 
 // ---------------------------------------------------------------------------
@@ -314,8 +262,8 @@ fun DrawScope.drawCardBack() {
 /**
  * 種類ごとの、表の地と縁の塗り。カードを描くたびに作り直さないよう、最初に1度だけ作る。
  */
-private class FaceLook(kind: CardKind) {
-    private val frame = kindColor(kind)
+internal class FaceLook(kind: CardKind) {
+    val frame = kindColor(kind)
     val fill: Brush = Brush.verticalGradient(listOf(frame.darken(0.55f), CardInk))
     val border: Brush = Brush.linearGradient(listOf(frame.lighten(0.35f), frame, frame.darken(0.3f)))
 
@@ -323,7 +271,19 @@ private class FaceLook(kind: CardKind) {
     val label: Color = frame.lighten(0.4f)
 }
 
-private val FaceLooks = CardKind.entries.map { FaceLook(it) }
+internal val FaceLooks = CardKind.entries.map { FaceLook(it) }
+
+/** このレベル以上のモンスターは、縁を金にする（リリースが2体要る、切り札の格）。 */
+const val PREMIUM_LEVEL = 7
+
+/** 金の縁。左上と右下が明るい、斜めのグラデーション。 */
+internal val GoldFrame: Brush = Brush.linearGradient(listOf(GoldBright, Gold, GoldDeep, Gold, GoldBright))
+
+/** 縁を金にするカードか。 */
+internal fun CardDef.isPremium(): Boolean = kind == CardKind.MONSTER && level >= PREMIUM_LEVEL
+
+/** 絵の上の印（属性の丸・トークンの「T」）と効果の点を載せる、カードの幅の下限。これより狭いと読めないので載せない。 */
+private val FaceMarksMinWidth = 56.dp
 
 /**
  * 表の文字の形。大きさはカードの幅だけで決まり、端末の「文字の大きさ」の設定では変わらない
@@ -358,6 +318,10 @@ private class FaceText(unit: Float, density: Density, base: TextStyle) {
  * - [atk] [def] にはデュエル中の実際の値を渡す。素の値から動いていれば色で示す。
  * - 攻守がレベルと並ばないほど幅が狭いときは、先にレベル（★）を消す。攻守の数字は決して欠けさせない。
  * - [showStats] を false にすると、攻守を載せない（★だけを中央に置く）。攻守を札の外に別に出す場面で使う。
+ * - 絵の色は属性、中央の紋章は種族で変わる（名前は [LocalMasterData] から引く）。
+ *   レベル [PREMIUM_LEVEL] 以上は縁が金になる。
+ * - 幅が 56dp 以上あるときだけ、絵の右上に属性の印、左上にトークンの「T」、★の横に「効果あり」の金の点を載せる
+ *   （それより小さい札では読めず、うるさくなるだけなので載せない）。
  */
 @Composable
 fun CardFace(
@@ -368,14 +332,17 @@ fun CardFace(
     showStats: Boolean = true
 ) {
     val look = FaceLooks[card.kind.ordinal]
+    val premium = card.isPremium()
+    val names = rememberCardNames(card)
     BoxWithConstraints(
         modifier
             .clip(FaceShape)
             .background(look.fill)
-            .border(1.5.dp, look.border, FaceShape)
+            .border(if (premium) 2.dp else 1.5.dp, if (premium) GoldFrame else look.border, FaceShape)
     ) {
         // 幅 64dp を基準にした倍率。
         val unit = (maxWidth.value / 64f).coerceIn(0.75f, 2.4f)
+        val marks = maxWidth >= FaceMarksMinWidth
         // イラストは、カードの幅より細かく読んでも見た目は変わらないので、幅に合わせた大きさで読む。
         val artPx = constraints.maxWidth
         val density = LocalDensity.current
@@ -395,15 +362,40 @@ fun CardFace(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth()
             )
-            CardArt(
-                imagePath = card.imagePath,
-                kind = card.kind,
-                seed = card.id,
-                maxImagePx = artPx,
-                modifier = Modifier
+            Box(
+                Modifier
                     .fillMaxWidth()
                     .weight(1f)
-            )
+            ) {
+                CardArt(
+                    imagePath = card.imagePath,
+                    kind = card.kind,
+                    seed = card.id,
+                    maxImagePx = artPx,
+                    attribute = names.attribute,
+                    race = names.race,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (marks) {
+                    if (card.isToken) {
+                        TokenMark(
+                            side = (15f * unit).dp,
+                            corner = ArtCorner,
+                            modifier = Modifier.align(Alignment.TopStart)
+                        )
+                    }
+                    names.attribute?.let {
+                        AttributeBadge(
+                            it,
+                            diameter = (11.5f * unit).dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding((1.5f * unit).dp)
+                        )
+                    }
+                }
+            }
+            val effectDot = marks && card.hasEffect
             when {
                 card.kind != CardKind.MONSTER -> Text(
                     if (card.kind == CardKind.SPELL) "魔法" else "罠",
@@ -414,15 +406,14 @@ fun CardFace(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                !showStats -> Text(
-                    remember(card.level) { "★${card.level}" },
-                    style = text.stat,
-                    color = Gold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                !showStats -> Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LevelText(card.level, text.stat)
+                    if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
+                }
 
                 else -> {
                     val atkNow = atk ?: card.atk
@@ -432,13 +423,11 @@ fun CardFace(
                     }
                     Layout(
                         content = {
-                            Text(
-                                remember(card.level) { "★${card.level}" },
-                                style = text.stat,
-                                color = Gold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            // レベルと「効果あり」の点はひと組。幅が足りなければ一緒に消える。
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                LevelText(card.level, text.stat)
+                                if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
+                            }
                             Text(stats, style = text.stat, maxLines = 1, softWrap = false)
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -450,6 +439,27 @@ fun CardFace(
     }
 }
 
+@Composable
+private fun LevelText(level: Int, style: TextStyle) {
+    Text(
+        remember(level) { "★$level" },
+        style = style,
+        color = Gold,
+        maxLines = 1,
+        softWrap = false
+    )
+}
+
+/** 「効果を持つ」ことを示す金の点。★の横に置く。 */
+@Composable
+private fun EffectDot(unit: Float, modifier: Modifier = Modifier) {
+    Spacer(
+        modifier
+            .size((3.4f * unit).dp)
+            .drawBehind { drawCircle(GoldBright) }
+    )
+}
+
 /** 「1800/1500」の形の攻守。上がっていれば緑、下がっていれば赤、動いていれば太字。 */
 private fun statsText(atk: Int, baseAtk: Int, def: Int, baseDef: Int): AnnotatedString = buildAnnotatedString {
     withStyle(statSpan(atk, baseAtk)) { append(atk.toString()) }
@@ -457,9 +467,9 @@ private fun statsText(atk: Int, baseAtk: Int, def: Int, baseDef: Int): Annotated
     withStyle(statSpan(def, baseDef)) { append(def.toString()) }
 }
 
-private val SlashSpan = SpanStyle(color = Gold.copy(alpha = 0.7f))
+internal val SlashSpan = SpanStyle(color = Gold.copy(alpha = 0.7f))
 
-private fun statSpan(current: Int, base: Int) = SpanStyle(
+internal fun statSpan(current: Int, base: Int) = SpanStyle(
     color = when {
         current > base -> Boost
         current < base -> Danger
@@ -520,7 +530,8 @@ enum class ThumbSize(val width: Dp) {
 /**
  * 一覧に置く、小さなカードの絵。どの画面でも同じ縦横比・同じ枠で出す。
  *
- * S と M は名前や数字を載せない（その大きさでは読めないので、行の文字に任せる）。種類は枠の色で分かる。
+ * S と M は名前や数字を載せない（その大きさでは読めないので、行の文字に任せる）。種類は枠の色、
+ * 属性は絵の色、種族は中央の紋章で分かる。レベル [PREMIUM_LEVEL] 以上は縁が金になる。
  * L はカードの表（[CardFace]）そのもの。
  * 飾りなので読み上げない。カードの名前は、行の文字として別に置くこと。
  */
@@ -541,17 +552,10 @@ fun CardThumb(
             box
                 .clip(ThumbShape)
                 .background(look.fill)
-                .border(1.dp, look.border, ThumbShape)
+                .border(1.dp, if (card.isPremium()) GoldFrame else look.border, ThumbShape)
                 .padding(if (size == ThumbSize.S) 2.dp else 2.5.dp)
         ) {
-            CardArt(
-                imagePath = card.imagePath,
-                kind = card.kind,
-                seed = card.id,
-                shape = ThumbArtShape,
-                maxImagePx = 160,
-                modifier = Modifier.fillMaxSize()
-            )
+            CardArt(card, Modifier.fillMaxSize(), shape = ThumbArtShape, maxImagePx = 160)
         }
     }
 }
