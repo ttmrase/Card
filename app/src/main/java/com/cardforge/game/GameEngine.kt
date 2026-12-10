@@ -4260,6 +4260,317 @@ class GameEngine(
             ?.let { return notAllowed(it.sentence + "。") }
         return notNow("相手フィールドにモンスターがいる間は、直接攻撃できない。")
     }
+
+    // =======================================================================
+    // 「いま何が効いているか」
+    // =======================================================================
+    //
+    // 盤面のカードやプレイヤーに、いま効いているものを言葉にして返す。どれも盤面を変えない。
+    // 判定そのもの（hasProtection・isAttackLocked・atkOf・allowed・permitted）と同じ材料を
+    // 同じ順に見るので、ここに出たものは実際に効いている。
+    // 文はカードの効果テキストと同じ雛形（EffectTextRenderer）から作る。
+
+    /** 「攻撃力 +500」「守備力 -300」。 */
+    private fun statText(stat: StatKind, amount: Int): String =
+        "${stat.label} ${if (amount >= 0) "+" else "-"}${kotlin.math.abs(amount)}"
+
+    /** 出どころのカードを [viewer] に見せてよいか。見せられないなら出どころは伏せる。 */
+    private fun sourceFor(viewer: PlayerState?, source: CardInstance): CardInstance? =
+        if (viewer == null || shownTo(viewer, source)) source else null
+
+    /**
+     * [kind] の制限が、[inst] の今の場所で意味を持つか。
+     *
+     * [hidden]（見ている人に中身が見えない）なら、モンスターゾーンのカードについての制限だけを通す。
+     * 魔法か罠か、効果を持つかどうかで出る・出ないが変わると、伏せたカードの中身が分かってしまうため。
+     */
+    private fun concerns(
+        kind: RestrictionKind,
+        inst: CardInstance,
+        zone: ZoneType?,
+        hidden: Boolean
+    ): Boolean {
+        val monster = inst.card.kind == CardKind.MONSTER
+        if (hidden && (zone != ZoneType.MONSTER_ZONE || kind in ACTIVATION_KINDS)) return false
+        return when (kind) {
+            RestrictionKind.NORMAL_SUMMON -> monster && zone == ZoneType.HAND
+            RestrictionKind.SPECIAL_SUMMON,
+            RestrictionKind.ANY_SUMMON -> monster && zone != ZoneType.MONSTER_ZONE
+
+            RestrictionKind.ATTACK,
+            RestrictionKind.DIRECT_ATTACK,
+            RestrictionKind.CHANGE_POSITION,
+            RestrictionKind.TRIBUTE,
+            RestrictionKind.DEAL_BATTLE_DAMAGE,
+            RestrictionKind.TAKE_BATTLE_DAMAGE,
+            RestrictionKind.BE_ATTACKED -> monster && zone == ZoneType.MONSTER_ZONE
+
+            RestrictionKind.ACTIVATE_SPELL -> inst.card.kind == CardKind.SPELL
+            RestrictionKind.ACTIVATE_TRAP -> inst.card.kind == CardKind.TRAP
+            RestrictionKind.ACTIVATE_MONSTER_EFFECT -> monster && effectOf(inst) != null
+            RestrictionKind.ACTIVATE_ANY -> inst.card.kind != CardKind.MONSTER || effectOf(inst) != null
+        }
+    }
+
+    /**
+     * その制限を課されているのが、カードの持ち主の相手側か。
+     * 「相手はこのカードを攻撃対象にできない」「このカードとの戦闘では相手はダメージを受けない」は、
+     * 相手に掛かった制限がこのカードに当たっている。
+     */
+    private fun onOpponentSide(kind: RestrictionKind): Boolean =
+        kind == RestrictionKind.BE_ATTACKED || kind == RestrictionKind.TAKE_BATTLE_DAMAGE
+
+    /**
+     * [inst] にいま効いているものを並べる。耐性、攻撃の封じ、攻撃力・守備力の増減、
+     * このカードに当たっている制限と許可の順。何も無ければ空。
+     *
+     * [viewer] を渡すと、その人に見えないカード（相手の裏側のカードや手札）については、
+     * 中身を知らなければ分からないもの（カード自身の決まり、属性や名前で絞った効果）を出さない。
+     * 出どころが見えないカードのときは、出どころも伏せる。null なら全て出す。
+     */
+    fun statusOf(inst: CardInstance, viewer: PlayerState? = null): List<StatusLine> {
+        val loc = locate(inst) ?: return emptyList()
+        val controller = loc.player
+        val opponent = state.opponentOf(controller)
+        val hidden = viewer != null && !shownTo(viewer, inst)
+        val lines = mutableListOf<StatusLine>()
+
+        // 中身で絞った効果が当たっていると伝えると、伏せたカードの中身が分かってしまう。
+        // 見えないカードでは、モンスターゾーンにあって、中身を見ずに決まるものだけを伝える。
+        fun tellable(filters: List<CardFilter>): Boolean =
+            !hidden || (loc.zone == ZoneType.MONSTER_ZONE && !needsCardInfo(filters))
+        fun tellableScope(scope: CardScope): Boolean =
+            !hidden || (!scope.selfOnly && tellable(scope.filters))
+
+        // 永続の効果は1度だけ集める。
+        val continuous = withoutRecursion(emptyList()) { activeContinuous() }
+        fun line(
+            kind: StatusKind, text: String, source: CardInstance, amount: Int = 0
+        ): StatusLine {
+            val own = source === inst
+            return StatusLine(
+                kind, text,
+                source = if (own) inst else sourceFor(viewer, source),
+                // 自分自身の効果なら「そのカードがある間」は書かない。
+                duration = if (own) StatusDuration.PERMANENT else StatusDuration.WHILE_SOURCE,
+                intrinsic = own, amount = amount
+            )
+        }
+
+        // ---- 耐性 ----
+        inst.turnProtections.forEach {
+            lines += StatusLine(StatusKind.PROTECTION, it.label, duration = StatusDuration.THIS_TURN)
+        }
+        withoutRecursion(Unit) {
+            continuous.forEach { (source, owner, clause) ->
+                clause.actions.filterIsInstance<GrantProtectionAction>()
+                    .filter { tellableScope(it.scope) && affects(it.scope, source, owner, inst) }
+                    .forEach {
+                        lines += line(StatusKind.PROTECTION, EffectTextRenderer.protectionLabel(it), source)
+                    }
+            }
+        }
+
+        // ---- 攻撃の封じ ----
+        if (inst.attackLockedThisTurn) {
+            lines += StatusLine(StatusKind.ATTACK_LOCK, "攻撃できない", duration = StatusDuration.THIS_TURN)
+        }
+        withoutRecursion(Unit) {
+            continuous.forEach { (source, owner, clause) ->
+                val locks = clause.actions.filterIsInstance<PreventAttackAction>()
+                    .any { tellableScope(it.scope) && affects(it.scope, source, owner, inst) }
+                if (locks) lines += line(StatusKind.ATTACK_LOCK, "攻撃できない", source)
+            }
+        }
+
+        // ---- 攻撃力・守備力 ----
+        if (inst.card.kind == CardKind.MONSTER) {
+            // 発動した効果による増減。フィールドを離れると消える。どのカードの効果かは残っていない。
+            listOf(StatKind.ATK to inst.atkMod, StatKind.DEF to inst.defMod)
+                .filter { it.second != 0 }
+                .forEach { (stat, amount) ->
+                    lines += StatusLine(
+                        StatusKind.STAT, statText(stat, amount),
+                        duration = StatusDuration.WHILE_ON_FIELD, amount = amount
+                    )
+                }
+            withoutRecursion(Unit) {
+                continuous.forEach { (source, owner, clause) ->
+                    clause.actions.filterIsInstance<ModifyStatAction>()
+                        .filter { tellableScope(it.scope) && affects(it.scope, source, owner, inst) }
+                        .forEach {
+                            val amount = resolveValue(it.amountSpec, owner, source)
+                            if (amount != 0) {
+                                lines += line(StatusKind.STAT, statText(it.stat, amount), source, amount)
+                            }
+                        }
+                }
+            }
+        }
+
+        // ---- 制限 ----
+        if (!hidden) {
+            inst.card.selfRestrictions.forEach {
+                lines += StatusLine(
+                    StatusKind.RESTRICTION, EffectTextRenderer.selfRestrictionSentence(it),
+                    source = inst, intrinsic = true
+                )
+            }
+        }
+        fun hits(filters: List<CardFilter>, except: Boolean): Boolean {
+            if (!tellable(filters)) return false
+            val matches = matchesAll(inst, filters)
+            return if (except) !matches else matches
+        }
+        fun restricted(kind: RestrictionKind): PlayerState = if (onOpponentSide(kind)) opponent else controller
+        state.players.forEach { player ->
+            player.restrictions
+                .filter {
+                    it.untilTurn >= state.turn && concerns(it.kind, inst, loc.zone, hidden) &&
+                        restricted(it.kind) === player && hits(it.filters, it.except)
+                }
+                .forEach {
+                    lines += StatusLine(
+                        StatusKind.RESTRICTION,
+                        EffectTextRenderer.restrictionSentence(
+                            player.name, it.kind, it.filters, it.except, state.master
+                        ),
+                        duration = durationUntil(it.untilTurn)
+                    )
+                }
+        }
+        withoutRecursion(Unit) {
+            continuous.forEach { (source, owner, clause) ->
+                clause.actions.filterIsInstance<RestrictAction>()
+                    .filter { concerns(it.kind, inst, loc.zone, hidden) && hits(it.filters, it.except) }
+                    .forEach { action ->
+                        val player = restricted(action.kind)
+                        if (playersFor(action.who, owner).any { it === player }) {
+                            lines += StatusLine(
+                                StatusKind.RESTRICTION,
+                                EffectTextRenderer.restrictionSentence(
+                                    player.name, action.kind, action.filters, action.except, state.master
+                                ),
+                                source = sourceFor(viewer, source), duration = StatusDuration.WHILE_SOURCE
+                            )
+                        }
+                    }
+            }
+        }
+
+        // ---- 許可 ----
+        // どちらの許可も、フィールドのモンスターについてのもの。
+        if (inst.card.kind == CardKind.MONSTER && loc.zone == ZoneType.MONSTER_ZONE) {
+            if (!hidden) {
+                inst.card.selfPermissions.forEach {
+                    lines += StatusLine(
+                        StatusKind.PERMISSION, EffectTextRenderer.selfPermissionSentence(it),
+                        source = inst, intrinsic = true
+                    )
+                }
+            }
+            controller.permissions
+                .filter { it.untilTurn >= state.turn && hits(it.filters, it.except) }
+                .forEach {
+                    lines += StatusLine(
+                        StatusKind.PERMISSION,
+                        EffectTextRenderer.permissionSentence(
+                            controller.name, it.kind, it.filters, it.except, state.master
+                        ),
+                        duration = durationUntil(it.untilTurn)
+                    )
+                }
+            withoutRecursion(Unit) {
+                continuous.forEach { (source, owner, clause) ->
+                    clause.actions.filterIsInstance<PermitAction>()
+                        .filter {
+                            hits(it.filters, it.except) &&
+                                playersFor(it.who, owner).any { p -> p === controller }
+                        }
+                        .forEach { action ->
+                            lines += StatusLine(
+                                StatusKind.PERMISSION,
+                                EffectTextRenderer.permissionSentence(
+                                    controller.name, action.kind, action.filters, action.except, state.master
+                                ),
+                                source = sourceFor(viewer, source), duration = StatusDuration.WHILE_SOURCE
+                            )
+                        }
+                }
+            }
+        }
+        return lines
+    }
+
+    /**
+     * [player] にいま掛かっている制限と、与えられている許可を並べる。何も無ければ空。
+     * 「CPUはモンスターを特殊召喚できない（このターンの間）」のように、期間と出どころが付く。
+     *
+     * 発動した効果で掛けたものは、どのカードの効果かが残っていないので出どころは null。
+     * [viewer] を渡すと、その人に見えないカードが出どころのときは出どころを伏せる。
+     */
+    fun playerStatus(player: PlayerState, viewer: PlayerState? = null): List<StatusLine> {
+        val lines = mutableListOf<StatusLine>()
+        val continuous = withoutRecursion(emptyList()) { activeContinuous() }
+
+        // ---- 制限 ----
+        player.restrictions.filter { it.untilTurn >= state.turn }.forEach {
+            lines += StatusLine(
+                StatusKind.RESTRICTION,
+                EffectTextRenderer.restrictionSentence(player.name, it.kind, it.filters, it.except, state.master),
+                duration = durationUntil(it.untilTurn)
+            )
+        }
+        withoutRecursion(Unit) {
+            continuous.forEach { (source, owner, clause) ->
+                clause.actions.filterIsInstance<RestrictAction>()
+                    .filter { action -> playersFor(action.who, owner).any { it === player } }
+                    .forEach { action ->
+                        lines += StatusLine(
+                            StatusKind.RESTRICTION,
+                            EffectTextRenderer.restrictionSentence(
+                                player.name, action.kind, action.filters, action.except, state.master
+                            ),
+                            source = sourceFor(viewer, source), duration = StatusDuration.WHILE_SOURCE
+                        )
+                    }
+            }
+        }
+
+        // ---- 許可 ----
+        // 追加の通常召喚。ターンの終わりに1回へ戻る。
+        if (player.normalSummonLimit > 1) {
+            val left = (player.normalSummonLimit - player.normalSummonsUsed).coerceAtLeast(0)
+            lines += StatusLine(
+                StatusKind.PERMISSION,
+                "${player.name}は通常召喚（セット）を${player.normalSummonLimit}回まで行える（あと${left}回）",
+                duration = StatusDuration.THIS_TURN, amount = left
+            )
+        }
+        player.permissions.filter { it.untilTurn >= state.turn }.forEach {
+            lines += StatusLine(
+                StatusKind.PERMISSION,
+                EffectTextRenderer.permissionSentence(player.name, it.kind, it.filters, it.except, state.master),
+                duration = durationUntil(it.untilTurn)
+            )
+        }
+        withoutRecursion(Unit) {
+            continuous.forEach { (source, owner, clause) ->
+                clause.actions.filterIsInstance<PermitAction>()
+                    .filter { action -> playersFor(action.who, owner).any { it === player } }
+                    .forEach { action ->
+                        lines += StatusLine(
+                            StatusKind.PERMISSION,
+                            EffectTextRenderer.permissionSentence(
+                                player.name, action.kind, action.filters, action.except, state.master
+                            ),
+                            source = sourceFor(viewer, source), duration = StatusDuration.WHILE_SOURCE
+                        )
+                    }
+            }
+        }
+        return lines
+    }
 }
 
 /** 効果番号のかわりに「カードの発動そのもの」を表す番号。 */
