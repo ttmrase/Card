@@ -83,10 +83,14 @@ class Scene(private val name: String, private val test: DesktopComposeUiTest, va
         }
     }
 
-    /** その文字を含む最初の要素。見つからなければ例外。 */
+    /**
+     * その文字の要素。ぴったり同じ文言の要素があればそれを優先し、無ければ「含む」もので探す
+     * （「保存」で、後ろの画面の「保存して戻る」に当たらないように）。見つからなければ例外。
+     */
     fun node(text: String, index: Int = 0): SemanticsNodeInteraction {
-        val all = test.onAllNodes(hasText(text, substring = true), useUnmergedTree = false)
-        return all[index]
+        val exact = test.onAllNodes(hasText(text, substring = false), useUnmergedTree = false)
+        if (exact.fetchSemanticsNodes().size > index) return exact[index]
+        return test.onAllNodes(hasText(text, substring = true), useUnmergedTree = false)[index]
     }
 
     fun exists(text: String): Boolean =
@@ -121,30 +125,42 @@ class Scene(private val name: String, private val test: DesktopComposeUiTest, va
         advance(150)
     }
 
+    /** スクロールせずに、その場でタップする（シートやダイアログの下端に固定されたボタン用）。 */
+    fun tapNow(text: String, index: Int = 0) {
+        node(text, index).performClick()
+        advance(150)
+    }
+
     fun longPress(text: String, index: Int = 0) {
         bringIntoView(text, index)
         node(text, index).performTouchInput { longClick() }
         advance(200)
     }
 
-    /** 画面上の位置（dp）をタップする。文字で指せないカードなどに使う。 */
     /** いちばん手前の窓（ダイアログやシートが開いていればそれ）。onRoot() は窓が2つ以上あると失敗する。 */
     private fun topRoot(): SemanticsNodeInteraction = test.onAllNodes(isRoot()).onLast()
 
+    // performTouchInput { } の中では density が「その要素の密度（1.0）」を指してしまうので、
+    // 場面の密度は外で変数に取ってから使う。
+
+    /** 画面上の位置（dp）をタップする。文字で指せないカードなどに使う。 */
     fun tapAt(xDp: Float, yDp: Float) {
-        topRoot().performTouchInput { click(Offset(xDp * density, yDp * density)) }
+        val px = density
+        topRoot().performTouchInput { click(Offset(xDp * px, yDp * px)) }
         advance(120)
     }
 
     fun longPressAt(xDp: Float, yDp: Float) {
-        topRoot().performTouchInput { longClick(Offset(xDp * density, yDp * density)) }
+        val px = density
+        topRoot().performTouchInput { longClick(Offset(xDp * px, yDp * px)) }
         advance(200)
     }
 
     /** 画面を指でなぞる（dp）。上へなぞれば下へスクロールする。 */
     fun swipe(fromX: Float, fromY: Float, toX: Float, toY: Float, ms: Long = 300) {
+        val px = density
         topRoot().performTouchInput {
-            swipe(Offset(fromX * density, fromY * density), Offset(toX * density, toY * density), ms)
+            swipe(Offset(fromX * px, fromY * px), Offset(toX * px, toY * px), ms)
         }
         advance(400)
     }
