@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -168,8 +169,22 @@ fun DuelTable(
     var zoneViewer by remember { mutableStateOf<Pair<String, List<CardInstance>>?>(null) }
     var showSurrender by remember { mutableStateOf(false) }
 
+    // 長押しでカードの詳細を開く。指を離す前に開くので、振動で「開いた」と伝える。
+    val inspectByHold: (CardInstance) -> Unit = { card ->
+        feedback.haptic(Haptic.HEAVY)
+        detail = card
+    }
+
     // 攻撃を選んでいる途中でフェイズや手番が変わったら取り消す。
     LaunchedEffect(state.phase, state.turnPlayerIndex) { attacker = null }
+
+    // デュエルの間は画面を消さない。考えている間や相手の番を見ている間に暗くなると、流れが切れる。
+    // 画面を離れたら元に戻す（ホームやカードの編集では、端末の設定どおりに消える）。
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
 
     // 端末の「戻る」でいきなりデュエルを抜けないようにする。
     // 攻撃の相手を選んでいる途中なら、まずそれを取り消す。
@@ -259,7 +274,7 @@ fun DuelTable(
                                 detail = card
                             }
                         },
-                        onLongClick = { detail = it }
+                        onLongClick = inspectByHold
                     )
 
                     PhaseStrip(
@@ -295,7 +310,7 @@ fun DuelTable(
                             }
                         },
                         onClick = { if (interactive) selected = it else detail = it },
-                        onLongClick = { detail = it }
+                        onLongClick = inspectByHold
                     )
                     ZoneRow(
                         zones = bottom.spellTrapZones,
@@ -305,7 +320,7 @@ fun DuelTable(
                         modifier = Modifier.weight(1f),
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
                         onClick = { if (interactive) selected = it else detail = it },
-                        onLongClick = { detail = it }
+                        onLongClick = inspectByHold
                     )
                     PlayerPanel(
                         player = bottom,
@@ -320,7 +335,7 @@ fun DuelTable(
                         engine = engine,
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
                         onClick = { card -> if (interactive) selected = card else detail = card },
-                        onLongClick = { detail = it },
+                        onLongClick = inspectByHold,
                         modifier = Modifier.height(98.dp)
                     )
                 }
@@ -894,6 +909,7 @@ private fun CardSelectionDialog(
 ) {
     val picked = remember(prompt) { mutableStateListOf<CardInstance>() }
     var preview by remember(prompt) { mutableStateOf<CardInstance?>(null) }
+    val feedback = LocalFeedback.current
 
     AlertDialog(
         onDismissRequest = {},
@@ -926,7 +942,10 @@ private fun CardSelectionDialog(
                                         }
                                     },
                                     // デッキをサーチしているときなどに効果を確かめられる。
-                                    onLongClick = { preview = card }
+                                    onLongClick = {
+                                        feedback.haptic(Haptic.HEAVY)
+                                        preview = card
+                                    }
                                 )
                         ) {
                             Row(

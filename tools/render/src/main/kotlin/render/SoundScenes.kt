@@ -8,7 +8,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.performClick
@@ -300,6 +303,33 @@ object SoundScenes {
                 tapDesc("効果音を出す")
                 advance(300)
                 dump("snd-mute (turning sound back on confirms with its own sound)")
+            }
+        },
+
+        // 長押しでカードの詳細を開くと振動が返る。デュエルの間だけ、画面を点けたままにする。
+        "snd-hold" to {
+            engine
+            val repo = freshRepository()
+            val c = stagedDuel(repo)
+            val view = android.view.View()
+            var inDuel by mutableStateOf(true)
+            scene("snd-hold", {
+                WithFeedback(repo) {
+                    CompositionLocalProvider(androidx.compose.ui.platform.LocalView provides view) {
+                        if (inDuel) DuelTable(c, repo.library.master, {}, {}) else Text("ホーム")
+                    }
+                }
+            }) {
+                advance(300)
+                println("SFXLOG snd-hold: in the duel keepScreenOn=${view.keepScreenOn}")
+                SfxLog.reset()
+                longPress("岩石の門番")
+                advance(300)
+                shot("detail-by-hold")
+                dump("snd-hold (long press on a hand card)")
+                inDuel = false
+                advance(200)
+                println("SFXLOG snd-hold: after leaving keepScreenOn=${view.keepScreenOn}")
             }
         },
 
