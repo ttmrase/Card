@@ -1,0 +1,2260 @@
+{
+    "master": {
+        "attributes": [
+            {
+                "id": "4ddf0d54-c5f3-4f38-a717-c63f3c63e8e3",
+                "name": "闇"
+            },
+            {
+                "id": "ab9d3076-a3c0-4398-a80f-98328310d76c",
+                "name": "光"
+            },
+            {
+                "id": "20b76e98-ad53-4a1e-a3bf-d84ce727e3f0",
+                "name": "炎"
+            },
+            {
+                "id": "d84fc6bc-3d2d-4f67-b543-aeddaf6b3b1c",
+                "name": "水"
+            },
+            {
+                "id": "9d2aef0e-f9d2-41fb-81ff-2cfc94829c81",
+                "name": "地"
+            },
+            {
+                "id": "8e573c3b-698c-46b3-97cd-532f772fc5bb",
+                "name": "風"
+            },
+            {
+                "id": "cf526af3-2ddb-463e-a5dc-9e08a9d6d7c0",
+                "name": "神"
+            }
+        ],
+        "races": [
+            {
+                "id": "ee016e24-cf41-402d-92c0-9120ab6674fe",
+                "name": "ドラゴン族"
+            },
+            {
+                "id": "fe60278f-bbbc-413c-b234-b1d7f509f5f8",
+                "name": "魔法使い族"
+            },
+            {
+                "id": "495fb113-3372-42a8-9505-4e29127c71bf",
+                "name": "戦士族"
+            },
+            {
+                "id": "6b473c4e-cd0b-4036-8ebc-de7ff0434bc4",
+                "name": "獣族"
+            },
+            {
+                "id": "1e9e20a2-f98d-4908-8f6a-97214bd52ec8",
+                "name": "機械族"
+            },
+            {
+                "id": "32414060-0c17-49cb-aed1-0309134db377",
+                "name": "悪魔族"
+            },
+            {
+                "id": "94605bbe-cd3a-4b67-bfd7-876d85c6d3e9",
+                "name": "アンデット族"
+            },
+            {
+                "id": "9b6cd6f8-7cf2-46fe-b0df-f478447eebb2",
+                "name": "水族"
+            },
+            {
+                "id": "1bc8d21b-e34b-4229-ac32-a055a93a7e15",
+                "name": "炎族"
+            },
+            {
+                "id": "5e8001d9-8ffb-483c-b0d0-37ca753695ed",
+                "name": "岩石族"
+            },
+            {
+                "id": "632c1507-3889-4a29-8f9d-c508ab9bce9e",
+                "name": "鳥獣族"
+            },
+            {
+                "id": "0cca3dc4-6677-411e-a076-f13d600a51e7",
+                "name": "植物族"
+            },
+            {
+                "id": "c99a8fbf-9149-4e63-b5ec-a4ae06c9ed74",
+                "name": "昆虫族"
+            },
+            {
+                "id": "3b50dfad-fd3d-4b1a-a551-d6103df2da28",
+                "name": "雷族"
+            },
+            {
+                "id": "9bf0cfe8-43a4-4cab-84aa-78e53bcc13c8",
+                "name": "恐竜族"
+            },
+            {
+                "id": "86dcb198-0e19-4233-9a5e-418b97577245",
+                "name": "魚族"
+            },
+            {
+                "id": "de068378-0e71-4705-9f33-eacf70d06557",
+                "name": "海竜族"
+            },
+            {
+                "id": "daec7273-6c3b-4e24-bea1-7845cb021d52",
+                "name": "爬虫類族"
+            },
+            {
+                "id": "a558fc5f-304f-4ac8-a1fe-67b8c9f07890",
+                "name": "天使族"
+            }
+        ],
+        "categories": [
+            {
+                "id": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d",
+                "name": "アララギ"
+            },
+            {
+                "id": "f750d591-28af-4a9d-a1ba-717b633bc863",
+                "name": "機械騎士"
+            }
+        ],
+        "counters": [
+            {
+                "id": "7ed568ba-3d02-4118-bccb-b4cad3a07d95",
+                "name": "魔力カウンター"
+            }
+        ]
+    },
+    "cards": [
+        {
+            "id": "233007ce-79ca-4f11-9ce1-4e325d791f98",
+            "name": "アララギの号令",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [
+                "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+            ],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "旗のもとに集え。",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [
+                    "FIELD"
+                ],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [
+                    {
+                        "who": "SELF",
+                        "kind": "SPECIAL_SUMMON",
+                        "filters": [
+                            {
+                                "type": "category",
+                                "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                            }
+                        ],
+                        "except": true
+                    }
+                ],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "toHand",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "SPELL"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            },
+                            {
+                                "type": "reveal",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "HAND",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "duration": "MOMENT"
+                            },
+                            {
+                                "type": "toGrave",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": {
+                                        "type": "countValue",
+                                        "scope": {
+                                            "who": "SELF",
+                                            "zone": "HAND",
+                                            "filters": [
+                                                {
+                                                    "type": "category",
+                                                    "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                                },
+                                                {
+                                                    "type": "kind",
+                                                    "kind": "SPELL"
+                                                }
+                                            ],
+                                            "count": 1,
+                                            "selection": "ALL",
+                                            "selfOnly": false,
+                                            "countSpec": null,
+                                            "upTo": false,
+                                            "excludeSelf": false,
+                                            "triggerCard": null,
+                                            "zones": []
+                                        },
+                                        "multiplier": 1,
+                                        "base": 0
+                                    },
+                                    "upTo": true,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [
+                            1
+                        ],
+                        "linkedSteps": [
+                            2
+                        ],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "14caac71-a555-4a14-92a3-d5b7e8ed5fda",
+            "name": "岩石の門番",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": "9d2aef0e-f9d2-41fb-81ff-2cfc94829c81",
+            "raceId": "5e8001d9-8ffb-483c-b0d0-37ca753695ed",
+            "atk": 1800,
+            "def": 1500,
+            "flavor": "古い遺跡の入口を守り続けている石像。効果を持たない。",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": null,
+            "continuous": []
+        },
+        {
+            "id": "de140c58-d19d-415e-9b14-8635329c0ba7",
+            "name": "アララギの巫女",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [
+                "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+            ],
+            "level": 3,
+            "attributeId": "4ddf0d54-c5f3-4f38-a717-c63f3c63e8e3",
+            "raceId": "fe60278f-bbbc-413c-b234-b1d7f509f5f8",
+            "atk": 1200,
+            "def": 1000,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "event",
+                                "event": "SUMMONED",
+                                "who": "OPPONENT",
+                                "selfOnly": true,
+                                "filters": [],
+                                "cause": "ANY",
+                                "window": "IMMEDIATE",
+                                "sourceFilters": []
+                            }
+                        ],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "toHand",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [
+                            {
+                                "scope": "SAME_NAME",
+                                "times": 1,
+                                "categoryId": null,
+                                "clauseIndices": [],
+                                "applies": "TOGETHER"
+                            }
+                        ],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "c4a6a4ca-0245-4d4f-8cb0-299e2c5380aa",
+            "name": "アララギの守護竜",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [
+                "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+            ],
+            "level": 7,
+            "attributeId": "4ddf0d54-c5f3-4f38-a717-c63f3c63e8e3",
+            "raceId": "ee016e24-cf41-402d-92c0-9120ab6674fe",
+            "atk": 2500,
+            "def": 2000,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "exists",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "FIELD",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "atLeast": 1,
+                                "negate": false
+                            }
+                        ],
+                        "costs": [
+                            {
+                                "type": "discardCost",
+                                "count": 1,
+                                "filters": []
+                            }
+                        ],
+                        "actions": [
+                            {
+                                "type": "destroy",
+                                "scope": {
+                                    "who": "OPPONENT",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [
+                            {
+                                "scope": "THIS_CARD",
+                                "times": 1,
+                                "categoryId": null,
+                                "clauseIndices": [],
+                                "applies": "TOGETHER"
+                            }
+                        ],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "d2dcb917-9392-4d66-9792-1b3d2ee35996",
+            "name": "アララギの儀式",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [
+                "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+            ],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [
+                    {
+                        "type": "payLife",
+                        "amount": 500,
+                        "amountValue": null
+                    }
+                ],
+                "limits": [
+                    {
+                        "scope": "CATEGORY",
+                        "times": 1,
+                        "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d",
+                        "clauseIndices": [],
+                        "applies": "TOGETHER"
+                    }
+                ],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "specialSummon",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "position": "ATTACK",
+                                "controller": "SELF",
+                                "positionChoices": [
+                                    "ATTACK",
+                                    "DEFENSE"
+                                ]
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "72339e22-7b20-48c1-aa76-043e06bc0b47",
+            "name": "知識の巻物",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [
+                    {
+                        "scope": "SAME_NAME",
+                        "times": 1,
+                        "categoryId": null,
+                        "clauseIndices": [],
+                        "applies": "EACH"
+                    }
+                ],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": "STAY_ON_FIELD",
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "draw",
+                                "who": "SELF",
+                                "count": 2,
+                                "countValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    },
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [
+                            {
+                                "type": "discardCost",
+                                "count": 1,
+                                "filters": []
+                            }
+                        ],
+                        "actions": [
+                            {
+                                "type": "modifyStat",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "stat": "ATK",
+                                "delta": 800,
+                                "deltaValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "5df522dc-a1c2-45d7-9e33-74ce65fb798b",
+            "name": "静寂の結界",
+            "kind": "TRAP",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "negate"
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "0c5caaf8-161a-445d-b8f0-fa28d24e21e9",
+            "name": "崩落の罠",
+            "kind": "TRAP",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [
+                    {
+                        "type": "exists",
+                        "scope": {
+                            "who": "OPPONENT",
+                            "zone": "MONSTER_ZONE",
+                            "filters": [
+                                {
+                                    "type": "kind",
+                                    "kind": "MONSTER"
+                                }
+                            ],
+                            "count": 1,
+                            "selection": "CHOOSE",
+                            "selfOnly": false,
+                            "countSpec": null,
+                            "upTo": false,
+                            "excludeSelf": false,
+                            "triggerCard": null,
+                            "zones": []
+                        },
+                        "atLeast": 2,
+                        "negate": false
+                    }
+                ],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "destroy",
+                                "scope": {
+                                    "who": "OPPONENT",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "7f26d11b-5c7e-4283-bfad-7e83dc186efc",
+            "name": "不滅の守護者",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 6,
+            "attributeId": "ab9d3076-a3c0-4398-a80f-98328310d76c",
+            "raceId": "5e8001d9-8ffb-483c-b0d0-37ca753695ed",
+            "atk": 2000,
+            "def": 2400,
+            "flavor": "発動を必要とせず、表側で場にある限りずっと効いている。",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "grantProtection",
+                                "scope": {
+                                    "who": "OPPONENT",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": true,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "kind": "OPPONENT_EFFECTS",
+                                "from": "OPPONENT"
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "CONTINUOUS",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    },
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "modifyStat",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [
+                                        {
+                                            "type": "race",
+                                            "raceId": "5e8001d9-8ffb-483c-b0d0-37ca753695ed"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "stat": "DEF",
+                                "delta": 400,
+                                "deltaValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "CONTINUOUS",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "a43d73dd-2bc2-493d-b7f8-1bd04fdfbfe7",
+            "name": "アララギの旗印",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [
+                "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+            ],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": "STAY_ON_FIELD",
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "draw",
+                                "who": "SELF",
+                                "count": 1,
+                                "countValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "ON_ACTIVATION",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    },
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "modifyStat",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "stat": "ATK",
+                                "delta": 500,
+                                "deltaValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "CONTINUOUS",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "cab66153-05ea-4fec-b318-f7f594815249",
+            "name": "残響の巨神",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 10,
+            "attributeId": "ab9d3076-a3c0-4398-a80f-98328310d76c",
+            "raceId": "a558fc5f-304f-4ac8-a1fe-67b8c9f07890",
+            "atk": 3000,
+            "def": 2800,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [
+                    "GRAVEYARD",
+                    "BANISHED"
+                ],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "event",
+                                "event": "LEFT_FIELD",
+                                "who": "OPPONENT",
+                                "selfOnly": true,
+                                "filters": [],
+                                "cause": "BY_OPPONENT_EFFECT",
+                                "window": "IMMEDIATE",
+                                "sourceFilters": []
+                            }
+                        ],
+                        "costs": [],
+                        "actions": [],
+                        "branches": [
+                            {
+                                "conditions": [
+                                    {
+                                        "type": "selfZone",
+                                        "zones": [
+                                            "GRAVEYARD"
+                                        ]
+                                    }
+                                ],
+                                "actions": [
+                                    {
+                                        "type": "toHand",
+                                        "scope": {
+                                            "who": "SELF",
+                                            "zone": "DECK",
+                                            "filters": [
+                                                {
+                                                    "type": "kind",
+                                                    "kind": "MONSTER"
+                                                },
+                                                {
+                                                    "type": "level",
+                                                    "cmp": "GE",
+                                                    "value": 10
+                                                }
+                                            ],
+                                            "count": 1,
+                                            "selection": "CHOOSE",
+                                            "selfOnly": false,
+                                            "countSpec": null,
+                                            "upTo": false,
+                                            "excludeSelf": false,
+                                            "triggerCard": null,
+                                            "zones": []
+                                        }
+                                    }
+                                ],
+                                "optionalSteps": [],
+                                "linkedSteps": []
+                            },
+                            {
+                                "conditions": [
+                                    {
+                                        "type": "selfZone",
+                                        "zones": [
+                                            "BANISHED"
+                                        ]
+                                    }
+                                ],
+                                "actions": [
+                                    {
+                                        "type": "toHand",
+                                        "scope": {
+                                            "who": "OPPONENT",
+                                            "zone": "MONSTER_ZONE",
+                                            "filters": [],
+                                            "count": 1,
+                                            "selection": "CHOOSE",
+                                            "selfOnly": true,
+                                            "countSpec": null,
+                                            "upTo": false,
+                                            "excludeSelf": false,
+                                            "triggerCard": null,
+                                            "zones": []
+                                        }
+                                    }
+                                ],
+                                "optionalSteps": [],
+                                "linkedSteps": []
+                            }
+                        ],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "aa9af5f3-8a34-4b40-9840-c05148920af6",
+            "name": "巡りの祈り",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [
+                    "HAND",
+                    "FIELD"
+                ],
+                "conditions": [],
+                "costs": [
+                    {
+                        "type": "moveCost",
+                        "scope": {
+                            "who": "SELF",
+                            "zone": "GRAVEYARD",
+                            "filters": [],
+                            "count": 2,
+                            "selection": "CHOOSE",
+                            "selfOnly": false,
+                            "countSpec": null,
+                            "upTo": false,
+                            "excludeSelf": false,
+                            "triggerCard": null,
+                            "zones": []
+                        },
+                        "destination": "DECK_BOTTOM"
+                    }
+                ],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "draw",
+                                "who": "SELF",
+                                "count": 1,
+                                "countValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "614705d0-a59a-49dd-b2af-9c70e5595352",
+            "name": "累なる怨嗟",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "damage",
+                                "who": "OPPONENT",
+                                "amount": 0,
+                                "amountValue": {
+                                    "type": "countValue",
+                                    "scope": {
+                                        "who": "SELF",
+                                        "zone": "GRAVEYARD",
+                                        "filters": [
+                                            {
+                                                "type": "kind",
+                                                "kind": "MONSTER"
+                                            }
+                                        ],
+                                        "count": 1,
+                                        "selection": "ALL",
+                                        "selfOnly": false,
+                                        "countSpec": null,
+                                        "upTo": false,
+                                        "excludeSelf": false,
+                                        "triggerCard": null,
+                                        "zones": []
+                                    },
+                                    "multiplier": 200,
+                                    "base": 0
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "a3e5560b-95a5-4947-95dd-d3c17b442063",
+            "name": "宵の帰還",
+            "kind": "TRAP",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [
+                    {
+                        "type": "phase",
+                        "phases": [
+                            "END"
+                        ],
+                        "who": null
+                    }
+                ],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "toHand",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "GRAVEYARD",
+                                    "filters": [
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "c551105c-11ca-48e6-87bf-432692133018",
+            "name": "先読みの書",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "setSpellTrap",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "kind",
+                                            "kind": "TRAP"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "593b390f-2a82-4e5e-b6aa-7653f4e9943c",
+            "name": "警告の妖精",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 2,
+            "attributeId": "ab9d3076-a3c0-4398-a80f-98328310d76c",
+            "raceId": "a558fc5f-304f-4ac8-a1fe-67b8c9f07890",
+            "atk": 800,
+            "def": 600,
+            "flavor": "コストとして墓地へ送るので、効果が無効になっても手札には戻らない。",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [
+                    "HAND"
+                ],
+                "conditions": [],
+                "costs": [
+                    {
+                        "type": "selfCost",
+                        "banish": false
+                    }
+                ],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "event",
+                                "event": "SPECIAL_SUMMONED",
+                                "who": "OPPONENT",
+                                "selfOnly": false,
+                                "filters": [
+                                    {
+                                        "type": "kind",
+                                        "kind": "MONSTER"
+                                    }
+                                ],
+                                "cause": "ANY",
+                                "window": "IMMEDIATE",
+                                "sourceFilters": []
+                            }
+                        ],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "destroy",
+                                "scope": {
+                                    "who": "OPPONENT",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [
+                            {
+                                "scope": "SAME_NAME",
+                                "times": 1,
+                                "categoryId": null,
+                                "clauseIndices": [],
+                                "applies": "TOGETHER"
+                            }
+                        ],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "8bf46f03-a99d-49dd-9837-7d82b2f19b35",
+            "name": "嘆きの巫子",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 2,
+            "attributeId": "4ddf0d54-c5f3-4f38-a717-c63f3c63e8e3",
+            "raceId": "fe60278f-bbbc-413c-b234-b1d7f509f5f8",
+            "atk": 600,
+            "def": 800,
+            "flavor": "解決してから墓地へ送るので、発動時にはまだ手札にある。",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [
+                    "HAND"
+                ],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": "TO_GRAVE",
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "event",
+                                "event": "DAMAGE_TAKEN",
+                                "who": "SELF",
+                                "selfOnly": false,
+                                "filters": [],
+                                "cause": "ANY",
+                                "window": "IMMEDIATE",
+                                "sourceFilters": []
+                            }
+                        ],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "recover",
+                                "who": "SELF",
+                                "amount": 1000,
+                                "amountValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [
+                            {
+                                "scope": "SAME_NAME",
+                                "times": 1,
+                                "categoryId": null,
+                                "clauseIndices": [],
+                                "applies": "TOGETHER"
+                            }
+                        ],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "bc2809a2-47d6-4826-a488-1ebd62198bec",
+            "name": "終わらない祝祭",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [
+                    {
+                        "scope": "THIS_CARD",
+                        "times": 1,
+                        "categoryId": null,
+                        "clauseIndices": [],
+                        "applies": "TOGETHER"
+                    }
+                ],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": "STAY_ON_FIELD",
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "recover",
+                                "who": "SELF",
+                                "amount": 500,
+                                "amountValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "2bcc4a3d-d59a-4bb7-8162-fa72d3662ab8",
+            "name": "機械騎士アルマ",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [
+                "f750d591-28af-4a9d-a1ba-717b633bc863"
+            ],
+            "level": 5,
+            "attributeId": "ab9d3076-a3c0-4398-a80f-98328310d76c",
+            "raceId": "1e9e20a2-f98d-4908-8f6a-97214bd52ec8",
+            "atk": 2100,
+            "def": 1700,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "event",
+                                "event": "DESTROYED",
+                                "who": "OPPONENT",
+                                "selfOnly": true,
+                                "filters": [],
+                                "cause": "ANY",
+                                "window": "IMMEDIATE",
+                                "sourceFilters": []
+                            }
+                        ],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "damage",
+                                "who": "OPPONENT",
+                                "amount": 800,
+                                "amountValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "MANDATORY",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": []
+        },
+        {
+            "id": "d1ca89da-f641-499a-971e-cede4fc47b1c",
+            "name": "機械騎士ヴェル",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [
+                "f750d591-28af-4a9d-a1ba-717b633bc863"
+            ],
+            "level": 4,
+            "attributeId": "ab9d3076-a3c0-4398-a80f-98328310d76c",
+            "raceId": "495fb113-3372-42a8-9505-4e29127c71bf",
+            "atk": 1700,
+            "def": 1200,
+            "flavor": "",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": null,
+            "continuous": []
+        },
+        {
+            "id": "fe4c4573-f393-465e-9300-a95733cf73b8",
+            "name": "岩石の門番のコピー",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": "9d2aef0e-f9d2-41fb-81ff-2cfc94829c81",
+            "raceId": "5e8001d9-8ffb-483c-b0d0-37ca753695ed",
+            "atk": 1800,
+            "def": 1500,
+            "flavor": "古い遺跡の入口を守り続けている石像。効果を持たない。",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": null,
+            "continuous": []
+        },
+        {
+            "id": "f76773b2-137c-499a-9642-68c053ff632b",
+            "name": "絵のあるカード",
+            "kind": "MONSTER",
+            "imagePath": "/data/user/0/com.cardforge/files/images/sample.jpg",
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": "9d2aef0e-f9d2-41fb-81ff-2cfc94829c81",
+            "raceId": "5e8001d9-8ffb-483c-b0d0-37ca753695ed",
+            "atk": 1800,
+            "def": 1500,
+            "flavor": "むかしむかし。",
+            "textOverride": "手で直した説明文。",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": null,
+            "continuous": []
+        },
+        {
+            "id": "fcc3ab2e-6a5c-4f17-a171-a10911c7a44c",
+            "name": "見本トークン",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 1,
+            "attributeId": "9d2aef0e-f9d2-41fb-81ff-2cfc94829c81",
+            "raceId": "5e8001d9-8ffb-483c-b0d0-37ca753695ed",
+            "atk": 0,
+            "def": 0,
+            "flavor": "古い遺跡の入口を守り続けている石像。効果を持たない。",
+            "textOverride": null,
+            "isToken": true,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": null,
+            "continuous": []
+        }
+    ],
+    "decks": [
+        {
+            "id": "c280e1d5-0a1c-4938-a916-c5da659717c4",
+            "name": "スターターデッキ",
+            "cardIds": [
+                "233007ce-79ca-4f11-9ce1-4e325d791f98",
+                "233007ce-79ca-4f11-9ce1-4e325d791f98",
+                "233007ce-79ca-4f11-9ce1-4e325d791f98",
+                "14caac71-a555-4a14-92a3-d5b7e8ed5fda",
+                "14caac71-a555-4a14-92a3-d5b7e8ed5fda",
+                "14caac71-a555-4a14-92a3-d5b7e8ed5fda",
+                "de140c58-d19d-415e-9b14-8635329c0ba7",
+                "de140c58-d19d-415e-9b14-8635329c0ba7",
+                "de140c58-d19d-415e-9b14-8635329c0ba7",
+                "c4a6a4ca-0245-4d4f-8cb0-299e2c5380aa",
+                "c4a6a4ca-0245-4d4f-8cb0-299e2c5380aa",
+                "c4a6a4ca-0245-4d4f-8cb0-299e2c5380aa",
+                "d2dcb917-9392-4d66-9792-1b3d2ee35996",
+                "d2dcb917-9392-4d66-9792-1b3d2ee35996",
+                "d2dcb917-9392-4d66-9792-1b3d2ee35996",
+                "72339e22-7b20-48c1-aa76-043e06bc0b47",
+                "72339e22-7b20-48c1-aa76-043e06bc0b47",
+                "72339e22-7b20-48c1-aa76-043e06bc0b47",
+                "5df522dc-a1c2-45d7-9e33-74ce65fb798b",
+                "5df522dc-a1c2-45d7-9e33-74ce65fb798b",
+                "5df522dc-a1c2-45d7-9e33-74ce65fb798b",
+                "0c5caaf8-161a-445d-b8f0-fa28d24e21e9",
+                "0c5caaf8-161a-445d-b8f0-fa28d24e21e9",
+                "0c5caaf8-161a-445d-b8f0-fa28d24e21e9",
+                "7f26d11b-5c7e-4283-bfad-7e83dc186efc",
+                "7f26d11b-5c7e-4283-bfad-7e83dc186efc",
+                "7f26d11b-5c7e-4283-bfad-7e83dc186efc",
+                "a43d73dd-2bc2-493d-b7f8-1bd04fdfbfe7",
+                "a43d73dd-2bc2-493d-b7f8-1bd04fdfbfe7",
+                "a43d73dd-2bc2-493d-b7f8-1bd04fdfbfe7",
+                "cab66153-05ea-4fec-b318-f7f594815249",
+                "cab66153-05ea-4fec-b318-f7f594815249",
+                "cab66153-05ea-4fec-b318-f7f594815249",
+                "aa9af5f3-8a34-4b40-9840-c05148920af6",
+                "aa9af5f3-8a34-4b40-9840-c05148920af6",
+                "aa9af5f3-8a34-4b40-9840-c05148920af6",
+                "614705d0-a59a-49dd-b2af-9c70e5595352",
+                "614705d0-a59a-49dd-b2af-9c70e5595352",
+                "614705d0-a59a-49dd-b2af-9c70e5595352",
+                "a3e5560b-95a5-4947-95dd-d3c17b442063",
+                "a3e5560b-95a5-4947-95dd-d3c17b442063",
+                "a3e5560b-95a5-4947-95dd-d3c17b442063",
+                "c551105c-11ca-48e6-87bf-432692133018",
+                "c551105c-11ca-48e6-87bf-432692133018",
+                "c551105c-11ca-48e6-87bf-432692133018",
+                "593b390f-2a82-4e5e-b6aa-7653f4e9943c",
+                "593b390f-2a82-4e5e-b6aa-7653f4e9943c",
+                "593b390f-2a82-4e5e-b6aa-7653f4e9943c",
+                "8bf46f03-a99d-49dd-9837-7d82b2f19b35",
+                "8bf46f03-a99d-49dd-9837-7d82b2f19b35",
+                "8bf46f03-a99d-49dd-9837-7d82b2f19b35",
+                "bc2809a2-47d6-4826-a488-1ebd62198bec",
+                "bc2809a2-47d6-4826-a488-1ebd62198bec",
+                "bc2809a2-47d6-4826-a488-1ebd62198bec",
+                "2bcc4a3d-d59a-4bb7-8162-fa72d3662ab8",
+                "2bcc4a3d-d59a-4bb7-8162-fa72d3662ab8",
+                "2bcc4a3d-d59a-4bb7-8162-fa72d3662ab8",
+                "d1ca89da-f641-499a-971e-cede4fc47b1c",
+                "d1ca89da-f641-499a-971e-cede4fc47b1c",
+                "d1ca89da-f641-499a-971e-cede4fc47b1c"
+            ]
+        },
+        {
+            "id": "c22c311b-6c27-434c-8e7b-44c781e526d9",
+            "name": "自分で組んだデッキ",
+            "cardIds": [
+                "233007ce-79ca-4f11-9ce1-4e325d791f98",
+                "233007ce-79ca-4f11-9ce1-4e325d791f98",
+                "233007ce-79ca-4f11-9ce1-4e325d791f98",
+                "14caac71-a555-4a14-92a3-d5b7e8ed5fda",
+                "14caac71-a555-4a14-92a3-d5b7e8ed5fda",
+                "14caac71-a555-4a14-92a3-d5b7e8ed5fda",
+                "de140c58-d19d-415e-9b14-8635329c0ba7",
+                "de140c58-d19d-415e-9b14-8635329c0ba7",
+                "de140c58-d19d-415e-9b14-8635329c0ba7",
+                "c4a6a4ca-0245-4d4f-8cb0-299e2c5380aa",
+                "c4a6a4ca-0245-4d4f-8cb0-299e2c5380aa",
+                "c4a6a4ca-0245-4d4f-8cb0-299e2c5380aa",
+                "d2dcb917-9392-4d66-9792-1b3d2ee35996",
+                "d2dcb917-9392-4d66-9792-1b3d2ee35996",
+                "d2dcb917-9392-4d66-9792-1b3d2ee35996",
+                "72339e22-7b20-48c1-aa76-043e06bc0b47",
+                "72339e22-7b20-48c1-aa76-043e06bc0b47",
+                "72339e22-7b20-48c1-aa76-043e06bc0b47",
+                "5df522dc-a1c2-45d7-9e33-74ce65fb798b",
+                "5df522dc-a1c2-45d7-9e33-74ce65fb798b",
+                "5df522dc-a1c2-45d7-9e33-74ce65fb798b",
+                "0c5caaf8-161a-445d-b8f0-fa28d24e21e9",
+                "0c5caaf8-161a-445d-b8f0-fa28d24e21e9",
+                "0c5caaf8-161a-445d-b8f0-fa28d24e21e9",
+                "7f26d11b-5c7e-4283-bfad-7e83dc186efc",
+                "7f26d11b-5c7e-4283-bfad-7e83dc186efc",
+                "7f26d11b-5c7e-4283-bfad-7e83dc186efc",
+                "a43d73dd-2bc2-493d-b7f8-1bd04fdfbfe7",
+                "a43d73dd-2bc2-493d-b7f8-1bd04fdfbfe7",
+                "a43d73dd-2bc2-493d-b7f8-1bd04fdfbfe7",
+                "cab66153-05ea-4fec-b318-f7f594815249",
+                "cab66153-05ea-4fec-b318-f7f594815249",
+                "cab66153-05ea-4fec-b318-f7f594815249",
+                "aa9af5f3-8a34-4b40-9840-c05148920af6",
+                "aa9af5f3-8a34-4b40-9840-c05148920af6",
+                "aa9af5f3-8a34-4b40-9840-c05148920af6"
+            ]
+        }
+    ],
+    "effectPresets": [
+        {
+            "id": "e8bbeb9b-6249-4fa2-a676-d11550553859",
+            "name": "よく使う効果",
+            "effect": {
+                "locations": [
+                    "FIELD"
+                ],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [
+                    {
+                        "who": "SELF",
+                        "kind": "SPECIAL_SUMMON",
+                        "filters": [
+                            {
+                                "type": "category",
+                                "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                            }
+                        ],
+                        "except": true
+                    }
+                ],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "toHand",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "SPELL"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            },
+                            {
+                                "type": "reveal",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "HAND",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "duration": "MOMENT"
+                            },
+                            {
+                                "type": "toGrave",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": {
+                                        "type": "countValue",
+                                        "scope": {
+                                            "who": "SELF",
+                                            "zone": "HAND",
+                                            "filters": [
+                                                {
+                                                    "type": "category",
+                                                    "categoryId": "e25dfc9b-0e04-4cdf-b4df-ceffd51f182d"
+                                                },
+                                                {
+                                                    "type": "kind",
+                                                    "kind": "SPELL"
+                                                }
+                                            ],
+                                            "count": 1,
+                                            "selection": "ALL",
+                                            "selfOnly": false,
+                                            "countSpec": null,
+                                            "upTo": false,
+                                            "excludeSelf": false,
+                                            "triggerCard": null,
+                                            "zones": []
+                                        },
+                                        "multiplier": 1,
+                                        "base": 0
+                                    },
+                                    "upTo": true,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [
+                            1
+                        ],
+                        "linkedSteps": [
+                            2
+                        ],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            }
+        }
+    ]
+}

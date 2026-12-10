@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,6 +31,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,7 +50,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.cardforge.audio.Sfx
 import com.cardforge.data.AppSettings
 import com.cardforge.data.FxSpeed
@@ -382,4 +388,68 @@ internal fun sfxLabel(sfx: Sfx): String = when (sfx) {
     Sfx.SAVE -> "保存"
     Sfx.DELETE -> "削除"
     Sfx.DUEL_START -> "デュエル開始"
+}
+
+// ===========================================================================
+// 保存データを読めなかったときの知らせ
+// ===========================================================================
+
+/**
+ * 保存してあったカードデータを読めなかったときに出す知らせ。問題が無ければ何も出さない。
+ * 画面のいちばん外側（AppRoot の隣）に置く。
+ *
+ * 「初期データで始める」を押すまで、元のファイルは書き換わらない
+ * （[LibraryRepository.loadProblem] / [LibraryRepository.acknowledgeLoadProblem]）。
+ * 外側を押しても「戻る」でも閉じない。知らないうちに先へ進んで、データを失うことの無いようにする。
+ *
+ * [onQuit] を渡すと「アプリを閉じる」も出す。押せば何も書き換えずに終われる。
+ */
+@Composable
+fun LoadProblemDialog(repository: LibraryRepository, onQuit: (() -> Unit)? = null) {
+    val problem = repository.loadProblem ?: return
+    val hasCopy = problem.backupFileName != null
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        // 文字を大きくしている端末でも本文が画面に収まるよう、見出しは標準より一回り小さくする。
+        title = { Text("カードデータを読み込めませんでした", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "保存してあるカードとデッキを開けませんでした。" +
+                        if (hasCopy) "元のファイルはそのまま残してあり、写しも取りました。"
+                        else "元のファイルはそのまま残してありますが、写しは作れませんでした。"
+                )
+                Text(
+                    "「初期データで始める」を押すと、元のファイルを初期データで置き換えます" +
+                        (if (hasCopy) "（写しは残ります）。" else "。作ったカードとデッキは取り戻せなくなります。") +
+                        if (onQuit != null) "置き換えたくなければ「アプリを閉じる」を押してください。" else ""
+                )
+                // 問い合わせのときに伝えてもらうための控え。
+                Text(
+                    listOfNotNull(problem.backupFileName?.let { "写し: $it" }, problem.detail).joinToString("\n"),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { repository.acknowledgeLoadProblem() }) {
+                Text(
+                    "初期データで始める",
+                    // 写しが無いときは、押すと取り戻せない。色で念を押す。
+                    color = if (hasCopy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        dismissButton = if (onQuit == null) null else {
+            { TextButton(onClick = onQuit) { Text("アプリを閉じる") } }
+        }
+    )
 }

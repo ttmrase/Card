@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalView
 import com.cardforge.data.LibraryRepository
 import com.cardforge.ui.AppRoot
 import com.cardforge.ui.Feedback
+import com.cardforge.ui.LoadProblemDialog
 import com.cardforge.ui.LocalFeedback
 import com.cardforge.ui.SoundEngine
 import com.cardforge.ui.theme.CardForgeTheme
@@ -39,6 +40,9 @@ class MainActivity : ComponentActivity() {
                 val feedback = remember(view) { Feedback(engine, view) { repository.settings } }
                 CompositionLocalProvider(LocalFeedback provides feedback) {
                     AppRoot(repository)
+                    // 保存データを読めなかったときは、先へ進む前に知らせて選んでもらう。
+                    // 「アプリを閉じる」なら、何も書き換えずに終わる。
+                    LoadProblemDialog(repository, onQuit = { finish() })
                 }
             }
         }

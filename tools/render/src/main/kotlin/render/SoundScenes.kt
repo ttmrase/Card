@@ -333,6 +333,35 @@ object SoundScenes {
             }
         },
 
+        // 保存データを読めなかったときの知らせ。押すまで元のファイルは書き換わらない。
+        "snd-loadproblem" to {
+            for ((key, w, h, fs) in sizes) {
+                val dir = File("files-broken-${System.nanoTime()}").apply { mkdirs() }
+                System.setProperty("cardforge.files", dir.absolutePath)
+                val broken = "{ \"cards\": [ { \"id\": \"x\", \"name\": \"途中で切れたファイル"
+                File(dir, "library.json").writeText(broken)
+                val repo = LibraryRepository(Context()).also { it.load() }
+                var quit = 0
+                sceneAt("snd-loadproblem-$key", w, h, fs, content = {
+                    com.cardforge.ui.AppRoot(repo)
+                    com.cardforge.ui.LoadProblemDialog(repo, onQuit = { quit++ })
+                }) {
+                    advance(600)
+                    shot("0-dialog")
+                    dumpClickables()
+                    Thread.sleep(300)
+                    println("SFXLOG snd-loadproblem $key: problem=${repo.loadProblem != null} backup=${repo.loadProblem?.backupFileName?.take(15)}… original untouched=${File(dir, "library.json").readText() == broken} files=${dir.list()!!.sorted().map { it.take(14) }}")
+                    tap("アプリを閉じる", 1)
+                    println("SFXLOG snd-loadproblem $key: quit pressed=$quit, original untouched=${File(dir, "library.json").readText() == broken}")
+                    tap("初期データで始める", 1)
+                    advance(400)
+                    Thread.sleep(500)
+                    shot("1-after")
+                    println("SFXLOG snd-loadproblem $key: after agreeing problem=${repo.loadProblem != null} original replaced=${File(dir, "library.json").readText() != broken} files=${dir.list()!!.sorted().map { it.take(14) }}")
+                }
+            }
+        },
+
         // デュエルの上の帯（音・設定・ログの3つのボタン）と、歯車から開く設定のシート。
         "snd-header" to {
             engine

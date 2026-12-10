@@ -21,6 +21,9 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * カード・デッキ・マスターデータをアプリ内部ストレージの JSON に永続化する。
@@ -56,6 +59,44 @@ class LibraryRepository internal constructor(
     var library: Library by mutableStateOf(Library())
         private set
 
+    /**
+     * 保存を頼まれた、いちばん新しい状態。書く係はこれを書く。
+     * 頼まれた順に入れ替わるので、続けて変えたときに古い方が後から書かれて残ることが無い。
+     */
+    @Volatile
+    private var pendingLibrary: Library? = null
+
+    /** 最後にファイルへ書いた状態。同じものを二度書かないために覚えておく。 */
+    @Volatile
+    private var writtenLibrary: Library? = null
+
+    /**
+     * 保存してあったカードデータを読めなかったときの状況。読めていれば null。
+     *
+     * null でない間は、library.json には一切書かない。読めなかった元のファイルを、
+     * 利用者が知らないうちに初期データで置き換えてしまわないためで、
+     * [acknowledgeLoadProblem] が呼ばれて初めて書き始める。
+     * Compose の状態なので、画面はこれを見て知らせを出せる。
+     */
+    var loadProblem: LoadProblem? by mutableStateOf(null)
+        private set
+
+    /**
+     * 「読めなかったので初期データで始める」ことを、利用者が承知した。
+     * ここで初めて、いまの状態（初期データと、その後の変更）を library.json に書く。
+     * 読めなかった元のファイルの写し（library.broken-….json）は残る。
+     */
+    fun acknowledgeLoadProblem() {
+        if (loadProblem == null) return
+        loadProblem = null
+        holdWrites = false
+        persist()
+    }
+
+    /** library.json への書き込みを止めているか（[loadProblem] が残っている間）。書く係のスレッドから読む。 */
+    @Volatile
+    private var holdWrites = false
+
     // -- 設定 ---------------------------------------------------------------
 
     /**
@@ -75,6 +116,10 @@ class LibraryRepository internal constructor(
     var settings: AppSettings by mutableStateOf(AppSettings())
         private set
 
+    /** 保存を頼まれた、いちばん新しい設定。 */
+    @Volatile
+    private var pendingSettings: AppSettings? = null
+
     /** 最後にファイルへ書いた設定。同じものを二度書かないために覚えておく。 */
     @Volatile
     private var writtenSettings: AppSettings? = null
@@ -84,10 +129,12 @@ class LibraryRepository internal constructor(
         val next = block(settings).sanitized()
         if (next == settings) return
         settings = next
+        pendingSettings = next
         scope.launch {
             writeLock.withLock {
-                // 書く直前の値を使う。続けて変えたとき、古い値が後から書かれて残ることを防ぐ。
-                val latest = settings
+                // 頼まれた時点の値ではなく、いちばん新しい値を書く。
+                // 続けて変えたとき、古い値が後から書かれて残ることを防ぐ。
+                val latest = pendingSettings ?: return@withLock
                 if (latest == writtenSettings) return@withLock
                 runCatching {
                     writeAtomically(settingsFile, settingsJson.encodeToString(latest))
@@ -122,22 +169,74 @@ class LibraryRepository internal constructor(
         settings = loadSettings()
         writtenSettings = settings
 
-        val loaded = runCatching {
-            if (file.exists()) json.decodeFromString<Library>(file.readText())
-            else DefaultData.seed()
-        }.getOrElse { DefaultData.seed() }
+        val saved = file.exists()
+        var problem: LoadProblem? = null
+        val loaded: Library = if (!saved) migrated(DefaultData.seed()) else try {
+            // 古い形のカードの読み替えも、ここで失敗したら「読めなかった」として扱う。
+            migrated(json.decodeFromString<Library>(file.readText()))
+        } catch (error: Throwable) {
+            // 読めなかったファイルは捨てない。写しを取り、利用者が承知するまで元のファイルにも触れない。
+            // （黙って初期データに切り替えると、最初の編集で元のファイルが初期データに置き換わってしまう）
+            problem = LoadProblem(backupFileName = backUpBrokenFile(), detail = describe(error))
+            migrated(DefaultData.seed())
+        }
 
-        library = loaded.copy(cards = loaded.cards.map(LegacyMigration::migrate))
+        holdWrites = problem != null
+        loadProblem = problem
+        library = loaded
+        // 読めたものは、もうファイルにある。
+        if (saved && problem == null) writtenLibrary = loaded
         // 初回起動時など、まだファイルが無ければ書き出しておく。
-        if (!file.exists()) persist()
+        if (!saved) persist()
+    }
+
+    private fun migrated(library: Library): Library =
+        library.copy(cards = library.cards.map(LegacyMigration::migrate))
+
+    /**
+     * 読めなかった library.json の写しを library.broken-<日時>.json として残し、その名前を返す。
+     * 写しを作れなかったら null。
+     */
+    private fun backUpBrokenFile(): String? = runCatching {
+        val bytes = file.readBytes()
+        // 直さないまま起動するたびに、同じ写しが増えていかないようにする。
+        brokenBackups().firstOrNull { it.length() == bytes.size.toLong() && it.readBytes().contentEquals(bytes) }
+            ?.let { return@runCatching it.name }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        var target = File(filesDir, "$BROKEN_PREFIX$stamp.json")
+        var n = 2
+        while (target.exists()) target = File(filesDir, "$BROKEN_PREFIX$stamp-${n++}.json")
+        FileOutputStream(target).use { out ->
+            out.write(bytes)
+            runCatching { out.fd.sync() }
+        }
+        target.name
+    }.getOrNull()
+
+    /** これまでに残した、読めなかったファイルの写し。 */
+    private fun brokenBackups(): List<File> =
+        filesDir.listFiles { f -> f.isFile && f.name.startsWith(BROKEN_PREFIX) && f.name.endsWith(".json") }
+            ?.toList().orEmpty()
+
+    /** 失敗の中身を、問い合わせのときに伝えられる短い1行にする。 */
+    private fun describe(error: Throwable): String {
+        val message = error.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        return (error::class.simpleName.orEmpty() + if (message.isEmpty()) "" else ": $message").take(160)
     }
 
     private fun persist() {
-        val snapshot = library
+        pendingLibrary = library
         scope.launch {
             writeLock.withLock {
+                // 読めなかった元のファイルは、利用者が承知するまで上書きしない。
+                if (holdWrites) return@withLock
+                // 頼まれた時点の状態ではなく、いちばん新しい状態を書く。
+                // 続けて変えたとき、古い状態が後から書かれて残ることを防ぐ。
+                val latest = pendingLibrary ?: return@withLock
+                if (latest === writtenLibrary) return@withLock
                 runCatching {
-                    writeAtomically(file, json.encodeToString(snapshot))
+                    writeAtomically(file, json.encodeToString(latest))
+                    writtenLibrary = latest
                 }
             }
         }
@@ -319,11 +418,16 @@ class LibraryRepository internal constructor(
 
     /** どのカードからも参照されていないイラストを削除する。 */
     fun pruneUnusedImages() {
+        // 読めなかったデータの確認が済むまでは消さない。
+        // いまの一覧は初期データなので、利用者の絵がすべて「使われていない」に見えてしまう。
+        if (holdWrites) return
         val used = library.cards.mapNotNull { it.imagePath }.toSet()
         scope.launch {
             runCatching {
+                // 読めなかったファイルの写しが指している絵も残す。写しを後で読み直せたときに、絵が欠けないように。
+                val keptByBackups = brokenBackups().joinToString("\n") { runCatching { it.readText() }.getOrDefault("") }
                 imageDir.listFiles()?.forEach { f ->
-                    if (f.absolutePath !in used) f.delete()
+                    if (f.absolutePath !in used && f.name !in keptByBackups) f.delete()
                 }
             }
         }
@@ -475,8 +579,19 @@ class LibraryRepository internal constructor(
 
     private companion object {
         const val MAX_IMAGE_SIZE = 1024
+
+        /** 読めなかった library.json の写しの名前の頭。 */
+        const val BROKEN_PREFIX = "library.broken-"
     }
 }
+
+/** 保存してあったカードデータを読めなかったときの状況。 */
+data class LoadProblem(
+    /** 読めなかったファイルの写しの名前（library.broken-<日時>.json）。写しも作れなかったら null。 */
+    val backupFileName: String?,
+    /** 何が起きたかの短い説明。問い合わせのときに伝えてもらうためのもの。 */
+    val detail: String
+)
 
 enum class MasterKind(val label: String) {
     ATTRIBUTE("属性"),
