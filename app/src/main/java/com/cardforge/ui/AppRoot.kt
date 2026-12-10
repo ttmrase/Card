@@ -20,9 +20,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -74,11 +77,20 @@ data class NavEntry(val key: String, val depth: Int, val screen: Screen)
  * 残っているので、そこから二度押しされた「戻る」や「開く」で、段が余分に動くのを防ぐ。
  */
 @Stable
-class NavStack internal constructor(initial: List<NavEntry>, private var nextId: Int) {
+class NavStack internal constructor(
+    initial: List<NavEntry>,
+    private var nextId: Int,
+    droppedKeys: List<String> = emptyList()
+) {
 
     constructor() : this(listOf(NavEntry("n0", 0, Screen.Home)), 1)
 
     private val entries = mutableStateListOf<NavEntry>().apply { addAll(initial) }
+
+    /** 復元のときに外した段の名前。状態の置き場に残った分を捨てるために、一度だけ渡す。 */
+    private val dropped = droppedKeys.toMutableList()
+
+    internal fun takeDroppedKeys(): List<String> = dropped.toList().also { dropped.clear() }
 
     /** いま見えている画面の段。 */
     val top: NavEntry get() = entries.last()
@@ -109,10 +121,97 @@ class NavStack internal constructor(initial: List<NavEntry>, private var nextId:
         entries.removeAt(entries.lastIndex)
         return true
     }
+
+    /**
+     * 保存用の形にする。文字だけの並び: 次に使う番号、そのあと段ごとに「名前」「画面」。
+     * 文字だけにしておけば、Android が画面を作り直すときにも、アプリを裏で止められたときにも持ち越せる。
+     */
+    internal fun save(): List<String> =
+        listOf(nextId.toString()) + entries.flatMap { listOf(it.key, encodeScreen(it.screen)) }
+
+    companion object {
+        /**
+         * [save] の並びから作り直す。
+         *
+         * デュエルの中身（盤面）は保存していないので、デュエルの段は「デュエル準備」に替える。
+         * すぐ下がデュエル準備なら、その段に戻すだけにする（準備の画面が2枚重ならないように）。
+         * 読めない段は捨てる。何も残らなければホームから始める。
+         */
+        internal fun restore(saved: List<String>): NavStack {
+            val restored = mutableListOf<NavEntry>()
+            val dropped = mutableListOf<String>()
+            var nextId = saved.firstOrNull()?.toIntOrNull() ?: 0
+            fun freshKey() = "n${nextId++}"
+
+            saved.drop(1).chunked(2).forEach { pair ->
+                val key = pair[0]
+                val code = pair.getOrNull(1)
+                // 名前の番号は、これから付ける番号と重ならないようにする。
+                key.removePrefix("n").toIntOrNull()?.let { nextId = maxOf(nextId, it + 1) }
+                when (val screen = code?.let(::decodeScreen)) {
+                    null -> dropped += key
+                    is Screen.Duel -> {
+                        dropped += key
+                        if (restored.lastOrNull()?.screen != Screen.DuelSetup) {
+                            restored += NavEntry(freshKey(), restored.size, Screen.DuelSetup)
+                        }
+                    }
+                    else -> restored += NavEntry(key, restored.size, screen)
+                }
+            }
+            if (restored.firstOrNull()?.screen != Screen.Home) {
+                dropped += restored.map { it.key }
+                restored.clear()
+                restored += NavEntry(freshKey(), 0, Screen.Home)
+            }
+            return NavStack(restored, nextId, dropped)
+        }
+
+        /** rememberSaveable に入れるための変換。 */
+        val Saver: Saver<NavStack, Any> = listSaver(save = { it.save() }, restore = { restore(it) })
+    }
 }
 
+/**
+ * 画面の重なりを作る。Android に画面を作り直されても
+ * （アプリを裏で止められたあとに戻ってきたときなど）、同じ重なりに戻る。
+ */
 @Composable
-fun rememberNavStack(): NavStack = remember { NavStack() }
+fun rememberNavStack(): NavStack = rememberSaveable(saver = NavStack.Saver) { NavStack() }
+
+// 保存用の画面の名前。カードやデッキの ID はそのまま後ろに付ける。
+private const val CODE_CARD = "card:"
+private const val CODE_DECK = "deck:"
+
+internal fun encodeScreen(screen: Screen): String = when (screen) {
+    Screen.Home -> "home"
+    Screen.CardList -> "cards"
+    is Screen.CardEdit -> screen.cardId?.let { CODE_CARD + it } ?: "card-new"
+    Screen.MasterData -> "master"
+    Screen.DeckList -> "decks"
+    is Screen.DeckEdit -> screen.deckId?.let { CODE_DECK + it } ?: "deck-new"
+    Screen.DuelSetup -> "setup"
+    // デュエルの設定や盤面は持ち越さない。復元のときに「デュエル準備」に替える。
+    is Screen.Duel -> "duel"
+}
+
+/** [encodeScreen] の逆。知らない名前は null。デュエルは中身の無い印として返す（[NavStack.restore] が替える）。 */
+internal fun decodeScreen(code: String): Screen? = when {
+    code == "home" -> Screen.Home
+    code == "cards" -> Screen.CardList
+    code == "card-new" -> Screen.CardEdit(null)
+    code.startsWith(CODE_CARD) -> Screen.CardEdit(code.removePrefix(CODE_CARD))
+    code == "master" -> Screen.MasterData
+    code == "decks" -> Screen.DeckList
+    code == "deck-new" -> Screen.DeckEdit(null)
+    code.startsWith(CODE_DECK) -> Screen.DeckEdit(code.removePrefix(CODE_DECK))
+    code == "setup" -> Screen.DuelSetup
+    code == "duel" -> RestoredDuel
+    else -> null
+}
+
+/** 復元のときだけ使う、中身の無いデュエルの印。画面には出さない。 */
+private val RestoredDuel = Screen.Duel(DuelConfig("", "", "", "", versusAi = true))
 
 // ===========================================================================
 // 切り替えの動き
@@ -171,6 +270,10 @@ fun NavStackHost(
     content: @Composable (NavEntry) -> Unit
 ) {
     val holder = rememberSaveableStateHolder()
+    // 復元で外した段（デュエルなど）の分が置き場に残っていれば捨てる。
+    LaunchedEffect(stack) {
+        stack.takeDroppedKeys().forEach(holder::removeState)
+    }
     AnimatedContent(
         targetState = stack.top,
         // 下地は一番暗い色。デュエルの出入りは、この色を一度見せてから現れる。

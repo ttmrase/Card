@@ -1,7 +1,10 @@
 package com.cardforge
 
+import com.cardforge.ui.DuelConfig
 import com.cardforge.ui.NavStack
 import com.cardforge.ui.Screen
+import com.cardforge.ui.decodeScreen
+import com.cardforge.ui.encodeScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -11,8 +14,9 @@ import org.junit.Test
 /**
  * 画面の重なり（[NavStack]）の決まりごと。
  *
- * 切り替えの動きの間は前の画面もまだ残っているので、そこからの二度押しで
- * 段が余分に積まれたり外れたりしないことを確かめる。
+ * - 切り替えの動きの間は前の画面もまだ残っているので、そこからの二度押しで
+ *   段が余分に積まれたり外れたりしないこと。
+ * - 保存して作り直しても同じ重なりに戻ること。デュエルだけは「デュエル準備」に戻ること。
  */
 class NavStackTest {
 
@@ -79,6 +83,99 @@ class NavStackTest {
         assertFalse(stack.pop(from = editor))
 
         assertEquals(Screen.CardList, stack.top.screen)
+    }
+
+    // ---- 保存と復元 ---------------------------------------------------------
+
+    private fun config() = DuelConfig("deckA", "deckB", "あなた", "CPU", versusAi = true)
+
+    @Test
+    fun aSavedStackComesBackWithTheSameScreensAndKeys() {
+        val stack = NavStack()
+        stack.push(Screen.CardList)
+        stack.push(Screen.CardEdit("card-1"))
+        val saved = stack.save()
+        // 保存するのは文字だけ。Android が持ち越せる形であること。
+        assertTrue(saved.all { it is String })
+
+        val restored = NavStack.restore(saved)
+        assertEquals(stack.snapshot, restored.snapshot)
+        assertTrue(restored.takeDroppedKeys().isEmpty())
+
+        // 復元のあとに開いた画面の名前が、残っている段と重ならない。
+        restored.push(Screen.MasterData)
+        assertEquals(restored.snapshot.size, restored.snapshot.map { it.key }.toSet().size)
+    }
+
+    @Test
+    fun everyScreenSurvivesSavingExceptTheDuelItself() {
+        val screens = listOf(
+            Screen.Home, Screen.CardList, Screen.CardEdit("a:b|c"), Screen.CardEdit(null), Screen.MasterData,
+            Screen.DeckList, Screen.DeckEdit("d-1"), Screen.DeckEdit(null), Screen.DuelSetup
+        )
+        screens.forEach { screen ->
+            assertEquals(screen, decodeScreen(encodeScreen(screen)))
+        }
+        // デュエルは中身を持ち越さない。
+        assertTrue(decodeScreen(encodeScreen(Screen.Duel(config()))) is Screen.Duel)
+        assertNotEquals(Screen.Duel(config()), decodeScreen(encodeScreen(Screen.Duel(config()))))
+        assertEquals(null, decodeScreen("something-new"))
+    }
+
+    @Test
+    fun aRestoredDuelGoesBackToTheSetupScreenUnderIt() {
+        val stack = NavStack()
+        stack.push(Screen.DuelSetup)
+        val setup = stack.top
+        stack.push(Screen.Duel(config()))
+        val duel = stack.top
+
+        val restored = NavStack.restore(stack.save())
+
+        assertEquals(listOf(Screen.Home, Screen.DuelSetup), restored.snapshot.map { it.screen })
+        // 準備の画面は元の段のまま（選んでいたデッキなどの状態を引き継げる）。
+        assertEquals(setup.key, restored.top.key)
+        // デュエルの段の状態は捨てる対象になる。
+        assertEquals(listOf(duel.key), restored.takeDroppedKeys())
+        assertTrue(restored.takeDroppedKeys().isEmpty())
+    }
+
+    @Test
+    fun aRestoredDuelWithoutASetupScreenUnderItBecomesOne() {
+        // いまの画面の流れでは起きないが、起きても迷子にしない。
+        val restored = NavStack.restore(listOf("5", "n0", "home", "n4", "duel"))
+
+        assertEquals(listOf(Screen.Home, Screen.DuelSetup), restored.snapshot.map { it.screen })
+        assertEquals(listOf(0, 1), restored.snapshot.map { it.depth })
+        assertNotEquals("n4", restored.top.key)
+        assertEquals(listOf("n4"), restored.takeDroppedKeys())
+    }
+
+    @Test
+    fun unreadableSavedDataFallsBackToHome() {
+        listOf(
+            emptyList(),
+            listOf("x"),
+            listOf("3", "n0"),
+            listOf("3", "n1", "cards", "n2", "card:c1"),
+            listOf("2", "n0", "unknown-screen")
+        ).forEach { saved ->
+            val restored = NavStack.restore(saved)
+            assertEquals("for $saved", Screen.Home, restored.snapshot.first().screen)
+            assertEquals("for $saved", 1, restored.size)
+            assertFalse(restored.canPop)
+        }
+    }
+
+    @Test
+    fun anUnknownScreenInTheMiddleIsSkippedAndDepthsStayInOrder() {
+        val restored = NavStack.restore(listOf("9", "n0", "home", "n3", "from-a-newer-version", "n7", "decks"))
+
+        assertEquals(listOf(Screen.Home, Screen.DeckList), restored.snapshot.map { it.screen })
+        assertEquals(listOf(0, 1), restored.snapshot.map { it.depth })
+        assertEquals(listOf("n3"), restored.takeDroppedKeys())
+        restored.push(Screen.DeckEdit(null))
+        assertEquals("n9", restored.top.key)
     }
 
     @Test

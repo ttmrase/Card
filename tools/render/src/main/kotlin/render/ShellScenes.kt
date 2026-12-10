@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
@@ -114,6 +115,45 @@ object ShellScenes {
                 }
             }
         }
+    }
+
+    /**
+     * Android に画面を作り直されるのをまねる道具。
+     * [recreate] で、保存 → 画面を全部捨てる → 保存した値を渡して作り直す、を行う。
+     * （本物では保存した値が一度 Bundle を通る。ここでは通らないので、入っている型を印字して確かめる。）
+     */
+    private class Recreator {
+        var alive by mutableStateOf(true)
+        var registry by mutableStateOf(SaveableStateRegistry(restoredValues = null, canBeSaved = { true }))
+
+        fun recreate(scene: Scene): Map<String, List<Any?>> {
+            val saved = registry.performSave()
+            alive = false
+            scene.advance(32)
+            registry = SaveableStateRegistry(restoredValues = saved, canBeSaved = { true })
+            alive = true
+            scene.advance(64)
+            return saved
+        }
+    }
+
+    @Composable
+    private fun Recreatable(recreator: Recreator, content: @Composable () -> Unit) {
+        if (recreator.alive) {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides recreator.registry) { content() }
+        }
+    }
+
+    /** 保存された値に入っている型の名前（入れ子の中まで）。 */
+    private fun typesIn(value: Any?, into: MutableSet<String> = sortedSetOf()): Set<String> {
+        when (value) {
+            null -> into += "null"
+            is Map<*, *> -> value.forEach { (k, v) -> typesIn(k, into); typesIn(v, into) }
+            is Iterable<*> -> value.forEach { typesIn(it, into) }
+            is androidx.compose.runtime.MutableState<*> -> { into += "MutableState"; typesIn(value.value, into) }
+            else -> into += value::class.simpleName ?: "?"
+        }
+        return into
     }
 
     /** 保存される状態のうち、段ごとの置き場（SaveableStateHolder）が持っている段の名前。 */
@@ -215,6 +255,43 @@ object ShellScenes {
                 val after = onScreen()
                 note("cards in the middle of the screen before: ${before.size}, the same ones in the same order after coming back: ${before == after}")
                 note("top of them at y=${yOf(before.first())} dp before and after: ${yOf(after.first())} dp")
+                strip(scale = 0.3f)
+            }
+        },
+
+        // 画面を作り直されても、同じ画面・同じ重なりに戻る。デュエルの途中だった場合は「デュエル準備」に戻る。
+        "shell-recreate" to {
+            val repo = freshRepository()
+            val names = repo.library.cards.map { it.name }.toSet()
+            val recreator = Recreator()
+            scene("shell-recreate", { Recreatable(recreator) { AppRoot(repo) } }) {
+                tap("カードを作る"); advance(400)
+                drag("アララギの守護竜", -500f)
+                val onScreen = { visibleTexts().filter { it in names && yOf(it) in 200f..(hDp - 200f) } }
+                val listBefore = onScreen()
+                val opened = listBefore[listBefore.size / 2]
+                press(opened); advance(500)
+                shot("0-editor")
+                val saved = recreator.recreate(this)
+                note("saved value types: ${typesIn(saved)}")
+                shot("1-editor-after-recreate")
+                note("still on the editor of the same card: ${exists("カードを編集") && exists(opened)}")
+                tapDesc("戻る"); advance(500)
+                shot("2-back-to-list")
+                note("list under it is at the same position: ${listBefore == onScreen()}")
+                note("back handled: ${back()}"); advance(500)
+                shot("3-home")
+
+                tap("デュエルを始める"); advance(400)
+                press("デュエル開始"); advance(2000)
+                shot("4-duel")
+                recreator.recreate(this)
+                advance(500)
+                shot("5-after-recreate-setup")
+                note("a duel that was recreated shows the setup screen: ${exists("デュエル準備") && !exists("ターン終了")}")
+                note("back handled: ${back()}"); advance(500)
+                shot("6-home")
+                note("one more back is not handled (home is the bottom): ${!back()}")
                 strip(scale = 0.3f)
             }
         },

@@ -9,10 +9,14 @@
         android:supportsRtl="false"
         android:theme="@style/Theme.CardForge">
 
+        <!--
+             configChanges: 画面の大きさ・文字の大きさ・表示サイズ・言語・キーボードの付け外しでは、
+             画面を作り直さずに Compose がその場で描き直す。作り直されるとデュエルの盤面が失われるため。
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|locale|layoutDirection|keyboard|keyboardHidden|navigation|uiMode"
             android:label="@string/app_name"
             android:theme="@style/Theme.CardForge">
             <intent-filter>
