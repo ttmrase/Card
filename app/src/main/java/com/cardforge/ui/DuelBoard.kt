@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -470,10 +471,23 @@ fun OwnHand(
     onLongClick: (CardInstance) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val listState = rememberLazyListState()
+    // 横並びのリストは、見えていた先頭のカードを基準に位置を保つ。そのため、発動をやめて
+    // カードが手札の先頭に戻ってくると、そのカードが左へ隠れてしまう。
+    // 先頭を見ていたのなら、戻ってきたカードが見えるように先頭へ合わせ直す。
+    val firstUid = player.hand.firstOrNull()?.uid
+    LaunchedEffect(firstUid) {
+        // 並べ直しが済むのを1コマ待ってから位置を見る。
+        withFrameNanos { }
+        if (listState.firstVisibleItemIndex == 1 && listState.firstVisibleItemScrollOffset == 0) {
+            listState.scrollToItem(0)
+        }
+    }
     LazyRow(
         modifier
             .fillMaxWidth()
             .onGloballyPositioned { fx.anchor(Anchor.hand(player.index), it.windowRect()) },
+        state = listState,
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
     ) {

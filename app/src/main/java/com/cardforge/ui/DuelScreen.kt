@@ -877,7 +877,7 @@ private fun PromptDialog(
 
     when (prompt) {
         is DuelPrompt.Confirm -> AlertDialog(
-            onDismissRequest = { controller.resolveConfirm(false) },
+            onDismissRequest = { controller.resolveConfirm(false, prompt) },
             title = { Text(who) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -886,10 +886,10 @@ private fun PromptDialog(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { controller.resolveConfirm(true) }) { Text("はい") }
+                TextButton(onClick = { controller.resolveConfirm(true, prompt) }) { Text("はい") }
             },
             dismissButton = {
-                TextButton(onClick = { controller.resolveConfirm(false) }) { Text("いいえ") }
+                TextButton(onClick = { controller.resolveConfirm(false, prompt) }) { Text("いいえ") }
             }
         )
 
@@ -991,13 +991,18 @@ private fun CardSelectionDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { controller.resolveSelection(picked.toList()) },
+                onClick = { controller.resolveSelection(picked.toList(), prompt) },
                 enabled = picked.size >= prompt.min
             ) { Text("決定") }
         },
         dismissButton = {
-            if (prompt.min == 0) {
-                TextButton(onClick = { controller.resolveSelection(emptyList()) }) {
+            if (prompt.cancellable) {
+                // コストやリリースの選択は、まだ何も払っていない間ならやめられる。
+                TextButton(onClick = { controller.cancelPrompt(prompt) }) {
+                    Text("やめる")
+                }
+            } else if (prompt.min == 0) {
+                TextButton(onClick = { controller.resolveSelection(emptyList(), prompt) }) {
                     Text("発動しない")
                 }
             }

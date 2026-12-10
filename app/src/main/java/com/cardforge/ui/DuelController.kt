@@ -22,6 +22,15 @@ sealed interface DuelPrompt {
     /** この問い合わせのきっかけになったカード。無い場合は null。 */
     val subject: CardInstance? get() = null
 
+    /**
+     * エンジンが付けた説明：何のための問い合わせか、やめられるか、何に対する応答か、
+     * 選択肢それぞれの効果の文。画面はここを読んで見せ方を決める。
+     */
+    val info: PromptInfo get() = PromptInfo(subject = subject)
+
+    /** 「やめる」を出してよいか。出せるときは [DuelController.cancelPrompt] で答える。 */
+    val cancellable: Boolean get() = info.cancellable
+
     data class CardSelection(
         override val playerIndex: Int,
         override val message: String,
@@ -30,22 +39,31 @@ sealed interface DuelPrompt {
         val max: Int,
         val deferred: CompletableDeferred<List<CardInstance>>,
         /** この問い合わせのきっかけになったカード。中身を確かめられるようにする。 */
-        override val subject: CardInstance? = null
+        override val subject: CardInstance? = null,
+        override val info: PromptInfo = PromptInfo(subject = subject)
     ) : DuelPrompt
 
     data class Confirm(
         override val playerIndex: Int,
         override val message: String,
         val deferred: CompletableDeferred<Boolean>,
-        override val subject: CardInstance? = null
+        override val subject: CardInstance? = null,
+        override val info: PromptInfo = PromptInfo(subject = subject)
     ) : DuelPrompt
 
     data class Options(
         override val playerIndex: Int,
         override val message: String,
         val options: List<String>,
-        val deferred: CompletableDeferred<Int>
-    ) : DuelPrompt
+        val deferred: CompletableDeferred<Int>,
+        override val info: PromptInfo = PromptInfo()
+    ) : DuelPrompt {
+        /** どのカードについての選択か。 */
+        override val subject: CardInstance? get() = info.subject
+
+        /** [index] 番目の選択肢の効果の文。エンジンが付けていなければ null。 */
+        fun textOf(index: Int): String? = info.optionTexts.getOrNull(index)?.takeIf { it.isNotBlank() }
+    }
 }
 
 /**
@@ -276,6 +294,33 @@ class DuelController(
     }
 
     /**
+     * いま出ている問い合わせを「やめる」。やめられる問い合わせ（[DuelPrompt.cancellable]）で
+     * なければ何もせずに false を返す。
+     *
+     * やめると、エンジンは何も払わず、カードも元の場所に戻して、その操作を終える。
+     */
+    fun cancelPrompt(of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt ?: return false
+        if (of != null && of !== prompt) return false
+        if (!prompt.cancellable) return false
+        when (prompt) {
+            is DuelPrompt.CardSelection -> {
+                pendingPrompt = null
+                prompt.deferred.complete(emptyList())
+            }
+
+            is DuelPrompt.Options -> {
+                pendingPrompt = null
+                prompt.deferred.complete(Interaction.OPTION_CANCELLED)
+            }
+
+            // はい／いいえの問い合わせは「いいえ」がやめることに当たるので、ここでは扱わない。
+            is DuelPrompt.Confirm -> return false
+        }
+        return true
+    }
+
+    /**
      * AI の番を始める。画面から、手番が変わったときに呼ぶ。
      *
      * 画面の置き場で動かすので、手番が戻って呼び出し元の処理が止められても、
@@ -339,11 +384,21 @@ class DuelController(
             min: Int,
             max: Int,
             subject: CardInstance?
+        ): List<CardInstance> =
+            chooseCards(playerIndex, prompt, candidates, min, max, PromptInfo(subject = subject))
+
+        override suspend fun chooseCards(
+            playerIndex: Int,
+            prompt: String,
+            candidates: List<CardInstance>,
+            min: Int,
+            max: Int,
+            info: PromptInfo
         ): List<CardInstance> {
             if (candidates.isEmpty()) return emptyList()
             val deferred = CompletableDeferred<List<CardInstance>>()
             pendingPrompt = DuelPrompt.CardSelection(
-                playerIndex, prompt, candidates, min, max, deferred, subject
+                playerIndex, prompt, candidates, min, max, deferred, info.subject, info
             )
             return deferred.await()
         }
@@ -361,9 +416,15 @@ class DuelController(
             playerIndex: Int,
             prompt: String,
             subject: CardInstance?
+        ): Boolean = confirm(playerIndex, prompt, PromptInfo(subject = subject))
+
+        override suspend fun confirm(
+            playerIndex: Int,
+            prompt: String,
+            info: PromptInfo
         ): Boolean {
             val deferred = CompletableDeferred<Boolean>()
-            pendingPrompt = DuelPrompt.Confirm(playerIndex, prompt, deferred, subject)
+            pendingPrompt = DuelPrompt.Confirm(playerIndex, prompt, deferred, info.subject, info)
             return deferred.await()
         }
 
@@ -371,10 +432,19 @@ class DuelController(
             playerIndex: Int,
             prompt: String,
             options: List<String>
+        ): Int = chooseOption(playerIndex, prompt, options, PromptInfo())
+
+        override suspend fun chooseOption(
+            playerIndex: Int,
+            prompt: String,
+            options: List<String>,
+            info: PromptInfo
         ): Int {
-            if (options.size <= 1) return 0
+            // 選ぶものが1つしかなくても、やめられる問い合わせなら聞く（やめる機会を残す）。
+            if (options.isEmpty()) return 0
+            if (options.size == 1 && !info.cancellable) return 0
             val deferred = CompletableDeferred<Int>()
-            pendingPrompt = DuelPrompt.Options(playerIndex, prompt, options, deferred)
+            pendingPrompt = DuelPrompt.Options(playerIndex, prompt, options, deferred, info)
             return deferred.await()
         }
 
@@ -435,6 +505,34 @@ private class RoutingInteraction(
         prompt: String,
         options: List<String>
     ): Int = of(playerIndex).chooseOption(playerIndex, prompt, options)
+
+    // 説明付きの問い合わせも、そのまま相手先へ渡す（ここで落とすと画面に届かない）。
+
+    override suspend fun chooseCards(
+        playerIndex: Int,
+        prompt: String,
+        candidates: List<CardInstance>,
+        min: Int,
+        max: Int,
+        info: PromptInfo
+    ): List<CardInstance> =
+        of(playerIndex).chooseCards(playerIndex, prompt, candidates, min, max, info)
+
+    override suspend fun confirm(
+        playerIndex: Int,
+        prompt: String,
+        info: PromptInfo
+    ): Boolean = of(playerIndex).confirm(playerIndex, prompt, info)
+
+    override suspend fun chooseOption(
+        playerIndex: Int,
+        prompt: String,
+        options: List<String>,
+        info: PromptInfo
+    ): Int = of(playerIndex).chooseOption(playerIndex, prompt, options, info)
+
+    override fun skipsResponses(playerIndex: Int): Boolean =
+        of(playerIndex).skipsResponses(playerIndex)
 
     override suspend fun notify(playerIndex: Int, message: String) =
         of(playerIndex).notify(playerIndex, message)
