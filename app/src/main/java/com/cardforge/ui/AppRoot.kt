@@ -3,6 +3,7 @@ package com.cardforge.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
@@ -15,8 +16,25 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -33,10 +51,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
+import com.cardforge.ui.theme.Accent
 import com.cardforge.ui.theme.Ink
 
 /** アプリ内の画面。ナビゲーションは単純なスタックで管理する。 */
@@ -49,6 +72,9 @@ sealed interface Screen {
     data class DeckEdit(val deckId: String?) : Screen
     data object DuelSetup : Screen
     data class Duel(val config: DuelConfig) : Screen
+
+    /** 遊び方。[topic] の章を開いた状態で始まる。 */
+    data class Help(val topic: HelpTopic = HelpTopic.RULES) : Screen
 }
 
 data class DuelConfig(
@@ -188,6 +214,7 @@ fun rememberNavStack(): NavStack = rememberSaveable(saver = NavStack.Saver) { Na
 // 保存用の画面の名前。カードやデッキの ID はそのまま後ろに付ける。
 private const val CODE_CARD = "card:"
 private const val CODE_DECK = "deck:"
+private const val CODE_HELP = "help:"
 
 internal fun encodeScreen(screen: Screen): String = when (screen) {
     Screen.Home -> "home"
@@ -199,6 +226,7 @@ internal fun encodeScreen(screen: Screen): String = when (screen) {
     Screen.DuelSetup -> "setup"
     // デュエルの設定や盤面は持ち越さない。復元のときに「デュエル準備」に替える。
     is Screen.Duel -> "duel"
+    is Screen.Help -> CODE_HELP + screen.topic.name
 }
 
 /** [encodeScreen] の逆。知らない名前は null。デュエルは中身の無い印として返す（[NavStack.restore] が替える）。 */
@@ -213,8 +241,22 @@ internal fun decodeScreen(code: String): Screen? = when {
     code.startsWith(CODE_DECK) -> Screen.DeckEdit(code.removePrefix(CODE_DECK))
     code == "setup" -> Screen.DuelSetup
     code == "duel" -> RestoredDuel
+    // 章の名前が読めなくても、遊び方そのものは開く。
+    code.startsWith(CODE_HELP) -> Screen.Help(helpTopicOf(code.removePrefix(CODE_HELP)) ?: HelpTopic.RULES)
     else -> null
 }
+
+private fun helpTopicOf(name: String): HelpTopic? = HelpTopic.entries.firstOrNull { it.name == name }
+
+/**
+ * 途中のものを持っている画面か。
+ *
+ * デュエルの盤面、編集中のカードやデッキ、デュエル準備で選んだ内容は、その画面が出ている間だけ持っている。
+ * 上に別の画面を開くと、下の画面は一度片付けられ、rememberSaveable に入れていないものは消える。
+ * こういう画面から遊び方を開くときは、画面を替えずに上へ重ねる（[AppNav.openHelp]）。
+ */
+internal fun holdsWorkInProgress(screen: Screen): Boolean =
+    screen is Screen.Duel || screen is Screen.CardEdit || screen is Screen.DeckEdit || screen == Screen.DuelSetup
 
 /** 復元のときだけ使う、中身の無いデュエルの印。画面には出さない。 */
 private val RestoredDuel = Screen.Duel(DuelConfig("", "", "", "", versusAi = true))
@@ -328,14 +370,23 @@ fun NavStackHost(
 /**
  * どの画面からでも使える、アプリ共通の行き先。
  *
- * 画面の引数を増やさずに、設定を開けるようにするためのもの:
- * `val nav = LocalAppNav.current` として `nav.openSettings()`。
+ * 画面の引数を増やさずに、設定や遊び方を開けるようにするためのもの:
+ * `val nav = LocalAppNav.current` として `nav.openSettings()`、`nav.openHelp(HelpTopic.EFFECT_TEXT)`。
  * ダイアログやシートの中から呼ぶときは、先に自分を閉じること（閉じないと、その下に開いてしまう）。
  */
 @Stable
 interface AppNav {
-    /** 設定のシート（音・振動・演出の速さなど）を開く。 */
+    /** 設定のシート（音・振動・演出の速さなど）を開く。下に「遊び方・ルールを見る」の行が付く。 */
     fun openSettings()
+
+    /**
+     * 遊び方を、[topic] の章から開く。
+     *
+     * デュエルの途中や、カード・デッキの編集中、デュエル準備の画面からは、その画面を残したまま
+     * 上に重ねて開く（閉じれば、盤面も書きかけの内容も元のまま）。
+     * それ以外の画面からは、ふつうの画面として開く。もう遊び方を開いていれば何もしない。
+     */
+    fun openHelp(topic: HelpTopic = HelpTopic.RULES)
 }
 
 /** [AppRoot] の外（プレビューや、画面だけを置いた確認用の場面）では、呼んでも何も起きない。 */
@@ -343,6 +394,7 @@ val LocalAppNav = staticCompositionLocalOf<AppNav> { NoAppNav }
 
 private object NoAppNav : AppNav {
     override fun openSettings() = Unit
+    override fun openHelp(topic: HelpTopic) = Unit
 }
 
 /**
@@ -360,7 +412,8 @@ fun AppRoot(repository: LibraryRepository, onQuit: (() -> Unit)? = null) {
 
 /**
  * 画面の中身を除いた土台。重なりの管理、端末の「戻る」、どの画面からも引けるもの
- * （マスターデータ、[LocalAppNav]）、設定のシート、保存データを読めなかったときの知らせを受け持つ。
+ * （マスターデータ、[LocalAppNav]）、設定のシート、画面の上に重ねる遊び方、
+ * 保存データを読めなかったときの知らせを受け持つ。
  *
  * 音と振動の窓口（[LocalFeedback]）は、端末の音の仕組みを持っている MainActivity が外側で入れる。
  * 設定は [LibraryRepository.settings] をそのまま読む。
@@ -373,13 +426,47 @@ internal fun AppShell(
 ) {
     val stack = rememberNavStack()
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    // 画面の上に重ねて開いている遊び方。「下の段の名前|章の名前」。開いていなければ null。
+    var helpOnTop by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val nav = remember {
+    val nav = remember(stack) {
         object : AppNav {
             override fun openSettings() {
                 showSettings = true
             }
+
+            override fun openHelp(topic: HelpTopic) {
+                // 設定のシートから来たときは、シートを閉じてから開く。
+                showSettings = false
+                val top = stack.top
+                when {
+                    top.screen is Screen.Help -> Unit
+                    // 途中のものを持っている画面は、外さずに上へ重ねる。
+                    holdsWorkInProgress(top.screen) -> helpOnTop = top.key + "|" + topic.name
+                    else -> stack.push(Screen.Help(topic))
+                }
+            }
         }
+    }
+
+    // 重ねた相手の段がいちばん上にあるときだけ出す。その画面を抜けたあとや、
+    // 画面を作り直されてデュエルが「デュエル準備」に替わったあとには残さない。
+    val helpTopicOnTop: HelpTopic? = helpOnTop?.let { saved ->
+        val top = stack.top
+        if (holdsWorkInProgress(top.screen) && top.key == saved.substringBefore('|')) {
+            helpTopicOf(saved.substringAfter('|')) ?: HelpTopic.RULES
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(helpOnTop, helpTopicOnTop) {
+        if (helpOnTop != null && helpTopicOnTop == null) helpOnTop = null
+    }
+    // 下の画面で文字を打っている最中だったら、入力をやめさせる。
+    // 残しておくと、キーボードが遊び方の上に出たままになる。
+    val focus = LocalFocusManager.current
+    LaunchedEffect(helpTopicOnTop != null) {
+        if (helpTopicOnTop != null) focus.clearFocus()
     }
 
     // 端末の「戻る」。画面が自分で受けたいとき（デュエル、書きかけの編集）は、
@@ -391,21 +478,117 @@ internal fun AppShell(
         LocalMasterData provides repository.library.master,
         LocalAppNav provides nav
     ) {
-        NavStackHost(stack) { entry ->
-            // 抜けたデュエルは、切り替えの動きを待たずにすぐ片付ける。
-            // 残しておくと、終了の確認の窓・AI の手番・効果音が、抜けたあとの画面に重なって続いてしまう。
-            // 暗い下地だけになり、そこへ次の画面が現れる。
-            if (entry.screen is Screen.Duel && !stack.contains(entry.key)) return@NavStackHost
-            screen(entry, stack)
+        // 画面の重なりと、その上に重ねる遊び方。同じ場所に重ねて置く。
+        Box(Modifier.fillMaxSize()) {
+            NavStackHost(stack) { entry ->
+                // 抜けたデュエルは、切り替えの動きを待たずにすぐ片付ける。
+                // 残しておくと、終了の確認の窓・AI の手番・効果音が、抜けたあとの画面に重なって続いてしまう。
+                // 暗い下地だけになり、そこへ次の画面が現れる。
+                if (entry.screen is Screen.Duel && !stack.contains(entry.key)) return@NavStackHost
+                // 遊び方を上に重ねている間、下の画面は読み上げに出さない（見えていないものを読ませない）。
+                // 箱はいつも置いておき、印だけを付け外しする。箱ごと出し入れすると下の画面が作り直されてしまう。
+                val covered = helpTopicOnTop != null && stack.isTop(entry)
+                Box(if (covered) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
+                    screen(entry, stack)
+                }
+            }
+
+            // 画面の上に重ねる遊び方。動きは、ふつうに画面を開いたときと同じ。
+            AnimatedVisibility(
+                visible = helpTopicOnTop != null,
+                enter = slideInHorizontally(tween(280, easing = NavEnter)) { it / 6 } + fadeIn(tween(200)),
+                exit = slideOutHorizontally(tween(220, easing = NavExit)) { it / 6 } + fadeOut(tween(160))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Ink)
+                        // 下の画面に操作が抜けないようにする。
+                        .pointerInput(Unit) { }
+                ) {
+                    // 章は開いたときのものを使う。そのあとの章の移動は、遊び方の画面が自分で覚えている。
+                    HelpScreen(topic = helpTopicOnTop ?: HelpTopic.RULES, onBack = { helpOnTop = null })
+                }
+                // 下の画面の「戻る」（デュエルの終了の確認、編集の破棄の確認）より後に登録されるので、
+                // こちらが先に受ける。遊び方だけを閉じる。
+                BackHandler { helpOnTop = null }
+            }
         }
 
         if (showSettings) {
-            SettingsSheet(repository, onDismiss = { showSettings = false })
+            AppSettingsSheet(
+                repository = repository,
+                onDismiss = { showSettings = false },
+                onOpenHelp = {
+                    // いま居る画面に合う章を開く。
+                    nav.openHelp(
+                        when (stack.top.screen) {
+                            is Screen.Duel -> HelpTopic.DUEL_SCREEN
+                            is Screen.CardEdit -> HelpTopic.EFFECT_TEXT
+                            else -> HelpTopic.RULES
+                        }
+                    )
+                }
+            )
         }
 
         // 保存してあったカードデータを読めなかったとき。問題が無ければ何も出ない。
         // 「初期データで始める」を押すまで、元のファイルは書き換わらない。
         LoadProblemDialog(repository, onQuit)
+    }
+}
+
+/**
+ * アプリの土台が出す設定のシート。中身は [SettingsContent] そのままで、
+ * いちばん下に遊び方への行を足してある（設定を開けば、どの画面からでも遊び方に行ける）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppSettingsSheet(
+    repository: LibraryRepository,
+    onDismiss: () -> Unit,
+    onOpenHelp: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column {
+            SettingsContent(
+                settings = repository.settings,
+                onChange = repository::updateSettings,
+                // 設定が長くても、下の行は画面に残す。
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            HorizontalDivider()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(role = Role.Button, onClick = onOpenHelp)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.HelpOutline,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(24.dp)
+                )
+                Text(
+                    "遊び方・ルールを見る",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 16.dp)
+                )
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -468,5 +651,7 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
             config = current.config,
             onExit = ::pop
         )
+
+        is Screen.Help -> HelpScreen(topic = current.topic, onBack = ::pop)
     }
 }

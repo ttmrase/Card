@@ -28,6 +28,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -38,6 +41,7 @@ import com.cardforge.ui.AppNav
 import com.cardforge.ui.AppRoot
 import com.cardforge.ui.AppScreen
 import com.cardforge.ui.AppShell
+import com.cardforge.ui.HelpTopic
 import com.cardforge.ui.LocalAppNav
 import com.cardforge.ui.LocalMasterData
 import com.cardforge.ui.NavEntry
@@ -88,6 +92,74 @@ object ShellScenes {
         advance(1200)
     }
 
+    /**
+     * 画面上の位置（dp）に指を置き、(dx, dy) だけゆっくりなぞる。止めてから離すので、惰性では流れない
+     * （1画面ずつ、抜けなく撮るため）。[anchor] は画面に出ている動かない文字で、位置の基準にするだけ。
+     * Scene.swipe は座標が半分になるので使わない。
+     */
+    private fun Scene.dragAt(xDp: Float, yDp: Float, dxDp: Float, dyDp: Float, anchor: String = "遊び方") {
+        val n = node(anchor)
+        val origin = n.fetchSemanticsNode().positionInWindow
+        val start = Offset(xDp * density - origin.x, yDp * density - origin.y)
+        val dx = dxDp * density
+        val dy = dyDp * density
+        n.performTouchInput {
+            down(start)
+            val steps = 16
+            repeat(steps) { i ->
+                val f = (i + 1f) / steps
+                moveTo(start + Offset(dx * f, dy * f), delayMillis = 16)
+            }
+            repeat(8) { move(delayMillis = 30) }
+            up()
+        }
+        advance(300)
+    }
+
+    /** 指で上へなぞって、[dyDp] だけ先を読む。 */
+    private fun Scene.readOn(dyDp: Float) = dragAt(wDp / 2f, hDp * 0.80f, 0f, -dyDp)
+
+    /**
+     * [anchor] の文字が入っている縦スクロールの、いまの位置と終わりの位置（px）。
+     * verticalScroll の中身は画面の外でも全部「見えている文字」に入るので、
+     * 読んでいる位置が同じかどうかは文字の一覧では比べられない。こちらで比べる。
+     */
+    private fun Scene.scrollOf(anchor: String, index: Int = 0): Pair<Float, Float> {
+        var n: SemanticsNode? = node(anchor, index).fetchSemanticsNode()
+        while (n != null) {
+            n.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.let {
+                return it.value() to it.maxValue()
+            }
+            n = n.parent
+        }
+        error("「$anchor」は縦にスクロールする場所の中に無い")
+    }
+
+    /** 遊び方の章ごとの、本文にだけ出てくる文字（[scrollOf] の基準にする）。 */
+    private fun pageAnchor(topic: HelpTopic): String = when (topic) {
+        HelpTopic.RULES -> "お互いのライフ"
+        HelpTopic.DUEL_SCREEN -> "上半分が相手"
+        HelpTopic.EFFECT_TEXT -> "効果の番号"
+    }
+
+    /**
+     * 遊び方の「項目の並び」を横になぞって、[chip] の札を画面の中に入れる。入ったら true。
+     * 画面の外にある札は押せないので、使う人と同じように、先に並びを送る。
+     */
+    private fun Scene.bringChip(chip: String, index: Int = 0): Boolean {
+        repeat(8) {
+            val n = node(chip, index).fetchSemanticsNode()
+            val left = n.positionInWindow.x / density
+            val right = left + n.size.width / density
+            if (left >= 4f && right <= wDp - 4f) return true
+            val y = (n.positionInWindow.y + n.size.height / 2f) / density
+            // 右にはみ出していれば左へ、左にはみ出していれば右へ送る。
+            val dx = if (right > wDp - 4f) -wDp * 0.45f else wDp * 0.45f
+            dragAt(wDp / 2f, y, dx, 0f)
+        }
+        return false
+    }
+
     /** [text] の要素の上端（dp）。 */
     private fun Scene.yOf(text: String, index: Int = 0): Float =
         node(text, index).fetchSemanticsNode().positionInWindow.y / density
@@ -130,20 +202,24 @@ object ShellScenes {
     /**
      * Android に画面を作り直されるのをまねる道具。
      * [recreate] で、保存 → 画面を全部捨てる → 保存した値を渡して作り直す、を行う。
-     * （本物では保存した値が一度 Bundle を通る。ここでは通らないので、入っている型を印字して確かめる。）
+     * （本物では保存した値が一度 Bundle を通る。ここでは通らないので、入っている型を印字して確かめる。
+     * Bundle に入れられるのは、数・文字・真偽・null・列挙・それらの並びと対応表、MutableState。）
      */
     private class Recreator {
         var alive by mutableStateOf(true)
         var registry by mutableStateOf(SaveableStateRegistry(restoredValues = null, canBeSaved = { true }))
 
-        fun recreate(scene: Scene): Map<String, List<Any?>> {
+        /** 作り直す。保存された値に入っていた型の名前を返す。 */
+        fun recreate(scene: Scene): Set<String> {
             val saved = registry.performSave()
+            // 型は作り直す前に調べる。作り直した画面は、保存された入れ物から自分の分を抜き取っていくため。
+            val types = typesIn(saved)
             alive = false
             scene.advance(32)
             registry = SaveableStateRegistry(restoredValues = saved, canBeSaved = { true })
             alive = true
             scene.advance(64)
-            return saved
+            return types
         }
     }
 
@@ -301,7 +377,7 @@ object ShellScenes {
                 press(opened); advance(500)
                 shot("0-editor")
                 val saved = recreator.recreate(this)
-                note("saved value types: ${typesIn(saved)}")
+                note("saved value types: $saved")
                 shot("1-editor-after-recreate")
                 note("still on the editor of the same card: ${exists("カードを編集") && exists(opened)}")
                 tapDesc("戻る"); advance(500)
@@ -420,6 +496,224 @@ object ShellScenes {
                 shot("2-back-asks")
                 film("b-leave", frames = 9) { press("終了する") }
                 shot("3-setup-again")
+                strip(scale = 0.3f)
+            }
+        },
+
+        // 遊び方を、章ごとに頭から終わりまで1画面ずつ読む。2つの大きさで。
+        "shell-help" to {
+            for (size in sizes) {
+                for (topic in HelpTopic.entries) {
+                    val repo = freshRepository()
+                    var nav: AppNav? = null
+                    val name = "shell-help-${topic.name.lowercase()}-${size.key}"
+                    sceneAt(name, size.w, size.h, size.fontScale, content = { AppWithNav(repo) { nav = it } }) {
+                        nav!!.openHelp(topic); advance(500)
+                        shot("00-top")
+                        val anchor = pageAnchor(topic)
+                        var pages = 1
+                        while (pages < 40) {
+                            val (at, end) = scrollOf(anchor)
+                            if (at >= end - 1f) break
+                            // 1画面ぶんより少なめに送る（前の画面の終わりが、次の画面の頭に重なって残る）。
+                            readOn(size.h - 290f)
+                            if (scrollOf(anchor).first == at) {
+                                note("$name: the page did not move at ${at}px of ${end}px")
+                                break
+                            }
+                            shot("%02d".format(pages))
+                            pages++
+                        }
+                        val (at, end) = scrollOf(anchor)
+                        note("$name: $pages screens to read the whole chapter (${(end / density).toInt()}dp of text), reached the end: ${at >= end - 1f}")
+                    }
+                }
+            }
+        },
+
+        // 遊び方の使い方。章のタブ、項目へ飛ぶ並び、章ごとの読んでいた位置、章をまたぐ行、戻る。
+        "shell-help-use" to {
+            for (size in sizes) {
+                val repo = freshRepository()
+                var nav: AppNav? = null
+                sceneAt("shell-help-use-${size.key}", size.w, size.h, size.fontScale, content = { AppWithNav(repo) { nav = it } }) {
+                    nav!!.openHelp(); advance(500)
+                    shot("0-rules")
+                    // 項目の並びを横に送って「戦闘」を出し、押す。その項目まで進む。
+                    note("${size.key}: chip 戦闘 reachable by sliding the row: ${bringChip("戦闘")}")
+                    shot("1-chips-slid")
+                    press("戦闘"); advance(700)
+                    shot("2-jumped-to-battle")
+                    // 「戦闘」を含む文字は、並びの札、項目の見出しの順。見出しが並びのすぐ下に来ていること。
+                    note("${size.key}: after the jump the block title is at y=${yOf("戦闘", 1)} dp (the chip text above it is at y=${yOf("戦闘")} dp)")
+                    val rulesAt = scrollOf(pageAnchor(HelpTopic.RULES)).first
+                    // 章を替えて戻ると、読んでいた位置のまま。
+                    press("デュエル画面"); advance(400)
+                    shot("3-duel-screen-tab")
+                    note("${size.key}: the second chapter starts at its top: ${scrollOf(pageAnchor(HelpTopic.DUEL_SCREEN)).first == 0f}")
+                    press("ルール"); advance(400)
+                    shot("4-rules-again")
+                    note("${size.key}: rules tab is where it was left (${rulesAt}px): ${scrollOf(pageAnchor(HelpTopic.RULES)).first == rulesAt}")
+                    // 最後の項目の行から、別の章へ。
+                    // 「効果」を含む最初の文字は章のタブ（効果の書き方）なので、2つめが項目の並びの「効果」。
+                    note("${size.key}: chip 効果 reachable by sliding the row: ${bringChip("効果", 1)}")
+                    press("効果", 1); advance(700)
+                    shot("5-last-block")
+                    tap("テキストの読みかたは"); advance(400)
+                    shot("6-effect-text-tab")
+                    note("${size.key}: the link opened the third chapter: ${exists("番号の前に書くか") && !exists("お互いのライフ")}")
+                    // 遊び方をもう一度開こうとしても、重ねて開かない。
+                    nav!!.openHelp(HelpTopic.RULES); advance(300)
+                    note("${size.key}: back handled: ${back()}"); advance(400)
+                    shot("7-back-home")
+                    note("${size.key}: one back returned to home: ${exists("デュエルを始める")}, another back is not handled: ${!back()}")
+                    strip(scale = 0.3f)
+                }
+            }
+        },
+
+        // 設定のシートのいちばん下から遊び方へ。シートは閉じ、遊び方が開く。戻ると元の画面。
+        "shell-help-settings" to {
+            for (size in sizes) {
+                val repo = freshRepository()
+                var nav: AppNav? = null
+                sceneAt("shell-help-settings-${size.key}", size.w, size.h, size.fontScale, content = {
+                    SoundScenes.WithFeedback(repo) { AppWithNav(repo) { nav = it } }
+                }) {
+                    tap("カードを作る"); advance(400)
+                    nav!!.openSettings(); advance(700)
+                    shot("0-sheet-with-help-row")
+                    note("${size.key}: help row is on screen: y=${yOf("遊び方・ルールを見る")} dp of ${size.h}")
+                    press("遊び方・ルールを見る"); advance(600)
+                    shot("1-help")
+                    note("${size.key}: help is open: ${exists("勝ち負け")}, sheet gone: ${!exists("サウンドテスト")}")
+                    note("${size.key}: back handled: ${back()}"); advance(400)
+                    shot("2-back-on-cards")
+                    note("${size.key}: back on the card list: ${exists("カード名で検索")}")
+                }
+            }
+        },
+
+        // デュエルの途中で遊び方を開く。デュエルは続いたまま上に重なり、閉じれば同じ盤面に戻る。
+        // 端末の「戻る」は、まず遊び方だけを閉じる。そのあとの「戻る」は、今までどおりデュエルの確認を出す。
+        "shell-help-duel" to {
+            val repo = freshRepository()
+            var nav: AppNav? = null
+            scene("shell-help-duel", { SoundScenes.WithFeedback(repo) { AppWithNav(repo) { nav = it } } }) {
+                tap("デュエルを始める"); advance(400)
+                press("デュエル開始"); advance(2500)
+                // 始まったままの盤面と区別が付くよう、フェイズを1つ進めておく（1ターン目は M1 → M2）。
+                press("次のフェイズ"); advance(2000)
+                shot("0-duel-in-m2")
+                val before = visibleTexts()
+                note("before the help: the duel is readable: ${exists("あなたのターン")}")
+                film("a-open", frames = 7) { nav!!.openHelp(HelpTopic.DUEL_SCREEN) }
+                shot("1-help-over-duel")
+                // 「ターン終了」などは遊び方の文にも出てくるので、デュエルにしか無い文字（上の「あなたのターン」）で確かめる。
+                note("help is shown: ${exists("画面のならび")}, the duel under it is not readable: ${!exists("あなたのターン")}")
+                press("ルール"); advance(400)
+                shot("2-rules-tab")
+                // 設定を開いても、遊び方をもう一度開こうとしても、デュエルは動かない。
+                note("back handled by the help: ${back()}"); advance(500)
+                shot("3-duel-again")
+                note("no exit question after that back: ${!exists("デュエルを中断して戻ります")}")
+                note("the duel is the same one (same hand, same numbers): ${before == visibleTexts()}")
+                // デュエルの中の設定（アプリの土台のシート）から。
+                nav!!.openSettings(); advance(700)
+                shot("4-settings-over-duel")
+                press("遊び方・ルールを見る"); advance(600)
+                shot("5-help-from-settings")
+                note("opened on the duel chapter: ${exists("画面のならび")}")
+                tapDesc("戻る"); advance(500)
+                note("after the arrow the duel is still the same: ${before == visibleTexts()}")
+                // 遊び方を閉じたあとの「戻る」は、デュエルが受ける（終了の確認）。
+                note("back handled by the duel: ${back()}"); advance(400)
+                shot("6-duel-asks")
+                note("exit question shown: ${exists("デュエルを中断して戻ります")}")
+                strip(scale = 0.3f)
+            }
+        },
+
+        // カードの編集中に遊び方を開く。編集の画面は残したまま上に重なり、閉じれば書きかけがそのまま残っている。
+        // （編集の画面は書きかけを remember で持っている。画面として開くと、戻ったときには消えている。）
+        "shell-help-editor" to {
+            val repo = freshRepository()
+            var nav: AppNav? = null
+            scene("shell-help-editor", { SoundScenes.WithFeedback(repo) { AppWithNav(repo) { nav = it } } }) {
+                tap("カードを作る"); advance(400)
+                tap("アララギの巫女"); advance(500)
+                val pristine = visibleTexts()
+                // 保存していない変更を作る: 種類をモンスターから「罠」に替える。
+                press("罠"); advance(300)
+                val edited = visibleTexts()
+                shot("0-editor-changed")
+                note("the editor shows an unsaved change: ${edited != pristine}")
+                film("a-open", frames = 3) { nav!!.openHelp(HelpTopic.EFFECT_TEXT) }
+                shot("1-help-over-editor")
+                note("help is shown: ${exists("カードテキストの読みかた")}, the editor under it is not readable: ${!exists("カードを編集")}")
+                note("back handled by the help: ${back()}"); advance(500)
+                shot("2-editor-again")
+                note("no leave question after that back: ${!exists("編集を続ける")}")
+                note("the unsaved change is still there: ${visibleTexts() == edited}")
+                // 設定のシートから開いても同じ。編集中は「効果の書き方」の章が開く。
+                nav!!.openSettings(); advance(700)
+                press("遊び方・ルールを見る"); advance(600)
+                note("from the settings sheet: opened on the effect chapter: ${exists("カードテキストの読みかた")}")
+                tapDesc("戻る"); advance(500)
+                note("after the arrow the change is still there: ${visibleTexts() == edited}")
+                // 遊び方を閉じたあとの「戻る」は、編集の画面が受ける（保存していない変更の確認）。
+                note("back handled by the editor: ${back()}"); advance(400)
+                shot("3-editor-asks")
+                note("the editor asks before leaving: ${exists("編集を続ける")}")
+                strip(scale = 0.3f)
+            }
+        },
+
+        // デュエル準備で選んだ内容も、遊び方を開いて戻ったあとに残っている（同じく上に重ねるため）。
+        "shell-help-setup" to {
+            val repo = freshRepository()
+            var nav: AppNav? = null
+            scene("shell-help-setup", { SoundScenes.WithFeedback(repo) { AppWithNav(repo) { nav = it } } }) {
+                tap("デュエルを始める"); advance(400)
+                val pristine = visibleTexts()
+                press("2人で交代"); advance(300)
+                val chosen = visibleTexts()
+                shot("0-setup-changed")
+                note("the setup shows the changed choice: ${chosen != pristine}")
+                nav!!.openHelp(HelpTopic.RULES); advance(500)
+                shot("1-help-over-setup")
+                note("help is shown: ${exists("勝ち負け")}, the setup under it is not readable: ${!exists("デュエル準備")}")
+                note("back handled by the help: ${back()}"); advance(500)
+                shot("2-setup-again")
+                note("the choice is still there: ${visibleTexts() == chosen}")
+                note("one more back leaves the setup: ${back()}"); advance(400)
+                note("home again: ${exists("自分だけのカードを作って戦う")}")
+                strip(scale = 0.3f)
+            }
+        },
+
+        // 遊び方を開いたまま画面を作り直されても、同じ章の同じ位置に戻る。
+        // 章は開いたとき（ルール）から替えておく。替えた先が残っていれば、章も保存されている。
+        "shell-help-recreate" to {
+            val repo = freshRepository()
+            var nav: AppNav? = null
+            val recreator = Recreator()
+            scene("shell-help-recreate", { Recreatable(recreator) { AppWithNav(repo) { nav = it } } }) {
+                tap("カードを作る"); advance(400)
+                nav!!.openHelp(HelpTopic.RULES); advance(500)
+                press("効果の書き方"); advance(400)
+                press("番号"); advance(700)
+                shot("0-before")
+                val anchor = pageAnchor(HelpTopic.EFFECT_TEXT)
+                val before = scrollOf(anchor).first
+                val saved = recreator.recreate(this)
+                advance(300)
+                shot("1-after-recreate")
+                note("saved value types: $saved")
+                note("still on the chapter that was switched to: ${exists("番号の前に書くか") && !exists("お互いのライフ")}, " +
+                    "at the same position (${before}px): ${scrollOf(anchor).first == before}")
+                note("back handled: ${back()}"); advance(400)
+                note("under it is the card list: ${exists("カード名で検索")}")
                 strip(scale = 0.3f)
             }
         }

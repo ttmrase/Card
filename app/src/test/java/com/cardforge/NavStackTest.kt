@@ -1,10 +1,12 @@
 package com.cardforge
 
 import com.cardforge.ui.DuelConfig
+import com.cardforge.ui.HelpTopic
 import com.cardforge.ui.NavStack
 import com.cardforge.ui.Screen
 import com.cardforge.ui.decodeScreen
 import com.cardforge.ui.encodeScreen
+import com.cardforge.ui.holdsWorkInProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -111,7 +113,8 @@ class NavStackTest {
     fun everyScreenSurvivesSavingExceptTheDuelItself() {
         val screens = listOf(
             Screen.Home, Screen.CardList, Screen.CardEdit("a:b|c"), Screen.CardEdit(null), Screen.MasterData,
-            Screen.DeckList, Screen.DeckEdit("d-1"), Screen.DeckEdit(null), Screen.DuelSetup
+            Screen.DeckList, Screen.DeckEdit("d-1"), Screen.DeckEdit(null), Screen.DuelSetup,
+            Screen.Help(HelpTopic.RULES), Screen.Help(HelpTopic.DUEL_SCREEN), Screen.Help(HelpTopic.EFFECT_TEXT)
         )
         screens.forEach { screen ->
             assertEquals(screen, decodeScreen(encodeScreen(screen)))
@@ -120,6 +123,25 @@ class NavStackTest {
         assertTrue(decodeScreen(encodeScreen(Screen.Duel(config()))) is Screen.Duel)
         assertNotEquals(Screen.Duel(config()), decodeScreen(encodeScreen(Screen.Duel(config()))))
         assertEquals(null, decodeScreen("something-new"))
+    }
+
+    @Test
+    fun aHelpScreenWithAnUnknownChapterStillOpensHelp() {
+        // 章の名前が変わったあとに古い保存を読んでも、遊び方は開く（最初の章から）。
+        assertEquals(Screen.Help(HelpTopic.RULES), decodeScreen("help:SOMETHING_OLD"))
+    }
+
+    @Test
+    fun helpComesBackOnTopOfTheScreenItWasOpenedFrom() {
+        val stack = NavStack()
+        stack.push(Screen.CardList)
+        stack.push(Screen.CardEdit("c1"))
+        stack.push(Screen.Help(HelpTopic.EFFECT_TEXT))
+
+        val restored = NavStack.restore(stack.save())
+
+        assertEquals(stack.snapshot, restored.snapshot)
+        assertEquals(Screen.Help(HelpTopic.EFFECT_TEXT), restored.top.screen)
     }
 
     @Test
@@ -189,5 +211,16 @@ class NavStackTest {
         assertFalse(stack.push(Screen.DeckEdit("d1"), from = list))
         assertEquals(Screen.DeckEdit(null), stack.top.screen)
         assertEquals(3, stack.size)
+    }
+
+    @Test
+    fun screensThatHoldUnsavedWorkGetTheGuideOnTopInsteadOfBeingReplaced() {
+        // 盤面・書きかけ・選びかけを持っている画面。遊び方は上に重ねる（画面を外すと中身が消える）。
+        val duel = Screen.Duel(DuelConfig("a", "b", "A", "B", versusAi = true))
+        listOf(duel, Screen.CardEdit(null), Screen.CardEdit("c1"), Screen.DeckEdit(null), Screen.DeckEdit("d1"), Screen.DuelSetup)
+            .forEach { assertTrue("$it", holdsWorkInProgress(it)) }
+        // 何も抱えていない画面。遊び方はふつうの画面として開く。
+        listOf(Screen.Home, Screen.CardList, Screen.DeckList, Screen.MasterData, Screen.Help(HelpTopic.RULES))
+            .forEach { assertFalse("$it", holdsWorkInProgress(it)) }
     }
 }
