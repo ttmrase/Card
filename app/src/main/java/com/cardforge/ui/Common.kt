@@ -44,6 +44,8 @@ import kotlinx.coroutines.withContext
 //   ComponentsFields.kt     … チェック・スイッチ・入力欄・選択欄・数値（従来の Dropdown / NumberField もここ）
 //   ComponentsContainers.kt … ダイアログ・下から出るシート・全画面のダイアログ（使い分けはそのファイルの先頭）
 //   ComponentsLists.kt      … セクション・案内の帯・空の状態・一覧の行と行のメニュー
+//   ComponentsCards.kt      … カードの詳細（CardDetail・CardPreviewDialog・CardDetailSheet）
+//   CardVisuals.kt          … カードの絵（CardFace・CardThumb・CardBack・CardArt）
 
 /** 内部ストレージのイラストを、画面サイズに合わせて縮小しつつ読み込む。 */
 @Composable
@@ -263,66 +265,6 @@ fun Modifier.tapOrHold(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ): Modifier = this.combinedClickable(onClick = onClick, onLongClick = onLongClick)
-
-/**
- * カードの内容を一覧できるダイアログ。
- * [statLine] にデュエル中の実際の攻守など、その場の値を渡せる。
- */
-@Composable
-fun CardPreviewDialog(
-    card: CardDef,
-    master: MasterData,
-    statLine: String? = null,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(card.name) },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CardArt(
-                    imagePath = card.imagePath,
-                    kind = card.kind,
-                    seed = card.id,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(170.dp)
-                )
-                Text(statLine ?: EffectTextRenderer.summary(card, master), color = Gold)
-                if (card.categoryIds.isNotEmpty()) {
-                    Text(
-                        "カテゴリ: " + card.categoryIds.joinToString("、") {
-                            master.categoryName(it)
-                        },
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                val text = EffectTextRenderer.render(card, master)
-                if (text.isBlank()) {
-                    Text(
-                        card.flavor.ifBlank { "効果を持たないカード。" },
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                } else {
-                    EffectTextView(text)
-                }
-                if (text.isNotBlank() && card.flavor.isNotBlank()) {
-                    Text(
-                        card.flavor,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } }
-    )
-}
 
 /**
  * 縦に送れる領域の上下の端を、地の色 [color] へぼかす。まだ続きがある側だけに出るので、

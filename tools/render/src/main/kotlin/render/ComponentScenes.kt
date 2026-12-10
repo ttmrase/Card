@@ -10,10 +10,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,7 +36,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.performClick
@@ -43,6 +43,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
+import com.cardforge.model.MasterData
+import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.*
 import com.cardforge.ui.theme.*
 import kotlinx.coroutines.launch
@@ -632,7 +634,7 @@ object ComponentScenes {
                                         CardKind.SPELL -> "魔法カード"
                                         CardKind.TRAP -> "罠カード"
                                     },
-                                    leading = { SampleThumb(c) },
+                                    leading = { CardThumb(c) },
                                     tags = {
                                         Tag(c.kind.label, color = kindTextColor(c.kind))
                                         if (i == 0) Tag("効果")
@@ -658,7 +660,7 @@ object ComponentScenes {
                                 title = cards[3].name,
                                 titleMaxLines = 2,
                                 supporting = "デッキに${copies}枚",
-                                leading = { SampleThumb(cards[3]) },
+                                leading = { CardThumb(cards[3]) },
                                 trailing = { Stepper(copies, 0..3, valueText = { "×$it" }) { copies = it } },
                                 onClickLabel = "1枚追加",
                                 onLongClick = { last = "${cards[3].name}の詳細" },
@@ -720,17 +722,107 @@ object ComponentScenes {
         }
     }
 
-    /** 一覧の行の左に置く絵（カードの小さな見本）。 */
-    @Composable
-    private fun SampleThumb(card: CardDef) {
-        CardArt(
-            imagePath = card.imagePath,
-            kind = card.kind,
-            seed = card.id,
-            modifier = Modifier
-                .size(Dimens.thumbM.width, Dimens.thumbM.height)
-                .clip(MaterialTheme.shapes.extraSmall)
+    // ------------------------------------------------------------------ カードの絵と詳細
+
+    /** 見本に使うカード。 */
+    private class CardSamples(val master: MasterData, val monster: CardDef, val spell: CardDef, val trap: CardDef, val long: CardDef)
+
+    private fun cardSamples(): CardSamples {
+        val library = freshRepository().library
+        val cards = library.cards
+        return CardSamples(
+            master = library.master,
+            monster = cards.first { it.name == "アララギの守護竜" },
+            // 効果の文がいちばん短い魔法（下の「文の長いカード」と別のカードになるように）。
+            spell = cards.filter { it.kind == CardKind.SPELL }.minBy { EffectTextRenderer.render(it, library.master).length },
+            trap = cards.first { it.kind == CardKind.TRAP },
+            // 効果の文がいちばん長いカード。
+            long = cards.maxBy { EffectTextRenderer.render(it, library.master).length }
         )
+    }
+
+    /** カードの絵（小さな絵・表）と詳細の見本。[page] で切り替え、[open] でダイアログやシートを開く。 */
+    @Composable
+    private fun CardsHost(page: Int, open: String?, c: CardSamples, onClose: () -> Unit) {
+        ScreenScaffold(title = "カードの見本", onBack = {}) { padding ->
+            val scroll = remember(page) { ScrollState(0) }
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (page) {
+                    0 -> {
+                        Caption("CardThumb S / M / L（モンスター・魔法・罠）")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            listOf(c.monster, c.spell, c.trap).forEach { CardThumb(it, ThumbSize.S) }
+                            listOf(c.monster, c.spell, c.trap).forEach { CardThumb(it, ThumbSize.M) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(c.monster, c.spell, c.trap).forEach { CardThumb(it, ThumbSize.L) }
+                        }
+                        Caption("CardFace 幅 44 / 64 / 96 / 120dp")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            listOf(44, 64, 96, 120).forEach { w ->
+                                CardFace(c.monster, Modifier.width(w.dp).aspectRatio(CARD_ASPECT))
+                            }
+                        }
+                        Caption("狭いとき: ★が先に消える（幅 36 / 40 / 44・★12 と上がった攻守）/ showStats = false")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            val big = c.monster.copy(level = 12, atk = 3000, def = 2500)
+                            CardFace(big, Modifier.width(36.dp).aspectRatio(CARD_ASPECT), atk = 12000, def = 10500)
+                            CardFace(big, Modifier.width(40.dp).aspectRatio(CARD_ASPECT), atk = 12000, def = 10500)
+                            CardFace(big, Modifier.width(44.dp).aspectRatio(CARD_ASPECT), atk = 4000, def = 500)
+                            CardFace(big, Modifier.width(64.dp).aspectRatio(CARD_ASPECT), atk = 12000, def = 10500)
+                            CardFace(big, Modifier.width(64.dp).aspectRatio(CARD_ASPECT), showStats = false)
+                            CardFace(c.spell, Modifier.width(64.dp).aspectRatio(CARD_ASPECT), showStats = false)
+                        }
+                        Caption("裏面 幅 36 / 64")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            CardBack(Modifier.width(36.dp).aspectRatio(CARD_ASPECT))
+                            CardBack(Modifier.width(64.dp).aspectRatio(CARD_ASPECT))
+                        }
+                    }
+                    1 -> {
+                        Caption("CardDetail（モンスター）")
+                        CardDetail(c.monster, c.master)
+                        Caption("CardDetail（デュエル中の値つき）")
+                        CardDetail(
+                            c.monster,
+                            c.master,
+                            statLine = "★7 光/ドラゴン ATK 3500 / DEF 2000\n攻撃表示 ・ このターン召喚された",
+                            atk = 3500
+                        )
+                    }
+                    2 -> {
+                        Caption("CardDetail（魔法）")
+                        CardDetail(c.spell, c.master)
+                        Caption("CardDetail（文の長いカード）")
+                        CardDetail(c.long, c.master)
+                    }
+                    else -> {
+                        Caption("CardDetailCompact（モンスター / 罠 / 文の長いカード）")
+                        CardDetailCompact(c.monster, c.master)
+                        CardDetailCompact(c.trap, c.master)
+                        CardDetailCompact(c.long, c.master, statLine = "セット中 ・ 次のターンから発動できる")
+                    }
+                }
+            }
+        }
+        when (open) {
+            "dialog" -> CardPreviewDialog(c.monster, c.master, onDismiss = onClose)
+            "dialog-long" -> CardPreviewDialog(
+                c.long,
+                c.master,
+                statLine = "表側表示 ・ 自分の魔法＆罠ゾーン\nこのターンに発動した",
+                onDismiss = onClose
+            )
+            "sheet" -> CardDetailSheet(c.long, c.master, onDismiss = onClose)
+            "sheet-spell" -> CardDetailSheet(c.spell, c.master, onDismiss = onClose)
+        }
     }
 
     fun all(): Map<String, () -> Unit> = linkedMapOf(
@@ -920,6 +1012,35 @@ object ComponentScenes {
                     dumpClickables("empty")
                     page = 3; advance(300)
                     shot("empty-2")
+                }
+            }
+        },
+        // カードの小さな絵・表・詳細の見本。
+        "components-cards" to {
+            val samples = cardSamples()
+            // 文字 2.0 倍でも、カードの表の中の文字は変わらない（詳細の文は設定どおりに大きくなる）。
+            val sizes = variants + Variant("400fs20", 400, 860, 2.0f)
+            for (v in sizes) {
+                var page by mutableIntStateOf(0)
+                var open by mutableStateOf<String?>(null)
+                sceneAt(
+                    "components-cards-${v.key}", v.w, v.h, v.fs,
+                    content = { CardsHost(page, open, samples) { open = null } }
+                ) {
+                    shot("1-thumbs-faces")
+                    page = 1; advance(300); shot("2-detail-monster")
+                    page = 2; advance(300); shot("3-detail-spell-long")
+                    drag("カードの見本", hDp * 0.8f, hDp * 0.2f); shot("3b-detail-long-scrolled")
+                    page = 3; advance(300); shot("4-compact")
+                    page = 0; advance(300)
+                    open = "dialog"; advance(400); shot("5-preview-dialog")
+                    dumpClickables("preview-dialog")
+                    tapNow("閉じる"); advance(300)
+                    open = "dialog-long"; advance(400); shot("6-preview-dialog-long")
+                    tapNow("閉じる"); advance(300)
+                    open = "sheet"; advance(600); shot("7-detail-sheet")
+                    tapNow("閉じる"); advance(600); shot("8-sheet-closed")
+                    open = "sheet-spell"; advance(600); shot("9-detail-sheet-spell")
                 }
             }
         }

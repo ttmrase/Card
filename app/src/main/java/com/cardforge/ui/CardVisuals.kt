@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -30,6 +31,7 @@ import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -64,6 +67,10 @@ private val FaceShape = RoundedCornerShape(5.dp)
 /** イラスト枠の角の丸み。 */
 private val ArtShape = RoundedCornerShape(6.dp)
 
+/** 小さな絵札（[CardThumb] の S・M）の角と、その中のイラスト枠の角。 */
+private val ThumbShape = RoundedCornerShape(4.dp)
+private val ThumbArtShape = RoundedCornerShape(2.5.dp)
+
 /**
  * カードのイラスト枠。
  *
@@ -76,12 +83,13 @@ fun CardArt(
     kind: CardKind,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    seed: String? = null
+    seed: String? = null,
+    shape: Shape = ArtShape
 ) {
     val image = rememberCardImage(imagePath)
     Box(
         modifier = modifier
-            .clip(ArtShape)
+            .clip(shape)
             .background(kindColor(kind).copy(alpha = 0.35f)),
         contentAlignment = Alignment.Center
     ) {
@@ -483,6 +491,60 @@ private object StatRowPolicy : MeasurePolicy {
                     transformOrigin = TransformOrigin(1f, 0.5f)
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 小さな絵札
+// ---------------------------------------------------------------------------
+
+/** [CardThumb] の大きさ。どれもカードと同じ縦横比（[CARD_ASPECT]）。 */
+enum class ThumbSize(val width: Dp) {
+    /** 幅 36dp。詰まった一覧（選ぶシートなど）の行。 */
+    S(Dimens.thumbS.width),
+
+    /** 幅 48dp。ふつうの一覧の行。 */
+    M(Dimens.thumbM.width),
+
+    /** 幅 96dp。カードの表がそのまま読める大きさ（格子の一覧・小さな詳細）。 */
+    L(Dimens.thumbL.width)
+}
+
+/**
+ * 一覧に置く、小さなカードの絵。どの画面でも同じ縦横比・同じ枠で出す。
+ *
+ * S と M は名前や数字を載せない（その大きさでは読めないので、行の文字に任せる）。種類は枠の色で分かる。
+ * L はカードの表（[CardFace]）そのもの。
+ * 飾りなので読み上げない。カードの名前は、行の文字として別に置くこと。
+ */
+@Composable
+fun CardThumb(
+    card: CardDef,
+    size: ThumbSize = ThumbSize.M,
+    modifier: Modifier = Modifier
+) {
+    val box = modifier
+        .width(size.width)
+        .aspectRatio(CARD_ASPECT)
+    if (size == ThumbSize.L) {
+        CardFace(card, box.clearAndSetSemantics { })
+    } else {
+        val look = FaceLooks[card.kind.ordinal]
+        Box(
+            box
+                .clip(ThumbShape)
+                .background(look.fill)
+                .border(1.dp, look.border, ThumbShape)
+                .padding(if (size == ThumbSize.S) 2.dp else 2.5.dp)
+        ) {
+            CardArt(
+                imagePath = card.imagePath,
+                kind = card.kind,
+                seed = card.id,
+                shape = ThumbArtShape,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
