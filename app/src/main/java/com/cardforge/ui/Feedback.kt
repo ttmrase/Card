@@ -235,6 +235,9 @@ enum class Haptic {
 /**
  * 振動が続けざまに起きて、うなりっぱなしになるのを防ぐ。
  * 時計を外から渡すので、端末なしでテストできる。
+ *
+ * 間が詰まっていても、直前より強い振動だけは通す。攻撃が当たった軽い手応えのすぐ後に
+ * 大ダメージの強い振動が来るとき、強い方が落ちると「大きな一撃」が指に伝わらないため。
  */
 internal class HapticLimiter(private val now: () -> Long) {
     private var lastAt = 0L
@@ -253,7 +256,7 @@ internal class HapticLimiter(private val now: () -> Long) {
                 result -> if (since < MIN_GAP_MS && afterResult) return false
                 // 結果の振動が鳴っている間は、ほかの振動で濁さない。
                 afterResult -> if (since < RESULT_HOLD_MS) return false
-                else -> if (since < MIN_GAP_MS) return false
+                else -> if (since < MIN_GAP_MS && kind <= previous) return false
             }
         }
         lastAt = t

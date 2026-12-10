@@ -132,11 +132,15 @@ class DuelFx(private val state: GameState) {
      */
     var speed: Float = 1f
 
+    /** 端末側のアニメーションの倍率。[run] を始めるときに、外側の文脈から受け取る。 */
+    private var systemMotion: MotionDurationScale? = null
+
     /**
-     * 端末の「アニメーションを無効にする」が入っているか。[run] を始めるときに調べる。
+     * 端末の「アニメーションを無効にする」が入っているか。
      * 入っていても演出は消さず（何が起きたかを伝える手段なので）、いちばん速くして、画面は揺らさない。
+     * デュエルの途中で設定を変えても、次の演出から効く。
      */
-    private var reducedMotion = false
+    private val reducedMotion: Boolean get() = systemMotion?.scaleFactor == 0f
 
     /** 実際に使う速さ。 */
     private val pace: Float
@@ -246,7 +250,7 @@ class DuelFx(private val state: GameState) {
         // 端末の「アニメーションを無効にする」は、Compose のアニメーションの長さを 0 倍にする。
         // そのまま回すと演出がすべて一瞬で終わり、攻撃もダメージも見えなくなるので、
         // 演出の中だけは長さを等倍に戻す（代わりに [pace] が最速にし、揺れを止める）。
-        reducedMotion = coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+        systemMotion = coroutineContext[MotionDurationScale]
         withContext(FullMotion) { loop(onStart, onCue) }
     }
 

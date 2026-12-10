@@ -162,6 +162,25 @@ object SoundScenes {
             }
         },
 
+        // 攻撃が当たった直後の大ダメージ。軽い手応えのすぐ後でも、強い振動が落ちないこと。
+        "snd-bighit" to {
+            engine
+            val repo = freshRepository()
+            val c = stagedDuel(repo)
+            val s = c.state
+            scene("snd-bighit", { WithFeedback(repo) { DuelTable(c, repo.library.master, {}, {}) } }) {
+                advance(100)
+                SfxLog.reset()
+                val dragon = s.players[0].monsterZones[1]!!
+                s.phase = Phase.BATTLE
+                s.players[1].life -= 3500
+                s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0)
+                s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 3500, lifeBefore = 8000)
+                advance(2500)
+                dump("snd-bighit (direct ATTACK, then DAMAGE 3500)")
+            }
+        },
+
         // とどめの一撃 → 勝利。大きなダメージの音と強い振動、そのあと勝利の音。
         "snd-lethal" to {
             engine

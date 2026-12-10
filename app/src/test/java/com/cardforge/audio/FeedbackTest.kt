@@ -110,13 +110,40 @@ class FeedbackTest {
         feedback.haptic(Haptic.TAP)
         clock += 30
         feedback.haptic(Haptic.TAP)
-        feedback.haptic(Haptic.HEAVY)
+        feedback.haptic(Haptic.TICK)
         clock += 49
         feedback.haptic(Haptic.TICK)
         assertEquals(1, vibrations.size)
         clock += 1
         feedback.haptic(Haptic.TICK)
         assertEquals(listOf(HapticFeedbackConstants.VIRTUAL_KEY, HapticFeedbackConstants.CLOCK_TICK), vibrations)
+    }
+
+    @Test
+    fun aStrongerHapticIsNotLostBehindAWeakerOne() {
+        // 攻撃が当たった手応え（TAP）の 32ms 後に、大ダメージ（HEAVY）が来る。強い方は落とさない。
+        feedback.haptic(Haptic.TAP)
+        clock += 32
+        feedback.haptic(Haptic.HEAVY)
+        assertEquals(listOf(HapticFeedbackConstants.VIRTUAL_KEY, HapticFeedbackConstants.LONG_PRESS), vibrations)
+        // 強い振動の後は、同じ強さも弱いものも、間が空くまで出さない。
+        clock += 40
+        feedback.haptic(Haptic.HEAVY)
+        feedback.haptic(Haptic.TAP)
+        feedback.haptic(Haptic.TICK)
+        assertEquals(2, vibrations.size)
+        clock += 40
+        feedback.haptic(Haptic.TICK)
+        assertEquals(3, vibrations.size)
+
+        // 弱い順に続けて来ても、80ms の間に通るのは強くなっていく分だけ（最大で3回）。
+        val limiter = HapticLimiter { clock }
+        clock += 1000
+        assertTrue(limiter.allow(Haptic.TICK))
+        assertTrue(limiter.allow(Haptic.TAP))
+        assertTrue(limiter.allow(Haptic.HEAVY))
+        assertFalse(limiter.allow(Haptic.HEAVY))
+        assertFalse(limiter.allow(Haptic.TICK))
     }
 
     @Test
