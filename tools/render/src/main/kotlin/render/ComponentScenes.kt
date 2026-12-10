@@ -425,7 +425,7 @@ object ComponentScenes {
             ) {
                 Caption("ダイアログ")
                 Wrap {
-                    listOf("確認", "長い確認", "お知らせ", "紫のボタン", "入力つき").forEach { name ->
+                    listOf("確認", "長い確認", "お知らせ", "紫のボタン", "入力つき", "3択", "止められた3択", "名前の入力").forEach { name ->
                         SecondaryButton("${name}を開く") { open = name }
                     }
                 }
@@ -484,6 +484,23 @@ object ComponentScenes {
                     AppTextField(name, { name = it }, "カテゴリ名", placeholder = "例: アララギ")
                 }
             }
+            "3択", "止められた3択" -> UnsavedChangesDialog(
+                // 場面の中で「保存」の文字を探して押すので、ここの結果の文には「保存」を入れない。
+                onSave = { picked = "3択のいちばん上"; close() },
+                onDiscard = { picked = "3択のいちばん下"; close() },
+                onKeepEditing = close,
+                message = "戻ると、このカードへの変更は保存されません。",
+                saveEnabled = open == "3択",
+                saveBlockedReason = "カード名が入っていないので、このままでは保存できません。"
+            )
+            "名前の入力" -> NameInputDialog(
+                title = "カテゴリの名前を変更",
+                initial = "守護",
+                label = "カテゴリ名",
+                existingNames = listOf("アララギ", "守護", "機械"),
+                onDismiss = close,
+                onConfirm = { picked = "名前: $it"; close() }
+            )
             "シート" -> AppSheet(onDismiss = close, title = "デュエルログ", subtitle = "新しいものが上です") {
                 (12 downTo 1).forEach { n ->
                     Text(
@@ -948,6 +965,17 @@ object ComponentScenes {
                     tap("入力つきを開く"); advance(300); shot("dialog-5-input-empty")
                     type("アララギ", intoNodeWithText = "カテゴリ名"); advance(200); shot("dialog-6-input-typed")
                     tapNow("保存"); advance(300)
+                    // 保存していない変更の3択。外側を触るのは「編集を続ける」と同じ。
+                    tap("3択を開く"); advance(300); shot("dialog-7-unsaved")
+                    dumpClickables("dialog-unsaved")
+                    tapNow("編集を続ける"); advance(300)
+                    tap("止められた3択を開く"); advance(300); shot("dialog-8-unsaved-blocked")
+                    tapNow("保存せずに戻る"); advance(300)
+                    // 名前の入力: 開くとすぐ入力でき、いまの名前は全部選ばれている。同じ名前は保存できない。
+                    tap("名前の入力を開く"); advance(400); shot("dialog-9-name")
+                    type("アララギ", intoNodeWithText = "カテゴリ名"); advance(200); shot("dialog-10-name-duplicate")
+                    type("の旗", intoNodeWithText = "カテゴリ名"); advance(200); shot("dialog-11-name-ok")
+                    tapNow("保存"); advance(300); shot("dialog-12-name-saved")
                     // ---- シート ----
                     reveal("入れ物の見本") { node("固定シートを開く") }
                     tapNow("シートを開く", 0); advance(600); shot("sheet-1-log")

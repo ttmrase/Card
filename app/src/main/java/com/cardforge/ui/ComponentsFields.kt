@@ -73,6 +73,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -283,43 +284,114 @@ fun AppTextField(
         maxLines = maxLines,
         interactionSource = interaction,
         cursorBrush = SolidColor(Accent),
-        // ラベルや補足も入力欄の一部として組む（ラベルを押しても入力でき、読み上げでも一緒に読まれる）。
         decorationBox = { inner ->
-            Column {
-                FieldLabel(label, error = error != null, enabled = enabled)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = Dimens.field)
-                        .fieldBorder(focused, error != null, enabled)
-                        .padding(horizontal = FieldPaddingHorizontal, vertical = FieldPaddingVertical),
-                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top
-                ) {
-                    if (leading != null) {
-                        leading()
-                        Spacer(Modifier.width(Space.sm))
-                    }
-                    Box(Modifier.weight(1f)) {
-                        if (value.isEmpty() && placeholder.isNotEmpty()) {
-                            Text(
-                                placeholder,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = OnSurfaceMuted,
-                                maxLines = if (singleLine) 1 else Int.MAX_VALUE,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        inner()
-                    }
-                    if (trailing != null) {
-                        Spacer(Modifier.width(Space.sm))
-                        trailing()
-                    }
-                }
-                FieldSupport(supporting, error)
-            }
+            TextFieldBox(
+                label, value.isEmpty(), placeholder, supporting, error, singleLine, enabled, focused,
+                leading, trailing, inner
+            )
         }
     )
+}
+
+/**
+ * [AppTextField] と同じ見た目で、カーソルの位置や選択範囲も呼ぶ側で持つ形。
+ * 開いたときに中身を全部選んでおきたい入力（名前の変更など）に使う。
+ */
+@Composable
+fun AppTextField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    supporting: String? = null,
+    error: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 6,
+    enabled: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions(
+        imeAction = if (singleLine) ImeAction.Done else ImeAction.Default
+    ),
+    keyboardActions: KeyboardActions? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val focusManager = LocalFocusManager.current
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        enabled = enabled,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) OnSurface else Disabled),
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions ?: KeyboardActions(onDone = { focusManager.clearFocus() }),
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        interactionSource = interaction,
+        cursorBrush = SolidColor(Accent),
+        decorationBox = { inner ->
+            TextFieldBox(
+                label, value.text.isEmpty(), placeholder, supporting, error, singleLine, enabled, focused,
+                leading, trailing, inner
+            )
+        }
+    )
+}
+
+/**
+ * 入力欄の箱。ラベルや補足も入力欄の一部として組む（ラベルを押しても入力でき、読み上げでも一緒に読まれる）。
+ */
+@Composable
+private fun TextFieldBox(
+    label: String,
+    empty: Boolean,
+    placeholder: String,
+    supporting: String?,
+    error: String?,
+    singleLine: Boolean,
+    enabled: Boolean,
+    focused: Boolean,
+    leading: (@Composable () -> Unit)?,
+    trailing: (@Composable () -> Unit)?,
+    inner: @Composable () -> Unit
+) {
+    Column {
+        FieldLabel(label, error = error != null, enabled = enabled)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = Dimens.field)
+                .fieldBorder(focused, error != null, enabled)
+                .padding(horizontal = FieldPaddingHorizontal, vertical = FieldPaddingVertical),
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top
+        ) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(Space.sm))
+            }
+            Box(Modifier.weight(1f)) {
+                if (empty && placeholder.isNotEmpty()) {
+                    Text(
+                        placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = OnSurfaceMuted,
+                        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                inner()
+            }
+            if (trailing != null) {
+                Spacer(Modifier.width(Space.sm))
+                trailing()
+            }
+        }
+        FieldSupport(supporting, error)
+    }
 }
 
 /**

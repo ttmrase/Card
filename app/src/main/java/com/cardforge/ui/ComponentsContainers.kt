@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -41,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,10 +52,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -60,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.cardforge.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // ===========================================================================
@@ -234,6 +243,100 @@ fun ConfirmDialog(
         danger = danger
     ) {
         Text(message)
+    }
+}
+
+/**
+ * 保存していない変更があるまま画面を離れようとしたときの確認。
+ *
+ * 選択肢は強い順に3つを縦に並べる: 保存して戻る（塗り）／編集を続ける（縁）／保存せずに戻る（赤い文字）。
+ * 縦に積むので、文字が大きくても折れ方がそろう。
+ * 外側を触る・「戻る」ボタンは「編集を続ける」と同じ扱い（何も失わない）。
+ *
+ * そのままでは保存できないとき（名前が空など）は [saveEnabled] を false にし、
+ * [saveBlockedReason] にその理由を書く（ボタンの上に案内として出る）。
+ */
+@Composable
+fun UnsavedChangesDialog(
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+    onKeepEditing: () -> Unit,
+    title: String = "保存していない変更があります",
+    message: String = "このまま戻ると、変更は保存されません。",
+    saveLabel: String = "保存して戻る",
+    saveEnabled: Boolean = true,
+    saveBlockedReason: String? = null,
+    keepLabel: String = "編集を続ける",
+    discardLabel: String = "保存せずに戻る"
+) {
+    AppDialog(
+        title = title,
+        onDismiss = onKeepEditing,
+        buttons = {
+            val wide = Modifier.fillMaxWidth()
+            PrimaryButton(saveLabel, wide.heightIn(min = Dimens.button), enabled = saveEnabled, onClick = onSave)
+            OutlineButton(keepLabel, wide, onClick = onKeepEditing)
+            DangerTextAction(discardLabel, wide, onClick = onDiscard)
+        }
+    ) {
+        Text(message)
+        if (!saveEnabled && saveBlockedReason != null) {
+            InfoBanner(saveBlockedReason, tone = BannerTone.Notice)
+        }
+    }
+}
+
+/**
+ * 名前を1つ入力するダイアログ（追加・名前の変更）。
+ *
+ * - 開くとすぐ入力でき（キーボードが出る）、いまの名前は全部選ばれている（そのまま打てば置き換わる）。
+ * - キーボードの「完了」でも保存できる。
+ * - [existingNames] を渡すと、同じ名前がすでにあるときに欄の下へその旨を出し、保存できなくする
+ *   （名前を変えていないとき＝自分自身は数えない）。
+ * - 入力を始めたあとは、外側を触っても閉じない（打った文字を失わないように）。
+ *
+ * [onConfirm] には前後の空白を除いた名前が渡る。
+ */
+@Composable
+fun NameInputDialog(
+    title: String,
+    initial: String,
+    label: String = "名前",
+    existingNames: Collection<String> = emptyList(),
+    confirmLabel: String = "保存",
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var field by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+    val name = field.text.trim()
+    val duplicate = name.isNotEmpty() && name != initial.trim() && existingNames.any { it.trim() == name }
+    val canSave = name.isNotEmpty() && !duplicate
+    val submit = { if (canSave) onConfirm(name) }
+    val focus = remember { FocusRequester() }
+    AppDialog(
+        title = title,
+        onDismiss = onDismiss,
+        confirmLabel = confirmLabel,
+        onConfirm = submit,
+        confirmEnabled = canSave,
+        dismissOnOutsideTap = field.text == initial
+    ) {
+        AppTextField(
+            value = field,
+            onValueChange = { field = it },
+            label = label,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focus),
+            error = if (duplicate) "同じ名前がすでにあります" else null,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() })
+        )
+        LaunchedEffect(Unit) {
+            // ダイアログの窓が前に出てから求める（出る前に求めると、キーボードが開かない端末がある）。
+            delay(100)
+            focus.requestFocus()
+        }
     }
 }
 

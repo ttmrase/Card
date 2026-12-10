@@ -42,7 +42,8 @@ import kotlinx.coroutines.withContext
 //   ComponentsButtons.kt    … ボタン
 //   ComponentsChips.kt      … チップ・タグ（従来の Chip もここ）
 //   ComponentsFields.kt     … チェック・スイッチ・入力欄・選択欄・数値（従来の Dropdown / NumberField もここ）
-//   ComponentsContainers.kt … ダイアログ・下から出るシート・全画面のダイアログ（使い分けはそのファイルの先頭）
+//   ComponentsContainers.kt … ダイアログ・下から出るシート・全画面のダイアログ（使い分けはそのファイルの先頭）。
+//                             確認・名前の入力・保存していない変更の確認も、ここ
 //   ComponentsLists.kt      … セクション・案内の帯・空の状態・一覧の行と行のメニュー
 //   ComponentsCards.kt      … カードの詳細（CardDetail・CardPreviewDialog・CardDetailSheet）
 //   CardVisuals.kt          … カードの絵（CardFace・CardThumb・CardBack・CardArt）
@@ -306,34 +307,4 @@ fun FlowRowSimple(modifier: Modifier = Modifier, content: @Composable () -> Unit
             content()
         }
     }
-}
-
-@Composable
-fun NameInputDialog(
-    title: String,
-    initial: String,
-    label: String = "名前",
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var text by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text(label) },
-                singleLine = true
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (text.isNotBlank()) onConfirm(text.trim()) },
-                enabled = text.isNotBlank()
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
-    )
 }
