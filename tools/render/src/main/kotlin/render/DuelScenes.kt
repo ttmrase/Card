@@ -1,13 +1,17 @@
 package render
 
 import com.cardforge.game.CardInstance
+import com.cardforge.model.BranchMode
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
+import com.cardforge.model.DamageAction
 import com.cardforge.model.DiscardCost
 import com.cardforge.model.DrawAction
+import com.cardforge.model.EffectBranch
 import com.cardforge.model.EffectClause
 import com.cardforge.model.EffectText
 import com.cardforge.model.PlayerRef
+import com.cardforge.model.UsageLimit
 import com.cardforge.model.newId
 import com.cardforge.ui.DuelController
 import com.cardforge.ui.DuelPrompt
@@ -32,7 +36,102 @@ object DuelScenes {
                 doubleTap("duel-doubletap-2p${size.suffix}", size, versusAi = false)
             }
             put("duel-cancel${size.suffix}") { cancelSelections("duel-cancel${size.suffix}", size) }
+            put("duel-options${size.suffix}") { optionPrompts("duel-options${size.suffix}", size) }
         }
+    }
+
+    /**
+     * 選択肢の問い合わせ。どのカードの、どんな中身の選択かが出ること、
+     * やめられるものには「やめる」があり、やめられないものには無いことを確かめる。
+     */
+    private fun optionPrompts(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        // 相手が割り込めるカードを持っていると別の問い合わせが挟まるので、場面を単純にしておく。
+        cpu.hand.clear()
+        cpu.spellTrapZones[2] = null
+        // ①「1枚ドローする」②「相手に500ダメージを与える」を持つモンスター。
+        val twoFaced = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "二つの顔", kind = CardKind.MONSTER, level = 4, atk = 1500, def = 1200,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)), limits = listOf(UsageLimit())),
+                        EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, 500)))
+                    )
+                )
+            )
+        )
+        me.monsterZones[0] = twoFaced
+        // 「1枚ドローする」か「相手に700ダメージを与える」かを選ぶ魔法。
+        val either = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "二者択一", kind = CardKind.SPELL,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            branches = listOf(
+                                EffectBranch(actions = listOf(DrawAction(PlayerRef.SELF, 1))),
+                                EffectBranch(actions = listOf(DamageAction(PlayerRef.OPPONENT, 700)))
+                            ),
+                            branchMode = BranchMode.CHOOSE
+                        )
+                    )
+                )
+            )
+        )
+        me.hand.add(0, either)
+        val notes = mutableListOf<String>()
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(300)
+            val handBefore = me.hand.size
+            val logBefore = s.log.toList()
+
+            // --- どの効果を発動するか（やめられる） ---
+            c.act { activateCard(twoFaced, me) }
+            advance(300)
+            val which = c.pendingPrompt as? DuelPrompt.Options
+            check(which != null && which.cancellable) { "効果の選択が、やめられる形で出ていない" }
+            notes += "問い合わせ: ${which.message} / 対象=${which.subject?.card?.name} / やめられる=${which.cancellable}"
+            which.options.forEachIndexed { i, label -> notes += "  $label → ${which.textOf(i)}" }
+            check(exists("二つの顔") && exists("ドロー") && exists("やめる")) { "カード名・効果の文・「やめる」のどれかが出ていない" }
+            shot("0-which-effect")
+
+            tap("やめる")
+            advance(300)
+            check(c.pendingPrompt == null && !c.busy) { "やめたあとも処理が残っている" }
+            check(me.hand.size == handBefore && cpu.life == 8000) { "1つ目か2つ目が勝手に処理されている" }
+            check(s.log.toList() == logBefore) { "ログに何か残っている" }
+            notes += "やめたあと: 手札${me.hand.size}枚 相手LP${cpu.life} ログの増減なし"
+            shot("1-effect-choice-cancelled")
+
+            // --- 「1つを選ぶ」効果（発動したあとなので、やめられない） ---
+            advance(2600)
+            c.act { activateCard(either, me) }
+            advance(900)
+            val branch = c.pendingPrompt as? DuelPrompt.Options
+            check(branch != null && !branch.cancellable) { "場合分けの選択が出ていない" }
+            notes += "問い合わせ: ${branch.message} / 対象=${branch.subject?.card?.name} / やめられる=${branch.cancellable}"
+            branch.options.forEachIndexed { i, label -> notes += "  $label → ${branch.textOf(i)}" }
+            check(!exists("やめる")) { "やめられない選択に「やめる」が出ている" }
+            shot("2-choose-one")
+
+            // 閉じようとしても、勝手に1つ目が選ばれない。
+            check(!c.cancelPrompt(branch) && c.pendingPrompt === branch) { "閉じる操作で問い合わせが消えた" }
+            tap("2つ目の効果")
+            advance(1500)
+            check(cpu.life == 7300) { "選んだ2つ目が処理されていない（相手LP ${cpu.life}）" }
+            notes += "2つ目を選んだあと: 相手LP${cpu.life}"
+            shot("3-second-applied")
+            println("$name ok: cpuLife=${cpu.life} busy=${c.busy}")
+        }
+        note(name, notes)
     }
 
     /** 場面の中で確かめたことを、文字化けしない形で残す（標準出力は日本語が「?」になる）。 */

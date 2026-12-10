@@ -1483,7 +1483,8 @@ class GameEngine(
                         val picked = interaction.chooseOption(
                             controller.index,
                             "「${target.card.name}」を出す表示形式を選択",
-                            choices.map { it.label }
+                            choices.map { it.label },
+                            PromptInfo(PromptPurpose.CHOOSE_POSITION, target)
                         )
                         choices[picked.coerceIn(choices.indices)]
                     }
@@ -1887,12 +1888,15 @@ class GameEngine(
             BranchMode.FIRST_MATCH -> listOf(matching.first())
             BranchMode.ALL_MATCHING -> matching
             BranchMode.CHOOSE -> {
-                val labels = matching.map { branch ->
-                    branch.actions.joinToString("。") { "…" } .ifBlank { "この効果" }
-                }
+                // 効果はもう発動しているので、ここではやめられない。
+                // 「1つ目」だけでは選べないので、それぞれの中身の文を添える。
                 val index = interaction.chooseOption(
                     controller.index, "適用する効果を選択",
-                    matching.indices.map { "${it + 1}つ目" + labels.getOrElse(it) { "" } }
+                    matching.indices.map { "${it + 1}つ目の効果" },
+                    PromptInfo(
+                        PromptPurpose.CHOOSE_BRANCH, source,
+                        optionTexts = matching.map { branchText(it) }
+                    )
                 )
                 listOf(matching[index.coerceIn(matching.indices)])
             }
@@ -2548,12 +2552,78 @@ class GameEngine(
                 if (it == CARD_ACTIVATION) "このカードを発動する"
                 else "${EffectNumbers.circled(it)} の効果"
             }
-            choices[interaction.chooseOption(controller.index, "発動する内容を選択", labels)]
+            // 番号だけでは中身が分からないので、それぞれの効果の文を添える。
+            val texts = choices.map { activationChoiceText(inst, it) }
+            val index = interaction.chooseOption(
+                controller.index, "発動する内容を選択", labels,
+                PromptInfo(PromptPurpose.CHOOSE_EFFECT, inst, cancellable, optionTexts = texts)
+            )
+            if (index !in choices.indices && cancellable) {
+                // まだ何も始めていないので、そのままやめられる。
+                interaction.notify(controller.index, "発動をやめた。")
+                return Activation.CANCELLED
+            }
+            choices[index.coerceIn(choices.indices)]
         }
 
         return if (picked == CARD_ACTIVATION) activateCardItself(inst, controller, cancellable)
         else activateClause(inst, picked, controller, cancellable)
     }
+
+    /**
+     * 「発動する内容を選択」の選択肢に添える、その効果の文。
+     * カードの発動なら「このカードの発動時に〜」の効果をまとめて返す。
+     */
+    private fun activationChoiceText(inst: CardInstance, choice: Int): String {
+        val effect = effectOf(inst) ?: return ""
+        val texts = clauseTexts(inst)
+        return if (choice == CARD_ACTIVATION) {
+            effect.onActivationClauses().mapNotNull { texts[it] }.joinToString("\n")
+        } else {
+            texts[choice].orEmpty()
+        }
+    }
+
+    /**
+     * [inst] の効果の文を、効果番号ごとに分けて返す（番号 → 文。先頭の「①：」は外す）。
+     *
+     * 与えられた効果も含めた、いま実際に働く中身から組み立てる。
+     * 画面が「①の効果」という選択肢に中身を添えたり、盤面で説明を出したりするのに使う。
+     */
+    fun clauseTexts(inst: CardInstance): Map<Int, String> {
+        val effect = effectOf(inst) ?: return emptyMap()
+        val full = EffectTextRenderer.renderGenerated(
+            inst.card.copy(effect = effect, textOverride = null), state.master
+        )
+        val heads = effect.clauses.indices.associateBy { EffectTextRenderer.circledNumber(it) + "：" }
+        val result = linkedMapOf<Int, StringBuilder>()
+        var current: StringBuilder? = null
+        for (line in full.lines()) {
+            val head = heads.keys.firstOrNull { line.startsWith(it) }
+            if (head != null) {
+                current = StringBuilder(line.removePrefix(head))
+                result[heads.getValue(head)] = current
+            } else if (line.startsWith("●")) {
+                // 場合分けの行は、直前の効果の続き。
+                current?.append("\n")?.append(line)
+            } else {
+                // 【場所】など、効果番号より前の共通の欄。
+                current = null
+            }
+        }
+        return result.mapValues { it.value.toString() }
+    }
+
+    /** 場合分けの1つを、選択肢に添える文にする。 */
+    private fun branchText(branch: EffectBranch): String = EffectTextRenderer.grantedClauseToText(
+        EffectClause(
+            conditions = branch.conditions,
+            actions = branch.actions,
+            optionalSteps = branch.optionalSteps,
+            linkedSteps = branch.linkedSteps
+        ),
+        state.master
+    )
 
     /** 効果番号を指定して発動する。選択を挟まずに試したいときに使う。 */
     suspend fun activateClauseForTest(
@@ -2831,7 +2901,8 @@ class GameEngine(
             val picked = interaction.chooseOption(
                 controller.index,
                 "「${target.card.name}」を出す表示形式を選択",
-                choices.map { it.label }
+                choices.map { it.label },
+                PromptInfo(PromptPurpose.CHOOSE_POSITION, target)
             )
             choices[picked.coerceIn(choices.indices)]
         }
@@ -2887,7 +2958,8 @@ class GameEngine(
                 val picked = interaction.chooseOption(
                     controller.index,
                     "「${def.name}」を出す表示形式を選択",
-                    choices.map { it.label }
+                    choices.map { it.label },
+                    PromptInfo(PromptPurpose.CHOOSE_POSITION, token)
                 )
                 choices[picked.coerceIn(choices.indices)]
             }

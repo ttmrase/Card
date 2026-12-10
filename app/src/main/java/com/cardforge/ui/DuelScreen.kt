@@ -10,7 +10,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -894,19 +896,43 @@ private fun PromptDialog(
         )
 
         is DuelPrompt.Options -> AlertDialog(
-            onDismissRequest = { controller.resolveOption(0) },
-            title = { Text(prompt.message) },
+            // 外側を押しても、勝手に1つ目を選ばない。やめられる問い合わせなら、やめる。
+            onDismissRequest = { controller.cancelPrompt(prompt) },
+            title = { Text("${who}：${prompt.message}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // 何のカードについての選択かを見せる。
+                    PromptSubject(prompt.subject, master)
                     prompt.options.forEachIndexed { index, label ->
+                        val body = prompt.textOf(index)
                         Button(
-                            onClick = { controller.resolveOption(index) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(label) }
+                            onClick = { controller.resolveOption(index, prompt) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(label, fontWeight = FontWeight.Bold)
+                                // 番号だけでは選べないので、その効果の文をそのまま添える。
+                                if (body != null) {
+                                    Text(body, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                     }
                 }
             },
-            confirmButton = {}
+            confirmButton = {},
+            dismissButton = {
+                if (prompt.cancellable) {
+                    TextButton(onClick = { controller.cancelPrompt(prompt) }) { Text("やめる") }
+                }
+            }
         )
 
         is DuelPrompt.CardSelection -> CardSelectionDialog(prompt, master, controller, who)
