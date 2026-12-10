@@ -10,9 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +17,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -36,8 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +55,10 @@ import com.cardforge.ui.theme.*
 // 高さ: 1列に並ぶ・単独で置くチップは見た目 36dp で、押せる範囲として 48dp を確保する。
 //       FlowRowSimple の中（何段にも折り返す群）では 40dp で、48dp は確保しない
 //       （確保すると段の間隔が 40dp から 56dp に広がり、チップの多い編集画面が長くなる）。
+//
+// 幅: ラベルには weight を付けない。横に送れる行（LazyRow・horizontalScroll）の中では幅の上限が無く、
+//     weight を付けた子は「最小の幅の残り」しかもらえないので、ラベルが消えてしまう。
+//     ラベルを行の最後に置けば、幅に上限があるときは残りの幅で省略・折り返しがされ、無いときは文字の幅になる。
 // ===========================================================================
 
 /** 何段にも折り返すチップの群の中かどうか。[FlowRowSimple] が true にする。 */
@@ -148,8 +152,7 @@ fun ActionChip(
             color = content,
             maxLines = 1,
             softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -192,6 +195,9 @@ fun Tag(
 /**
  * 追加済みの項目のチップ。右の ✕ を押すと [onRemove]。
  * [onClick] を渡すと、本体を押したときの動き（編集を開くなど）も付けられる。
+ *
+ * 中身はプレイヤーが決めた条件や名前で、長さが分からない。幅に入りきらなければ折り返して全部見せる
+ * （「〜を除く」のような文の終わりが切れると、意味が逆に読めてしまうため、省略はしない）。
  */
 @Composable
 fun InputChip(
@@ -210,9 +216,12 @@ fun InputChip(
 /**
  * 従来のチップ。引数から役割を見分ける:
  * - [onClick] が無い → [Tag]（[selected] なら [color] の色み、そうでなければ目立たない色）
- * - 「＋」で始まる → [ActionChip]
- * - 「✕」で終わる → [InputChip]（従来どおり、どこを押しても外れる）
+ * - 「＋ 」（全角の＋と空白）で始まり、選択中でない → [ActionChip]
+ * - 「 ✕」（空白と✕）で終わる → [InputChip]（従来どおり、どこを押しても外れる）
  * - それ以外 → [ChoiceChip] の見た目（1つ選ぶ群か、いくつも選ぶ群かは分からないので、チェックは付けない）
+ *
+ * 見分けるのは、アプリ自身が書く形（「＋ 条件を追加」「闇属性 ✕」）だけ。空白まで含めて見るのは、
+ * プレイヤーが付けた名前（カテゴリ「＋強化」「封印✕」など）を、追加や削除のチップと取り違えないため。
  */
 @Composable
 fun Chip(
@@ -225,12 +234,12 @@ fun Chip(
         onClick == null ->
             Tag(text, color = if (selected) color else Color.Unspecified)
 
-        text.startsWith("＋") || text.startsWith("+") ->
-            ActionChip(text.drop(1).trim(), onClick = onClick)
+        !selected && text.startsWith(LegacyAddPrefix) ->
+            ActionChip(text.removePrefix(LegacyAddPrefix).trim(), onClick = onClick)
 
-        text.endsWith("✕") ->
+        text.endsWith(LegacyRemoveSuffix) ->
             InputChipBody(
-                text.dropLast(1).trim(), Modifier, color,
+                text.removeSuffix(LegacyRemoveSuffix).trim(), Modifier, color,
                 onBodyClick = null, onRemove = onClick, wholeChipRemoves = true
             )
 
@@ -244,11 +253,22 @@ fun Chip(
     }
 }
 
+/** 従来の Chip で「追加」を表す書き出しと、「外す」を表す終わり。どちらも空白を含む。 */
+private const val LegacyAddPrefix = "＋ "
+private const val LegacyRemoveSuffix = " ✕"
+
 // ---------------------------------------------------------------------------
 // 実体
 // ---------------------------------------------------------------------------
 
 private val ChipMinWidth: Dp = 48.dp
+
+/**
+ * 文字が折り返すことのあるチップの形。1行のとき（高さ 40dp まで）は両端が半円になり、[Pill] と同じに見える。
+ * 何行にも折り返して背が高くなったときは、角の丸みが 20dp のまま大きくならない
+ * （[Pill] は高さの半分まで丸くなるので、3行を超えると左上の文字が角で欠ける）。
+ */
+private val ChipShape = RoundedCornerShape(20.dp)
 
 @Composable
 private fun ChoiceChipBody(
@@ -316,10 +336,10 @@ private fun ChoiceChipBody(
                 minWidth = if (legacyRow) 0.dp else ChipMinWidth,
                 minHeight = if (inGroup) Dimens.chipInGroup else Dimens.chip
             )
-            .clip(Pill)
+            .clip(ChipShape)
             .background(container)
             // 色だけに頼らないよう、選んだチップは縁も太くする。
-            .border(if (selected) 1.5.dp else 1.dp, edge, Pill)
+            .border(if (selected) 1.5.dp else 1.dp, edge, ChipShape)
             .then(click)
             .padding(horizontal = if (legacyRow) 10.dp else 12.dp, vertical = Space.xs),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
@@ -343,8 +363,7 @@ private fun ChoiceChipBody(
             color = content,
             maxLines = if (wraps) Int.MAX_VALUE else 1,
             softWrap = wraps,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -366,45 +385,57 @@ private fun InputChipBody(
         onBodyClick != null -> Modifier.clickable(role = Role.Button, onClick = onBodyClick)
         else -> Modifier
     }
-    Row(
+    val minHeight = if (inGroup) Dimens.chipInGroup else Dimens.chip
+    // ラベルと ✕ を自前で並べる。Row + weight では、横に送れる行（幅の上限なし）でラベルの幅が 0 になり、
+    // weight を外すと今度は長いラベルが ✕ を押し出してしまう。ここでは ✕ の幅を先に引いた残りをラベルに渡す。
+    Layout(
+        content = {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                color = bright
+                // 行数は絞らない（中身は条件の文。終わりが切れると意味が変わる）。
+            )
+            // ✕ は自分の押せる範囲を持つ。見た目は 18dp だが、押せる範囲は幅 40dp × チップの高さ。
+            // （群の中では 48dp を確保しない決まりなので、チップの中で取れる最大にしている）
+            Box(
+                modifier = if (wholeChipRemoves) Modifier
+                else Modifier.clickable(onClickLabel = "外す", role = Role.Button, onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = if (wholeChipRemoves) null else "「$text」を外す",
+                    tint = bright,
+                    modifier = Modifier.size(Dimens.iconTag)
+                )
+            }
+        },
         modifier = modifier
             .then(if (inGroup) Modifier else Modifier.minimumInteractiveComponentSize())
-            .height(IntrinsicSize.Min)
-            .defaultMinSize(minHeight = if (inGroup) Dimens.chipInGroup else Dimens.chip)
-            .clip(Pill)
+            .clip(ChipShape)
             .background(color.copy(alpha = 0.24f))
-            .border(1.5.dp, bright, Pill)
+            .border(1.5.dp, bright, ChipShape)
             .then(whole)
-            .padding(start = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = bright,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        // ✕ は自分の押せる範囲を持つ。見た目は 18dp だが、押せる範囲は幅 40dp × チップの高さ。
-        // （群の中では 48dp を確保しない決まりなので、チップの中で取れる最大にしている）
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(40.dp)
-                .then(
-                    if (wholeChipRemoves) Modifier
-                    else Modifier.clickable(onClickLabel = "外す", role = Role.Button, onClick = onRemove)
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Rounded.Close,
-                contentDescription = if (wholeChipRemoves) null else "「$text」を外す",
-                tint = bright,
-                modifier = Modifier.size(Dimens.iconTag)
-            )
+    ) { measurables, constraints ->
+        val start = InputChipStart.roundToPx()
+        val closeWidth = InputChipClose.roundToPx()
+        val pad = Space.xs.roundToPx()
+        val labelMax = if (constraints.hasBoundedWidth) {
+            (constraints.maxWidth - start - closeWidth).coerceAtLeast(0)
+        } else Constraints.Infinity
+        val label = measurables[0].measure(Constraints(maxWidth = labelMax))
+        val height = maxOf(minHeight.roundToPx(), label.height + pad * 2, constraints.minHeight)
+            .coerceAtMost(constraints.maxHeight)
+        val close = measurables[1].measure(Constraints.fixed(closeWidth, height))
+        val width = (start + label.width + closeWidth).coerceIn(constraints.minWidth, constraints.maxWidth)
+        layout(width, height) {
+            label.placeRelative(start, (height - label.height) / 2)
+            close.placeRelative(width - closeWidth, 0)
         }
     }
 }
+
+/** [InputChip] の左の余白と、✕ の押せる範囲の幅。 */
+private val InputChipStart: Dp = 12.dp
+private val InputChipClose: Dp = 40.dp

@@ -278,8 +278,9 @@ private fun ButtonBody(
                 textAlign = TextAlign.Center,
                 maxLines = maxLines,
                 softWrap = maxLines > 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                // ラベルは行の最後の子で、weight は付けない。幅に上限があれば残りの幅で折り返し・省略され、
+                // 上限の無い行（横に送れる行）では文字の幅になる（weight を付けるとそこで幅が 0 になる）。
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

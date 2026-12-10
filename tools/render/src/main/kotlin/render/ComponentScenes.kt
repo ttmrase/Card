@@ -4,6 +4,7 @@ package render
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -164,6 +166,53 @@ object ComponentScenes {
             drag(anchor, hDp * 0.6f, hDp * 0.6f - delta)
         }
     }
+
+    // ---- 確かめるための道具 ----
+    // 見本を撮るだけでは、直したはずの崩れが戻っても気付けない。大きさや省略の有無を数字で確かめ、
+    // 違っていたら例外にする（場面の実行結果に「scene … FAILED」と出る）。
+
+    /** 場面の中の、部品を探したり動かしたりする口。Scene.test は private なので、ここだけ反射で取り出す。 */
+    private fun Scene.ui(): androidx.compose.ui.test.DesktopComposeUiTest =
+        Scene::class.java.getDeclaredField("test").apply { isAccessible = true }.get(this)
+            as androidx.compose.ui.test.DesktopComposeUiTest
+
+    /** ぴったりその文言の要素すべての幅（px）。 */
+    private fun Scene.widthsOf(text: String): List<Int> =
+        ui().onAllNodes(androidx.compose.ui.test.hasText(text, substring = false)).fetchSemanticsNodes().map { it.size.width }
+
+    /**
+     * [labels] のそれぞれについて、その文言の要素が2つ以上あり、どれも同じ幅であることを確かめる。
+     * 「横に送れる行に置いたもの」と「折り返す行に置いた同じもの」を比べるのに使う。
+     */
+    private fun Scene.checkSameWidth(labels: List<String>) {
+        for (label in labels) {
+            val widths = widthsOf(label)
+            check(widths.size >= 2) { "「$label」が ${widths.size} 個しか見つからない（比べる相手が無い）" }
+            check(widths.max() - widths.min() <= 1) { "「$label」の幅がそろっていない: $widths px" }
+        }
+    }
+
+    /**
+     * その文字を含む文が、省略（…）や行の切り捨てをされずに全部描かれているか。
+     *
+     * TextLayoutResult.hasVisualOverflow は使わない（折り返せる1行の文では、文字が欠けていなくても、
+     * 文字の幅が渡された幅より狭いだけで true になる）。行ごとに「省略された・右にはみ出した・最後まで無い」を見る。
+     */
+    private fun Scene.shownInFull(text: String): Boolean {
+        val nodes = ui().onAllNodes(androidx.compose.ui.test.hasText(text, substring = true), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+        check(nodes.isNotEmpty()) { "「$text」が見つからない" }
+        return nodes.all { n ->
+            val out = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            n.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult)?.action?.invoke(out)
+            out.isNotEmpty() && out.none { it.isCut() }
+        }
+    }
+
+    private fun androidx.compose.ui.text.TextLayoutResult.isCut(): Boolean =
+        didOverflowHeight ||
+            (0 until lineCount).any { isLineEllipsized(it) || getLineRight(it) > size.width + 0.5f } ||
+            getLineEnd(lineCount - 1) < layoutInput.text.length
 
     @Composable
     private fun Caption(text: String) {
@@ -300,7 +349,7 @@ object ComponentScenes {
             FlowRowSimple {
                 InputChip("モンスター") {}
                 InputChip("レベル4以下", color = Gold) {}
-                InputChip("名前に「アララギ」を含むとても長い条件のチップは省略される") {}
+                InputChip("名前に「アララギ」を含むとても長い条件のチップは、折り返して終わりまで見せる") {}
                 ActionChip("条件を追加") {}
             }
             Caption("Tag（押せない札）: 種類の色 / 目立たない色")
@@ -328,8 +377,108 @@ object ComponentScenes {
                 Chip("任意", selected = true) {}
                 Chip("強制") {}
             }
+        },
+        Page("legacy") {
+            var picked by remember { mutableStateOf(setOf("＋強化")) }
+            Caption("従来の「… ✕」: 長い条件は折り返して終わりまで読める（「を除く」が切れない）")
+            FlowRowSimple {
+                Chip("闇属性／光属性／ドラゴン族／戦士族／名前に「アララギ」／攻撃力1500以上 ✕", selected = true) {}
+                Chip("このカードの効果で特殊召喚されたを除く ✕", selected = true) {}
+                Chip("＋ 「または」でつなぐ条件を追加") {}
+            }
+            Caption("プレイヤーが付けた名前（＋強化 / 封印✕ / ふつう）は、選ぶチップのまま")
+            FlowRowSimple {
+                listOf("＋強化", "封印✕", "ふつう").forEach { name ->
+                    Chip(name, selected = name in picked, color = Gold) {
+                        picked = if (name in picked) picked - name else picked + name
+                    }
+                }
+            }
+            Caption("InputChip: 長い中身・本体も押せる形")
+            FlowRowSimple {
+                InputChip("レベル4以下の闇属性・ドラゴン族モンスターで、このカードの効果で特殊召喚されたものを除く") {}
+                InputChip("押すと編集", onClick = {}) {}
+            }
         }
     )
+
+    // ------------------------------------------------------------------ 横に送れる行
+
+    private val scrollKinds = listOf("すべて", "モンスター", "魔法", "罠", "トークン", "効果モンスター", "永続魔法")
+
+    /**
+     * チップとボタンを、横に送れる行（LazyRow・horizontalScroll）に置いた見本。
+     * 各行のすぐ下に、同じものを折り返す行に置いた「比べる相手」を並べる（幅が同じでなければ崩れている）。
+     */
+    @Composable
+    private fun ScrollRowsHost() {
+        var kind by remember { mutableStateOf("すべて") }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Caption("LazyRow { ChoiceChip }（一覧の絞り込みの形）")
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(scrollKinds.size) { i ->
+                    ChoiceChip(scrollKinds[i], selected = scrollKinds[i] == kind) { kind = scrollKinds[i] }
+                }
+            }
+            Caption("Row(horizontalScroll) { ChoiceChip }")
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                scrollKinds.forEach { ChoiceChip(it, selected = it == kind) { kind = it } }
+            }
+            Caption("比べる相手: 折り返す行")
+            Wrap { scrollKinds.forEach { ChoiceChip(it, selected = it == kind) { kind = it } } }
+
+            Caption("Row(horizontalScroll) { ChoiceChip(multi) / ActionChip / InputChip / 従来の Chip / Tag }")
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) { MixedChips() }
+            Caption("比べる相手: 折り返す行")
+            Wrap { MixedChips() }
+
+            Caption("Row(horizontalScroll) { ボタン }")
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) { MixedButtons() }
+            Caption("比べる相手: 折り返す行")
+            Wrap { MixedButtons() }
+        }
+    }
+
+    private val mixedChipLabels = listOf("手札から", "条件を足す", "闇属性", "従来のチップ", "足す", "外すもの")
+    private val mixedButtonLabels = listOf("デッキを保存する", "やめておく", "くわしく見る", "ターン終了", "もう一度")
+
+    @Composable
+    private fun MixedChips() {
+        ChoiceChip("手札から", selected = true, multi = true) {}
+        ActionChip("条件を足す") {}
+        InputChip("闇属性") {}
+        Chip("従来のチップ", selected = true) {}
+        Chip("＋ 足す") {}
+        Chip("外すもの ✕", selected = true) {}
+        Tag("タグ", color = Gold)
+    }
+
+    @Composable
+    private fun MixedButtons() {
+        PrimaryButton("デッキを保存する", icon = Icons.Rounded.Save) {}
+        OutlineButton("やめておく") {}
+        TextAction("くわしく見る") {}
+        CompactButton("ターン終了", ButtonVariant.Primary) {}
+        GoldButton("もう一度") {}
+    }
 
     // ------------------------------------------------------------------ 入力欄
 
@@ -1128,6 +1277,34 @@ object ComponentScenes {
                 dumpClickables("choice")
                 setPage(1)
                 dumpClickables("others")
+                check(shownInFull("折り返して終わりまで見せる")) { "InputChip の長い中身が切れている" }
+                setPage(2)
+                dumpClickables("legacy")
+                // 長い条件のチップは、終わり（「を除く」「以上」）まで描かれている。
+                check(shownInFull("攻撃力1500以上")) { "従来の「… ✕」チップの文が切れている" }
+                check(shownInFull("特殊召喚されたを除く")) { "従来の「… ✕」チップの「を除く」が切れている" }
+                check(shownInFull("特殊召喚されたものを除く")) { "InputChip の文が切れている" }
+                // プレイヤーが付けた名前は、名前のまま（＋や✕を外さずに）選ぶチップとして出る。押すと選択が変わる。
+                check(widthsOf("＋強化").size == 1 && widthsOf("封印✕").size == 1) { "名前の＋や✕が印として扱われている" }
+                tapNow("封印✕")
+                shot("legacy-after-tap")
+            }
+        },
+        // 横に送れる行の中でも、チップとボタンのラベルが消えない（折り返す行に置いたときと同じ幅になる）。
+        "components-scrollrow" to {
+            for (v in variants) {
+                sceneAt("components-scrollrow-${v.key}", v.w, v.h, v.fs, content = { ScrollRowsHost() }) {
+                    shot("1")
+                    dumpClickables("rows")
+                    // LazyRow は見えている分しか組まれないので、先頭の3つだけ3か所、残りは2か所で比べる。
+                    for (label in scrollKinds.take(3)) {
+                        val widths = widthsOf(label)
+                        check(widths.size == 3) { "「$label」が ${widths.size} 個（LazyRow・送れる行・折り返す行の3つのはず）" }
+                    }
+                    checkSameWidth(scrollKinds)
+                    checkSameWidth(mixedChipLabels)
+                    checkSameWidth(mixedButtonLabels)
+                }
             }
         },
         "components-fields" to {
