@@ -11,6 +11,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.performClick
 import com.cardforge.audio.Sfx
 import com.cardforge.data.LibraryRepository
 import com.cardforge.game.BoardSignalKind
@@ -21,6 +22,7 @@ import com.cardforge.ui.DuelScreen
 import com.cardforge.ui.DuelTable
 import com.cardforge.ui.Feedback
 import com.cardforge.ui.LocalFeedback
+import com.cardforge.ui.SettingsSheet
 import com.cardforge.ui.SoundEngine
 import java.io.File
 
@@ -267,6 +269,140 @@ object SoundScenes {
                 advance(300)
                 dump("snd-mute (turning sound back on confirms with its own sound)")
             }
+        },
+
+        // デュエルの上の帯（音・設定・ログの3つのボタン）と、歯車から開く設定のシート。
+        "snd-header" to {
+            engine
+            for ((key, w, h, fs) in sizes) {
+                val repo = freshRepository()
+                val deck = repo.library.decks.first()
+                val cfg = DuelConfig(deck.id, deck.id, "あなた", "CPU", true, firstPlayer = 0)
+                sceneAt("snd-header-$key", w, h, fs, content = { WithFeedback(repo) { DuelScreen(repo, cfg, {}) } }) {
+                    advance(2500)
+                    shot("0-duel")
+                    dumpClickables()
+                    tapDesc("設定")
+                    advance(600)
+                    shot("1-sheet-over-duel")
+                }
+            }
+        },
+
+        // 設定のシート。変えた内容が settings.json に残り、サウンドテストの行を押すと鳴る。
+        "snd-settings" to {
+            engine
+            for ((key, w, h, fs) in sizes) {
+                val repo = freshRepository()
+                sceneAt("snd-settings-$key", w, h, fs, content = { WithFeedback(repo) { SettingsSheet(repo) {} } }) {
+                    advance(600)
+                    shot("1-sheet")
+                    SfxLog.reset()
+                    tapRow("攻撃が当たったとき")          // 振動のスイッチ（切る）
+                    tapRow("速い")
+                    tapRow("ターン終了の前に確認する")
+                    advance(200)
+                    shot("2-changed")
+                    dumpClickables("sheet")
+                    tapRow("サウンドテスト")
+                    advance(300)
+                    shot("3-soundtest")
+                    for (label in listOf("自分のターン開始", "攻撃（命中）", "勝利")) tapRow(label)
+                    shot("4-soundtest-scrolled")
+                    tapRow("デュエル開始")
+                    advance(200)
+                    shot("5-soundtest-end")
+                    dump("snd-settings $key (switches, then sound test rows)")
+                    Thread.sleep(300)
+                    val f = File(System.getProperty("cardforge.files"), "settings.json")
+                    println("SFXLOG snd-settings $key settings.json = " + (if (f.exists()) f.readText().replace(Regex("\\s+"), " ") else "(missing)"))
+                }
+            }
+        },
+
+        // 音を切った状態のサウンドテスト（行は押せず、理由を書く）。
+        "snd-settings-off" to {
+            engine
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(soundOn = false) }
+            sceneAt("snd-settings-off", 360, 640, 1.3f, content = { WithFeedback(repo) { SettingsSheet(repo) {} } }) {
+                advance(600)
+                shot("0")
+                tapRow("サウンドテスト")
+                advance(300)
+                SfxLog.reset()
+                tapRow("自分のターン開始")
+                shot("1-soundtest-disabled")
+                println("SFXLOG snd-settings-off: sounds played while off = ${SfxLog.snapshot().count { "play" in it }}")
+            }
+            // 効果音のスイッチを入れ直すと、その場で1つ鳴って確かめられる。試聴の行も鳴る。
+            sceneAt("snd-settings-on-again", 360, 640, 1.3f, content = { WithFeedback(repo) { SettingsSheet(repo) {} } }) {
+                advance(600)
+                SfxLog.reset()
+                tapRow("効果音")
+                advance(200)
+                shot("0")
+                tapRow("サウンドテスト")
+                advance(300)
+                tapRow("自分のターン開始")
+                dump("snd-settings-on-again (sound switched on in the sheet, then one sound test row)")
+            }
         }
     )
+
+    private data class Variant(val key: String, val w: Int, val h: Int, val fs: Float)
+
+    /** 確かめる画面の大きさと文字の拡大率。 */
+    private val sizes = listOf(Variant("400x860-1.0", 400, 860, 1f), Variant("360x640-1.3", 360, 640, 1.3f))
+
+    /**
+     * その文字の要素が、いま画面の中に全部見えているか。
+     * boundsInWindow は見えている部分だけに切り詰められるので、元の高さと比べる。
+     */
+    private fun Scene.onScreen(text: String): Boolean {
+        if (!exists(text)) return false
+        val n = node(text).fetchSemanticsNode()
+        val bounds = n.boundsInWindow
+        return bounds.height >= n.size.height - 0.5f && bounds.top >= 0f && bounds.bottom <= hDp * density
+    }
+
+    /**
+     * 遅延リストの行をタップする。リストは画面に出ている行しか作らないので、
+     * 出てくるまで少しずつ上へなぞって送ってから押す。
+     *
+     * なぞったあとの惰性のスクロールが続いている間に押すと、実機と同じく
+     * 「スクロールを止める」だけでタップにならない。止まるのを待ってから押す。
+     */
+    private fun Scene.tapRow(text: String, max: Int = 24) {
+        repeat(max) {
+            if (onScreen(text) && settled(text)) {
+                node(text).performClick()
+                advance(150)
+                return
+            }
+            swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.45f, ms = 500)
+        }
+        println("tapRow: never came on screen: " + text.map { "u%04x".format(it.code) }.joinToString(""))
+    }
+
+    /**
+     * スクロールが止まるまで待つ。止まったときに、その行がまだ画面の中にあれば true。
+     *
+     * デスクトップの惰性スクロールは、見た目が止まってからも 1 秒ほど「動いている」扱いが続く
+     * （速度が少しずつ 0 に近づく形のため）。その間のタップは止める操作として食われるので、
+     * 位置が 1.2 秒変わらないことを確かめる。
+     */
+    private fun Scene.settled(text: String): Boolean {
+        var last = Float.NaN
+        var still = 0
+        repeat(60) {
+            if (!exists(text)) return false
+            val y = node(text).fetchSemanticsNode().positionInWindow.y
+            if (y == last) still++ else still = 0
+            if (still >= 12) return onScreen(text)
+            last = y
+            advance(100)
+        }
+        return false
+    }
 }

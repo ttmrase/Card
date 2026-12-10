@@ -64,6 +64,7 @@ fun DuelScreen(
 ) {
     val library = repository.library
     val feedback = LocalFeedback.current
+    var showSettings by remember { mutableStateOf(false) }
     // 「もう一度」で数を進めると、新しいデュエルとして作り直す。
     var round by remember { mutableIntStateOf(0) }
     key(round) {
@@ -80,8 +81,12 @@ fun DuelScreen(
                 feedback.haptic(Haptic.TICK)
                 // 入れたときは、その音で確かめられるようにする。
                 if (repository.settings.soundOn) feedback.sound(Sfx.UI_CONFIRM)
-            }
+            },
+            onOpenSettings = { showSettings = true }
         )
+    }
+    if (showSettings) {
+        SettingsSheet(repository, onDismiss = { showSettings = false })
     }
 }
 
