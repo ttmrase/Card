@@ -1,6 +1,7 @@
 package com.cardforge.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -8,7 +9,10 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.cardforge.game.*
 import com.cardforge.model.Deck
 import com.cardforge.model.Library
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /** エンジンが待っているプレイヤーへの問い合わせ。 */
 sealed interface DuelPrompt {
@@ -82,6 +86,38 @@ class DuelController(
     var aiThinking by mutableStateOf(false)
         private set
 
+    /**
+     * AI の1手ごとの間を縮める倍率。設定の「演出の速さ」に合わせて画面から入れる。
+     * 2 なら間は半分になる。
+     */
+    var aiPauseScale: Float = 1f
+
+    /**
+     * エンジンが操作を処理している最中か。問い合わせの答えを待っている間も、AI の番の間も true。
+     * 画面は、これが true の間は盤面の操作を止める。
+     */
+    var busy by mutableStateOf(false)
+        private set
+
+    /**
+     * 操作が1つ終わるたびに進む番号。
+     * 画面はこれを読んで描き、描き終えたら [markShown] で知らせる。
+     */
+    var revision by mutableIntStateOf(0)
+        private set
+
+    /** 画面が描き終えた [revision]。画面が付いていなければ null のまま。 */
+    private var shownRevision: Int? = null
+
+    /** いま動いている操作。終わると完了する。動いていなければ null。 */
+    private var running: CompletableDeferred<Unit>? = null
+
+    /** 画面のコルーチンの置き場。画面が出ている間だけ入っている。 */
+    private var scope: CoroutineScope? = null
+
+    /** AI の番を始めたターン。同じターンを2度打たせないために覚える。 */
+    private var aiTurnStarted = -1
+
     val humanIndex: Int = 0
     val aiIndex: Int? = if (config.versusAi) 1 else null
 
@@ -111,43 +147,179 @@ class DuelController(
         engineRef = GameEngine(state, interaction)
         // 1手ごとに少し間を置いて、相手の動きを追えるようにする。
         aiController = aiIndex?.let {
-            AiController(engineRef, it, AI_PAUSE_MILLIS, pacer = { awaitPresentation() })
+            AiController(
+                engineRef, it, AI_PAUSE_MILLIS,
+                pacer = { awaitPresentation() },
+                pauseScale = { aiPauseScale }
+            )
         }
+    }
+
+    // -- 操作の入口 ---------------------------------------------------------
+
+    /**
+     * 画面のコルーチンの置き場を渡す。[act] と [startAiTurn] はここで動く。
+     * 画面を離れるとこの置き場ごと止まるので、答えを待ったままの処理が残らない。
+     */
+    fun attach(scope: CoroutineScope) {
+        this.scope = scope
+    }
+
+    fun detach(scope: CoroutineScope) {
+        if (this.scope === scope) this.scope = null
+    }
+
+    /**
+     * 画面が [revision] の時点の盤面を描き終えたことを知らせる。
+     * これを呼ぶ画面では、描き直す前の古いボタンからの操作を [act] が受け付けなくなる。
+     */
+    fun markShown(revision: Int) {
+        shownRevision = revision
+    }
+
+    /**
+     * 画面からエンジンを動かす、ただ1つの入口。
+     *
+     * 次のときは何もせずに false を返す。
+     * - 前の操作がまだ終わっていない（同じ瞬間に2回押された、問い合わせの答え待ち、AI の番）
+     * - 前の操作が終わったあと、画面がまだ描き直されていない（古い画面のボタンが押された）
+     *
+     * 「ターン終了」を同じ瞬間に2回押すと相手のターンまで終わってしまう、という事故を防ぐ。
+     * 押した時点で [busy] を立てるので、処理が動き出す前の2回目も弾ける。
+     *
+     * エンジンの中で例外が起きても、アプリは落とさない。お知らせとログに残して、その操作を打ち切る。
+     */
+    fun act(block: suspend GameEngine.() -> Unit): Boolean {
+        val scope = scope ?: return false
+        val shown = shownRevision
+        if (shown != null && shown != revision) return false
+        val ticket = begin() ?: return false
+        // 画面を離れて、動き出す前に止められた場合でも、必ず後片付けをする。
+        scope.launch { guarded(block) }.invokeOnCompletion { end(ticket) }
+        return true
+    }
+
+    /** 動いている操作が終わるまで待つ。何も動いていなければすぐ戻る。 */
+    suspend fun awaitIdle() {
+        while (true) {
+            val current = running ?: return
+            current.await()
+        }
+    }
+
+    private fun begin(): CompletableDeferred<Unit>? {
+        if (running != null) return null
+        val ticket = CompletableDeferred<Unit>()
+        running = ticket
+        busy = true
+        return ticket
+    }
+
+    private fun end(ticket: CompletableDeferred<Unit>) {
+        if (running !== ticket) return
+        running = null
+        // 答えを待つ処理はもう無いので、出たままの問い合わせがあれば片付ける。
+        pendingPrompt = null
+        revision++
+        busy = false
+        ticket.complete(Unit)
+    }
+
+    /** 例外を外へ出さずにエンジンを動かす。最後まで動けば true。 */
+    private suspend fun guarded(block: suspend GameEngine.() -> Unit): Boolean =
+        try {
+            engineRef.block()
+            true
+        } catch (e: CancellationException) {
+            // 画面を離れたときの打ち切り。問題ではないので、そのまま伝える。
+            throw e
+        } catch (t: Throwable) {
+            report(t)
+            false
+        }
+
+    private fun report(t: Throwable) {
+        // 遊んでいる人には短く伝え、原因はログに残す（不具合を調べるときに使える）。
+        toast(ACTION_FAILED_MESSAGE)
+        val detail = listOfNotNull(
+            t::class.simpleName,
+            t.message?.lineSequence()?.firstOrNull()?.take(120)
+        ).joinToString(": ")
+        state.addLog("処理中に問題が起きたため、この操作を打ち切った。（$detail）")
+        runCatching { t.printStackTrace() }
     }
 
     // -- プロンプトの解決 ---------------------------------------------------
 
-    fun resolveSelection(selected: List<CardInstance>) {
+    // 画面が出していた問い合わせを [of] に渡すと、それがもう別の問い合わせに
+    // 入れ替わっていたときに、古い答えを新しい問い合わせへ入れてしまうのを防げる。
+
+    fun resolveSelection(selected: List<CardInstance>, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return
+        if (of != null && of !== prompt) return
         pendingPrompt = null
         prompt.deferred.complete(selected)
     }
 
-    fun resolveConfirm(answer: Boolean) {
+    fun resolveConfirm(answer: Boolean, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.Confirm ?: return
+        if (of != null && of !== prompt) return
         pendingPrompt = null
         prompt.deferred.complete(answer)
     }
 
-    fun resolveOption(index: Int) {
+    fun resolveOption(index: Int, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.Options ?: return
+        if (of != null && of !== prompt) return
         pendingPrompt = null
         prompt.deferred.complete(index)
     }
 
+    /**
+     * AI の番を始める。画面から、手番が変わったときに呼ぶ。
+     *
+     * 画面の置き場で動かすので、手番が戻って呼び出し元の処理が止められても、
+     * ターン終了に続く処理（こちらのドローや、そこでの問い合わせ）は最後まで進む。
+     * 同じターンに何度呼んでも、打つのは1度だけ。
+     */
+    fun startAiTurn(): Boolean {
+        val scope = scope ?: return false
+        if (aiController == null || state.finished || state.turnPlayerIndex != aiIndex) return false
+        if (aiTurnStarted == state.turn) return false
+        aiTurnStarted = state.turn
+        scope.launch { runAiTurn() }
+        return true
+    }
+
+    /**
+     * AI に1ターン打たせる。[act] と同じ入口を通るので、人の操作と同時には動かない。
+     * 人の操作（ターン終了と、それに続くドローなど）が終わるのを待ってから始める。
+     */
     suspend fun runAiTurn() {
         val ai = aiController ?: return
+        awaitIdle()
+        if (state.finished || state.turnPlayerIndex != aiIndex) return
+        val ticket = begin() ?: return
         aiThinking = true
         try {
-            ai.playTurn()
+            val completed = guarded { ai.playTurn() }
+            // 途中で打ち切られると、相手の番のまま進まなくなる。
+            // ターンだけは終わらせて、デュエルを続けられるようにする。
+            if (!completed && !state.finished && state.turnPlayerIndex == aiIndex) {
+                guarded { endTurnImmediately() }
+            }
         } finally {
             aiThinking = false
+            end(ticket)
         }
     }
 
-    private companion object {
+    companion object {
         /** AI の1手ごとの間（ミリ秒）。演出の終わりを待ったうえで、さらに置く間。 */
-        const val AI_PAUSE_MILLIS = 350L
+        private const val AI_PAUSE_MILLIS = 350L
+
+        /** エンジンの中で例外が起きたときに出すお知らせ。 */
+        const val ACTION_FAILED_MESSAGE = "処理中に問題が起きました"
     }
 
     private inner class UiInteraction : Interaction {

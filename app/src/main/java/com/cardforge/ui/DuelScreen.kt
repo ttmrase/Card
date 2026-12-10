@@ -48,10 +48,8 @@ import com.cardforge.model.MasterData
 import com.cardforge.model.Phase
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.*
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.cos
@@ -112,9 +110,21 @@ fun DuelTable(
     val config = controller.config
     val scope = rememberCoroutineScope()
 
+    // エンジンを動かす処理は、この画面の置き場で動かす。画面を離れれば一緒に止まる。
+    DisposableEffect(controller, scope) {
+        controller.attach(scope)
+        onDispose { controller.detach(scope) }
+    }
+    // 描き終えた盤面の番号を知らせる。描き直す前の古いボタンからの操作を、入口で弾くため。
+    val revision = controller.revision
+    SideEffect { controller.markShown(revision) }
+
     val fx = remember(controller) { DuelFx(state) }
-    // 設定の「演出の速さ」。次に始まる演出から効く。
-    SideEffect { fx.speed = settings.fxSpeed.factor }
+    // 設定の「演出の速さ」。次に始まる演出から効く。AI が1手ごとに置く間も同じ割合で縮める。
+    SideEffect {
+        fx.speed = settings.fxSpeed.factor
+        controller.aiPauseScale = settings.fxSpeed.factor
+    }
     // 演出の処理は画面にいる間ずっと回り続けるので、いつも最新の窓口を使うようにする。
     val feedback by rememberUpdatedState(LocalFeedback.current)
     var caption by remember { mutableStateOf<BoardSignal?>(null) }
@@ -140,7 +150,7 @@ fun DuelTable(
     // 相手の手番になったら AI に打たせる。
     LaunchedEffect(state.turnPlayerIndex) {
         if (config.versusAi && state.turnPlayerIndex == controller.aiIndex && !state.finished) {
-            controller.runAiTurn()
+            controller.startAiTurn()
         }
     }
 
@@ -158,6 +168,8 @@ fun DuelTable(
 
     val interactive = state.turnPlayerIndex == bottomIndex &&
         !controller.aiThinking &&
+        // 前の操作を処理している間は、次の操作を受け付けない。
+        !controller.busy &&
         controller.pendingPrompt == null &&
         !state.finished &&
         settled
@@ -269,7 +281,7 @@ fun DuelTable(
                             val current = attacker
                             if (current != null && attackTargets.any { it === card }) {
                                 attacker = null
-                                scope.launch { engine.declareAttack(current, card) }
+                                controller.act { declareAttack(current, card) }
                             } else {
                                 detail = card
                             }
@@ -289,10 +301,10 @@ fun DuelTable(
                         onDirectAttack = {
                             val current = attacker
                             attacker = null
-                            if (current != null) scope.launch { engine.declareAttack(current, null) }
+                            if (current != null) controller.act { declareAttack(current, null) }
                         },
-                        onNextPhase = { scope.launch { engine.advancePhase() } },
-                        onEndTurn = { scope.launch { engine.endTurnImmediately() } }
+                        onNextPhase = { controller.act { advancePhase() } },
+                        onEndTurn = { controller.act { endTurnImmediately() } }
                     )
 
                     ZoneRow(
@@ -373,7 +385,6 @@ fun DuelTable(
             player = bottom,
             controller = controller,
             master = master,
-            scope = scope,
             onDismiss = { selected = null },
             onShowDetail = {
                 selected = null
@@ -731,15 +742,12 @@ private fun CardActionDialog(
     player: PlayerState,
     controller: DuelController,
     master: MasterData,
-    /**
-     * 画面側のスコープを受け取る。ダイアログ内で rememberCoroutineScope() を使うと、
-     * 閉じた瞬間にスコープごと解約されて、発動処理が走る前に打ち切られてしまう。
-     */
-    scope: CoroutineScope,
     onDismiss: () -> Unit,
     onShowDetail: () -> Unit,
     onStartAttack: () -> Unit
 ) {
+    // 行動は controller.act に通す。ダイアログを閉じても処理が止まらないよう、
+    // 画面本体の置き場で動く（ダイアログの中の置き場だと、閉じた瞬間に打ち切られる）。
     val engine = controller.engine
     val inHand = player.hand.any { it === inst }
     val canActivate = engine.activatableCards(player).any { it === inst }
@@ -781,21 +789,21 @@ private fun CardActionDialog(
                         enabled = engine.canNormalSummon(inst, player)
                     ) {
                         onDismiss()
-                        scope.launch { engine.normalSummon(inst, player, asSet = false) }
+                        controller.act { normalSummon(inst, player, asSet = false) }
                     }
                     ActionButton(
                         "裏側守備でセットする" + tributeSuffix(inst),
                         enabled = engine.canNormalSummon(inst, player, asSet = true)
                     ) {
                         onDismiss()
-                        scope.launch { engine.normalSummon(inst, player, asSet = true) }
+                        controller.act { normalSummon(inst, player, asSet = true) }
                     }
                     // 【場所】に手札を指定した効果（手札誘発や自己特殊召喚）は
                     // 召喚せずにここから発動する。
                     if (inst.card.hasEffect) {
                         ActionButton("効果を発動する", enabled = canActivate) {
                             onDismiss()
-                            scope.launch { engine.activateCard(inst, player) }
+                            controller.act { activateCard(inst, player) }
                         }
                     }
                 }
@@ -803,21 +811,21 @@ private fun CardActionDialog(
                 if (inHand && inst.card.kind != CardKind.MONSTER) {
                     ActionButton("発動する", enabled = canActivate) {
                         onDismiss()
-                        scope.launch { engine.activateCard(inst, player) }
+                        controller.act { activateCard(inst, player) }
                     }
                     ActionButton(
                         "セットする",
                         enabled = engine.canSetSpellTrap(inst, player)
                     ) {
                         onDismiss()
-                        engine.setSpellTrap(inst, player)
+                        controller.act { setSpellTrap(inst, player) }
                     }
                 }
 
                 if (!inHand) {
                     ActionButton("効果を発動する", enabled = canActivate) {
                         onDismiss()
-                        scope.launch { engine.activateCard(inst, player) }
+                        controller.act { activateCard(inst, player) }
                     }
                 }
 
@@ -830,7 +838,7 @@ private fun CardActionDialog(
                         enabled = engine.canChangePosition(inst, player)
                     ) {
                         onDismiss()
-                        engine.changePosition(inst, player)
+                        controller.act { changePosition(inst, player) }
                     }
                 }
 
