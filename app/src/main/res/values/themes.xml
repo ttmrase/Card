@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.CardForge" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#12101A</item>
+        <!-- 上の帯（時刻や電池の並ぶところ）は、各画面の見出しの帯と同じ色にして、ひと続きに見せる。 -->
+        <item name="android:statusBarColor">#1C1930</item>
+        <!-- 下の帯（戻るなどの操作）は、画面の地の色のまま。 -->
         <item name="android:navigationBarColor">#12101A</item>
         <item name="android:windowBackground">#12101A</item>
     </style>
