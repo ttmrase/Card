@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,9 +43,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.cardforge.game.BoardSignalKind
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import com.cardforge.model.MasterData
+import com.cardforge.model.NamedEntry
+import com.cardforge.model.Phase
+import com.cardforge.model.newId
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.*
 import com.cardforge.ui.theme.*
@@ -759,7 +765,7 @@ object ComponentScenes {
 
     /** カードの絵（小さな絵・表）と詳細の見本。[page] で切り替え、[open] でダイアログやシートを開く。 */
     @Composable
-    private fun CardsHost(page: Int, open: String?, c: CardSamples, onClose: () -> Unit) {
+    private fun CardsHost(page: Int, open: String?, c: CardSamples, onClose: () -> Unit) = WithMaster(c.master) {
         ScreenScaffold(title = "カードの見本", onBack = {}) { padding ->
             val scroll = remember(page) { ScrollState(0) }
             Column(
@@ -838,6 +844,269 @@ object ComponentScenes {
             )
             "sheet" -> CardDetailSheet(c.long, c.master, onDismiss = onClose)
             "sheet-spell" -> CardDetailSheet(c.spell, c.master, onDismiss = onClose)
+        }
+    }
+
+    // ------------------------------------------------------------------ カードの絵（属性の色・種族の紋章・印）
+
+    /** 属性・種族の名前を引けるようにして中身を出す（アプリでは AppRoot が同じことをする）。 */
+    @Composable
+    private fun WithMaster(master: MasterData, content: @Composable () -> Unit) {
+        CompositionLocalProvider(LocalMasterData provides master, content = content)
+    }
+
+    /** 初期データのカード20枚。モンスター・魔法・罠の順（同じ種類どうしが隣り合うように）。 */
+    private class ArtSamples(val master: MasterData, val cards: List<CardDef>) {
+        fun card(name: String) = cards.first { it.name == name }
+        val attribute = master.attributes.associate { it.name to it.id }
+        val race = master.races.associate { it.name to it.id }
+    }
+
+    private fun artSamples(): ArtSamples {
+        val library = freshRepository().library
+        return ArtSamples(library.master, library.cards.sortedBy { it.kind.ordinal })
+    }
+
+    /** 見本の絵（写真の代わり）。明るい空と暗い地面のある、にぎやかな絵。印が写真の上でも読めるかを見る。 */
+    private fun fakePhoto(): androidx.compose.ui.graphics.ImageBitmap {
+        val w = 320
+        val h = 320
+        val image = androidx.compose.ui.graphics.ImageBitmap(w, h)
+        val canvas = androidx.compose.ui.graphics.Canvas(image)
+        val paint = androidx.compose.ui.graphics.Paint()
+        fun rect(color: Long, l: Float, t: Float, r: Float, b: Float) {
+            paint.color = Color(color)
+            canvas.drawRect(l, t, r, b, paint)
+        }
+        rect(0xFFF6F1D8, 0f, 0f, 320f, 150f)          // 明るい空
+        rect(0xFFFFE27A, 200f, 10f, 300f, 110f)       // 太陽
+        rect(0xFF9FD3F2, 0f, 60f, 140f, 150f)         // 空の青
+        rect(0xFF3D6B3A, 0f, 150f, 320f, 320f)        // 草地
+        rect(0xFF7A3B2E, 110f, 90f, 210f, 250f)       // 建物
+        rect(0xFFEDE7E0, 140f, 130f, 180f, 250f)      // 扉
+        rect(0xFF1E2A1C, 0f, 260f, 320f, 320f)        // 手前の影
+        return image
+    }
+
+    /**
+     * [path] を「読み込み済みのイラスト」として置いておく。
+     * ハーネスでは画像ファイルを読めない（BitmapFactory が空）ので、置き場に直接入れて、
+     * イラスト付きのカードの見た目を確かめられるようにする。アプリのコードは変えない。
+     */
+    private fun seedImage(path: String) {
+        val cache = Class.forName("com.cardforge.ui.CardImageCache")
+        val instance = cache.getField("INSTANCE").get(null)
+        val entries = cache.getDeclaredField("entries").apply { isAccessible = true }.get(instance)
+        val entry = Class.forName("com.cardforge.ui.CardImageCache\$Entry").declaredConstructors.first().apply { isAccessible = true }
+        val photo = fakePhoto()
+        @Suppress("UNCHECKED_CAST")
+        val map = entries as MutableMap<String, Any>
+        for (size in listOf(160, 320, 640)) map["$size|$path"] = entry.newInstance(photo, 0L, 320L * 320 * 4)
+    }
+
+    private const val PhotoPath = "/harness/photo.png"
+
+    @Composable
+    private fun Faces(cards: List<CardDef>, widthDp: Int, gap: Int = 6) {
+        Wrap(gap) { cards.forEach { CardFace(it, Modifier.width(widthDp.dp).aspectRatio(CARD_ASPECT)) } }
+    }
+
+    /** 手札・一覧の大きさでの見分け。[page] で切り替える。 */
+    @Composable
+    private fun ArtHandHost(page: Int, a: ArtSamples) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .verticalScroll(remember(page) { ScrollState(0) })
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (page) {
+                0 -> WithMaster(a.master) {
+                    Caption("手札の大きさ（幅 62dp）: 初期データの20枚")
+                    Faces(a.cards, 62)
+                    Caption("盤面の大きさ（幅 72dp）")
+                    Faces(a.cards.filter { it.kind == CardKind.MONSTER }.take(5), 72)
+                }
+                1 -> WithMaster(a.master) {
+                    Caption("一覧の絵 CardThumb M（幅 48dp）")
+                    Wrap(6) { a.cards.forEach { CardThumb(it, ThumbSize.M) } }
+                    Caption("CardThumb S（幅 36dp）")
+                    Wrap(6) { a.cards.forEach { CardThumb(it, ThumbSize.S) } }
+                    Caption("選ぶ行の小さな札（幅 34dp）")
+                    Wrap(6) { a.cards.forEach { CardFace(it, Modifier.width(34.dp).aspectRatio(CARD_ASPECT)) } }
+                }
+                2 -> WithMaster(a.master) {
+                    // 種族ごとの紋章と、属性ごとの色。属性は順に回して割り当てる。
+                    Caption("種族の紋章 × 属性の色（幅 62dp）")
+                    val attributes = a.master.attributes
+                    Wrap(6) {
+                        a.master.races.forEachIndexed { i, race ->
+                            val attribute = attributes[i % attributes.size]
+                            CardFace(
+                                CardDef(
+                                    id = "race-$i", name = race.name, kind = CardKind.MONSTER, level = 1 + i % 9,
+                                    attributeId = attribute.id, raceId = race.id, atk = 1000 + i * 100, def = 1000
+                                ),
+                                Modifier.width(62.dp).aspectRatio(CARD_ASPECT)
+                            )
+                        }
+                    }
+                    Caption("同じ紋章を CardThumb M で")
+                    Wrap(6) {
+                        a.master.races.forEachIndexed { i, race ->
+                            val attribute = attributes[i % attributes.size]
+                            CardThumb(
+                                CardDef(
+                                    id = "race-$i", name = race.name, kind = CardKind.MONSTER, level = 1 + i % 9,
+                                    attributeId = attribute.id, raceId = race.id
+                                ),
+                                ThumbSize.M
+                            )
+                        }
+                    }
+                }
+                3 -> {
+                    // 自分で作った属性・種族（名前から色と紋章が決まる）、種族なし、トークン、イラスト付き。
+                    val extra = a.master.copy(
+                        attributes = a.master.attributes + listOf(NamedEntry("x-a1", "混沌"), NamedEntry("x-a2", "星")),
+                        races = a.master.races + listOf(NamedEntry("x-r1", "幻想族"), NamedEntry("x-r2", "妖怪"), NamedEntry("x-r3", "サイバース族"))
+                    )
+                    val dark = a.attribute.getValue("闇")
+                    val light = a.attribute.getValue("光")
+                    val water = a.attribute.getValue("水")
+                    val dragon = a.race.getValue("ドラゴン族")
+                    fun monster(id: String, name: String, level: Int, attribute: String?, race: String?, token: Boolean = false, image: String? = null) =
+                        CardDef(
+                            id = id, name = name, kind = CardKind.MONSTER, level = level, attributeId = attribute, raceId = race,
+                            atk = level * 300, def = level * 200, isToken = token, imagePath = image
+                        )
+                    val made = listOf(
+                        monster("m1", "混沌の幻", 4, "x-a1", "x-r1"),
+                        monster("m2", "星の妖", 8, "x-a2", "x-r2"),
+                        monster("m3", "電脳の番人", 5, light, "x-r3"),
+                        monster("m4", "名無し", 3, null, null),
+                        monster("m5", "属性だけ", 3, water, null),
+                        monster("m6", "種族だけ", 7, null, dragon)
+                    )
+                    val tokens = listOf(
+                        monster("t1", "羊トークン", 1, light, a.race.getValue("獣族"), token = true),
+                        monster("t2", "竜の影", 7, dark, dragon, token = true)
+                    )
+                    val photos = listOf(
+                        monster("p1", "写真の竜", 7, dark, dragon, image = PhotoPath),
+                        monster("p2", "写真の羊", 2, light, a.race.getValue("獣族"), token = true, image = PhotoPath),
+                        CardDef(id = "p3", name = "写真の魔法", kind = CardKind.SPELL, imagePath = PhotoPath)
+                    )
+                    WithMaster(extra) {
+                        Caption("自分で作った属性・種族 / 決まっていないカード（幅 62dp・96dp）")
+                        Faces(made, 62)
+                        Faces(made.take(3), 96)
+                        Caption("トークン（左上の「T」）")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                            tokens.forEach { CardFace(it, Modifier.width(62.dp).aspectRatio(CARD_ASPECT)) }
+                            tokens.forEach { CardFace(it, Modifier.width(96.dp).aspectRatio(CARD_ASPECT)) }
+                        }
+                        Caption("イラスト付き（印は写真の上に載る）: 幅 62 / 96dp、CardThumb M / S")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                            photos.forEach { CardFace(it, Modifier.width(62.dp).aspectRatio(CARD_ASPECT)) }
+                            photos.take(2).forEach { CardFace(it, Modifier.width(96.dp).aspectRatio(CARD_ASPECT)) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                            photos.forEach { CardThumb(it, ThumbSize.M) }
+                            photos.forEach { CardThumb(it, ThumbSize.S) }
+                        }
+                    }
+                }
+                else -> {
+                    // 名前を引けない場所（LocalMasterData が無い）では、種類の色と盾になる。
+                    Caption("属性・種族の名前を引けない場所（幅 62dp）")
+                    Faces(a.cards, 62)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 1枚の札（FullCard）と詳細
+
+    /** FullCard の見本に使うカード。名前 → カード。 */
+    private fun fullCardSamples(a: ArtSamples): List<Pair<String, CardDef>> {
+        val master = a.master
+        val long = a.card("残響の巨神")
+        val dragon = a.card("アララギの守護竜")
+        val beast = a.race.getValue("獣族")
+        return listOf(
+            "level4" to a.card("岩石の門番"),
+            "level10-long" to long,
+            "spell" to a.cards.filter { it.kind == CardKind.SPELL }.maxBy { EffectTextRenderer.render(it, master).length },
+            "trap" to a.card("静寂の結界"),
+            "token" to CardDef(
+                id = "full-token", name = "羊トークン", kind = CardKind.MONSTER, level = 1,
+                attributeId = a.attribute.getValue("地"), raceId = beast, atk = 0, def = 0, isToken = true,
+                flavor = "効果で呼び出される、小さな羊。"
+            ),
+            // 行が折り返したり欠けたりしやすい組み合わせ: 長い名前・★12・5桁の攻守。
+            "level12-wide-stats" to dragon.copy(
+                id = "full-12", name = "終焉を告げるアララギの大守護竜王", level = 12, atk = 12000, def = 10500
+            ),
+            "vanilla" to CardDef(
+                id = "full-vanilla", name = "はぐれ狼", kind = CardKind.MONSTER, level = 3,
+                attributeId = a.attribute.getValue("風"), raceId = beast, atk = 1400, def = 900
+            ),
+            "flavor" to CardDef(
+                id = "full-flavor", name = "古城の番兵", kind = CardKind.MONSTER, level = 4,
+                attributeId = a.attribute.getValue("地"), raceId = a.race.getValue("戦士族"), atk = 1600, def = 1800,
+                flavor = "城が落ちてから百年、いまも門の前に立ちつづけている。誰を待っているのかは、もう本人も覚えていない。"
+            ),
+            "photo" to dragon.copy(id = "full-photo", name = "写真の竜", imagePath = PhotoPath),
+            "spell-short" to a.cards.filter { it.kind == CardKind.SPELL }.minBy { EffectTextRenderer.render(it, master).length }
+        )
+    }
+
+    /** FullCard を1枚、[widthDp]（0 なら幅いっぱい、ただし 300dp まで）で出す。 */
+    @Composable
+    private fun FullCardHost(card: CardDef, master: MasterData?, widthDp: Int, sheen: Boolean, boosted: Boolean, caption: String) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Caption(caption)
+            val width = if (widthDp > 0) Modifier.width(widthDp.dp) else Modifier.fillMaxWidth().widthIn(max = 300.dp)
+            // 属性・種族の名前は、引数の master から引く（LocalMasterData は入れていない）。
+            androidx.compose.runtime.key(card.id, widthDp) {
+                if (boosted) FullCard(card, master, width, atk = card.atk + 800, def = card.def - 300, sheen = sheen)
+                else FullCard(card, master, width, sheen = sheen)
+            }
+        }
+    }
+
+    /** CardDetail をダイアログ・シートで開く土台。[open] は "種類:カードの鍵"。 */
+    @Composable
+    private fun DetailHost(open: String?, cards: Map<String, CardDef>, master: MasterData, onClose: () -> Unit) {
+        ScreenScaffold(title = "カードの詳細の見本", onBack = {}) { padding ->
+            Column(Modifier.padding(padding).padding(16.dp)) {
+                Caption("後ろの画面（一覧など）")
+            }
+        }
+        val kind = open?.substringBefore(':')
+        val card = open?.substringAfter(':')?.let { cards.getValue(it) } ?: return
+        when (kind) {
+            "dialog" -> CardPreviewDialog(card, master, onDismiss = onClose)
+            // デュエル中: いまの攻守は札の上に色付きで、その場の状態は下の行に出す。
+            "duel" -> CardPreviewDialog(
+                card,
+                master,
+                statLine = "攻撃表示 ・ このターン召喚された\n魔力カウンター×2",
+                atk = card.atk + 800,
+                def = card.def,
+                onDismiss = onClose
+            )
+            "sheet" -> CardDetailSheet(card, master, onDismiss = onClose)
         }
     }
 
@@ -1068,6 +1337,119 @@ object ComponentScenes {
                     open = "sheet"; advance(600); shot("7-detail-sheet")
                     tapNow("閉じる"); advance(600); shot("8-sheet-closed")
                     open = "sheet-spell"; advance(600); shot("9-detail-sheet-spell")
+                }
+            }
+        },
+        // 手札・一覧の大きさで、初期データの20枚が名前を読まずに見分けられるか。
+        "card-art-hand" to {
+            val samples = artSamples()
+            seedImage(PhotoPath)
+            for (v in variants) {
+                var page by mutableIntStateOf(0)
+                sceneAt("card-art-hand-${v.key}", v.w, v.h, v.fs, content = { ArtHandHost(page, samples) }) {
+                    shot("1-hand")
+                    page = 1; advance(300); shot("2-thumbs")
+                    page = 2; advance(300); shot("3-races")
+                    page = 3; advance(300); shot("4-custom-token-photo")
+                    page = 4; advance(300); shot("5-no-master")
+                }
+            }
+        },
+        // 1枚の札（FullCard）: レベル4・レベル10で文の長いもの・魔法・罠・トークンと、崩れやすい組み合わせ。
+        "card-art-full" to {
+            val a = artSamples()
+            seedImage(PhotoPath)
+            val samples = fullCardSamples(a)
+            for (v in variants) {
+                var index by mutableIntStateOf(0)
+                var wide by mutableStateOf(false)
+                var sheen by mutableStateOf(false)
+                var boosted by mutableStateOf(false)
+                var noMaster by mutableStateOf(false)
+                sceneAt("card-art-full-${v.key}", v.w, v.h, v.fs, content = {
+                    val (key, card) = samples[index]
+                    FullCardHost(
+                        card, if (noMaster) null else a.master, if (wide) 0 else 220, sheen, boosted,
+                        "$key ・ 幅 ${if (wide) "いっぱい（300dp まで）" else "220dp"}"
+                    )
+                }) {
+                    samples.forEachIndexed { i, (key, _) ->
+                        index = i
+                        wide = false; advance(300); shot("${i + 1}-$key-220")
+                        wide = true; advance(300); shot("${i + 1}-$key-wide")
+                    }
+                    // デュエル中に攻守が動いているとき（上がった ATK は緑、下がった DEF は赤）。
+                    index = 5; wide = false; boosted = true; advance(300); shot("11-boosted-220")
+                    boosted = false
+                    // 名前を引けない場所（master が null）。
+                    index = 1; noMaster = true; advance(300); shot("12-no-master-220")
+                    noMaster = false
+                    // 光沢が横切るところ（★7以上・詳細の画面だけ）。
+                    index = 1; wide = true; sheen = true; advance(100)
+                    advance(700); shot("13-sheen-a")
+                    advance(400); shot("13-sheen-b")
+                    advance(1200); shot("13-sheen-gone")
+                }
+            }
+        },
+        // カードの詳細（CardDetail）。ダイアログとシート。
+        "card-art-detail" to {
+            val a = artSamples()
+            seedImage(PhotoPath)
+            val cards = fullCardSamples(a).toMap() + ("dragon" to a.card("アララギの守護竜"))
+            for (v in variants) {
+                var open by mutableStateOf<String?>(null)
+                sceneAt(
+                    "card-art-detail-${v.key}", v.w, v.h, v.fs,
+                    content = { DetailHost(open, cards, a.master) { open = null } }
+                ) {
+                    fun show(what: String, label: String, wait: Long = 400) {
+                        open = what; advance(wait); shot(label)
+                    }
+                    fun close() {
+                        tapNow("閉じる"); advance(500)
+                    }
+                    show("dialog:dragon", "1-dialog-dragon"); close()
+                    show("dialog:level10-long", "2-dialog-long")
+                    // 文が入りきらないカードは、札の下に全文が出る。送って確かめる。
+                    drag("閉じる", hDp * 0.7f, hDp * 0.25f); shot("2b-dialog-long-scrolled"); close()
+                    show("dialog:spell-short", "3-dialog-spell"); close()
+                    show("dialog:trap", "4-dialog-trap"); close()
+                    show("duel:dragon", "5-dialog-duel-values"); close()
+                    show("dialog:photo", "6-dialog-photo"); close()
+                    show("sheet:dragon", "7-sheet-dragon", 700); close()
+                    show("sheet:level10-long", "8-sheet-long", 700)
+                    drag("閉じる", hDp * 0.7f, hDp * 0.3f); shot("8b-sheet-long-scrolled"); close()
+                    show("sheet:spell", "9-sheet-spell-long", 700); close()
+                    shot("10-closed")
+                }
+            }
+        },
+        // 盤面と演出の中での見え方。Scenes.kt の duel-board / fx-attack と同じ並びで、属性・種族の名前を引けるようにしたもの
+        // （アプリでは AppRoot が LocalMasterData を入れる）。
+        "card-art-board" to {
+            for (v in variants) {
+                val repo = freshRepository()
+                val c = stagedDuel(repo)
+                val s = c.state
+                sceneAt(
+                    "card-art-board-${v.key}", v.w, v.h, v.fs,
+                    content = { WithMaster(repo.library.master) { DuelTable(c, repo.library.master, {}, {}) } }
+                ) {
+                    advance(200)
+                    shot("0-board")
+                    val dragon = s.players[0].monsterZones[1]!!
+                    val alma = s.players[1].monsterZones[1]!!
+                    s.phase = Phase.BATTLE
+                    dragon.hasAttacked = true
+                    s.players[1].monsterZones[1] = null
+                    s.players[1].graveyard.add(alma)
+                    s.players[1].life -= 1400
+                    s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0, target = alma)
+                    s.signal(BoardSignalKind.DESTROYED, "「機械騎士アルマ」", card = alma, playerIndex = 1)
+                    s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 1400, lifeBefore = 8000)
+                    for (t in listOf(60, 140, 130, 120, 170, 180, 200, 300)) { advance(t.toLong()); shot() }
+                    strip(scale = 0.36f, cropTopDp = 60, cropHeightDp = minOf(560, hDp - 60))
                 }
             }
         }
