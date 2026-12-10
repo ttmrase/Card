@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -39,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cardforge.ui.theme.*
 
 // ===========================================================================
@@ -235,7 +237,9 @@ fun Chip(
         else ->
             ChoiceChipBody(
                 text, selected, Modifier, color, showCheck = false, enabled = true, leading = null,
-                role = ChipRole.Plain, onClick = onClick
+                role = ChipRole.Plain, onClick = onClick,
+                // 1列に並べた従来の行（一覧の絞り込みなど）は折り返せないので、以前と同じ幅で収まるようにする。
+                legacyRow = !LocalChipGroup.current
             )
     }
 }
@@ -256,7 +260,13 @@ private fun ChoiceChipBody(
     enabled: Boolean,
     leading: (@Composable () -> Unit)?,
     role: ChipRole,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    /**
+     * 従来の Chip を折り返さない行に並べた場合。文字 12sp・横の余白 10dp・最小の幅なしにして、
+     * 以前と同じ幅に収める（新しい寸法のままだと、幅 360dp の端末で5つ並べた行の最後が画面からはみ出す）。
+     * 高さ 48dp ぶんの場所は確保する。
+     */
+    legacyRow: Boolean = false
 ) {
     val inGroup = LocalChipGroup.current
     val bright = textVariantOf(color)
@@ -288,11 +298,22 @@ private fun ChoiceChipBody(
         // 従来の Chip: 群の種類が分からないので、ボタンとして読ませ、選択中だけを伝える。
         ChipRole.Plain -> Modifier.selectable(selected, enabled = enabled, role = Role.Button, onClick = onClick)
     }
+    val reserve = when {
+        // 何段にも並ぶ群では場所を確保しない（段の間が空きすぎるため）。
+        inGroup -> Modifier
+        // 高さだけ 48dp を確保し、見た目のチップはその中央に置く。幅は広げない。
+        legacyRow -> Modifier
+            .defaultMinSize(minHeight = Dimens.touchMin)
+            .wrapContentHeight(Alignment.CenterVertically)
+        else -> Modifier.minimumInteractiveComponentSize()
+    }
+    // 従来の Chip は以前と同じく文字を折り返す（狭い行に押し込まれても文字が欠けない）。
+    val wraps = role == ChipRole.Plain
     Row(
         modifier = modifier
-            .then(if (inGroup) Modifier else Modifier.minimumInteractiveComponentSize())
+            .then(reserve)
             .defaultMinSize(
-                minWidth = ChipMinWidth,
+                minWidth = if (legacyRow) 0.dp else ChipMinWidth,
                 minHeight = if (inGroup) Dimens.chipInGroup else Dimens.chip
             )
             .clip(Pill)
@@ -300,7 +321,7 @@ private fun ChoiceChipBody(
             // 色だけに頼らないよう、選んだチップは縁も太くする。
             .border(if (selected) 1.5.dp else 1.dp, edge, Pill)
             .then(click)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = if (legacyRow) 10.dp else 12.dp, vertical = Space.xs),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -314,10 +335,14 @@ private fun ChoiceChipBody(
         }
         Text(
             text,
-            style = MaterialTheme.typography.labelMedium,
+            style = if (legacyRow) {
+                MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp)
+            } else {
+                MaterialTheme.typography.labelMedium
+            },
             color = content,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = if (wraps) Int.MAX_VALUE else 1,
+            softWrap = wraps,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
         )
