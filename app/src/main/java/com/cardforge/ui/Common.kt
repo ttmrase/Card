@@ -30,15 +30,6 @@ import com.cardforge.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.sp
 
 // 共通部品の置き場所:
 //   Common.kt            … 画面の枠（ScreenScaffold・下のバー・お知らせ）、セクション、ダイアログ、細かな道具
@@ -405,93 +396,4 @@ fun FlowRowSimple(modifier: Modifier = Modifier, content: @Composable () -> Unit
             content()
         }
     }
-}
-
-/**
- * 汎用のドロップダウン。効果エディタの「主語」「述語」などを
- * 選択肢から選ばせるのに使う。
- */
-@Composable
-fun <T> Dropdown(
-    label: String,
-    items: List<T>,
-    selected: T?,
-    itemLabel: (T) -> String,
-    modifier: Modifier = Modifier,
-    placeholder: String = "未選択",
-    onSelect: (T) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(modifier) {
-        if (label.isNotBlank()) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Box {
-            OutlinedButton(
-                onClick = { expanded = true },
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = selected?.let(itemLabel) ?: placeholder,
-                    maxLines = 1
-                )
-                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                if (items.isEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text("項目がありません") },
-                        onClick = { expanded = false }
-                    )
-                }
-                items.forEach { item ->
-                    DropdownMenuItem(
-                        text = { Text(itemLabel(item)) },
-                        onClick = {
-                            onSelect(item)
-                            expanded = false
-                        }
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** 数値専用の入力欄。入力途中の状態を壊さないよう、表示文字列を自前で保持する。 */
-@Composable
-fun NumberField(
-    label: String,
-    value: Int,
-    modifier: Modifier = Modifier,
-    onValueChange: (Int) -> Unit
-) {
-    var text by remember { mutableStateOf(value.toString()) }
-    // 外側で値が変わったときだけ表示を追従させる。
-    LaunchedEffect(value) {
-        if (text.toIntOrNull() != value) text = value.toString()
-    }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { raw ->
-            val filtered = buildString {
-                raw.forEachIndexed { index, c ->
-                    if (c.isDigit() || (c == '-' && index == 0)) append(c)
-                }
-            }
-            text = filtered
-            filtered.toIntOrNull()?.let(onValueChange)
-        },
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-            keyboardType = KeyboardType.Number
-        ),
-        modifier = modifier
-    )
 }
