@@ -1,40 +1,65 @@
 package com.cardforge.ui.theme
 
+import androidx.compose.material3.LocalTonalElevationEnabled
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
-val Ink = Color(0xFF12101A)
-val Surface1 = Color(0xFF1C1930)
-val Surface2 = Color(0xFF262140)
-val Accent = Color(0xFF9B87F5)
-val Gold = Color(0xFFC9A227)
-val Danger = Color(0xFFE05C5C)
+// 色は Color.kt、文字は Type.kt、形は Shape.kt、余白と動きは Dimens.kt にある。
 
-/** 効果による上昇（攻撃力アップなど）を示す色。 */
-val Boost = Color(0xFF5BD6A0)
-
-val MonsterColor = Color(0xFFB08A4A)
-val SpellColor = Color(0xFF1F8A70)
-val TrapColor = Color(0xFF9B3B7A)
-
+/**
+ * M3 の全ての役割を埋めた配色。
+ *
+ * 1つでも空けておくと、その部品だけ M3 の既定の灰色になる
+ * （以前はダイアログ・メニュー・FAB・区切り線が紫の画面の中で灰色だった）。
+ */
 private val Scheme = darkColorScheme(
     primary = Accent,
-    onPrimary = Color(0xFF130E24),
+    onPrimary = OnAccent,
+    primaryContainer = AccentContainer,
+    onPrimaryContainer = OnAccentContainer,
+    inversePrimary = AccentDeep,
     secondary = Gold,
-    onSecondary = Color(0xFF201A05),
+    onSecondary = OnGold,
+    secondaryContainer = GoldContainer,
+    onSecondaryContainer = OnGoldContainer,
+    tertiary = Boost,
+    onTertiary = Color(0xFF06281B),
+    tertiaryContainer = BoostContainer,
+    onTertiaryContainer = OnBoostContainer,
+    // error は主に文字とアイコンの色として使われるので、読みやすい方の赤にする。
+    error = DangerText,
+    onError = OnDanger,
+    errorContainer = DangerContainer,
+    onErrorContainer = OnDangerContainer,
     background = Ink,
-    onBackground = Color(0xFFEDE9F7),
+    onBackground = OnSurface,
     surface = Surface1,
-    onSurface = Color(0xFFEDE9F7),
+    onSurface = OnSurface,
     surfaceVariant = Surface2,
-    onSurfaceVariant = Color(0xFFC4BCE0),
-    error = Danger,
-    outline = Color(0xFF544C74)
+    onSurfaceVariant = OnSurfaceVariant,
+    surfaceDim = Ink,
+    surfaceBright = Surface3,
+    surfaceContainerLowest = Ink0,
+    surfaceContainerLow = Surface1,
+    surfaceContainer = Surface2,
+    surfaceContainerHigh = Surface2,
+    surfaceContainerHighest = Surface3,
+    surfaceTint = Accent,
+    outline = Outline,
+    outlineVariant = OutlineVariant,
+    inverseSurface = OnSurface,
+    inverseOnSurface = Surface1,
+    scrim = Color.Black
 )
 
 @Composable
 fun CardForgeTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = Scheme, content = content)
+    MaterialTheme(colorScheme = Scheme, typography = AppTypography, shapes = AppShapes) {
+        // 高さによる色の上乗せ（tonal elevation）は使わない。段差は Surface1〜3 の色で付ける。
+        // 上乗せを許すと、決めた色のどれでもない半端な色（以前の上のバー）が出てくる。
+        CompositionLocalProvider(LocalTonalElevationEnabled provides false, content = content)
+    }
 }

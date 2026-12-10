@@ -1,6 +1,1457 @@
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class, ExperimentalLayoutApi::class)
+
 package render
 
-/** 共通部品（ボタン・チップ・入力欄・シートなど）の見本の場面。書き方は Scenes.kt と README を参照。 */
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import com.cardforge.game.BoardSignalKind
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.model.MasterData
+import com.cardforge.model.NamedEntry
+import com.cardforge.model.Phase
+import com.cardforge.model.newId
+import com.cardforge.text.EffectTextRenderer
+import com.cardforge.ui.*
+import com.cardforge.ui.theme.*
+import kotlinx.coroutines.launch
+
+/**
+ * 共通部品（ボタン・チップ・入力欄）の見本の場面。書き方は Scenes.kt と README を参照。
+ *
+ * どの場面も 400x860・文字1.0倍 と 360x640・文字1.3倍 の2通りで、背景を Ink / Surface1 / Surface2 に
+ * 切り替えながら撮る（ファイル名は <場面>-<大きさ>-<ページ>-<背景>.png）。
+ */
 object ComponentScenes {
-    fun all(): Map<String, () -> Unit> = linkedMapOf()
+    private data class Variant(val key: String, val w: Int, val h: Int, val fs: Float)
+
+    private val variants = listOf(
+        Variant("400", 400, 860, 1.0f),
+        Variant("360fs13", 360, 640, 1.3f)
+    )
+
+    private val backgrounds: List<Pair<String, Color>> = listOf("ink" to Ink, "s1" to Surface1, "s2" to Surface2)
+
+    /** 見本の1ページ。名前と中身。 */
+    private class Page(val key: String, val content: @Composable () -> Unit)
+
+    /**
+     * ページ×背景の全部を、2通りの大きさで撮る。[extra] は全ページを撮ったあとの追加の操作（押した状態など）。
+     */
+    private fun gallery(name: String, pages: List<Page>, extra: Scene.(setPage: (Int) -> Unit, setBg: (Int) -> Unit) -> Unit = { _, _ -> }) {
+        for (v in variants) {
+            var page by mutableIntStateOf(0)
+            var bg by mutableIntStateOf(0)
+            sceneAt("$name-${v.key}", v.w, v.h, v.fs, content = {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(backgrounds[bg].second)
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        pages[page].content()
+                    }
+                }
+            }) {
+                for (p in pages.indices) {
+                    for (b in backgrounds.indices) {
+                        page = p
+                        bg = b
+                        advance(250)
+                        shot("${pages[p].key}-${backgrounds[b].first}")
+                    }
+                }
+                extra({ page = it; advance(250) }, { bg = it; advance(250) })
+            }
+        }
+    }
+
+    // ---- 場面の中で使う操作 ----
+    // Scene.tap は押す前に画面をなぞって要素を中ほどへ送ろうとする。シートやダイアログの下端のボタンは
+    // 送れないうえ、なぞった指がシートに当たってしまうので、ここでは「送らずに押す」「要素を基準になぞる」
+    // を別に用意している（要素を基準にするので、画面の大きさが変わってもずれない）。
+
+    /** 送らずに、その文字の要素をそのまま押す。 */
+    private fun Scene.tapNow(text: String, index: Int = 0) {
+        node(text, index).performClick()
+        advance(150)
+    }
+
+    /**
+     * [anchor]（見えている要素）と同じ横位置で、画面の縦位置 [fromYDp] から [toYDp] まで指でなぞる。
+     * 上へなぞれば下へ送られ、シートの見出しを下へなぞればシートを引き下げる。
+     */
+    private fun Scene.drag(anchor: String, fromYDp: Float, toYDp: Float, ms: Long = 300) {
+        val n = node(anchor)
+        val top = n.fetchSemanticsNode().positionInWindow.y
+        val d = density
+        n.performTouchInput {
+            val from = Offset(center.x, fromYDp * d - top)
+            val to = Offset(center.x, toYDp * d - top)
+            val steps = 12
+            down(from)
+            for (i in 1..steps) moveTo(from + (to - from) * (i / steps.toFloat()), delayMillis = ms / steps)
+            // 離す前に少し止める（勢いが残ると、送りが続いている間の次のタップが「止める」だけに使われてしまう）。
+            advanceEventTime(250)
+            moveTo(to)
+            up()
+        }
+        advance(400)
+    }
+
+    /** その文字の要素をつかんで、画面の下の端近くまで引き下げる（シートを引いて閉じる動き）。 */
+    private fun Scene.dragDown(text: String) {
+        val n = node(text).fetchSemanticsNode()
+        val y = (n.positionInWindow.y + n.size.height / 2f) / density
+        drag(text, y, hDp - 8f, ms = 200)
+    }
+
+    /**
+     * [find] の要素が画面の中ほどに来るまで、[anchor] の横位置で画面をなぞって送る。
+     * [anchor] には、送っても動かない見えている要素（ダイアログの題など）を渡す。
+     */
+    private fun Scene.reveal(anchor: String, find: () -> androidx.compose.ui.test.SemanticsNodeInteraction) {
+        repeat(8) {
+            val n = find().fetchSemanticsNode()
+            val centerY = (n.positionInWindow.y + n.size.height / 2f) / density
+            if (centerY in hDp * 0.34f..hDp * 0.78f) return
+            val delta = (centerY - hDp * 0.56f).coerceIn(-hDp * 0.35f, hDp * 0.35f)
+            drag(anchor, hDp * 0.6f, hDp * 0.6f - delta)
+        }
+    }
+
+    @Composable
+    private fun Caption(text: String) {
+        Text(text, style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
+    }
+
+    /**
+     * 見本を横に並べ、入りきらなければ折り返す行。
+     * FlowRowSimple と違いチップの「群」の扱い（40dp・48dpを確保しない）にはしないので、1列の見本に使える。
+     */
+    @Composable
+    private fun Wrap(gap: Int = 8, content: @Composable () -> Unit) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(gap.dp),
+            verticalArrangement = Arrangement.spacedBy(gap.dp)
+        ) { content() }
+    }
+
+    // ------------------------------------------------------------------ ボタン
+
+    private val buttonPages = listOf(
+        Page("main") {
+            Caption("PrimaryButton（ふつう / アイコン / 無効 / 処理中）")
+            PrimaryButton("保存する", Modifier.fillMaxWidth()) {}
+            Wrap {
+                PrimaryButton("保存", icon = Icons.Rounded.Save) {}
+                PrimaryButton("保存", enabled = false) {}
+                PrimaryButton("書き出し中", loading = true) {}
+            }
+            Caption("GoldButton（デュエルを始める系だけ）")
+            GoldButton("デュエル開始", Modifier.fillMaxWidth(), icon = Icons.Rounded.PlayArrow) {}
+            Wrap {
+                GoldButton("もう一度") {}
+                GoldButton("もう一度", enabled = false) {}
+            }
+            Caption("SecondaryButton")
+            Wrap {
+                SecondaryButton("効果②を追加") {}
+                SecondaryButton("読み込む", icon = Icons.Rounded.FileDownload) {}
+                SecondaryButton("無効", enabled = false) {}
+            }
+            Caption("OutlineButton")
+            Wrap {
+                OutlineButton("戻る") {}
+                OutlineButton("書き出す", icon = Icons.Rounded.FileUpload) {}
+                OutlineButton("無効", enabled = false) {}
+            }
+        },
+        Page("more") {
+            Caption("TextAction / DangerTextAction（ダイアログの下に並ぶ形）")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextAction("キャンセル") {}
+                DangerTextAction("削除") {}
+            }
+            Wrap {
+                TextAction("追加・編集", icon = Icons.Rounded.Save) {}
+                TextAction("無効", enabled = false) {}
+                DangerTextAction("無効", enabled = false) {}
+            }
+            Caption("DangerButton")
+            Wrap {
+                DangerButton("デュエルを終了する") {}
+                DangerButton("削除", icon = Icons.Rounded.Delete) {}
+                DangerButton("無効", enabled = false) {}
+            }
+            Caption("CompactButton（盤面用 40dp）")
+            Wrap(12) {
+                CompactButton("次へ", ButtonVariant.Primary) {}
+                CompactButton("ターン終了", ButtonVariant.Outline) {}
+                CompactButton("直接攻撃", ButtonVariant.Danger) {}
+            }
+            Wrap(12) {
+                CompactButton("決定", ButtonVariant.Gold) {}
+                CompactButton("やめる", ButtonVariant.Secondary) {}
+                CompactButton("無効", ButtonVariant.Primary, enabled = false) {}
+            }
+            Caption("長いラベルは2行まで折り返す（下のバーに2つ並べた形）")
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlineButton("変更を捨てて前の画面に戻る", Modifier.weight(1f)) {}
+                PrimaryButton("このカードを保存してデッキに入れる", Modifier.weight(1f)) {}
+            }
+            Caption("押下中の見た目（左を押したまま撮る・右は比べる用）")
+            Wrap(12) {
+                PrimaryButton("押している") {}
+                PrimaryButton("押していない") {}
+                GoldButton("金を押す") {}
+                OutlineButton("枠を押す") {}
+            }
+        }
+    )
+
+    // ------------------------------------------------------------------ チップ
+
+    private val chipPages = listOf(
+        Page("choice") {
+            Caption("ChoiceChip 1列（見た目36dp・押せる範囲48dp）: 未選択 / 選択 / 種類の色")
+            Wrap {
+                ChoiceChip("すべて", selected = true) {}
+                CardKind.all.forEach { kind ->
+                    ChoiceChip(kind.label, selected = kind == CardKind.SPELL, color = kindColor(kind)) {}
+                }
+            }
+            Wrap {
+                CardKind.all.forEach { kind -> ChoiceChip(kind.label, selected = true, color = kindColor(kind)) {} }
+                ChoiceChip("金", selected = true, color = Gold) {}
+            }
+            Caption("無効（未選択 / 選択）")
+            Wrap {
+                ChoiceChip("選べない", selected = false, enabled = false) {}
+                ChoiceChip("選べない", selected = true, enabled = false) {}
+            }
+            Caption("FlowRowSimple の中（40dp・48dpは確保しない）・いくつも選ぶ群はチェック付き")
+            FlowRowSimple {
+                listOf("手札", "デッキ", "墓地", "除外", "モンスターゾーン", "魔法・罠ゾーン").forEachIndexed { i, s ->
+                    ChoiceChip(s, selected = i == 2 || i == 4, multi = true) {}
+                }
+            }
+            FlowRowSimple {
+                listOf("アララギ", "機械騎士", "古代の遺産を受け継ぐ者たちの長い名前のカテゴリ").forEachIndexed { i, s ->
+                    ChoiceChip("「$s」", selected = i != 1, color = Gold, multi = true) {}
+                }
+            }
+            Caption("ChoiceChipRow（少ない選択肢のドロップダウンの代わり）")
+            ChoiceChipRow(listOf("自分", "相手", "お互い"), "相手", { it }, label = "対象プレイヤー") {}
+        },
+        Page("others") {
+            Caption("ActionChip（単独 / 無効 / アイコン無し）")
+            Wrap {
+                ActionChip("条件を追加") {}
+                ActionChip("追加", enabled = false) {}
+                ActionChip("すべて選ぶ", icon = null) {}
+            }
+            Caption("InputChip（✕ で外す）＋ ActionChip を群に並べた形")
+            FlowRowSimple {
+                InputChip("モンスター") {}
+                InputChip("レベル4以下", color = Gold) {}
+                InputChip("名前に「アララギ」を含むとても長い条件のチップは省略される") {}
+                ActionChip("条件を追加") {}
+            }
+            Caption("Tag（押せない札）: 種類の色 / 目立たない色")
+            Wrap(6) {
+                CardKind.all.forEach { kind -> Tag(kind.label, color = kindColor(kind)) }
+                Tag("効果")
+                Tag("永続")
+                Tag("トークン", color = Gold)
+                Tag("上昇", color = Boost)
+                Tag("禁止", color = Danger)
+            }
+            Caption("従来の Chip(...)（引数から見分ける）: 1列")
+            Wrap {
+                Chip("すべて", selected = true) {}
+                Chip("魔法", selected = false, color = SpellColor) {}
+                Chip("罠", selected = true, color = TrapColor) {}
+                Chip("魔法", selected = true, color = SpellColor)
+                Chip("効果")
+            }
+            Caption("従来の Chip(...): 群")
+            FlowRowSimple {
+                Chip("モンスター ✕", selected = true) {}
+                Chip("「アララギ」 ✕", selected = true) {}
+                Chip("＋ 条件を追加") {}
+                Chip("任意", selected = true) {}
+                Chip("強制") {}
+            }
+        }
+    )
+
+    // ------------------------------------------------------------------ 入力欄
+
+    private val fieldPages = listOf(
+        Page("toggle") {
+            var a by remember { mutableStateOf(false) }
+            var b by remember { mutableStateOf(true) }
+            var s1 by remember { mutableStateOf(true) }
+            var s2 by remember { mutableStateOf(false) }
+            Caption("LabeledCheckbox（行のどこを押しても切り替わる）")
+            LabeledCheckbox("トークンにする", a) { a = it }
+            LabeledCheckbox(
+                "通常召喚できない", b,
+                supporting = "特殊召喚でしか出せないモンスターになります。効果で出す方法を別に用意してください。"
+            ) { b = it }
+            LabeledCheckbox("選べない（無効）", false, enabled = false) {}
+            LabeledCheckbox("選べない（無効・チェックあり）", true, enabled = false) {}
+            Caption("LabeledSwitch")
+            LabeledSwitch("効果音を鳴らす", s1) { s1 = it }
+            LabeledSwitch("ターン終了の前に確かめる", s2, supporting = "攻撃できるモンスターが残っているときだけ聞きます。") { s2 = it }
+            LabeledSwitch("切り替えられない（無効）", true, enabled = false) {}
+        },
+        Page("text") {
+            var name by remember { mutableStateOf("アララギの守護竜") }
+            var empty by remember { mutableStateOf("") }
+            var flavor by remember { mutableStateOf("古の森を守る竜。その咆哮は侵入者の足をすくませるという。") }
+            var q1 by remember { mutableStateOf("") }
+            var q2 by remember { mutableStateOf("アララギ") }
+            Caption("AppTextField（入力済み / 空＋例 / エラー / 補足 / 複数行 / 無効）")
+            AppTextField(name, { name = it }, "カード名")
+            AppTextField(empty, { empty = it }, "デッキ名", placeholder = "例: アララギ速攻")
+            AppTextField("", {}, "カード名（エラー）", error = "カード名を入力してください")
+            AppTextField("機械騎士", {}, "カテゴリ名", supporting = "カード名に含まれなくても付けられます。")
+            AppTextField(flavor, { flavor = it }, "フレーバーテキスト", singleLine = false, minLines = 2)
+            AppTextField("変えられない", {}, "無効", enabled = false)
+            Caption("SearchField（空 / 入力あり）")
+            SearchField(q1, { q1 = it }, placeholder = "カード名で検索")
+            SearchField(q2, { q2 = it }, placeholder = "カード名で検索")
+        },
+        Page("select") {
+            var who by remember { mutableStateOf<String?>("相手") }
+            var none by remember { mutableStateOf<String?>(null) }
+            var level by remember { mutableIntStateOf(7) }
+            Caption("SelectField / Dropdown（値あり / 未選択 / 長い値は省略 / エラー）")
+            Dropdown("対象プレイヤー", listOf("自分", "相手", "お互い"), who, { it }) { who = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Dropdown("属性", listOf("闇", "光", "炎"), none, { it }, Modifier.weight(1f)) { none = it }
+                Dropdown(
+                    "種族", listOf("ドラゴン族", "魔法使い族"), "とても長い名前の種族がここに入ります族", { it },
+                    Modifier.weight(1f)
+                ) {}
+            }
+            SelectField("デッキ", null, placeholder = "デッキを選ぶ", error = "デッキを選んでください") {}
+            Dropdown("レベル（12個のメニュー）", (1..12).toList(), level, { "★".repeat(it) + "  ($it)" }) { level = it }
+        },
+        Page("number") {
+            var atk by remember { mutableIntStateOf(2500) }
+            var def by remember { mutableIntStateOf(2000) }
+            var count by remember { mutableIntStateOf(1) }
+            var lv by remember { mutableIntStateOf(7) }
+            Caption("NumberField（そのまま / −＋付き 刻み100）")
+            NumberField("枚数", count) { count = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumberField("攻撃力", atk, Modifier.weight(1f), step = 100, min = 0) { atk = it }
+                NumberField("守備力", def, Modifier.weight(1f), step = 100, min = 0) { def = it }
+            }
+            NumberField("攻撃力（補足つき）", atk, step = 100, min = 0, max = 5000, supporting = "0〜5000。100きざみ。") { atk = it }
+            Caption("Stepper（レベル 1〜12・端では片方が無効）/ OverflowMenu")
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Stepper(lv, 1..12, label = "レベル", valueText = { "★$it" }) { lv = it }
+                Stepper(1, 1..3, label = "枚数（下限）") {}
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                OverflowMenu { close ->
+                    AppMenuItem("取り込む", icon = Icons.Rounded.FileDownload) { close() }
+                    AppMenuItem("書き出す", icon = Icons.Rounded.FileUpload) { close() }
+                    AppMenuItem("削除", icon = Icons.Rounded.Delete, danger = true) { close() }
+                }
+            }
+        }
+    )
+
+    // ------------------------------------------------------------------ 入れ物（ダイアログ・シート・全画面）
+
+    /** ボタンを押すと、その入れ物が開く見本の画面。 */
+    @Composable
+    private fun ContainersHost() {
+        var open by remember { mutableStateOf<String?>(null) }
+        var picked by remember { mutableStateOf("まだ選んでいません") }
+        val close = { open = null }
+        ScreenScaffold(title = "入れ物の見本", onBack = {}) { padding ->
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Caption("ダイアログ")
+                Wrap {
+                    listOf("確認", "長い確認", "お知らせ", "紫のボタン", "入力つき", "3択", "止められた3択", "名前の入力").forEach { name ->
+                        SecondaryButton("${name}を開く") { open = name }
+                    }
+                }
+                Caption("シート")
+                Wrap {
+                    listOf("シート", "選ぶシート", "固定シート").forEach { name ->
+                        SecondaryButton("${name}を開く") { open = name }
+                    }
+                }
+                Caption("全画面")
+                Wrap {
+                    listOf("全画面", "押せない全画面").forEach { name ->
+                        SecondaryButton("${name}を開く") { open = name }
+                    }
+                }
+                Text("選んだもの: $picked", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        when (open) {
+            "確認" -> ConfirmDialog(
+                title = "カードを削除",
+                message = "「アララギの守護竜」を削除します。このカードを使っているデッキからも取り除かれます。",
+                confirmLabel = "削除",
+                onConfirm = close,
+                onDismiss = close
+            )
+            "長い確認" -> ConfirmDialog(
+                title = "デュエルを終了しますか？",
+                message = "いまのデュエルは記録されずに終わります。" +
+                    "この文は、本文が長いときにボタンが押し出されず、本文だけが送れることを確かめるためのものです。".repeat(6),
+                confirmLabel = "デュエルを終了してデッキの画面に戻る",
+                onConfirm = close,
+                onDismiss = close
+            )
+            "お知らせ" -> AppDialog(title = "書き出しました", onDismiss = close, dismissLabel = "閉じる") {
+                Text("カード20枚とデッキ1個を「ダウンロード」に書き出しました。")
+            }
+            "紫のボタン" -> AppDialog(
+                title = "効果を読み込みますか？",
+                onDismiss = close,
+                confirmLabel = "読み込む",
+                onConfirm = close
+            ) {
+                Text("いまの効果は、保存してある「竜の咆哮」の内容に置き換わります。")
+            }
+            "入力つき" -> {
+                var name by remember { mutableStateOf("") }
+                AppDialog(
+                    title = "カテゴリを追加",
+                    onDismiss = close,
+                    confirmLabel = "保存",
+                    onConfirm = close,
+                    confirmEnabled = name.isNotBlank(),
+                    dismissOnOutsideTap = name.isEmpty()
+                ) {
+                    AppTextField(name, { name = it }, "カテゴリ名", placeholder = "例: アララギ")
+                }
+            }
+            "3択", "止められた3択" -> UnsavedChangesDialog(
+                // 場面の中で「保存」の文字を探して押すので、ここの結果の文には「保存」を入れない。
+                onSave = { picked = "3択のいちばん上"; close() },
+                onDiscard = { picked = "3択のいちばん下"; close() },
+                onKeepEditing = close,
+                message = "戻ると、このカードへの変更は保存されません。",
+                saveEnabled = open == "3択",
+                saveBlockedReason = "カード名が入っていないので、このままでは保存できません。"
+            )
+            "名前の入力" -> NameInputDialog(
+                title = "カテゴリの名前を変更",
+                initial = "守護",
+                label = "カテゴリ名",
+                existingNames = listOf("アララギ", "守護", "機械"),
+                onDismiss = close,
+                onConfirm = { picked = "名前: $it"; close() }
+            )
+            "シート" -> AppSheet(onDismiss = close, title = "デュエルログ", subtitle = "新しいものが上です") {
+                (12 downTo 1).forEach { n ->
+                    Text(
+                        "ターン$n: あなたは「アララギの守護竜」を召喚した。",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+            "選ぶシート" -> PickerSheet(
+                title = "種族を選ぶ",
+                subtitle = "7つ以上の選択肢は、メニューではなくシートで出す",
+                items = listOf(
+                    "ドラゴン族", "魔法使い族", "戦士族", "機械族", "岩石族", "天使族", "悪魔族", "獣族",
+                    "鳥獣族", "水族", "炎族", "雷族", "植物族", "昆虫族"
+                ),
+                selected = "機械族",
+                itemLabel = { it },
+                onDismiss = close
+            ) { picked = it }
+            "固定シート" -> {
+                var chosen by remember { mutableStateOf(setOf("アララギの守護竜", "岩石の門番")) }
+                AppSheet(
+                    onDismiss = close,
+                    title = "書き出すカードを選ぶ",
+                    subtitle = "${chosen.size}枚を選択中",
+                    dismissOnOutsideTap = false,
+                    bottomAction = { closeSheet ->
+                        OutlineButton("やめる") { closeSheet() }
+                        PrimaryButton("${chosen.size}枚を書き出す", Modifier.weight(1f), enabled = chosen.isNotEmpty()) {
+                            picked = "${chosen.size}枚を書き出した"
+                            closeSheet()
+                        }
+                    }
+                ) {
+                    listOf(
+                        "アララギの守護竜", "岩石の門番", "機械騎士アルマ", "機械騎士ヴェル", "不滅の守護者",
+                        "巡りの祈り", "崩落の罠", "静寂の結界", "アララギの旗印", "累なる怨嗟", "アララギの巫女",
+                        "古の番人", "竜の咆哮", "鉄壁の構え", "奈落への誘い"
+                    ).forEach { name ->
+                        LabeledCheckbox(name, name in chosen) { on ->
+                            chosen = if (on) chosen + name else chosen - name
+                        }
+                    }
+                }
+            }
+            "全画面", "押せない全画面" -> {
+                var amount by remember { mutableIntStateOf(500) }
+                var who by remember { mutableStateOf<String?>("相手") }
+                var note by remember { mutableStateOf("") }
+                val blocked = open == "押せない全画面"
+                FullScreenDialog(
+                    title = "効果の文を編集",
+                    breadcrumb = "アララギの守護竜 › 効果① › 効果の文 2",
+                    preview = {
+                        EffectTextView(
+                            "【効果】${who ?: "？"}に${amount}ダメージを与える。その後、自分はデッキから1枚ドローする。" +
+                                if (blocked) "この見本は、文が長くなっても上の欄の高さが決まった割合で止まり、中で送れることを確かめるために、わざと長くしてあります。".repeat(3) else "",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    confirmEnabled = !blocked,
+                    confirmHint = "対象が選ばれていません。「だれに」を選ぶと決定できます。",
+                    onCancel = close,
+                    onConfirm = {
+                        picked = "${who}に${amount}ダメージ"
+                        close()
+                    }
+                ) {
+                    SectionCard("何をするか") {
+                        Dropdown("述語", listOf("ダメージを与える", "ドローする", "破壊する"), "ダメージを与える", { it }) {}
+                        ChoiceChipRow(listOf("自分", "相手", "お互い"), who, { it }, label = "だれに") { who = it }
+                        NumberField("与える量", amount, step = 100, min = 0) { amount = it }
+                    }
+                    SectionCard("そのあと") {
+                        LabeledCheckbox("続けて別の処理をする", true) {}
+                        AppTextField(note, { note = it }, "メモ", placeholder = "自分用の覚え書き")
+                        Text(
+                            "ここから下は、本文が長いときに送れることを確かめるための文です。".repeat(8),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OnSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ セクション・案内・空の状態・一覧の行
+
+    /** セクション・案内の帯・一覧の行・空の状態の見本。[page] で切り替える。 */
+    @Composable
+    private fun ListsHost(page: Int, cards: List<CardDef>) {
+        var last by remember { mutableStateOf("まだ何もしていません") }
+        var copies by remember { mutableIntStateOf(2) }
+        ScreenScaffold(title = "並べる部品の見本", onBack = {}) { padding ->
+            // ページを替えたら、送った位置は先頭に戻す。
+            val scroll = remember(page) { ScrollState(0) }
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                when (page) {
+                    0 -> {
+                        SectionCard("基本情報") {
+                            AppTextField("アララギの守護竜", {}, "カード名")
+                            Text("ふつうのセクション。見出しは金、中身の間隔は12dp。", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        SectionCard("カテゴリ", trailing = { TextAction("追加・編集") { last = "カテゴリの編集" } }) {
+                            Wrap {
+                                Tag("アララギ")
+                                Tag("守護")
+                            }
+                        }
+                        SectionCard("召喚のしかた", subtitle = "レベル5以上は、自分のモンスターをリリースして出します。") {
+                            LabeledSwitch("リリースの数を自分で決める", false) {}
+                        }
+                        SectionCard("フィールドでの枚数", subtitle = "制限なし", collapsible = true, initiallyExpanded = false) {
+                            Text("畳んだ中身。", style = MaterialTheme.typography.bodyMedium)
+                            NumberField("同時に出せる枚数", 1, step = 1, min = 0) {}
+                        }
+                        SectionCard("効果テキストの手直し（任意）", subtitle = "自動の文をそのまま使っています", collapsible = true) {
+                            Text(
+                                "最初から開いている、畳めるセクション。見出しの行のどこを押しても閉じる。",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        Caption("InfoBanner（補足 / 案内 / エラー / 成功 / ボタン付き）")
+                        InfoBanner("効果テキストは、効果の内容から自動で作られます。", tone = BannerTone.Info)
+                        InfoBanner("レベル5以上のモンスターは、出すときにリリースが必要です。")
+                        InfoBanner("カード名が入っていません。名前を入れると保存できます。", tone = BannerTone.Danger)
+                        InfoBanner("デッキは40枚そろっています。", tone = BannerTone.Success)
+                        InfoBanner("絞り込みで12枚を隠しています。", tone = BannerTone.Info, actionLabel = "解除") { last = "絞り込みを解除" }
+                        Text("最後の操作: $last", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                    }
+                    1 -> {
+                        Caption("ListRow（絵・題・補足・タグ・右にメニュー）")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            cards.take(3).forEachIndexed { i, c ->
+                                ListRow(
+                                    title = if (i == 2) c.name + "という、とても長い名前のカード" else c.name,
+                                    supporting = when (c.kind) {
+                                        CardKind.MONSTER -> "★${c.level}  ATK ${c.atk} / DEF ${c.def}"
+                                        CardKind.SPELL -> "魔法カード"
+                                        CardKind.TRAP -> "罠カード"
+                                    },
+                                    leading = { CardThumb(c) },
+                                    tags = {
+                                        Tag(c.kind.label, color = kindTextColor(c.kind))
+                                        if (i == 0) Tag("効果")
+                                    },
+                                    trailing = {
+                                        RowMenu(
+                                            listOf(
+                                                MenuAction("複製", Icons.Rounded.ContentCopy) { last = "${c.name}を複製" },
+                                                MenuAction("削除", Icons.Rounded.Delete, danger = true) { last = "${c.name}を削除" }
+                                            ),
+                                            description = "${c.name}の操作"
+                                        )
+                                    },
+                                    onClickLabel = "編集",
+                                    onLongClick = { last = "${c.name}の詳細" },
+                                    onClick = { last = "${c.name}を編集" }
+                                )
+                            }
+                        }
+                        Caption("右に枚数の ± / 選ばれた行 / 押せない行 / 題だけ")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ListRow(
+                                title = cards[3].name,
+                                titleMaxLines = 2,
+                                supporting = "デッキに${copies}枚",
+                                leading = { CardThumb(cards[3]) },
+                                trailing = { Stepper(copies, 0..3, valueText = { "×$it" }) { copies = it } },
+                                onClickLabel = "1枚追加",
+                                onLongClick = { last = "${cards[3].name}の詳細" },
+                                onClick = { if (copies < 3) copies++ }
+                            )
+                            ListRow(
+                                title = "先攻で始めるデッキ",
+                                supporting = "40枚 ・ 最後に使ったデッキ",
+                                selected = true,
+                                onClick = { last = "デッキを選んだ" }
+                            )
+                            ListRow(title = "枚数が足りないデッキ", supporting = "12枚（あと28枚）", enabled = false, onClick = {})
+                            ListRow(title = "題だけの行", onClick = { last = "題だけの行" })
+                            ListCard(onClick = { last = "自由な中身の行" }) {
+                                Text(
+                                    "ListCard は中身を自由に置ける入れ物。押した跡は角の丸みの内側に収まる。",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                        Text("最後の操作: $last", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                    }
+                    2 -> {
+                        EmptyState(
+                            kind = CardKind.MONSTER,
+                            title = "まだカードがありません",
+                            body = "最初の1枚を作ってみましょう。ほかの人が作ったカードを取り込むこともできます。",
+                            actionLabel = "カードを作る",
+                            onAction = { last = "カードを作る" },
+                            secondaryLabel = "ファイルから取り込む",
+                            onSecondary = { last = "取り込む" }
+                        )
+                        EmptyState(
+                            kind = null,
+                            title = "デッキがありません",
+                            body = "カードを選んでデッキを組むと、デュエルを始められます。",
+                            actionLabel = "デッキを作る",
+                            onAction = { last = "デッキを作る" }
+                        )
+                    }
+                    else -> {
+                        EmptyState(
+                            kind = CardKind.SPELL,
+                            title = "当てはまるカードがありません",
+                            body = "「魔法」「カテゴリ: アララギ」で絞り込んでいます。",
+                            actionLabel = "絞り込みを解除",
+                            onAction = { last = "絞り込みを解除" }
+                        )
+                        EmptyState(
+                            kind = CardKind.TRAP,
+                            title = "罠カードはまだありません",
+                            body = "ボタンのない、説明だけの形。"
+                        )
+                        Caption("EmptyHint（1文だけ）")
+                        EmptyHint("保存した効果はまだありません。")
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ カードの絵と詳細
+
+    /** 見本に使うカード。 */
+    private class CardSamples(val master: MasterData, val monster: CardDef, val spell: CardDef, val trap: CardDef, val long: CardDef)
+
+    private fun cardSamples(): CardSamples {
+        val library = freshRepository().library
+        val cards = library.cards
+        return CardSamples(
+            master = library.master,
+            monster = cards.first { it.name == "アララギの守護竜" },
+            // 効果の文がいちばん短い魔法（下の「文の長いカード」と別のカードになるように）。
+            spell = cards.filter { it.kind == CardKind.SPELL }.minBy { EffectTextRenderer.render(it, library.master).length },
+            trap = cards.first { it.kind == CardKind.TRAP },
+            // 効果の文がいちばん長いカード。
+            long = cards.maxBy { EffectTextRenderer.render(it, library.master).length }
+        )
+    }
+
+    /** カードの絵（小さな絵・表）と詳細の見本。[page] で切り替え、[open] でダイアログやシートを開く。 */
+    @Composable
+    private fun CardsHost(page: Int, open: String?, c: CardSamples, onClose: () -> Unit) = WithMaster(c.master) {
+        ScreenScaffold(title = "カードの見本", onBack = {}) { padding ->
+            val scroll = remember(page) { ScrollState(0) }
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (page) {
+                    0 -> {
+                        Caption("CardThumb S / M / L（モンスター・魔法・罠）")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            listOf(c.monster, c.spell, c.trap).forEach { CardThumb(it, ThumbSize.S) }
+                            listOf(c.monster, c.spell, c.trap).forEach { CardThumb(it, ThumbSize.M) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(c.monster, c.spell, c.trap).forEach { CardThumb(it, ThumbSize.L) }
+                        }
+                        Caption("CardFace 幅 44 / 64 / 96 / 120dp")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            listOf(44, 64, 96, 120).forEach { w ->
+                                CardFace(c.monster, Modifier.width(w.dp).aspectRatio(CARD_ASPECT))
+                            }
+                        }
+                        Caption("狭いとき: ★が先に消える（幅 36 / 40 / 44・★12 と上がった攻守）/ showStats = false")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            val big = c.monster.copy(level = 12, atk = 3000, def = 2500)
+                            CardFace(big, Modifier.width(36.dp).aspectRatio(CARD_ASPECT), atk = 12000, def = 10500)
+                            CardFace(big, Modifier.width(40.dp).aspectRatio(CARD_ASPECT), atk = 12000, def = 10500)
+                            CardFace(big, Modifier.width(44.dp).aspectRatio(CARD_ASPECT), atk = 4000, def = 500)
+                            CardFace(big, Modifier.width(64.dp).aspectRatio(CARD_ASPECT), atk = 12000, def = 10500)
+                            CardFace(big, Modifier.width(64.dp).aspectRatio(CARD_ASPECT), showStats = false)
+                            CardFace(c.spell, Modifier.width(64.dp).aspectRatio(CARD_ASPECT), showStats = false)
+                        }
+                        Caption("裏面 幅 36 / 64")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            CardBack(Modifier.width(36.dp).aspectRatio(CARD_ASPECT))
+                            CardBack(Modifier.width(64.dp).aspectRatio(CARD_ASPECT))
+                        }
+                    }
+                    1 -> {
+                        Caption("CardDetail（モンスター）")
+                        CardDetail(c.monster, c.master)
+                        Caption("CardDetail（デュエル中の値つき）")
+                        CardDetail(
+                            c.monster,
+                            c.master,
+                            statLine = "★7 光/ドラゴン ATK 3500 / DEF 2000\n攻撃表示 ・ このターン召喚された",
+                            atk = 3500
+                        )
+                    }
+                    2 -> {
+                        Caption("CardDetail（魔法）")
+                        CardDetail(c.spell, c.master)
+                        Caption("CardDetail（文の長いカード）")
+                        CardDetail(c.long, c.master)
+                    }
+                    else -> {
+                        Caption("CardDetailCompact（モンスター / 罠 / 文の長いカード）")
+                        CardDetailCompact(c.monster, c.master)
+                        CardDetailCompact(c.trap, c.master)
+                        CardDetailCompact(c.long, c.master, statLine = "セット中 ・ 次のターンから発動できる")
+                    }
+                }
+            }
+        }
+        when (open) {
+            "dialog" -> CardPreviewDialog(c.monster, c.master, onDismiss = onClose)
+            "dialog-long" -> CardPreviewDialog(
+                c.long,
+                c.master,
+                statLine = "表側表示 ・ 自分の魔法＆罠ゾーン\nこのターンに発動した",
+                onDismiss = onClose
+            )
+            "sheet" -> CardDetailSheet(c.long, c.master, onDismiss = onClose)
+            "sheet-spell" -> CardDetailSheet(c.spell, c.master, onDismiss = onClose)
+        }
+    }
+
+    // ------------------------------------------------------------------ カードの絵（属性の色・種族の紋章・印）
+
+    /** 属性・種族の名前を引けるようにして中身を出す（アプリでは AppRoot が同じことをする）。 */
+    @Composable
+    private fun WithMaster(master: MasterData, content: @Composable () -> Unit) {
+        CompositionLocalProvider(LocalMasterData provides master, content = content)
+    }
+
+    /** 初期データのカード20枚。モンスター・魔法・罠の順（同じ種類どうしが隣り合うように）。 */
+    private class ArtSamples(val master: MasterData, val cards: List<CardDef>) {
+        fun card(name: String) = cards.first { it.name == name }
+        val attribute = master.attributes.associate { it.name to it.id }
+        val race = master.races.associate { it.name to it.id }
+    }
+
+    private fun artSamples(): ArtSamples {
+        val library = freshRepository().library
+        return ArtSamples(library.master, library.cards.sortedBy { it.kind.ordinal })
+    }
+
+    /** 見本の絵（写真の代わり）。明るい空と暗い地面のある、にぎやかな絵。印が写真の上でも読めるかを見る。 */
+    private fun fakePhoto(): androidx.compose.ui.graphics.ImageBitmap {
+        val w = 320
+        val h = 320
+        val image = androidx.compose.ui.graphics.ImageBitmap(w, h)
+        val canvas = androidx.compose.ui.graphics.Canvas(image)
+        val paint = androidx.compose.ui.graphics.Paint()
+        fun rect(color: Long, l: Float, t: Float, r: Float, b: Float) {
+            paint.color = Color(color)
+            canvas.drawRect(l, t, r, b, paint)
+        }
+        rect(0xFFF6F1D8, 0f, 0f, 320f, 150f)          // 明るい空
+        rect(0xFFFFE27A, 200f, 10f, 300f, 110f)       // 太陽
+        rect(0xFF9FD3F2, 0f, 60f, 140f, 150f)         // 空の青
+        rect(0xFF3D6B3A, 0f, 150f, 320f, 320f)        // 草地
+        rect(0xFF7A3B2E, 110f, 90f, 210f, 250f)       // 建物
+        rect(0xFFEDE7E0, 140f, 130f, 180f, 250f)      // 扉
+        rect(0xFF1E2A1C, 0f, 260f, 320f, 320f)        // 手前の影
+        return image
+    }
+
+    /**
+     * [path] を「読み込み済みのイラスト」として置いておく。
+     * ハーネスでは画像ファイルを読めない（BitmapFactory が空）ので、置き場に直接入れて、
+     * イラスト付きのカードの見た目を確かめられるようにする。アプリのコードは変えない。
+     */
+    private fun seedImage(path: String) {
+        val cache = Class.forName("com.cardforge.ui.CardImageCache")
+        val instance = cache.getField("INSTANCE").get(null)
+        val entries = cache.getDeclaredField("entries").apply { isAccessible = true }.get(instance)
+        val entry = Class.forName("com.cardforge.ui.CardImageCache\$Entry").declaredConstructors.first().apply { isAccessible = true }
+        val photo = fakePhoto()
+        @Suppress("UNCHECKED_CAST")
+        val map = entries as MutableMap<String, Any>
+        for (size in listOf(160, 320, 640)) map["$size|$path"] = entry.newInstance(photo, 0L, 320L * 320 * 4)
+    }
+
+    private const val PhotoPath = "/harness/photo.png"
+
+    @Composable
+    private fun Faces(cards: List<CardDef>, widthDp: Int, gap: Int = 6) {
+        Wrap(gap) { cards.forEach { CardFace(it, Modifier.width(widthDp.dp).aspectRatio(CARD_ASPECT)) } }
+    }
+
+    /** 手札・一覧の大きさでの見分け。[page] で切り替える。 */
+    @Composable
+    private fun ArtHandHost(page: Int, a: ArtSamples) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .verticalScroll(remember(page) { ScrollState(0) })
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (page) {
+                0 -> WithMaster(a.master) {
+                    Caption("手札の大きさ（幅 62dp）: 初期データの20枚")
+                    Faces(a.cards, 62)
+                    Caption("盤面の大きさ（幅 72dp）")
+                    Faces(a.cards.filter { it.kind == CardKind.MONSTER }.take(5), 72)
+                }
+                1 -> WithMaster(a.master) {
+                    Caption("一覧の絵 CardThumb M（幅 48dp）")
+                    Wrap(6) { a.cards.forEach { CardThumb(it, ThumbSize.M) } }
+                    Caption("CardThumb S（幅 36dp）")
+                    Wrap(6) { a.cards.forEach { CardThumb(it, ThumbSize.S) } }
+                    Caption("選ぶ行の小さな札（幅 34dp）")
+                    Wrap(6) { a.cards.forEach { CardFace(it, Modifier.width(34.dp).aspectRatio(CARD_ASPECT)) } }
+                }
+                2 -> WithMaster(a.master) {
+                    // 種族ごとの紋章と、属性ごとの色。属性は順に回して割り当てる。
+                    Caption("種族の紋章 × 属性の色（幅 62dp）")
+                    val attributes = a.master.attributes
+                    Wrap(6) {
+                        a.master.races.forEachIndexed { i, race ->
+                            val attribute = attributes[i % attributes.size]
+                            CardFace(
+                                CardDef(
+                                    id = "race-$i", name = race.name, kind = CardKind.MONSTER, level = 1 + i % 9,
+                                    attributeId = attribute.id, raceId = race.id, atk = 1000 + i * 100, def = 1000
+                                ),
+                                Modifier.width(62.dp).aspectRatio(CARD_ASPECT)
+                            )
+                        }
+                    }
+                    Caption("同じ紋章を CardThumb M で")
+                    Wrap(6) {
+                        a.master.races.forEachIndexed { i, race ->
+                            val attribute = attributes[i % attributes.size]
+                            CardThumb(
+                                CardDef(
+                                    id = "race-$i", name = race.name, kind = CardKind.MONSTER, level = 1 + i % 9,
+                                    attributeId = attribute.id, raceId = race.id
+                                ),
+                                ThumbSize.M
+                            )
+                        }
+                    }
+                }
+                3 -> {
+                    // 自分で作った属性・種族（名前から色と紋章が決まる）、種族なし、トークン、イラスト付き。
+                    val extra = a.master.copy(
+                        attributes = a.master.attributes + listOf(NamedEntry("x-a1", "混沌"), NamedEntry("x-a2", "星")),
+                        races = a.master.races + listOf(NamedEntry("x-r1", "幻想族"), NamedEntry("x-r2", "妖怪"), NamedEntry("x-r3", "サイバース族"))
+                    )
+                    val dark = a.attribute.getValue("闇")
+                    val light = a.attribute.getValue("光")
+                    val water = a.attribute.getValue("水")
+                    val dragon = a.race.getValue("ドラゴン族")
+                    fun monster(id: String, name: String, level: Int, attribute: String?, race: String?, token: Boolean = false, image: String? = null) =
+                        CardDef(
+                            id = id, name = name, kind = CardKind.MONSTER, level = level, attributeId = attribute, raceId = race,
+                            atk = level * 300, def = level * 200, isToken = token, imagePath = image
+                        )
+                    val made = listOf(
+                        monster("m1", "混沌の幻", 4, "x-a1", "x-r1"),
+                        monster("m2", "星の妖", 8, "x-a2", "x-r2"),
+                        monster("m3", "電脳の番人", 5, light, "x-r3"),
+                        monster("m4", "名無し", 3, null, null),
+                        monster("m5", "属性だけ", 3, water, null),
+                        monster("m6", "種族だけ", 7, null, dragon)
+                    )
+                    val tokens = listOf(
+                        monster("t1", "羊トークン", 1, light, a.race.getValue("獣族"), token = true),
+                        monster("t2", "竜の影", 7, dark, dragon, token = true)
+                    )
+                    val photos = listOf(
+                        monster("p1", "写真の竜", 7, dark, dragon, image = PhotoPath),
+                        monster("p2", "写真の羊", 2, light, a.race.getValue("獣族"), token = true, image = PhotoPath),
+                        CardDef(id = "p3", name = "写真の魔法", kind = CardKind.SPELL, imagePath = PhotoPath)
+                    )
+                    WithMaster(extra) {
+                        Caption("自分で作った属性・種族 / 決まっていないカード（幅 62dp・96dp）")
+                        Faces(made, 62)
+                        Faces(made.take(3), 96)
+                        Caption("トークン（左上の「T」）")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                            tokens.forEach { CardFace(it, Modifier.width(62.dp).aspectRatio(CARD_ASPECT)) }
+                            tokens.forEach { CardFace(it, Modifier.width(96.dp).aspectRatio(CARD_ASPECT)) }
+                        }
+                        Caption("イラスト付き（印は写真の上に載る）: 幅 62 / 96dp、CardThumb M / S")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                            photos.forEach { CardFace(it, Modifier.width(62.dp).aspectRatio(CARD_ASPECT)) }
+                            photos.take(2).forEach { CardFace(it, Modifier.width(96.dp).aspectRatio(CARD_ASPECT)) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                            photos.forEach { CardThumb(it, ThumbSize.M) }
+                            photos.forEach { CardThumb(it, ThumbSize.S) }
+                        }
+                    }
+                }
+                else -> {
+                    // 名前を引けない場所（LocalMasterData が無い）では、種類の色と盾になる。
+                    Caption("属性・種族の名前を引けない場所（幅 62dp）")
+                    Faces(a.cards, 62)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 1枚の札（FullCard）と詳細
+
+    /** FullCard の見本に使うカード。名前 → カード。 */
+    private fun fullCardSamples(a: ArtSamples): List<Pair<String, CardDef>> {
+        val master = a.master
+        val long = a.card("残響の巨神")
+        val dragon = a.card("アララギの守護竜")
+        val beast = a.race.getValue("獣族")
+        return listOf(
+            "level4" to a.card("岩石の門番"),
+            "level10-long" to long,
+            "spell" to a.cards.filter { it.kind == CardKind.SPELL }.maxBy { EffectTextRenderer.render(it, master).length },
+            "trap" to a.card("静寂の結界"),
+            "token" to CardDef(
+                id = "full-token", name = "羊トークン", kind = CardKind.MONSTER, level = 1,
+                attributeId = a.attribute.getValue("地"), raceId = beast, atk = 0, def = 0, isToken = true,
+                flavor = "効果で呼び出される、小さな羊。"
+            ),
+            // 行が折り返したり欠けたりしやすい組み合わせ: 長い名前・★12・5桁の攻守。
+            "level12-wide-stats" to dragon.copy(
+                id = "full-12", name = "終焉を告げるアララギの大守護竜王", level = 12, atk = 12000, def = 10500
+            ),
+            "vanilla" to CardDef(
+                id = "full-vanilla", name = "はぐれ狼", kind = CardKind.MONSTER, level = 3,
+                attributeId = a.attribute.getValue("風"), raceId = beast, atk = 1400, def = 900
+            ),
+            "flavor" to CardDef(
+                id = "full-flavor", name = "古城の番兵", kind = CardKind.MONSTER, level = 4,
+                attributeId = a.attribute.getValue("地"), raceId = a.race.getValue("戦士族"), atk = 1600, def = 1800,
+                flavor = "城が落ちてから百年、いまも門の前に立ちつづけている。誰を待っているのかは、もう本人も覚えていない。"
+            ),
+            "photo" to dragon.copy(id = "full-photo", name = "写真の竜", imagePath = PhotoPath),
+            "spell-short" to a.cards.filter { it.kind == CardKind.SPELL }.minBy { EffectTextRenderer.render(it, master).length }
+        )
+    }
+
+    /** FullCard を1枚、[widthDp]（0 なら幅いっぱい、ただし 300dp まで）で出す。 */
+    @Composable
+    private fun FullCardHost(card: CardDef, master: MasterData?, widthDp: Int, sheen: Boolean, boosted: Boolean, caption: String) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Caption(caption)
+            val width = if (widthDp > 0) Modifier.width(widthDp.dp) else Modifier.fillMaxWidth().widthIn(max = 300.dp)
+            // 属性・種族の名前は、引数の master から引く（LocalMasterData は入れていない）。
+            androidx.compose.runtime.key(card.id, widthDp) {
+                if (boosted) FullCard(card, master, width, atk = card.atk + 800, def = card.def - 300, sheen = sheen)
+                else FullCard(card, master, width, sheen = sheen)
+            }
+        }
+    }
+
+    /** CardDetail をダイアログ・シートで開く土台。[open] は "種類:カードの鍵"。 */
+    @Composable
+    private fun DetailHost(open: String?, cards: Map<String, CardDef>, master: MasterData, onClose: () -> Unit) {
+        ScreenScaffold(title = "カードの詳細の見本", onBack = {}) { padding ->
+            Column(Modifier.padding(padding).padding(16.dp)) {
+                Caption("後ろの画面（一覧など）")
+            }
+        }
+        val kind = open?.substringBefore(':')
+        val card = open?.substringAfter(':')?.let { cards.getValue(it) } ?: return
+        when (kind) {
+            "dialog" -> CardPreviewDialog(card, master, onDismiss = onClose)
+            // デュエル中: いまの攻守は札の上に色付きで、その場の状態は下の行に出す。
+            "duel" -> CardPreviewDialog(
+                card,
+                master,
+                statLine = "攻撃表示 ・ このターン召喚された\n魔力カウンター×2",
+                atk = card.atk + 800,
+                def = card.def,
+                onDismiss = onClose
+            )
+            "sheet" -> CardDetailSheet(card, master, onDismiss = onClose)
+        }
+    }
+
+    fun all(): Map<String, () -> Unit> = linkedMapOf(
+        "components-buttons" to {
+            gallery("components-buttons", buttonPages) { setPage, setBg ->
+                // 押している間の見た目（縮み＋波紋）。
+                setPage(1); setBg(1)
+                node("押している").performTouchInput { down(center) }
+                advance(200)
+                shot("more-pressed")
+                node("押している").performTouchInput { up() }
+                advance(200)
+            }
+        },
+        "components-chips" to {
+            gallery("components-chips", chipPages) { setPage, _ ->
+                setPage(0)
+                dumpClickables("choice")
+                setPage(1)
+                dumpClickables("others")
+            }
+        },
+        "components-fields" to {
+            gallery("components-fields", fieldPages) { setPage, setBg ->
+                setBg(1)
+                // チェック: ラベルを押して切り替わるか。
+                setPage(0)
+                tap("トークンにする"); tap("効果音を鳴らす")
+                shot("toggle-after-tap")
+                dumpClickables("toggle")
+                // 入力欄: ラベルを押すと入力中の縁になる。入力した文字が入る。消すボタンで空になる。
+                setPage(1)
+                tap("デッキ名")
+                type("速攻", intoNodeWithText = "デッキ名")
+                shot("text-focused")
+                tapDesc("入力を消す")
+                shot("text-cleared")
+                // 選ぶ欄: メニューが箱の下に開き、今の項目に印が付く。
+                setPage(2)
+                tap("対象プレイヤー"); advance(300)
+                shot("select-menu-open")
+                tap("お互い"); advance(300)
+                tap("レベル（12個のメニュー）"); advance(300)
+                shot("select-level-menu")
+                tap("(9)"); advance(300)
+                shot("select-after-pick")
+                dumpClickables("select")
+                // 数値: ＋ で刻みどおりに進む。入力した数字が入る。
+                setPage(3)
+                tapDesc("攻撃力を100増やす"); tapDesc("守備力を100減らす"); tapDesc("レベルを増やす")
+                type("5", intoNodeWithText = "枚数")
+                shot("number-after-steps")
+                dumpClickables("number")
+                tapDesc("その他の操作"); advance(300)
+                shot("number-overflow-open")
+            }
+        },
+        // 画面の枠（下のバー・お知らせ・長い題）の見本。
+        "components-scaffold" to {
+            for (v in variants) {
+                sceneAt("components-scaffold-${v.key}", v.w, v.h, v.fs, content = {
+                    val snack = remember { SnackbarHostState() }
+                    val scope = rememberCoroutineScope()
+                    ScreenScaffold(
+                        title = "とても長い画面の題はここで省略されるはず",
+                        onBack = {},
+                        actions = {
+                            OverflowMenu { close -> AppMenuItem("取り込む") { close() } }
+                        },
+                        bottomBar = {
+                            OutlineButton("やめる") {}
+                            PrimaryButton("保存する", Modifier.weight(1f), icon = Icons.Rounded.Save) {
+                                scope.launch { snack.showMessage("保存しました") }
+                            }
+                        },
+                        snackbarHost = { AppSnackbarHost(snack) }
+                    ) { padding ->
+                        Column(
+                            Modifier
+                                .padding(padding)
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            SectionCard("お知らせの見本") {
+                                SecondaryButton("元に戻せるお知らせを出す") {
+                                    scope.launch { snack.showMessage("「アララギの守護竜」を削除しました", actionLabel = "元に戻す") }
+                                }
+                                Text(
+                                    "下のバーの主ボタンを押すと、ふつうのお知らせが出ます。",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }) {
+                    shot("0")
+                    tap("保存する"); advance(400)
+                    shot("1-snackbar")
+                    tap("元に戻せるお知らせ"); advance(400)
+                    shot("2-snackbar-undo")
+                    advance(5200)
+                    shot("3-snackbar-gone")
+                }
+            }
+        },
+        // ダイアログ・シート・全画面のダイアログの見本。
+        "components-containers" to {
+            for (v in variants) {
+                sceneAt("components-containers-${v.key}", v.w, v.h, v.fs, content = { ContainersHost() }) {
+                    shot("0-host")
+                    // ---- ダイアログ ----
+                    tap("確認を開く"); advance(300); shot("dialog-1-confirm")
+                    dumpClickables("dialog-confirm")
+                    tapNow("キャンセル"); advance(300)
+                    tap("長い確認を開く"); advance(300); shot("dialog-2-long")
+                    tapNow("キャンセル"); advance(300)
+                    tap("お知らせを開く"); advance(300); shot("dialog-3-info")
+                    tapNow("閉じる"); advance(300)
+                    tap("紫のボタンを開く"); advance(300); shot("dialog-4-primary")
+                    tapNow("読み込む"); advance(300)
+                    tap("入力つきを開く"); advance(300); shot("dialog-5-input-empty")
+                    type("アララギ", intoNodeWithText = "カテゴリ名"); advance(200); shot("dialog-6-input-typed")
+                    tapNow("保存"); advance(300)
+                    // 保存していない変更の3択。外側を触るのは「編集を続ける」と同じ。
+                    tap("3択を開く"); advance(300); shot("dialog-7-unsaved")
+                    dumpClickables("dialog-unsaved")
+                    tapNow("編集を続ける"); advance(300)
+                    tap("止められた3択を開く"); advance(300); shot("dialog-8-unsaved-blocked")
+                    tapNow("保存せずに戻る"); advance(300)
+                    // 名前の入力: 開くとすぐ入力でき、いまの名前は全部選ばれている。同じ名前は保存できない。
+                    tap("名前の入力を開く"); advance(400); shot("dialog-9-name")
+                    type("アララギ", intoNodeWithText = "カテゴリ名"); advance(200); shot("dialog-10-name-duplicate")
+                    type("の旗", intoNodeWithText = "カテゴリ名"); advance(200); shot("dialog-11-name-ok")
+                    tapNow("保存"); advance(300); shot("dialog-12-name-saved")
+                    // ---- シート ----
+                    reveal("入れ物の見本") { node("固定シートを開く") }
+                    tapNow("シートを開く", 0); advance(600); shot("sheet-1-log")
+                    // 見出しをつかんで下へ引くと閉じる。
+                    dragDown("デュエルログ"); shot("sheet-2-log-swiped-away")
+                    tapNow("選ぶシートを開く"); advance(600); shot("sheet-3-pick")
+                    tapNow("岩石族"); advance(600); shot("sheet-4-picked")
+                    tapNow("固定シートを開く"); advance(600); shot("sheet-5-locked")
+                    dumpClickables("sheet-locked")
+                    // 外側（上の端）を触っても、見出しを下へ引いても閉じない。
+                    tapAt(wDp / 2f, 12f); advance(500)
+                    dragDown("書き出すカードを選ぶ")
+                    shot("sheet-6-locked-still-open")
+                    tapNow("機械騎士アルマ"); advance(200)
+                    drag("書き出すカードを選ぶ", hDp * 0.7f, hDp * 0.3f); shot("sheet-7-locked-scrolled")
+                    tapNow("枚を書き出す"); advance(600); shot("sheet-8-locked-closed")
+                    // ---- 全画面 ----
+                    reveal("入れ物の見本") { node("全画面を開く", 0) }
+                    tapNow("全画面を開く", 0); advance(400); shot("full-1")
+                    dumpClickables("full")
+                    reveal("効果の文を編集") { node("与える量") }
+                    tapDesc("与える量を100増やす"); advance(200)
+                    tapNow("お互い"); advance(200); shot("full-2-edited")
+                    drag("効果の文を編集", hDp * 0.7f, hDp * 0.25f); shot("full-3-scrolled")
+                    tapNow("決定"); advance(400); shot("full-4-confirmed")
+                    tapNow("押せない全画面を開く"); advance(400); shot("full-5-blocked")
+                    tapDesc("閉じる"); advance(400); shot("full-6-closed")
+                }
+                // ---- セクション・案内・一覧の行・空の状態 ----
+                val cards = freshRepository().library.cards.let { all ->
+                    listOf(
+                        all.first { it.kind == CardKind.MONSTER },
+                        all.first { it.kind == CardKind.SPELL },
+                        all.first { it.kind == CardKind.TRAP },
+                        all.last { it.kind == CardKind.MONSTER }
+                    )
+                }
+                var page by mutableIntStateOf(0)
+                sceneAt("components-lists-${v.key}", v.w, v.h, v.fs, content = { ListsHost(page, cards) }) {
+                    shot("section-1")
+                    dumpClickables("sections")
+                    // 畳めるセクション: 閉じているものを開き、開いているものを閉じる。
+                    tap("フィールドでの枚数"); advance(120); shot("section-2-opening")
+                    advance(400); shot("section-3-opened")
+                    reveal("並べる部品の見本") { node("効果テキストの手直し") }
+                    tapNow("効果テキストの手直し"); advance(500); shot("section-4-other-closed")
+                    drag("並べる部品の見本", hDp * 0.8f, hDp * 0.2f); shot("section-5-banners")
+                    tapNow("解除"); advance(200); shot("section-6-banner-action")
+                    page = 1; advance(300)
+                    shot("rows-1")
+                    dumpClickables("rows")
+                    // 押している間の跡が、角の丸みの内側に収まっているか。
+                    node(cards[0].name).performTouchInput { down(center) }
+                    advance(180); shot("rows-2-pressed")
+                    node(cards[0].name).performTouchInput { up() }
+                    advance(300)
+                    tapDesc("${cards[0].name}の操作"); advance(300); shot("rows-3-menu")
+                    tapNow("複製"); advance(300); shot("rows-4-menu-picked")
+                    drag("並べる部品の見本", hDp * 0.8f, hDp * 0.2f); shot("rows-5-more")
+                    page = 2; advance(300)
+                    shot("empty-1")
+                    dumpClickables("empty")
+                    page = 3; advance(300)
+                    shot("empty-2")
+                }
+            }
+        },
+        // カードの小さな絵・表・詳細の見本。
+        "components-cards" to {
+            val samples = cardSamples()
+            // 文字 2.0 倍でも、カードの表の中の文字は変わらない（詳細の文は設定どおりに大きくなる）。
+            val sizes = variants + Variant("400fs20", 400, 860, 2.0f)
+            for (v in sizes) {
+                var page by mutableIntStateOf(0)
+                var open by mutableStateOf<String?>(null)
+                sceneAt(
+                    "components-cards-${v.key}", v.w, v.h, v.fs,
+                    content = { CardsHost(page, open, samples) { open = null } }
+                ) {
+                    shot("1-thumbs-faces")
+                    page = 1; advance(300); shot("2-detail-monster")
+                    page = 2; advance(300); shot("3-detail-spell-long")
+                    drag("カードの見本", hDp * 0.8f, hDp * 0.2f); shot("3b-detail-long-scrolled")
+                    page = 3; advance(300); shot("4-compact")
+                    page = 0; advance(300)
+                    open = "dialog"; advance(400); shot("5-preview-dialog")
+                    dumpClickables("preview-dialog")
+                    tapNow("閉じる"); advance(300)
+                    open = "dialog-long"; advance(400); shot("6-preview-dialog-long")
+                    tapNow("閉じる"); advance(300)
+                    open = "sheet"; advance(600); shot("7-detail-sheet")
+                    tapNow("閉じる"); advance(600); shot("8-sheet-closed")
+                    open = "sheet-spell"; advance(600); shot("9-detail-sheet-spell")
+                }
+            }
+        },
+        // 手札・一覧の大きさで、初期データの20枚が名前を読まずに見分けられるか。
+        "card-art-hand" to {
+            val samples = artSamples()
+            seedImage(PhotoPath)
+            for (v in variants) {
+                var page by mutableIntStateOf(0)
+                sceneAt("card-art-hand-${v.key}", v.w, v.h, v.fs, content = { ArtHandHost(page, samples) }) {
+                    shot("1-hand")
+                    page = 1; advance(300); shot("2-thumbs")
+                    page = 2; advance(300); shot("3-races")
+                    page = 3; advance(300); shot("4-custom-token-photo")
+                    page = 4; advance(300); shot("5-no-master")
+                }
+            }
+        },
+        // 1枚の札（FullCard）: レベル4・レベル10で文の長いもの・魔法・罠・トークンと、崩れやすい組み合わせ。
+        "card-art-full" to {
+            val a = artSamples()
+            seedImage(PhotoPath)
+            val samples = fullCardSamples(a)
+            for (v in variants) {
+                var index by mutableIntStateOf(0)
+                var wide by mutableStateOf(false)
+                var sheen by mutableStateOf(false)
+                var boosted by mutableStateOf(false)
+                var noMaster by mutableStateOf(false)
+                sceneAt("card-art-full-${v.key}", v.w, v.h, v.fs, content = {
+                    val (key, card) = samples[index]
+                    FullCardHost(
+                        card, if (noMaster) null else a.master, if (wide) 0 else 220, sheen, boosted,
+                        "$key ・ 幅 ${if (wide) "いっぱい（300dp まで）" else "220dp"}"
+                    )
+                }) {
+                    samples.forEachIndexed { i, (key, _) ->
+                        index = i
+                        wide = false; advance(300); shot("${i + 1}-$key-220")
+                        wide = true; advance(300); shot("${i + 1}-$key-wide")
+                    }
+                    // デュエル中に攻守が動いているとき（上がった ATK は緑、下がった DEF は赤）。
+                    index = 5; wide = false; boosted = true; advance(300); shot("11-boosted-220")
+                    boosted = false
+                    // 名前を引けない場所（master が null）。
+                    index = 1; noMaster = true; advance(300); shot("12-no-master-220")
+                    noMaster = false
+                    // 光沢が横切るところ（★7以上・詳細の画面だけ）。
+                    index = 1; wide = true; sheen = true; advance(100)
+                    advance(700); shot("13-sheen-a")
+                    advance(400); shot("13-sheen-b")
+                    advance(1200); shot("13-sheen-gone")
+                }
+            }
+        },
+        // カードの詳細（CardDetail）。ダイアログとシート。
+        "card-art-detail" to {
+            val a = artSamples()
+            seedImage(PhotoPath)
+            val cards = fullCardSamples(a).toMap() + ("dragon" to a.card("アララギの守護竜"))
+            for (v in variants) {
+                var open by mutableStateOf<String?>(null)
+                sceneAt(
+                    "card-art-detail-${v.key}", v.w, v.h, v.fs,
+                    content = { DetailHost(open, cards, a.master) { open = null } }
+                ) {
+                    fun show(what: String, label: String, wait: Long = 400) {
+                        open = what; advance(wait); shot(label)
+                    }
+                    fun close() {
+                        tapNow("閉じる"); advance(500)
+                    }
+                    show("dialog:dragon", "1-dialog-dragon"); close()
+                    show("dialog:level10-long", "2-dialog-long")
+                    // 文が入りきらないカードは、札の下に全文が出る。送って確かめる。
+                    drag("閉じる", hDp * 0.7f, hDp * 0.25f); shot("2b-dialog-long-scrolled"); close()
+                    show("dialog:spell-short", "3-dialog-spell"); close()
+                    show("dialog:trap", "4-dialog-trap"); close()
+                    show("duel:dragon", "5-dialog-duel-values"); close()
+                    show("dialog:photo", "6-dialog-photo"); close()
+                    show("sheet:dragon", "7-sheet-dragon", 700); close()
+                    show("sheet:level10-long", "8-sheet-long", 700)
+                    drag("閉じる", hDp * 0.7f, hDp * 0.3f); shot("8b-sheet-long-scrolled"); close()
+                    show("sheet:spell", "9-sheet-spell-long", 700); close()
+                    shot("10-closed")
+                }
+            }
+        },
+        // 盤面と演出の中での見え方。Scenes.kt の duel-board / fx-attack と同じ並びで、属性・種族の名前を引けるようにしたもの
+        // （アプリでは AppRoot が LocalMasterData を入れる）。
+        "card-art-board" to {
+            for (v in variants) {
+                val repo = freshRepository()
+                val c = stagedDuel(repo)
+                val s = c.state
+                sceneAt(
+                    "card-art-board-${v.key}", v.w, v.h, v.fs,
+                    content = { WithMaster(repo.library.master) { DuelTable(c, repo.library.master, {}, {}) } }
+                ) {
+                    advance(200)
+                    shot("0-board")
+                    val dragon = s.players[0].monsterZones[1]!!
+                    val alma = s.players[1].monsterZones[1]!!
+                    s.phase = Phase.BATTLE
+                    dragon.hasAttacked = true
+                    s.players[1].monsterZones[1] = null
+                    s.players[1].graveyard.add(alma)
+                    s.players[1].life -= 1400
+                    s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0, target = alma)
+                    s.signal(BoardSignalKind.DESTROYED, "「機械騎士アルマ」", card = alma, playerIndex = 1)
+                    s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 1400, lifeBefore = 8000)
+                    for (t in listOf(60, 140, 130, 120, 170, 180, 200, 300)) { advance(t.toLong()); shot() }
+                    strip(scale = 0.36f, cropTopDp = 60, cropHeightDp = minOf(560, hDp - 60))
+                }
+            }
+        }
+    )
 }
