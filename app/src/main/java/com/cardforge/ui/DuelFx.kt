@@ -218,7 +218,7 @@ class DuelFx(private val state: GameState) {
      * 合図を順に取り出して演出を始める。画面にいるあいだ回り続ける。
      * 時間はすべて画面のフレームで数えるので、端末の描画と必ず揃う。
      */
-    suspend fun run(onStart: (BoardSignal) -> Unit) = coroutineScope {
+    suspend fun run(onStart: (BoardSignal) -> Unit, onCue: (BoardSignal) -> Unit = {}) = coroutineScope {
         while (isActive) {
             val next = snapshotFlow { state.signals.firstOrNull() }.filterNotNull().first()
             // 盤面が新しい状態で並べ直されるのを待ってから位置を読む。
@@ -236,6 +236,13 @@ class DuelFx(private val state: GameState) {
             launch {
                 play.progress.animateTo(1f, tween(play.durationMs, easing = LinearEasing))
                 playing.remove(play)
+            }
+            // 山場（攻撃が当たる瞬間など）を知らせる。音と振動をそこに合わせる。
+            // これもコマで数えるので、絵とずれない。
+            val cue = cueOf(next.kind)
+            if (cue > 0f) launch {
+                awaitMillis((play.durationMs * cue).toLong())
+                onCue(next)
             }
             // 溜まっているときは間を詰めて追いつく。
             val backlog = state.signals.size
@@ -296,6 +303,16 @@ class DuelFx(private val state: GameState) {
             BoardSignalKind.DAMAGE -> 1000
             BoardSignalKind.RECOVER -> 950
             BoardSignalKind.DRAW -> 460
+        }
+
+        /**
+         * 演出の山場が、始まりからどれだけ進んだところにあるか（0〜1）。
+         * 0 なら山場は無い（始まりが山場）。攻撃は斬撃が出る瞬間、召喚はカードが降り始める瞬間。
+         */
+        fun cueOf(kind: BoardSignalKind): Float = when (kind) {
+            BoardSignalKind.ATTACK -> 0.4f
+            BoardSignalKind.SUMMONED -> 0.24f
+            else -> 0f
         }
 
         /** 次の演出を始めるまでの間。演出どうしを少し重ねて、流れるように見せる。 */

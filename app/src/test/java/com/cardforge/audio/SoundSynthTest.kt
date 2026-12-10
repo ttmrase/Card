@@ -216,6 +216,18 @@ class SoundSynthTest {
     }
 
     @Test
+    fun limiterEndsTheFinaleWhenTheNextDuelStarts() {
+        var t = 0L
+        val limiter = SoundLimiter { t }
+        assertNotNull(limiter.request(Sfx.DEFEAT))
+        t += 400
+        // 結果の画面ですぐ「もう一度」を押した。最初のターンの音と、その後の音は鳴る。
+        assertNotNull(limiter.request(Sfx.TURN_MINE))
+        t += 100
+        assertNotNull(limiter.request(Sfx.DRAW))
+    }
+
+    @Test
     fun limiterSurvivesAClockThatJumpsBack() {
         var t = 50_000L
         val limiter = SoundLimiter { t }

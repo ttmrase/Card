@@ -13,9 +13,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.MusicOff
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,8 +30,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cardforge.audio.Sfx
+import com.cardforge.data.AppSettings
 import com.cardforge.data.LibraryRepository
 import com.cardforge.game.BoardSignal
 import com.cardforge.game.BoardSignalKind
@@ -59,6 +63,7 @@ fun DuelScreen(
     onExit: () -> Unit
 ) {
     val library = repository.library
+    val feedback = LocalFeedback.current
     // 「もう一度」で数を進めると、新しいデュエルとして作り直す。
     var round by remember { mutableIntStateOf(0) }
     key(round) {
@@ -67,7 +72,15 @@ fun DuelScreen(
             controller = controller,
             master = library.master,
             onExit = onExit,
-            onRematch = { round++ }
+            onRematch = { round++ },
+            // 音の入切は設定に残す。次のデュエルや「もう一度」でも戻らない。
+            settings = repository.settings,
+            onToggleSound = {
+                repository.updateSettings { it.copy(soundOn = !it.soundOn) }
+                feedback.haptic(Haptic.TICK)
+                // 入れたときは、その音で確かめられるようにする。
+                if (repository.settings.soundOn) feedback.sound(Sfx.UI_CONFIRM)
+            }
         )
     }
 }
@@ -81,7 +94,12 @@ fun DuelTable(
     controller: DuelController,
     master: MasterData,
     onExit: () -> Unit,
-    onRematch: () -> Unit
+    onRematch: () -> Unit,
+    /** 音・振動・演出の速さなどの好み。 */
+    settings: AppSettings = AppSettings(),
+    onToggleSound: () -> Unit = {},
+    /** 設定を開く。渡さなければ、設定のボタンは出さない。 */
+    onOpenSettings: (() -> Unit)? = null
 ) {
     val state = controller.state
     val engine = controller.engine
@@ -89,16 +107,21 @@ fun DuelTable(
     val scope = rememberCoroutineScope()
 
     val fx = remember(controller) { DuelFx(state) }
-    val sounds = rememberDuelSounds()
-    var soundOn by remember { mutableStateOf(true) }
+    // 演出の処理は画面にいる間ずっと回り続けるので、いつも最新の窓口を使うようにする。
+    val feedback by rememberUpdatedState(LocalFeedback.current)
     var caption by remember { mutableStateOf<BoardSignal?>(null) }
+    // 音と振動を選ぶときの「自分」。AI 戦では人間の側。2人で1台なら、どちらも自分として扱う。
+    val viewer: Int? = if (config.versusAi) controller.humanIndex else null
 
-    // 盤面の出来事を演出にする。音は演出の始まりに合わせて鳴らす。
+    // 盤面の出来事を演出にする。音と振動は、演出の始まりと山場（当たる瞬間）に合わせる。
     LaunchedEffect(fx) {
-        fx.run { signal ->
-            if (soundOn) sounds.play(signal.kind)
-            if (signal.kind !in quietKinds) caption = signal
-        }
+        fx.run(
+            onStart = { signal ->
+                feedback.signalStarted(signal, viewer)
+                if (signal.kind !in quietKinds) caption = signal
+            },
+            onCue = { signal -> feedback.signalPeaked(signal) }
+        )
     }
     // AI は演出が追いつくのを待ってから次の手を打つ。
     SideEffect {
@@ -166,8 +189,9 @@ fun DuelTable(
                 turn = state.turn,
                 turnOwner = state.turnPlayer.name,
                 mine = state.turnPlayerIndex == bottomIndex,
-                soundOn = soundOn,
-                onToggleSound = { soundOn = !soundOn },
+                soundOn = settings.soundOn,
+                onToggleSound = onToggleSound,
+                onOpenSettings = onOpenSettings,
                 onShowLog = { showLog = true },
                 onBack = { showSurrender = true }
             )
@@ -432,6 +456,7 @@ private fun DuelHeader(
     mine: Boolean,
     soundOn: Boolean,
     onToggleSound: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
     onShowLog: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -445,25 +470,42 @@ private fun DuelHeader(
         IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "デュエルを終了")
         }
-        Text("ターン $turn", fontSize = 16.sp, fontWeight = FontWeight.Black, color = Color.White)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            "${turnOwner}のターン",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (mine) Gold else Danger,
-            maxLines = 1,
-            modifier = Modifier
-                .background((if (mine) Gold else Danger).copy(alpha = 0.14f), RoundedCornerShape(10.dp))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
-        Spacer(Modifier.weight(1f))
+        // ターンの数と誰の番かを2段に重ねる。右のボタン3つを置いても、狭い画面で名前が切れない。
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(end = 4.dp)
+        ) {
+            Text(
+                "ターン $turn",
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White.copy(alpha = 0.7f),
+                maxLines = 1
+            )
+            Text(
+                "${turnOwner}のターン",
+                fontSize = 14.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Black,
+                color = if (mine) Gold else Danger,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         IconButton(onClick = onToggleSound) {
+            // 音楽は無いので、音符ではなくスピーカーの絵にする。
             Icon(
-                if (soundOn) Icons.Filled.MusicNote else Icons.Filled.MusicOff,
-                contentDescription = if (soundOn) "音を消す" else "音を出す",
+                if (soundOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                contentDescription = if (soundOn) "効果音を消す" else "効果音を出す",
                 tint = if (soundOn) Accent else Color.White.copy(alpha = 0.5f)
             )
+        }
+        if (onOpenSettings != null) {
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Filled.Settings, contentDescription = "設定")
+            }
         }
         IconButton(onClick = onShowLog) {
             Icon(Icons.Filled.History, contentDescription = "デュエルログ")
@@ -567,7 +609,13 @@ private fun DuelResult(
         else -> Danger
     }
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(1400)) }
+    val feedback = LocalFeedback.current
+    LaunchedEffect(Unit) {
+        // 決着の音。2人で遊ぶときは、どちらが勝っても勝利の音にする。引き分けは敗北の側。
+        if (winner != null && (!versusAi || won)) feedback.both(Sfx.VICTORY, Haptic.CONFIRM)
+        else feedback.both(Sfx.DEFEAT, Haptic.REJECT)
+        progress.animateTo(1f, tween(1400))
+    }
 
     Box(
         Modifier
@@ -787,6 +835,10 @@ private fun PromptDialog(
     controller: DuelController
 ) {
     val who = controller.state.players[prompt.playerIndex].name
+
+    // 問い合わせが出た瞬間に知らせる。相手のターン中に目を離していても気づけるように。
+    val feedback = LocalFeedback.current
+    LaunchedEffect(prompt) { feedback.both(Sfx.PROMPT, Haptic.TICK) }
 
     when (prompt) {
         is DuelPrompt.Confirm -> AlertDialog(

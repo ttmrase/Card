@@ -20,6 +20,9 @@ class SoundLimiter(private val now: () -> Long) {
     /** [sfx] を鳴らしてよければ鳴らし方を返す。間引くなら null。 */
     fun request(sfx: Sfx): Play? {
         val t = now()
+        // 次のデュエルが始まったら、決着の静けさは終わり。
+        // 結果の画面ですぐ「もう一度」を押しても、最初のターンの音が消えないようにする。
+        if (sfx == Sfx.TURN_MINE || sfx == Sfx.TURN_OPP || sfx == Sfx.DUEL_START) quietUntil = Long.MIN_VALUE / 2
         // 決着の音のあいだは、盤面の残りの音を止める（操作の音は通す）。
         if (t < quietUntil && t >= quietUntil - FINALE_MS && sfx.group == Sfx.Group.DUEL) return null
 
