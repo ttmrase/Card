@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import com.cardforge.model.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -18,6 +19,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 
 /**
  * カード・デッキ・マスターデータをアプリ内部ストレージの JSON に永続化する。
@@ -25,7 +28,19 @@ import java.io.File
  * [library] は Compose の状態なので、更新するとそれを読んでいる画面が
  * 自動的に再描画される。
  */
-class LibraryRepository(private val context: Context) {
+class LibraryRepository internal constructor(
+    /** 保存先のフォルダー。 */
+    private val filesDir: File,
+    /** 端末の画像を読むのに使う。保存だけを試すテストでは null でよい。 */
+    private val context: Context?,
+    private val scope: CoroutineScope
+) {
+
+    constructor(context: Context) : this(
+        context.filesDir,
+        context,
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    )
 
     private val json = Json {
         prettyPrint = true
@@ -33,16 +48,80 @@ class LibraryRepository(private val context: Context) {
         encodeDefaults = true
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Mutex()
 
-    private val file: File get() = File(context.filesDir, "library.json")
-    private val imageDir: File get() = File(context.filesDir, "images").apply { mkdirs() }
+    private val file: File get() = File(filesDir, "library.json")
+    private val imageDir: File get() = File(filesDir, "images").apply { mkdirs() }
 
     var library: Library by mutableStateOf(Library())
         private set
 
+    // -- 設定 ---------------------------------------------------------------
+
+    /**
+     * 設定の読み書き。知らない項目は読み飛ばし、知らない値（後の版で増えた選択肢など）は
+     * 既定値に直す。1か所読めないだけで、設定が全部初期値に戻ることの無いようにする。
+     */
+    private val settingsJson = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+    }
+
+    private val settingsFile: File get() = File(filesDir, "settings.json")
+
+    /** 音・振動・演出の速さなどの好み。Compose の状態なので、変えると画面に反映される。 */
+    var settings: AppSettings by mutableStateOf(AppSettings())
+        private set
+
+    /** 最後にファイルへ書いた設定。同じものを二度書かないために覚えておく。 */
+    @Volatile
+    private var writtenSettings: AppSettings? = null
+
+    /** 設定を変えて保存する。例: `updateSettings { it.copy(soundOn = false) }` */
+    fun updateSettings(block: (AppSettings) -> AppSettings) {
+        val next = block(settings).sanitized()
+        if (next == settings) return
+        settings = next
+        scope.launch {
+            writeLock.withLock {
+                // 書く直前の値を使う。続けて変えたとき、古い値が後から書かれて残ることを防ぐ。
+                val latest = settings
+                if (latest == writtenSettings) return@withLock
+                runCatching {
+                    writeAtomically(settingsFile, settingsJson.encodeToString(latest))
+                    writtenSettings = latest
+                }
+            }
+        }
+    }
+
+    /** 予約した書き込みが全部終わるまで待つ。テストから、ファイルの中身を確かめる前に呼ぶ。 */
+    internal suspend fun awaitWrites() {
+        scope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() }
+    }
+
+    private fun loadSettings(): AppSettings = runCatching {
+        if (settingsFile.exists()) settingsJson.decodeFromString<AppSettings>(settingsFile.readText()).sanitized()
+        else AppSettings()
+    }.getOrElse { AppSettings() }
+
+    /** 途中まで書いたファイルが残らないよう、別名で書いてから置き換える。 */
+    private fun writeAtomically(target: File, text: String) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            // 置き換える前に端末へ書き切る。電源が落ちても空のファイルにならないように。
+            runCatching { out.fd.sync() }
+        }
+        if (!tmp.renameTo(target)) throw IOException("cannot replace ${target.name}")
+    }
+
     fun load() {
+        settings = loadSettings()
+        writtenSettings = settings
+
         val loaded = runCatching {
             if (file.exists()) json.decodeFromString<Library>(file.readText())
             else DefaultData.seed()
@@ -58,9 +137,7 @@ class LibraryRepository(private val context: Context) {
         scope.launch {
             writeLock.withLock {
                 runCatching {
-                    val tmp = File(context.filesDir, "library.json.tmp")
-                    tmp.writeText(json.encodeToString(snapshot))
-                    tmp.renameTo(file)
+                    writeAtomically(file, json.encodeToString(snapshot))
                 }
             }
         }
@@ -173,7 +250,7 @@ class LibraryRepository(private val context: Context) {
      * 取り込んでおけば、元画像が消えても URI 権限が切れてもイラストは残る。
      */
     fun importImage(uri: Uri): String? = runCatching {
-        val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
+        val bitmap = context?.contentResolver?.openInputStream(uri)?.use { input ->
             BitmapFactory.decodeStream(input)
         } ?: return null
 
