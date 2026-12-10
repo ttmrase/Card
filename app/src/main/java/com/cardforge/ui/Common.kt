@@ -363,12 +363,23 @@ fun AppSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
 /**
  * タップと長押しを両方受ける修飾子。
  * どの画面でも「長押しでカードの効果を確認できる」ようにするために使う。
+ *
+ * [onClickLabel] [onLongClickLabel] は画面の読み上げ用で、「ダブルタップで〜」「ダブルタップして長押しで〜」の
+ * 「〜」に入る言い方。何も渡さなければ「選択」と「詳細を表示」になる。
+ * タップが別の意味を持つ場所では onClickLabel を渡す（「編集」「1枚追加」など）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tapOrHold(
     onClick: () -> Unit,
-    onLongClick: () -> Unit
-): Modifier = this.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    onLongClick: () -> Unit,
+    onClickLabel: String? = "選択",
+    onLongClickLabel: String? = "詳細を表示"
+): Modifier = this.combinedClickable(
+    onClickLabel = onClickLabel,
+    onLongClickLabel = onLongClickLabel,
+    onLongClick = onLongClick,
+    onClick = onClick
+)
 
 /**
  * 縦に送れる領域の上下の端を、地の色 [color] へぼかす。まだ続きがある側だけに出るので、
