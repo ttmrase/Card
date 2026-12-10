@@ -18,15 +18,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -319,26 +325,93 @@ fun NavStackHost(
 // アプリの土台
 // ===========================================================================
 
+/**
+ * どの画面からでも使える、アプリ共通の行き先。
+ *
+ * 画面の引数を増やさずに、設定を開けるようにするためのもの:
+ * `val nav = LocalAppNav.current` として `nav.openSettings()`。
+ * ダイアログやシートの中から呼ぶときは、先に自分を閉じること（閉じないと、その下に開いてしまう）。
+ */
+@Stable
+interface AppNav {
+    /** 設定のシート（音・振動・演出の速さなど）を開く。 */
+    fun openSettings()
+}
+
+/** [AppRoot] の外（プレビューや、画面だけを置いた確認用の場面）では、呼んでも何も起きない。 */
+val LocalAppNav = staticCompositionLocalOf<AppNav> { NoAppNav }
+
+private object NoAppNav : AppNav {
+    override fun openSettings() = Unit
+}
+
+/**
+ * アプリの画面全体。
+ *
+ * [onQuit] は、保存データを読めなかったときの知らせに「アプリを閉じる」を出すためのもの。
+ * 渡さなければ、その選択肢は出ない。
+ */
 @Composable
-fun AppRoot(repository: LibraryRepository) {
+fun AppRoot(repository: LibraryRepository, onQuit: (() -> Unit)? = null) {
+    AppShell(repository, onQuit) { entry, stack ->
+        AppScreen(entry, stack, repository)
+    }
+}
+
+/**
+ * 画面の中身を除いた土台。重なりの管理、端末の「戻る」、どの画面からも引けるもの
+ * （マスターデータ、[LocalAppNav]）、設定のシート、保存データを読めなかったときの知らせを受け持つ。
+ *
+ * 音と振動の窓口（[LocalFeedback]）は、端末の音の仕組みを持っている MainActivity が外側で入れる。
+ * 設定は [LibraryRepository.settings] をそのまま読む。
+ */
+@Composable
+internal fun AppShell(
+    repository: LibraryRepository,
+    onQuit: (() -> Unit)? = null,
+    screen: @Composable (NavEntry, NavStack) -> Unit
+) {
     val stack = rememberNavStack()
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+
+    val nav = remember {
+        object : AppNav {
+            override fun openSettings() {
+                showSettings = true
+            }
+        }
+    }
 
     // 端末の「戻る」。画面が自分で受けたいとき（デュエル、書きかけの編集）は、
     // その画面の BackHandler が先に受ける。
     BackHandler(enabled = stack.canPop) { stack.pop() }
 
-    NavStackHost(stack) { entry ->
-        // 抜けたデュエルは、切り替えの動きを待たずにすぐ片付ける。
-        // 残しておくと、終了の確認の窓・AI の手番・効果音が、抜けたあとの画面に重なって続いてしまう。
-        // 暗い下地だけになり、そこへ次の画面が現れる。
-        if (entry.screen is Screen.Duel && !stack.contains(entry.key)) return@NavStackHost
-        ScreenContent(entry, stack, repository)
+    CompositionLocalProvider(
+        // カードの絵は属性・種族の名前で色と紋章を決める。名前を変えたらすぐ絵にも効くよう、いまの値を流す。
+        LocalMasterData provides repository.library.master,
+        LocalAppNav provides nav
+    ) {
+        NavStackHost(stack) { entry ->
+            // 抜けたデュエルは、切り替えの動きを待たずにすぐ片付ける。
+            // 残しておくと、終了の確認の窓・AI の手番・効果音が、抜けたあとの画面に重なって続いてしまう。
+            // 暗い下地だけになり、そこへ次の画面が現れる。
+            if (entry.screen is Screen.Duel && !stack.contains(entry.key)) return@NavStackHost
+            screen(entry, stack)
+        }
+
+        if (showSettings) {
+            SettingsSheet(repository, onDismiss = { showSettings = false })
+        }
+
+        // 保存してあったカードデータを読めなかったとき。問題が無ければ何も出ない。
+        // 「初期データで始める」を押すまで、元のファイルは書き換わらない。
+        LoadProblemDialog(repository, onQuit)
     }
 }
 
 /** 1段ぶんの画面。画面からの「開く」「戻る」は、この段がいちばん上のときだけ通す。 */
 @Composable
-private fun ScreenContent(entry: NavEntry, stack: NavStack, repository: LibraryRepository) {
+internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepository) {
     fun push(screen: Screen) {
         stack.push(screen, from = entry)
     }

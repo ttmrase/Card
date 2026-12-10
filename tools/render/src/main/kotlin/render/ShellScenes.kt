@@ -1,5 +1,6 @@
 package render
 
+import android.content.Context
 import androidx.activity.compose.BackPresses
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +32,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.LibraryRepository
+import com.cardforge.model.MasterData
+import com.cardforge.ui.AppNav
 import com.cardforge.ui.AppRoot
+import com.cardforge.ui.AppScreen
+import com.cardforge.ui.AppShell
+import com.cardforge.ui.LocalAppNav
+import com.cardforge.ui.LocalMasterData
 import com.cardforge.ui.NavEntry
 import com.cardforge.ui.NavStack
 import com.cardforge.ui.NavStackHost
@@ -38,6 +47,7 @@ import com.cardforge.ui.Screen
 import com.cardforge.ui.theme.Gold
 import com.cardforge.ui.theme.Ink
 import com.cardforge.ui.theme.Surface1
+import java.io.File
 
 /** 画面遷移・設定・ヘルプの場面。書き方は Scenes.kt と README を参照。 */
 object ShellScenes {
@@ -154,6 +164,24 @@ object ShellScenes {
             else -> into += value::class.simpleName ?: "?"
         }
         return into
+    }
+
+    /** 確かめる画面の大きさ。ふつうのスマホと、小さめの画面で文字を大きくした場合。 */
+    private class Size(val key: String, val w: Int, val h: Int, val fontScale: Float)
+
+    private val sizes = listOf(Size("400x860-1.0", 400, 860, 1f), Size("360x640-1.3", 360, 640, 1.3f))
+
+    /**
+     * 本物と同じ土台（AppShell）と画面（AppScreen）を置き、画面の中から引ける [AppNav] を場面へ渡す。
+     * 設定やヘルプの入口はまだ各画面に無いので、場面からは [onNav] で受け取った窓口を直接呼ぶ。
+     */
+    @Composable
+    private fun AppWithNav(repo: LibraryRepository, onQuit: (() -> Unit)? = null, onNav: (AppNav) -> Unit) {
+        AppShell(repo, onQuit) { entry, stack ->
+            val nav = LocalAppNav.current
+            SideEffect { onNav(nav) }
+            AppScreen(entry, stack, repo)
+        }
     }
 
     /** 保存される状態のうち、段ごとの置き場（SaveableStateHolder）が持っている段の名前。 */
@@ -293,6 +321,88 @@ object ShellScenes {
                 shot("6-home")
                 note("one more back is not handled (home is the bottom): ${!back()}")
                 strip(scale = 0.3f)
+            }
+        },
+
+        // 設定のシートを、画面の上に開く。どの画面からでも LocalAppNav.current.openSettings() で開ける。
+        // 変えた内容はすぐ保存される。閉じて開き直しても、デュエルの中の歯車から開いても同じ内容。
+        "shell-settings" to {
+            for (size in sizes) {
+                val repo = freshRepository()
+                var nav: AppNav? = null
+                sceneAt("shell-settings-${size.key}", size.w, size.h, size.fontScale, content = {
+                    SoundScenes.WithFeedback(repo) { AppWithNav(repo) { nav = it } }
+                }) {
+                    tap("カードを作る"); advance(400)
+                    nav!!.openSettings(); advance(700)
+                    shot("0-sheet-over-cards")
+                    press("攻撃が当たったとき"); advance(300)   // 「振動」の行
+                    shot("1-haptics-off")
+                    note("${size.key}: hapticsOn after tapping the row = ${repo.settings.hapticsOn}")
+                    // シートを下へ引いて閉じる。（端末の「戻る」でも閉じるが、それは Android のシートの窓が
+                    // 自分で受けるもので、ハーネスの BackPresses には出てこない。）
+                    drag("設定", 500f)
+                    shot("2-closed")
+                    note("${size.key}: still on the card list: ${exists("カード名で検索")}, sheet gone: ${!exists("サウンドテスト")}")
+                    nav!!.openSettings(); advance(700)
+                    shot("3-open-again")
+                    note("${size.key}: the switch is still off after reopening: ${!repo.settings.hapticsOn}")
+                }
+            }
+        },
+
+        // どの画面からも属性・種族の名前を引ける（LocalMasterData）。名前を変えると、流れている値も変わる。
+        "shell-master" to {
+            val repo = freshRepository()
+            var seen: MasterData? = null
+            scene("shell-master", {
+                AppShell(repo) { entry, stack ->
+                    seen = LocalMasterData.current
+                    AppScreen(entry, stack, repo)
+                }
+            }) {
+                tap("カードを作る"); advance(400)
+                note("master provided inside a screen: ${seen != null && seen == repo.library.master}")
+                val master = repo.library.master
+                val first = master.attributes.first()
+                repo.updateMaster(master.copy(attributes = listOf(first.copy(name = "改名した属性")) + master.attributes.drop(1)))
+                advance(100)
+                note("after renaming an attribute the screens see the new name: ${seen?.attributeName(first.id)}")
+                shot("0")
+            }
+        },
+
+        // 保存してあったカードデータを読めなかったときの知らせ。AppRoot が出す。
+        // 「初期データで始める」を押すまで元のファイルは書き換わらず、写しの名前が書いてある。
+        "shell-load-problem" to {
+            for (size in sizes) {
+                val dir = File("files-broken-${System.nanoTime()}").apply { mkdirs() }
+                System.setProperty("cardforge.files", dir.absolutePath)
+                val broken = "{ \"cards\": [ { \"id\": \"x\", \"name\": \"途中で切れたファイル"
+                val file = File(dir, "library.json").apply { writeText(broken) }
+                val repo = LibraryRepository(Context()).also { it.load() }
+                var quit = 0
+                sceneAt("shell-load-problem-${size.key}", size.w, size.h, size.fontScale, content = {
+                    AppRoot(repo, onQuit = { quit++ })
+                }) {
+                    advance(600)
+                    shot("0-message")
+                    Thread.sleep(300)
+                    val backup = repo.loadProblem?.backupFileName
+                    note("${size.key}: problem=${repo.loadProblem != null}, backup file=$backup, exists=${backup?.let { File(dir, it).exists() }}, " +
+                        "named in the message=${backup != null && exists(backup)}, original untouched=${file.readText() == broken}")
+                    // 端末の「戻る」でも外側のタップでも閉じない（知らないうちに先へ進ませない）。
+                    back(); advance(300)
+                    note("${size.key}: still shown after Back: ${exists("初期データで始める")}")
+                    // 下に見えているホームは操作できない。カードを足すなどして上書きされることも無い。
+                    tap("アプリを閉じる", 1); advance(200)
+                    note("${size.key}: quit pressed=$quit, original untouched=${file.readText() == broken}")
+                    tap("初期データで始める", 1); advance(500)
+                    Thread.sleep(500)
+                    shot("1-after-confirm")
+                    note("${size.key}: after confirming problem=${repo.loadProblem != null}, original replaced=${file.readText() != broken}, " +
+                        "backup kept=${backup?.let { File(dir, it).readText() == broken }}")
+                }
             }
         },
 
