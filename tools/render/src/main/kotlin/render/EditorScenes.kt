@@ -34,14 +34,10 @@ object EditorScenes {
     private val json = Json { encodeDefaults = true }
 
     /**
-     * 分かっている不具合（ui/EffectDialogs.kt の CostDialog）。バックエンドの作業では直せない画面のファイルなので、
-     * 直るまでは FAIL ではなく KNOWN として出す。直ったら NOW-PASSES と出るので、ここから消す。
-     * 依頼: /tmp/claude-0/s/377355903388/scratchpad/plan/requests/ui-track.md
+     * 分かっている不具合。直るまでは FAIL ではなく KNOWN として出す。直ったら NOW-PASSES と出るので、ここから消す。
+     * （CostDialog が DiscardCost を MoveCost に変えていた2件は b6-data-library で直したので消した）
      */
-    private val KNOWN_DIALOG_FAILURES = mapOf(
-        "アララギの守護竜 / 効果① コスト1" to "CostDialog が DiscardCost（手札を捨てる）を扱えず、MoveCost（墓地へ送る）に変えてしまう",
-        "知識の巻物 / 効果② コスト1" to "CostDialog が DiscardCost（手札を捨てる）を扱えず、MoveCost（墓地へ送る）に変えてしまう"
-    )
+    private val KNOWN_DIALOG_FAILURES = emptyMap<String, String>()
 
     /** 日本語のカード名が「?」にならないよう、UTF-8 で書き出す。 */
     private val out = PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8")
