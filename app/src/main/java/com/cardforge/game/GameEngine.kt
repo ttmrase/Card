@@ -1828,6 +1828,9 @@ class GameEngine(
             // イベント条件を持つ効果は誘発効果なので手動では発動できない。
             if (!clause.mode.isStandalone) return@filter false
             if (effect.isTriggered(index)) return@filter false
+            // フェイズを書いた【強制】の効果は、そのフェイズになると聞かずに起きる。
+            // 自分から発動させると、断ったり何度も起こしたりできてしまう。
+            if (isPhaseMandatory(effect, index)) return@filter false
 
             if (!canActivateFrom(inst, effectiveLocations(effect, index))) return@filter false
             if (!phaseAllows(inst, effect, index, controller)) return@filter false
@@ -2117,6 +2120,41 @@ class GameEngine(
         return effect.clauses.getOrNull(index)?.mode == ActivationMode.MANDATORY
     }
 
+    /**
+     * フェイズを【条件】に書いた【強制】の効果か（出来事で誘発するものは除く）。
+     * 「エンドフェイズに、自分は500ダメージを受ける」のような効果で、そのフェイズになると
+     * 聞かずに必ず発動する（[offerPhaseActivations]）。プレイヤーが自分から発動するものではない。
+     */
+    private fun isPhaseMandatory(effect: EffectText, index: Int): Boolean {
+        val clause = effect.clauses.getOrNull(index) ?: return false
+        return clause.mode == ActivationMode.MANDATORY && !effect.isTriggered(index) &&
+            effect.phasesFor(index).isNotEmpty()
+    }
+
+    /**
+     * フェイズの【強制】の効果が、いま起きる状態か。
+     *
+     * 誘発効果（[isTriggeredBy]）と同じ決まりで見る。カードは【場所】に実際に置かれている
+     * 必要があり（手札の魔法を場に出してまでは起こさない）、裏側のモンスターの効果は起きない。
+     */
+    private fun phaseMandatoryReady(inst: CardInstance, index: Int, controller: PlayerState): Boolean {
+        val effect = effectOf(inst) ?: return false
+        val clause = effect.clauses.getOrNull(index) ?: return false
+        if (!clause.hasWork || !isPhaseMandatory(effect, index)) return false
+        if (state.phase !in effect.phasesFor(index)) return false
+        if (inst.uid in resolvingCards) return false
+        if (!activationAllowed(inst, controller)) return false
+        if (!isInLocation(inst, effectiveLocations(effect, index))) return false
+        if (isOnField(inst) && inst.faceDown) {
+            if (inst.card.kind != CardKind.TRAP) return false
+            if (inst.setOnTurn !in 0 until state.turn) return false
+        }
+        if (!limitsAllow(inst, index, controller)) return false
+        if (!conditionsMet(effect.conditionsFor(index), controller, inst)) return false
+        if (!canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))) return false
+        return canResolveActions(clause, controller, inst)
+    }
+
     // -----------------------------------------------------------------------
     // 【制限】発動回数
     // -----------------------------------------------------------------------
@@ -2269,6 +2307,9 @@ class GameEngine(
         val reasons = effect.clauses.indices.mapNotNull { index ->
             when {
                 !effect.clauses[index].hasWork -> null
+                isPhaseMandatory(effect, index) ->
+                    "【強制】の効果は、そのフェイズになると自動で発動する。"
+
                 !canActivateFrom(inst, effectiveLocations(effect, index)) ->
                     "この場所からは発動できない。"
 
@@ -2330,9 +2371,11 @@ class GameEngine(
         ) {
             return notNow("伏せたターンには発動できない。")
         }
-        // 自分から発動する効果を持たず、誘発効果だけのカード。
+        // 自分から発動する効果を持たず、誘発効果（フェイズの【強制】の効果を含む）だけのカード。
         val standalone = working.filterNot { effect.isContinuous(it) || effect.isOnActivation(it) }
-        if (standalone.isNotEmpty() && standalone.all { effect.isTriggered(it) }) {
+        if (standalone.isNotEmpty() &&
+            standalone.all { effect.isTriggered(it) || isPhaseMandatory(effect, it) }
+        ) {
             val mandatory = standalone.all { effect.clauses[it].mode == ActivationMode.MANDATORY }
             return notNeeded(
                 if (mandatory) "誘発効果：条件を満たすと、自動で発動する。"
@@ -3936,9 +3979,21 @@ class GameEngine(
      */
     private suspend fun offerPhaseActivations() {
         if (state.finished) return
-        for (player in listOf(state.turnPlayer, state.nonTurnPlayer)) {
+        val turn = state.turn
+        val phase = state.phase
+        // 発動した効果がフェイズやターンを進めたら、そこから先は新しいフェイズの側で聞く。
+        fun samePhase() = !state.finished && state.turn == turn && state.phase == phase
+        val order = listOf(state.turnPlayer, state.nonTurnPlayer)
+
+        // 【強制】の効果は、聞かずに必ず発動する。断れないし、「このターンは応答しない」でも消えない。
+        for (player in order) {
+            if (!samePhase()) return
+            runPhaseMandatoryEffects(player, ::samePhase)
+        }
+
+        for (player in order) {
             var guard = 0
-            while (guard++ < 5 && !state.finished) {
+            while (guard++ < 5 && samePhase()) {
                 val candidates = activatableCards(player).filter { declaresCurrentPhase(it) }
                 if (candidates.isEmpty()) break
                 // 相手のターン中の問い合わせは、応答と同じ扱い。「このターンは応答しない」なら聞かない。
@@ -3965,10 +4020,32 @@ class GameEngine(
         }
     }
 
-    /** いまのフェイズを【条件】で名指ししている効果を持つか。 */
+    /**
+     * [player] のカードの、いまのフェイズの【強制】の効果をすべて発動する。
+     * 1つの効果は、このフェイズに1度だけ。強制なので、コストの選択もやめられない。
+     */
+    private suspend fun runPhaseMandatoryEffects(player: PlayerState, samePhase: () -> Boolean) {
+        val cards = (
+            player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished
+            ).toList()
+        for (inst in cards) {
+            val effect = effectOf(inst) ?: continue
+            for (index in effect.clauses.indices) {
+                if (!samePhase()) return
+                // 前の効果で動いたカードもあるので、1つずつその場で確かめる。
+                if (locate(inst)?.player !== player) break
+                if (!phaseMandatoryReady(inst, index, player)) continue
+                activateClause(inst, index, player, cancellable = false)
+            }
+        }
+    }
+
+    /** いまのフェイズを【条件】で名指ししている、自分から発動する効果を持つか。 */
     private fun declaresCurrentPhase(inst: CardInstance): Boolean {
         val effect = effectOf(inst) ?: return false
-        return effect.clauses.indices.any { state.phase in effect.phasesFor(it) }
+        return effect.clauses.indices.any {
+            !isPhaseMandatory(effect, it) && state.phase in effect.phasesFor(it)
+        }
     }
 
     /** エンドフェイズの手札上限（6枚）処理。 */
