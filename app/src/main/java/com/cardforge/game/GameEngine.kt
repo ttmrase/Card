@@ -2976,7 +2976,7 @@ class GameEngine(
         // 魔法・罠ゾーンに出ている（[beginActivation]）。見積もりも、出した盤面で行う（[asIfPlaced]）。
         fun payable(index: Int) =
             canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
-                canResolveActions(effect.clauses[index], controller, inst)
+                canResolveActions(effect.clauses[index], controller, inst, effect.costsFor(index))
         val (placed, inPlace) = passed.partition { needsFieldPlacement(inst, effectiveLocations(effect, it)) }
         val ok = inPlace.filter { payable(it) } + asIfPlaced(inst, controller, placed.isNotEmpty()) { placed.filter { payable(it) } }
         return passed.filter { it in ok }
@@ -3036,6 +3036,8 @@ class GameEngine(
         is ActivateCardAction -> activatableByEffect(card, controller)
         // 墓地・除外ゾーンのカードは破壊できない（[destroy]）。
         is DestroyAction -> locate(card)?.zone.let { it != ZoneType.GRAVEYARD && it != ZoneType.BANISHED }
+        // 魔法・罠ゾーンにセットする・置けるのは魔法・罠だけ（[placeIntoSpellTrapZone] はモンスターを飛ばす）。
+        is SetSpellTrapAction, is PlaceSpellTrapAction -> card.card.kind != CardKind.MONSTER
         else -> true
     }
 
@@ -3225,14 +3227,22 @@ class GameEngine(
     fun canResolveActions(
         clause: EffectClause,
         controller: PlayerState,
-        source: CardInstance?
-    ): Boolean = query { canResolveActionsNow(clause, controller, source) }
+        source: CardInstance?,
+        /** その発動で先に払うコスト。リリースなどで空くモンスターゾーンを数えるのに使う。 */
+        costs: List<Cost> = emptyList()
+    ): Boolean = query { canResolveActionsNow(clause, controller, source, costs) }
 
-    private fun canResolveActionsNow(clause: EffectClause, controller: PlayerState, source: CardInstance?): Boolean {
+    private fun canResolveActionsNow(
+        clause: EffectClause,
+        controller: PlayerState,
+        source: CardInstance?,
+        costs: List<Cost>
+    ): Boolean {
         val consumed = mutableListOf<CardInstance>()
+        val tally = resolveTally(controller, source, costs)
         if (!canResolveActionList(
                 clause.actions, controller, source, consumed,
-                clause.optionalSteps, clause.linkedSteps
+                clause.optionalSteps, clause.linkedSteps, tally
             )
         ) {
             return false
@@ -3245,10 +3255,69 @@ class GameEngine(
                 conditionsMet(branch.conditions, controller, source) &&
                 canResolveActionList(
                     branch.actions, controller, source,
-                    consumed.toMutableList(), branch.optionalSteps, branch.linkedSteps
+                    consumed.toMutableList(), branch.optionalSteps, branch.linkedSteps, tally.copy()
                 )
         }
     }
+
+    /**
+     * 「最後まで処理できるか」の見積もりで数える、プレイヤーごとの残り（デッキ・手札の枚数、空いているモンスターゾーン・
+     * 魔法・罠ゾーンの数）。前の手順が使った分・空けた分を差し引き・足して、後の手順を見る。
+     */
+    private class ResolveTally(
+        val deck: IntArray,
+        val hand: IntArray,
+        val monsterZones: IntArray,
+        val spellZones: IntArray
+    ) {
+        fun copy() = ResolveTally(deck.copyOf(), hand.copyOf(), monsterZones.copyOf(), spellZones.copyOf())
+    }
+
+    /** いまの盤面の残り。[costs] で場を離れるカード（リリース・自分自身を送る）の分だけ、空きを多く数える。 */
+    private fun resolveTally(controller: PlayerState, source: CardInstance?, costs: List<Cost>): ResolveTally {
+        val tally = ResolveTally(
+            IntArray(state.players.size) { state.players[it].deck.size },
+            IntArray(state.players.size) { state.players[it].hand.size },
+            IntArray(state.players.size) { state.players[it].freeMonsterZones().size },
+            IntArray(state.players.size) { state.players[it].freeSpellTrapZones().size }
+        )
+        val me = controller.index
+        val sourceZone = source?.let { locate(it) }?.takeIf { it.player === controller }?.zone
+        for (cost in costs) {
+            when (cost) {
+                is TributeCost -> tally.monsterZones[me] += resolveValue(cost.countSpec, controller, source).coerceAtLeast(0)
+                is DiscardSelfCost -> when (sourceZone) {
+                    ZoneType.MONSTER_ZONE -> tally.monsterZones[me]++
+                    ZoneType.SPELL_TRAP_ZONE -> tally.spellZones[me]++
+                    else -> Unit
+                }
+                is MoveCost -> {
+                    val scope = cost.scope
+                    if (scope.selfOnly) {
+                        when (sourceZone) {
+                            ZoneType.MONSTER_ZONE -> tally.monsterZones[me]++
+                            ZoneType.SPELL_TRAP_ZONE -> tally.spellZones[me]++
+                            else -> Unit
+                        }
+                    } else if (scope.who != PlayerRef.OPPONENT) {
+                        // 自分の場のカードを動かすコストは、どちらのゾーンが空くかは選び方次第。多めに見積もる。
+                        val n = effectiveCount(scope, controller, source)
+                        val zones = scope.zoneList
+                        if (ZoneType.FIELD in zones || ZoneType.MONSTER_ZONE in zones) tally.monsterZones[me] += n
+                        if (ZoneType.FIELD in zones || ZoneType.SPELL_TRAP_ZONE in zones) tally.spellZones[me] += n
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return tally
+    }
+
+    /** いま、相手の行動への応答を選んでいる・発動しているところか。「無効にする」は、そのときにだけ処理できる。 */
+    private fun negationPossible(): Boolean = offeringResponse > 0 || responseDepth > 0
+
+    /** [offerResponse] の中（応答できるカードを並べ、選ばせている間）。 */
+    private var offeringResponse = 0
 
     private fun canResolveActionList(
         actions: List<Action>,
@@ -3257,7 +3326,8 @@ class GameEngine(
         consumed: MutableList<CardInstance>,
         /** 「〜することができる」と書かれた処理の番号。足りなくても発動できる。 */
         optionalSteps: List<Int> = emptyList(),
-        linkedSteps: List<Int> = emptyList()
+        linkedSteps: List<Int> = emptyList(),
+        tally: ResolveTally = resolveTally(controller, source, emptyList())
     ): Boolean {
         // 任意のまとまりは、対象が足りなくても発動を止めない。
         val skipped = stepUnits(actions.size, optionalSteps, linkedSteps)
@@ -3265,10 +3335,79 @@ class GameEngine(
             .flatMap { it.indices }
             .toSet()
 
+        // 前の手順で動かすカードが、どこから離れるか（残りの数を合わせる）。
+        fun leaves(card: CardInstance) {
+            val loc = locate(card) ?: return
+            val p = loc.player.index
+            when (loc.zone) {
+                ZoneType.MONSTER_ZONE -> tally.monsterZones[p]++
+                ZoneType.SPELL_TRAP_ZONE -> tally.spellZones[p]++
+                ZoneType.HAND -> tally.hand[p]--
+                ZoneType.DECK -> tally.deck[p]--
+                else -> Unit
+            }
+        }
+        fun owner(card: CardInstance): Int =
+            card.ownerIndex.takeIf { it in state.players.indices } ?: locate(card)?.player?.index ?: controller.index
+
         for ((position, action) in actions.withIndex()) {
             if (position in skipped) continue
             // 前の処理の結果を見る指定は、発動時点では確かめようがないので飛ばす。
             if (position > 0 && dependsOnPreviousStep(scopeOf(action))) continue
+            when (action) {
+                // 引く・捨てる・デッキから送る枚数は、そのプレイヤーのデッキ・手札に足りなければ最後まで処理できない
+                // （デッキが1枚で「2枚ドローする」を発動して負ける、手札が無いのに「捨て、〜する」が発動できる、を起こさない）。
+                is DrawAction -> {
+                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
+                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
+                    for (p in playersFor(action.who, controller)) {
+                        if (n > tally.deck[p.index]) return false
+                        tally.deck[p.index] -= n
+                        tally.hand[p.index] += n
+                    }
+                    continue
+                }
+
+                is DiscardAction -> {
+                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
+                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
+                    for (p in playersFor(action.who, controller)) {
+                        if (n > tally.hand[p.index]) return false
+                        tally.hand[p.index] -= n
+                    }
+                    continue
+                }
+
+                is MillAction -> {
+                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
+                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
+                    for (p in playersFor(action.who, controller)) {
+                        if (n > tally.deck[p.index]) return false
+                        tally.deck[p.index] -= n
+                    }
+                    continue
+                }
+
+                // トークンを出すなら、少なくとも1体分のモンスターゾーンの空きが要る（空きが無いのに発動して、何も出さずに
+                // 終わる、を起こさない）。出せるだけ出して空きが無くなれば止める決まり（[runCreateToken]）はそのまま。
+                is CreateTokenAction -> {
+                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
+                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
+                    val d = primaryPlayer(action.controller, controller).index
+                    if (n > 0 && tally.monsterZones[d] <= 0) return false
+                    tally.monsterZones[d] = (tally.monsterZones[d] - n).coerceAtLeast(0)
+                    continue
+                }
+
+                // 「無効にする」は、相手の行動に応答しているときにだけ処理できる。それ以外で発動しても、何も無効にせず
+                // カードを使い切るだけ（自分のターンの伏せた静寂の結界が、使えるカードとして光っていた）。
+                NegateAction -> {
+                    if (!negationPossible()) return false
+                    continue
+                }
+
+                else -> Unit
+            }
             if (action is SpecialSummonAction) {
                 val destination = primaryPlayer(action.controller, controller)
                 val pool = candidates(action.scope, controller, source)
@@ -3276,7 +3415,12 @@ class GameEngine(
                     .filter { card -> consumed.none { it === card } }
                 val needed = requiredCount(action.scope, controller, source)
                 if (pool.size < needed) return false
-                consumed += pool.take(needed)
+                // 出す数だけ、出す側のモンスターゾーンの空きが要る（儀式で、空きが無いのにライフを払って何も出さない、を起こさない）。
+                val picked = pool.take(needed)
+                picked.forEach { leaves(it) }
+                if (needed > tally.monsterZones[destination.index]) return false
+                tally.monsterZones[destination.index] -= needed
+                consumed += picked
                 continue
             }
             // 素材依存の特殊召喚は、出すモンスターと素材の組み合わせの両方を見る。
@@ -3290,7 +3434,20 @@ class GameEngine(
             }
             val needed = requiredCount(scope, controller, source)
             if (pool.size < needed) return false
-            if (movesCards(action)) consumed += pool.take(needed)
+            if (!movesCards(action)) continue
+            val picked = pool.take(needed)
+            picked.forEach { leaves(it) }
+            when (action) {
+                // セットする・表で置くなら、その数だけ自分の魔法・罠ゾーンの空きが要る。
+                is SetSpellTrapAction, is PlaceSpellTrapAction -> {
+                    if (needed > tally.spellZones[controller.index]) return false
+                    tally.spellZones[controller.index] -= needed
+                }
+                is ToHandAction -> picked.forEach { tally.hand[owner(it)]++ }
+                is ToDeckAction -> picked.forEach { tally.deck[owner(it)]++ }
+                else -> Unit
+            }
+            consumed += picked
         }
         return true
     }
@@ -3382,7 +3539,7 @@ class GameEngine(
         if (!limitsAllow(inst, index, controller)) return false
         if (!conditionsMet(effect.conditionsFor(index), controller, inst)) return false
         if (!canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))) return false
-        return canResolveActions(clause, controller, inst)
+        return canResolveActions(clause, controller, inst, effect.costsFor(index))
     }
 
     // -----------------------------------------------------------------------
@@ -3569,7 +3726,7 @@ class GameEngine(
                             COST_UNPAYABLE +
                                 costShortfall(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))
 
-                        !canResolveActions(effect.clauses[index], controller, inst) ->
+                        !canResolveActions(effect.clauses[index], controller, inst, effect.costsFor(index)) ->
                             "効果を最後まで処理できる対象がそろっていない。"
 
                         else -> null
@@ -3817,7 +3974,7 @@ class GameEngine(
             canPayCosts(effect.costs, controller, inst, cardSummonScopeOf(effect)) &&
                 // 発動時処理があるなら、それを最後まで通せることを確かめる。
                 effect.onActivationClauses().all { index ->
-                    canResolveActions(effect.clauses[index], controller, inst)
+                    canResolveActions(effect.clauses[index], controller, inst, effect.costs + effect.clauses[index].costs)
                 }
         }
     }
@@ -4838,36 +4995,41 @@ class GameEngine(
         // コストの選択でやめたら、もう一度この問い合わせに戻る（別のカードを選び直せる）。
         // 同じ答えを返し続ける相手で回り続けないよう、戻る回数には上限を置く。
         var reoffers = 0
-        while (true) {
-            val cards = respondableCards(responder)
-            if (cards.isEmpty()) return false
+        offeringResponse++
+        try {
+            while (true) {
+                val cards = respondableCards(responder)
+                if (cards.isEmpty()) return false
 
-            val chosen = askCards(
-                responder.index,
-                "$description に対してカードを発動しますか？（発動しない場合はそのまま決定）",
-                cards, 0, 1, info
-            )
-            val card = chosen.firstOrNull() ?: return false
+                val chosen = askCards(
+                    responder.index,
+                    "$description に対してカードを発動しますか？（発動しない場合はそのまま決定）",
+                    cards, 0, 1, info
+                )
+                val card = chosen.firstOrNull() ?: return false
 
-            // 無効にするかどうかは、カードに書いてあるかではなく、選ばれた効果が
-            // 「無効にする」を実際に処理したかで決める（[NegateAction] の処理が知らせる）。
-            responseDepth++
-            respondingWith = card
-            negationRequested = false
-            val outcome = try {
-                tryActivate(card, responder, cancellable = true)
-            } finally {
-                responseDepth--
-                respondingWith = null
+                // 無効にするかどうかは、カードに書いてあるかではなく、選ばれた効果が
+                // 「無効にする」を実際に処理したかで決める（[NegateAction] の処理が知らせる）。
+                responseDepth++
+                respondingWith = card
+                negationRequested = false
+                val outcome = try {
+                    tryActivate(card, responder, cancellable = true)
+                } finally {
+                    responseDepth--
+                    respondingWith = null
+                }
+                val negated = negationRequested
+                negationRequested = false
+                if (outcome == Activation.CANCELLED && reoffers++ < MAX_RESPONSE_REOFFERS) continue
+                // 発動しなかったのなら、相手の行動は無効にならない。
+                val result = outcome == Activation.DONE && negated
+                // 画面の「無効」の合図に、無効にしたカードを添えるため。
+                lastNegator = if (result) card else null
+                return result
             }
-            val negated = negationRequested
-            negationRequested = false
-            if (outcome == Activation.CANCELLED && reoffers++ < MAX_RESPONSE_REOFFERS) continue
-            // 発動しなかったのなら、相手の行動は無効にならない。
-            val result = outcome == Activation.DONE && negated
-            // 画面の「無効」の合図に、無効にしたカードを添えるため。
-            lastNegator = if (result) card else null
-            return result
+        } finally {
+            offeringResponse--
         }
     }
 
@@ -5234,7 +5396,7 @@ class GameEngine(
         if (place && controller.freeSpellTrapZones().isEmpty()) return false
         return asIfPlaced(inst, controller, place) {
             canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
-                canResolveActions(clause, controller, inst)
+                canResolveActions(clause, controller, inst, effect.costsFor(index))
         }
     }
 

@@ -11,6 +11,8 @@ import org.junit.Test
  *
  * The reviewer's run (270 games) found the leak only in the review deck, seed 49: 「危うい取引」 adds a card from the
  * graveyard to the hand, then cannot pay 900 x (cards in hand) life, and the payment is rolled back. This keeps that game.
+ * Since review b4 (R3-1: a draw or discard the deck or hand cannot cover is no longer offered) seed 49 plays differently
+ * and no longer reaches a refused payment; seeds 3, 26 and 48 (seeds 1-80 scanned) do, so they are played as well.
  */
 class RefusedPaymentScanTest {
 
@@ -48,7 +50,7 @@ class RefusedPaymentScanTest {
         var keptOnPurpose = 0
         var problems = 0
         val games = listOf(
-            Triple("review", r4Lib to r4Deck, 49L..49L)
+            Triple("review", r4Lib to r4Deck, listOf(3L, 26L, 48L, 49L))
         )
         for ((name, libDeck, seeds) in games) for (seed in seeds) {
             val (lib, deck) = libDeck

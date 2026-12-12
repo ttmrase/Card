@@ -104,6 +104,8 @@ class ResponsePromptTest {
         trap.faceDown = true
         trap.setOnTurn = 1
         owner.spellTrapZones[zone] = trap
+        // 引く1枚。デッキが空だと、1枚ドローする罠は最後まで処理できないので応答に出ない（レビュー b4 の R3-1 から）。
+        owner.deck.add(card("引く札$zone", CardKind.MONSTER))
         return trap
     }
 
