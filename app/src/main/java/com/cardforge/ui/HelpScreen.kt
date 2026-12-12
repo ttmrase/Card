@@ -120,6 +120,9 @@ fun HelpScreen(topic: HelpTopic, onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(topic) }
     // 章ごとに、読んでいた位置を別々に持つ。章を行き来しても続きから読める。
     val scrolls = HelpTopic.entries.map { key(it) { rememberScrollState() } }
+    // 上の「項目の並び」の横の位置も章ごとに持つ。1つを使い回すと、ある章で並びを送ったあと別の章を開いたとき、
+    // その章の最初の項目が左の外に隠れたまま始まってしまう。
+    val chipScrolls = HelpTopic.entries.map { key(it) { rememberScrollState() } }
     // 見出しの位置（章の中身の上端からの px）。上の「項目の並び」から飛ぶのに使う。
     val tops = remember { HelpTopic.entries.map { HashMap<Int, Int>() } }
     val scope = rememberCoroutineScope()
@@ -134,6 +137,7 @@ fun HelpScreen(topic: HelpTopic, onBack: () -> Unit) {
             HelpTabs(selected = tab, onSelect = { tab = it })
             HelpJumpRow(
                 blocks = helpBlocks(tab),
+                scroll = chipScrolls[tab.ordinal],
                 onJump = { index ->
                     val scroll = scrolls[tab.ordinal]
                     val y = tops[tab.ordinal][index] ?: 0
@@ -255,12 +259,12 @@ private fun HelpTabs(selected: HelpTopic, onSelect: (HelpTopic) -> Unit) {
  * 途中まで読んでいても上に残っているので、知りたい項目へすぐ行ける。
  */
 @Composable
-private fun HelpJumpRow(blocks: List<HelpBlock>, onJump: (Int) -> Unit) {
+private fun HelpJumpRow(blocks: List<HelpBlock>, scroll: ScrollState, onJump: (Int) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .background(Ink)
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scroll)
             .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {

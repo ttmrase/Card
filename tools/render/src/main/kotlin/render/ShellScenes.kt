@@ -737,6 +737,34 @@ object ShellScenes {
             }
         },
 
+        // 項目の並び（横に送る札の列）は章ごとに位置を持つ。ある章で並びを送っても、別の章は最初の項目から見える。
+        // 以前は1つの位置を使い回していたので、別の章を開くと最初の札が左の外に隠れていた。
+        // （査読 r7 の場面 r7-help-chips を元にしたもの。360x640、文字 1.3 倍）
+        "shell-help-chips" to {
+            val repo = freshRepository()
+            var nav: AppNav? = null
+            sceneAt("shell-help-chips", 360, 640, 1.3f, content = { AppWithNav(repo) { nav = it } }) {
+                nav!!.openHelp(HelpTopic.RULES); advance(500)
+                fun x(text: String, index: Int = 0) = node(text, index).fetchSemanticsNode().positionInWindow.x / density
+                note("rules: first chip 勝ち負け at x=${x("勝ち負け")} dp")
+                val chip = node("準備").fetchSemanticsNode()
+                val yDp = (chip.positionInWindow.y + chip.size.height / 2f) / density
+                repeat(3) { dragAt(300f, yDp, -260f, 0f) }
+                val slid = x("勝ち負け")
+                note("rules after sliding the row: 勝ち負け at x=$slid dp (slid off to the left: ${slid < 0f})")
+                shot("0-rules-row-slid")
+                press("デュエル画面"); advance(500)
+                note("duel chapter just opened: first chip ならび at x=${x("ならび")} dp (expected on screen, >= 0): ${x("ならび") >= 0f}")
+                shot("1-duel-chapter-row")
+                press("効果の書き方"); advance(500)
+                note("effect chapter just opened: first chip 読みかた at x=${x("読みかた")} dp (expected on screen, >= 0): ${x("読みかた") >= 0f}")
+                shot("2-effect-chapter-row")
+                press("ルール"); advance(500)
+                note("back on the rules chapter, its row is where it was left: ${x("勝ち負け") == slid}")
+                strip(scale = 0.3f)
+            }
+        },
+
         // カードの編集中に遊び方を開く。編集の画面は残したまま上に重なり、閉じれば書きかけがそのまま残っている。
         // （編集の画面は書きかけを remember で持っている。画面として開くと、戻ったときには消えている。）
         "shell-help-editor" to {
