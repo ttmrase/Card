@@ -1,0 +1,545 @@
+package com.cardforge.model
+
+// ---------------------------------------------------------------------------
+// エンジンが決して行わない書き方を見つける（validateCard の一部）。
+//
+// 編集画面では書けるのに、デュエルでは何も起きない組み合わせがある。何も言わずに保存すると、
+// 遊ぶ人は「ゲームが壊れている」と思ってしまう。ここでは、エンジン（game/GameEngine.kt）の決まりから
+// 「どんな盤面でも働かない」と言い切れるものだけを、印（[IssueCode]）つきの注意として出す。
+// 保存は止めない（前から保存してあるカードも、そのまま読み込めて保存できる）。
+//
+// 言い切れる理由は、それぞれの判定の説明に書いた（エンジンのどこがそうしているか）。
+// 「働くが、思ったとおりでないかもしれない」ものは、neverWorks = false の印で添え書きとして出す。
+// ---------------------------------------------------------------------------
+
+/**
+ * [card] の効果 [effect] を調べ、エンジンが決して行わない欄を [issues] に足す。
+ * [validateCard] から呼ぶ。
+ */
+internal class EngineRuleChecker(
+    private val card: CardDef,
+    private val effect: EffectText,
+    private val issues: MutableList<CardIssue>
+) {
+    private fun warn(
+        target: IssueTarget,
+        code: IssueCode,
+        message: String,
+        effectNeverRuns: Boolean = false,
+        inGranted: Boolean = false
+    ) {
+        issues += CardIssue(IssueSeverity.WARNING, target, message, code, effectNeverRuns, inGranted)
+    }
+
+    fun run() {
+        checkCommon()
+        effect.clauses.forEachIndexed { index, clause -> checkClause(index, clause) }
+    }
+
+    // ---- 共通の欄 -----------------------------------------------------------
+
+    private fun checkCommon() {
+        // 共通の【コスト】は、永続でない全ての効果と、カードの発動（魔法・罠）に掛かる。
+        // 永続の効果しか持たないモンスターでは、どこにも掛からない（払う場面が無い）。
+        val costUsed = card.kind != CardKind.MONSTER || effect.clauses.any { !it.mode.isContinuous }
+        effect.costs.forEachIndexed { i, cost ->
+            if (costUsed && isSelfMove(cost)) {
+                warn(
+                    IssueTarget.Common(EffectPart.COST, i), IssueCode.SELF_MOVE_COST,
+                    SELF_MOVE_COST_TEXT + "この【コスト】が掛かる効果は、どれも発動できません。" + SELF_MOVE_COST_FIX,
+                    effectNeverRuns = true
+                )
+            }
+        }
+        // 共通の【条件】は、全ての効果（永続も）とカードの発動に掛かる。
+        effect.conditions.forEachIndexed { i, condition ->
+            checkPlayerEvent(
+                condition, IssueTarget.Common(EffectPart.CONDITION, i),
+                holderKnown = true, place = ConditionPlace.COMMON
+            )
+        }
+    }
+
+    // ---- ①②…の効果 ------------------------------------------------------------
+
+    private fun checkClause(index: Int, clause: EffectClause) {
+        val at = { part: EffectPart, item: Int? -> IssueTarget.Clause(index, part, item) }
+
+        if (!clause.mode.isContinuous) {
+            // 永続の効果の【コスト】は使われない（CardValidation が別に注意する）。
+            clause.costs.forEachIndexed { i, cost ->
+                if (isSelfMove(cost)) {
+                    val tail = if (clause.mode.isOnActivation) "カードを発動しても、この効果は処理されません。"
+                    else "この効果は発動できません。"
+                    warn(at(EffectPart.COST, i), IssueCode.SELF_MOVE_COST, SELF_MOVE_COST_TEXT + tail + SELF_MOVE_COST_FIX, effectNeverRuns = true)
+                }
+            }
+        }
+        clause.conditions.forEachIndexed { i, condition ->
+            // 永続の効果の「〜した場合」は、CardValidation が保存できない問題として出している。重ねて言わない。
+            if (clause.mode.isContinuous && condition is EventCondition && condition.window == EventWindow.IMMEDIATE) {
+                return@forEachIndexed
+            }
+            checkPlayerEvent(
+                condition, at(EffectPart.CONDITION, i), holderKnown = true, place = ConditionPlace.CLAUSE,
+                mode = clause.mode
+            )
+        }
+        if (clause.mode.isStandalone) checkSentFromFieldOnly(index, clause)
+
+        if (clause.mode.isContinuous) {
+            clause.actions.forEachIndexed { i, action ->
+                checkContinuousStep(action, at(EffectPart.STEP, i), granted = null)
+            }
+            clause.branches.forEachIndexed { b, branch ->
+                if (branch.actions.isEmpty()) return@forEachIndexed
+                warn(
+                    IssueTarget.Clause(index, EffectPart.BRANCH, b), IssueCode.CONTINUOUS_BRANCH,
+                    "永続の効果では、場合分けは使われません（中の処理は行われません）。" +
+                        "場合分けを使うなら、別の効果にして発動タイプを「任意」か「強制」にしてください。"
+                )
+            }
+            return
+        }
+
+        val required = requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
+        clause.actions.forEachIndexed { i, action ->
+            checkActivatedStep(action, at(EffectPart.STEP, i), required = i in required, ownClause = true, granted = null)
+        }
+        clause.branches.forEachIndexed { b, branch ->
+            branch.conditions.forEachIndexed { i, condition ->
+                checkPlayerEvent(
+                    condition, IssueTarget.Clause(index, EffectPart.CONDITION, i, b),
+                    holderKnown = true, place = ConditionPlace.BRANCH
+                )
+            }
+            branch.actions.forEachIndexed { i, action ->
+                checkActivatedStep(
+                    action, IssueTarget.Clause(index, EffectPart.STEP, i, b),
+                    required = false, ownClause = true, granted = null
+                )
+            }
+        }
+    }
+
+    /**
+     * 永続の効果の処理。エンジンが永続の効果から読むのは、攻撃力・守備力の増減、耐性、攻撃の封じ、
+     * 〜できない・〜できる、効果の付与、処理の差し替えだけ（GameEngine の activeContinuous を読む所）。
+     * 永続の効果は発動しないので（activatableClauses・isTriggeredBy は isStandalone だけ、
+     * カードの発動は「発動時」の効果だけを処理する）、ほかの処理は一度も行われない。
+     */
+    private fun checkContinuousStep(action: Action, target: IssueTarget, granted: Int?) {
+        when (action) {
+            is ModifyStatAction, is GrantProtectionAction, is PreventAttackAction,
+            is RestrictAction, is PermitAction, is ReplaceDestinationAction -> Unit
+            // 古い書き方の召喚の制限は、CardValidation が別の文で注意する。
+            is RestrictSummonAction -> Unit
+            is GrantEffectAction -> if (granted == null) checkGrant(action, target)
+            else -> {
+                val message = if (granted == null) {
+                    "永続の効果では、この処理は行われません（$CONTINUOUS_KINDS）。" +
+                        "この処理をするなら、別の効果にして発動タイプを「任意」か「強制」にしてください。"
+                } else {
+                    "与える効果は永続なので、その${granted + 1}つ目の処理は行われません（$CONTINUOUS_KINDS）。" +
+                        "与える効果の発動タイプを「任意」か「強制」にしてください。"
+                }
+                warn(target, IssueCode.CONTINUOUS_ONE_SHOT, message, inGranted = granted != null)
+            }
+        }
+    }
+
+    /**
+     * 発動する効果（任意・強制・発動時）の処理。
+     *
+     * [required] は、エンジンが「最後まで処理できるか」（canResolveActions）で対象の数を数える処理か。
+     * そういう処理に当てはまるカードが決して無いなら、効果そのものが発動できない。
+     * [ownClause] が false（与える効果の中）なら「このカード」が誰かは受け取ったカードで決まるので、
+     * 「このカード自身」を指す処理は見ない。
+     */
+    private fun checkActivatedStep(
+        action: Action,
+        target: IssueTarget,
+        required: Boolean,
+        ownClause: Boolean,
+        granted: Int?
+    ) {
+        val inGranted = granted != null
+        val prefix = if (granted == null) "" else "与える効果の${granted + 1}つ目の処理："
+        when (action) {
+            // 効果の付与・処理の差し替えは、永続の効果からしか読まれない（発動した効果ではログに一言書くだけ）。
+            is GrantEffectAction -> warn(
+                target, IssueCode.GRANT_NOT_CONTINUOUS,
+                prefix + "「効果を与える」は、発動タイプが「永続」の効果でだけ働きます。この効果では何も与えません。" +
+                    "「永続」の効果に移してください。",
+                inGranted = inGranted
+            )
+
+            is ReplaceDestinationAction -> warn(
+                target, IssueCode.REPLACE_NOT_CONTINUOUS,
+                prefix + "「墓地へ送られる代わりに」は、発動タイプが「永続」の効果でだけ働きます。この効果では何も差し替えません。" +
+                    "「永続」の効果に移してください。",
+                inGranted = inGranted
+            )
+
+            is ModifyStatAction, is ChangePositionAction, is PreventAttackAction,
+            is AddCounterAction, is RemoveCounterAction, is GrantProtectionAction ->
+                checkFieldOnly(action, target, required, ownClause, prefix, inGranted)
+
+            is ActivateCardAction -> checkActivateCard(action, target, required, prefix, inGranted)
+
+            is ExtraSummonAction ->
+                if (action.who == PlayerRef.OPPONENT) {
+                    // 通常召喚できる回数は、毎ターンのはじめに両方とも1回へ戻る（startNextTurn）。
+                    warn(
+                        target, IssueCode.EXTRA_SUMMON_FOR_OPPONENT,
+                        prefix + "通常召喚できる回数は、毎ターンのはじめに1回へ戻ります。相手の回数を増やしても、" +
+                            "自分のターンに処理すると、相手のターンが来る前に戻ってしまいます（相手のターンに処理したときだけ使えます）。" +
+                            "相手のターンに発動する効果（罠・誘発即時・相手の行動への誘発）に書いてください。",
+                        inGranted = inGranted
+                    )
+                }
+
+            is CreateTokenAction -> {
+                val n = (action.countSpec as? FixedValue)?.value ?: 0
+                if (n > DeckRules.ZONE_COUNT) {
+                    warn(
+                        target, IssueCode.TOO_MANY_TOKENS,
+                        prefix + "モンスターゾーンは${DeckRules.ZONE_COUNT}つなので、トークンは一度に${DeckRules.ZONE_COUNT}体までしか出ません" +
+                            "（空いているゾーンが無くなると、そこで止まります）。出す数を${DeckRules.ZONE_COUNT}以下にしてください。",
+                        inGranted = inGranted
+                    )
+                }
+            }
+
+            is MaterialSummonAction ->
+                if (action.requirement != MaterialRequirement.COUNT &&
+                    (readsHiddenLevels(action.material) || readsHiddenLevels(action.summon))
+                ) {
+                    // レベルを数える素材召喚は、発動した人が知ってよいカードだけを使う（GameEngine knownForMaterial）。
+                    warn(
+                        target, IssueCode.MATERIAL_HIDDEN_LEVELS,
+                        prefix + "相手の裏側・手札・デッキのカードは、レベルを数える素材には使えません（公開されているカードだけ）。" +
+                            "相手のカードも使うつもりなら、素材の場所を墓地など公開されている場所にしてください。",
+                        inGranted = inGranted
+                    )
+                }
+
+            else -> Unit
+        }
+    }
+
+    /**
+     * 攻撃力・守備力の増減、表示形式、攻撃の封じはモンスターゾーンのモンスターにだけ、カウンターと耐性は
+     * フィールドのカードにだけ効く（GameEngine canHandle）。当てはまらないカードは候補に出ず、
+     * 「最後まで処理できるか」でも数えない。
+     */
+    private fun checkFieldOnly(
+        action: Action,
+        target: IssueTarget,
+        required: Boolean,
+        ownClause: Boolean,
+        prefix: String,
+        inGranted: Boolean
+    ) {
+        val scope = scopeOfFieldOnly(action) ?: return
+        val monsterZoneOnly = action is ModifyStatAction || action is ChangePositionAction || action is PreventAttackAction
+        val what = when (action) {
+            is ModifyStatAction -> "「攻撃力・守備力を変化させる」"
+            is ChangePositionAction -> "「表示形式を変更する」"
+            is PreventAttackAction -> "「攻撃できなくする」"
+            is AddCounterAction -> "「カウンターを乗せる」"
+            is RemoveCounterAction -> "「カウンターを取り除く」"
+            else -> "「耐性を与える」"
+        }
+        val where = if (monsterZoneOnly) "モンスターゾーンのモンスター" else "フィールドのカード"
+        val reach = if (monsterZoneOnly) MONSTER_REACH else FIELD_REACH
+        val outcome = if (required) "この効果は発動できません。" else "この処理は何もしません。"
+
+        if (scope.selfOnly) {
+            // 魔法・罠カードは、モンスターゾーンに置かれることが無い。与える効果の「このカード」は受け取ったカードなので見ない。
+            if (ownClause && monsterZoneOnly && card.kind != CardKind.MONSTER) {
+                warn(
+                    target, IssueCode.OFF_FIELD_TARGET,
+                    prefix + "${what}は${where}にだけ効きます。${card.kind.label}カード自身には効かないので、$outcome" +
+                        "対象を選び直してください。",
+                    effectNeverRuns = required, inGranted = inGranted
+                )
+            }
+            return
+        }
+        if (scope.triggerCard != null) return
+        val zones = scope.zoneList
+        val reached = zones.filter { it in reach }
+        val missed = zones.filterNot { it in reach }
+        if (reached.isEmpty()) {
+            warn(
+                target, IssueCode.OFF_FIELD_TARGET,
+                prefix + "${what}は${where}にだけ効きます。対象の場所が${zoneText(zones)}なので当てはまるカードが無く、$outcome" +
+                    "対象の場所に${if (monsterZoneOnly) "モンスターゾーン" else "フィールド"}を選んでください。",
+                effectNeverRuns = required, inGranted = inGranted
+            )
+        } else if (missed.isNotEmpty()) {
+            warn(
+                target, IssueCode.OFF_FIELD_PARTLY,
+                prefix + "${what}は${where}にだけ効きます。対象の場所のうち、${zoneText(missed)}のカードは選ばれません。" +
+                    "フィールドのカードだけのつもりなら、対象の場所から${zoneText(missed)}を外してください。",
+                inGranted = inGranted
+            )
+        }
+    }
+
+    /** カードを発動させられるのは、発動した人のカードだけ（GameEngine canHandle の ActivateCardAction）。 */
+    private fun checkActivateCard(
+        action: ActivateCardAction,
+        target: IssueTarget,
+        required: Boolean,
+        prefix: String,
+        inGranted: Boolean
+    ) {
+        val scope = action.scope
+        if (scope.selfOnly || scope.triggerCard != null) return
+        when (scope.who) {
+            PlayerRef.OPPONENT -> warn(
+                target, IssueCode.ACTIVATE_OTHERS_CARD,
+                prefix + "「そのカードを発動する」で発動できるのは、自分のカードだけです。相手のカードを指しているので、" +
+                    (if (required) "この効果は発動できません。" else "この処理は何もしません。") +
+                    "「誰の」を「自分」にしてください。",
+                effectNeverRuns = required, inGranted = inGranted
+            )
+
+            PlayerRef.BOTH -> warn(
+                target, IssueCode.ACTIVATE_BOTH_SIDES,
+                prefix + "「そのカードを発動する」で発動できるのは、自分のカードだけです。相手のカードは選ばれません。" +
+                    "「誰の」を「自分」にしてください。",
+                inGranted = inGranted
+            )
+
+            PlayerRef.SELF -> Unit
+        }
+    }
+
+    /**
+     * 永続の効果にある「効果を与える」。与える効果の中身を、受け取ったカードの効果として調べる。
+     * 効果を与える効果は与えられない（GameEngine grantsFor が中身ごと外す）。
+     */
+    private fun checkGrant(action: GrantEffectAction, target: IssueTarget) {
+        val given = action.granted
+        if (given.actions.any { it is GrantEffectAction }) {
+            warn(
+                target, IssueCode.GRANT_INSIDE_GRANT,
+                "与える効果の中に「効果を与える」があります。効果を与える効果は与えられないので、この効果は誰にも与えられません。" +
+                    "与える効果の中の「効果を与える」を外してください。"
+            )
+            return
+        }
+        if (!given.hasWork) return
+        given.conditions.forEach { condition ->
+            if (given.mode.isContinuous && condition is EventCondition && condition.window == EventWindow.IMMEDIATE) return@forEach
+            checkPlayerEvent(condition, target, holderKnown = false, place = ConditionPlace.GRANTED)
+        }
+        if (given.mode.isContinuous) {
+            given.actions.forEachIndexed { i, step -> checkContinuousStep(step, target, granted = i) }
+            if (given.branches.any { it.actions.isNotEmpty() }) {
+                warn(
+                    target, IssueCode.CONTINUOUS_BRANCH,
+                    "与える効果は永続なので、その場合分けは使われません（中の処理は行われません）。",
+                    inGranted = true
+                )
+            }
+            return
+        }
+        if (given.costs.any { isSelfMove(it) }) {
+            warn(
+                target, IssueCode.SELF_MOVE_COST,
+                "与える効果の【コスト】：" + SELF_MOVE_COST_TEXT + "与える効果は発動できません。" + SELF_MOVE_COST_FIX,
+                effectNeverRuns = true, inGranted = true
+            )
+        }
+        val required = requiredSteps(given.actions, given.optionalSteps, given.linkedSteps)
+        given.actions.forEachIndexed { i, step ->
+            checkActivatedStep(step, target, required = i in required, ownClause = false, granted = i)
+        }
+        given.branches.forEach { branch ->
+            branch.actions.forEachIndexed { i, step ->
+                checkActivatedStep(step, target, required = false, ownClause = false, granted = i)
+            }
+        }
+    }
+
+    // ---- 【条件】 -------------------------------------------------------------
+
+    private enum class ConditionPlace { COMMON, CLAUSE, BRANCH, GRANTED }
+
+    /**
+     * 「このカードが原因のときだけ」のドロー・回復。エンジンはドローと回復の出来事に原因のカードを付けない
+     * （GameEngine draw・recoverLife）ので、決して当てはまらない。ダメージは戦闘したモンスターだけを付ける
+     * （dealDamage を呼ぶのは戦闘だけ）ので、魔法・罠カードの効果では当てはまらない。
+     *
+     * [holderKnown] が false（与える効果の中）なら、効果を持つのは受け取ったカードなので、ダメージは見ない。
+     */
+    private fun checkPlayerEvent(
+        condition: Condition,
+        target: IssueTarget,
+        holderKnown: Boolean,
+        place: ConditionPlace,
+        mode: ActivationMode = ActivationMode.OPTIONAL,
+        nested: Boolean = false
+    ) {
+        when (condition) {
+            is AnyOfCondition -> condition.conditions.forEach {
+                checkPlayerEvent(it, target, holderKnown, place, mode, nested = true)
+            }
+
+            is EventCondition -> {
+                if (!condition.selfOnly) return
+                val why = when (condition.event) {
+                    GameEventType.CARD_DRAWN -> "ドローは、原因になったカードを記録しません"
+                    GameEventType.LIFE_RECOVERED -> "ライフの回復は、原因になったカードを記録しません"
+                    GameEventType.DAMAGE_TAKEN ->
+                        if (holderKnown && card.kind != CardKind.MONSTER) {
+                            "ダメージの原因として記録されるのは、戦闘したモンスターだけです（${card.kind.label}カードは戦闘しません）"
+                        } else return
+
+                    else -> return
+                }
+                val outcome = when {
+                    nested -> "この条件は満たされません（「または」のほかの条件でだけ満たせます）。"
+                    place == ConditionPlace.COMMON -> "この【条件】は満たされないので、このカードの効果はどれも発動しません。"
+                    place == ConditionPlace.BRANCH -> "この場合分けは当てはまりません。"
+                    place == ConditionPlace.GRANTED -> "与える効果は発動しません。"
+                    mode.isContinuous -> "この【条件】は満たされないので、この効果は働きません。"
+                    mode.isOnActivation -> "この【条件】は満たされないので、カードを発動しても、この効果は処理されません。"
+                    else -> "この【条件】は満たされないので、この効果は発動しません。"
+                }
+                val head = if (place == ConditionPlace.GRANTED) "与える効果の【条件】：" else ""
+                warn(
+                    target, IssueCode.SELF_PLAYER_EVENT,
+                    head + "${why}。そのため「このカードが原因のときだけ」の${condition.event.label}は起きず、$outcome" +
+                        "「このカードが原因のときだけ」のチェックを外してください。",
+                    effectNeverRuns = !nested && place != ConditionPlace.BRANCH,
+                    inGranted = place == ConditionPlace.GRANTED
+                )
+            }
+
+            else -> Unit
+        }
+    }
+
+    /**
+     * 「このカードが墓地へ送られた場合」で【場所】がフィールドだけ。自分が離れたことへの誘発は、離れる前の場所
+     * （GameEngine leftFrom）か、いまの場所で判定するので、手札やデッキから墓地へ送られたとき（捨てた・デッキから
+     * 送った）には発動しない。働かないのではないので、添え書き。
+     */
+    private fun checkSentFromFieldOnly(index: Int, clause: EffectClause) {
+        val locations = effect.locationsFor(index).ifEmpty { listOf(ActivationLocation.FIELD) }
+        if (locations.toSet() != setOf(ActivationLocation.FIELD)) return
+        clause.conditions.forEachIndexed { i, condition ->
+            if (condition is EventCondition && condition.selfOnly && condition.window == EventWindow.IMMEDIATE &&
+                condition.event == GameEventType.SENT_TO_GRAVEYARD
+            ) {
+                warn(
+                    IssueTarget.Clause(index, EffectPart.CONDITION, i), IssueCode.SELF_SENT_FROM_FIELD_ONLY,
+                    "【場所】がフィールドなので、フィールドから墓地へ送られたときだけ発動します。" +
+                        "手札やデッキから墓地へ送られたとき（捨てた・デッキから墓地へ送った）にも発動させるなら、" +
+                        "【場所】に「墓地」も選んでください。"
+                )
+            }
+        }
+    }
+
+    // ---- 小さな道具 ---------------------------------------------------------------
+
+    /** 【コスト】の「カードを動かす」で自身を指す。エンジンは払えないものとして扱う（GameEngine costStep）。 */
+    private fun isSelfMove(cost: Cost): Boolean = cost is MoveCost && cost.scope.selfOnly
+
+    private fun scopeOfFieldOnly(action: Action): CardScope? = when (action) {
+        is ModifyStatAction -> action.scope
+        is ChangePositionAction -> action.scope
+        is PreventAttackAction -> action.scope
+        is AddCounterAction -> action.scope
+        is RemoveCounterAction -> action.scope
+        is GrantProtectionAction -> action.scope
+        else -> null
+    }
+
+    /** レベルを数える素材召喚で、相手の見えないカードが入りうる指定か。 */
+    private fun readsHiddenLevels(scope: CardScope): Boolean {
+        if (scope.selfOnly || scope.triggerCard != null) return false
+        return when (scope.who) {
+            PlayerRef.OPPONENT -> true
+            PlayerRef.BOTH -> scope.zoneList.any { it in HIDDEN_FOR_LEVELS }
+            PlayerRef.SELF -> false
+        }
+    }
+
+    private fun zoneText(zones: List<ZoneType>): String = zones.joinToString("・") { "「${it.label}」" }
+
+    private companion object {
+        val MONSTER_REACH = setOf(ZoneType.MONSTER_ZONE, ZoneType.FIELD)
+        val FIELD_REACH = setOf(ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE, ZoneType.FIELD)
+        val HIDDEN_FOR_LEVELS = setOf(ZoneType.HAND, ZoneType.DECK, ZoneType.MONSTER_ZONE, ZoneType.FIELD)
+
+        const val CONTINUOUS_KINDS =
+            "永続で働くのは、攻撃力・守備力の変化、耐性、攻撃できなくする、〜できなくする・〜できるようにする、" +
+                "効果を与える、墓地へ送られる代わりに、だけです"
+
+        const val SELF_MOVE_COST_TEXT =
+            "「この効果を持つカード自身」を「カードを動かす」【コスト】にすることはできません（払えません）。"
+        const val SELF_MOVE_COST_FIX =
+            "このカード自身をコストにするなら、コストの種類を「このカードを墓地へ送る」か「このカードを除外する」にしてください。"
+    }
+}
+
+/**
+ * 「最後まで処理できるか」（GameEngine canResolveActionList）で、対象の数を必ず数える処理の番号。
+ *
+ * 数えないのは：「〜することができる」のまとまり、直前の処理の結果を見る指定（2つ目以降）、
+ * 「〜まで」、数を別の値で決める指定（0 になりうる）、数が0以下。
+ */
+internal fun requiredSteps(actions: List<Action>, optionalSteps: List<Int>, linkedSteps: List<Int>): Set<Int> {
+    val skipped = stepUnits(actions.size, optionalSteps, linkedSteps)
+        .filter { it.optional }
+        .flatMap { it.indices }
+        .toSet()
+    return actions.indices.filter { position ->
+        if (position in skipped) return@filter false
+        val scope = countedScopeOf(actions[position]) ?: return@filter false
+        if (position > 0 && readsPreviousStep(scope)) return@filter false
+        when {
+            scope.selfOnly -> true
+            scope.upTo -> false
+            scope.selection == SelectionMode.ALL -> true
+            scope.countSpec != null -> false
+            else -> scope.count > 0
+        }
+    }.toSet()
+}
+
+/** エンジンが「最後まで処理できるか」で対象を数える処理の指定（GameEngine scopeOf と同じ）。 */
+private fun countedScopeOf(action: Action): CardScope? = when (action) {
+    is DestroyAction -> action.scope
+    is BanishAction -> action.scope
+    is ToHandAction -> action.scope
+    is ToGraveAction -> action.scope
+    is ToDeckAction -> action.scope
+    is SpecialSummonAction -> action.scope
+    is ModifyStatAction -> action.scope
+    is ChangePositionAction -> action.scope
+    is SetSpellTrapAction -> action.scope
+    is PlaceSpellTrapAction -> action.scope
+    is ActivateCardAction -> action.scope
+    is GrantProtectionAction -> action.scope
+    is PreventAttackAction -> action.scope
+    else -> null
+}
+
+/** 直前の処理の結果を見る指定か（GameEngine dependsOnPreviousStep と同じ）。 */
+private fun readsPreviousStep(scope: CardScope): Boolean {
+    val spec = scope.countSpec
+    if (spec is AffectedCountValue || (spec is LevelValue && spec.source == LevelSource.LAST_HANDLED)) return true
+    if (scope.triggerCard == TriggerCardRef.LAST_HANDLED) return true
+    fun uses(filters: List<CardFilter>): Boolean = filters.any {
+        it is AffectedNameFilter || (it is AnyFilter && uses(it.filters)) || (it is NotFilter && uses(listOf(it.filter)))
+    }
+    return uses(scope.filters)
+}

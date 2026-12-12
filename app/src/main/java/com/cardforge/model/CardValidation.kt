@@ -101,14 +101,83 @@ sealed interface IssueTarget {
     }
 }
 
+/**
+ * 問題の種類。文を読まずに見分けるための印（テストや画面が使う）。印の無い問題もある。
+ *
+ * [neverWorks] が true の種類は「エンジンが決して行わない」もの：その欄（または [CardIssue.effectNeverRuns] なら
+ * その効果ごと）は、どんな盤面でも何も起こさない。false は「働くが、思ったとおりでないかもしれない」という添え書き。
+ * どれも保存は止めない（前から保存してあるカードも、そのまま読み込めて保存できる）。
+ */
+enum class IssueCode(val neverWorks: Boolean) {
+    /** 【コスト】の「カードを動かす」で、この効果を持つカード自身を指している。払えないので発動できない。 */
+    SELF_MOVE_COST(true),
+
+    /** 永続の効果に、発動したときにだけ行う処理（ドロー・破壊など）がある。永続では行われない。 */
+    CONTINUOUS_ONE_SHOT(true),
+
+    /** 永続の効果の場合分け。永続では使われない。 */
+    CONTINUOUS_BRANCH(true),
+
+    /** 効果の付与が、永続でない効果にある。何も与えない。 */
+    GRANT_NOT_CONTINUOUS(true),
+
+    /** 処理の差し替えが、永続でない効果にある。何も差し替えない。 */
+    REPLACE_NOT_CONTINUOUS(true),
+
+    /** 与える効果の中に、さらに効果の付与がある。その効果は誰にも与えられない。 */
+    GRANT_INSIDE_GRANT(true),
+
+    /** 「このカードが原因のときだけ」のドロー・回復（魔法・罠ではダメージも）。その出来事は起きない。 */
+    SELF_PLAYER_EVENT(true),
+
+    /** フィールド（モンスターゾーン）のカードにしか効かない処理が、そこを指していない。 */
+    OFF_FIELD_TARGET(true),
+
+    /** カードを発動する処理が、相手のカードを指している。自分のカードしか発動できない。 */
+    ACTIVATE_OTHERS_CARD(true),
+
+    /** フィールドにしか効かない処理が、ほかの場所も指している（そこのカードは選ばれない）。 */
+    OFF_FIELD_PARTLY(false),
+
+    /** カードを発動する処理が「お互い」を指している（相手のカードは選ばれない）。 */
+    ACTIVATE_BOTH_SIDES(false),
+
+    /** 相手の通常召喚の回数を増やす。毎ターンのはじめに戻るので、相手のターンに処理したときだけ使える。 */
+    EXTRA_SUMMON_FOR_OPPONENT(false),
+
+    /** 決まった数のトークンが、モンスターゾーンの数より多い。 */
+    TOO_MANY_TOKENS(false),
+
+    /** レベルを数える素材召喚が、相手の見えないカード（裏側・手札・デッキ）も指している。 */
+    MATERIAL_HIDDEN_LEVELS(false),
+
+    /** 「このカードが墓地へ送られた場合」の【場所】がフィールドだけ。フィールドから送られたときだけ発動する。 */
+    SELF_SENT_FROM_FIELD_ONLY(false)
+}
+
 /** 確認で見つかった1つの問題。 */
 data class CardIssue(
     val severity: IssueSeverity,
     val target: IssueTarget,
     /** 何が起きるかと、どうすればよいか。 */
-    val message: String
+    val message: String,
+    /** 問題の種類。null は種類を付けていない問題。 */
+    val code: IssueCode? = null,
+    /**
+     * true なら、[target] の効果（共通の欄なら、それが掛かる全ての効果）が丸ごと、決して発動・処理されない。
+     * false なら、問題の欄だけが何もしない（効果のほかの処理は働く）。[IssueCode.neverWorks] の問題でだけ意味を持つ。
+     */
+    val effectNeverRuns: Boolean = false,
+    /**
+     * true なら、問題は「効果の付与」で与える効果の中にある（[target] はその付与の処理）。
+     * 与える効果は受け取ったカードのものになるので、[effectNeverRuns] もその与える効果のことを言う。
+     */
+    val inGrantedEffect: Boolean = false
 ) {
     val blocksSaving: Boolean get() = severity == IssueSeverity.BLOCKING
+
+    /** エンジンが決して行わない欄（[IssueCode.neverWorks]）の問題か。 */
+    val neverWorks: Boolean get() = code?.neverWorks == true
 
     /** 場所つきの1行。「カード名：カード名を入力してください。」 */
     val text: String get() = "${target.label}：$message"
@@ -181,6 +250,7 @@ private class CardChecker(
     fun run() {
         checkBasics()
         checkEffect()
+        card.effect?.let { EngineRuleChecker(card, it, issues).run() }
         checkTextOverride()
     }
 
