@@ -40,6 +40,9 @@ object EditorScenes {
         // ①何も触らずに「決定」→ 元とまったく同じが返るか、②プレビューの文が元の値の文と同じか、
         // ③見えている欄を1つ変えて「決定」→ その欄だけが変わり、ダイアログが見せない値が残るか、を確かめる。
         "editor-dialog-values" to { DialogValueScene.run() },
+        // カード編集画面の「属性を追加・編集」から足す・名前を変えるときも、「属性・種族・カテゴリ」の画面と同じ
+        // 同じ名前の確かめを通る（まったく同じ名前・全角半角や大文字小文字だけが違う名前は足せない）。
+        "editor-master-names" to { editorMasterNames() },
         // 初期データの効果を全部「保存した効果」にし、本物のカード編集画面の「保存した効果」→「効果を追加」で
         // 同じ種類のカードに足して保存する。保存したカードが validateCard に止められず、文に空の所が無いかを見る。
         "editor-preset-append" to { editorPresetAppend() }
@@ -288,6 +291,94 @@ object EditorScenes {
         }
         out.println("editor-cost-roundtrip: $known KNOWN-FAIL (不具合として報告済み)")
         finish("editor-cost-roundtrip", items.size - known, failures)
+    }
+
+    // -----------------------------------------------------------------------
+
+    /** editor-master-names で確かめた数（大きさごと）。 */
+    private val masterChecks = mutableMapOf<String, Int>()
+    private fun checksDone(tag: String): Int = masterChecks[tag] ?: 0
+
+    private fun editorMasterNames() {
+        for ((tag, size) in listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))) {
+            val repo = freshRepository()
+            repo.addMasterEntry(com.cardforge.data.MasterKind.ATTRIBUTE, "Light")
+            val card = repo.library.cards.first { it.kind == CardKind.MONSTER }
+            val failures = mutableListOf<String>()
+            fun check(label: String, ok: Boolean) {
+                out.println("CHECK editor-master-names-$tag $label: $ok")
+                masterChecks.merge(tag, 1, Int::plus)
+                if (!ok) failures += label
+            }
+            fun attributes(name: String) = repo.library.master.attributes.count { it.name.trim() == name }
+            val (w, h, fs) = size
+            var backs = 0
+            sceneAt("editor-master-names-$tag", w, h, fs, content = { CardEditScreen(repo, card.id, onBack = { backs++ }) }) {
+                // 管理のダイアログの「属性を追加」は、項目が多いと一覧に押し出されて見えない（UI 側への頼みごと）。
+                // 画面の位置ではなく、要素の「押す」操作を直接呼ぶ。
+                fun press(text: String) {
+                    node(text).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                    advance(300)
+                }
+                // 狭い画面では属性の欄が下にあるので、先に見える所まで送る。
+                bringIntoView("属性")
+                tapDesc("属性を追加・編集"); advance(300)
+                shot("0-manager")
+
+                // まったく同じ名前: 入力欄が知らせ、保存しても足されない。
+                press("属性を追加")
+                type("闇", intoNodeWithText = "属性名"); advance(200)
+                shot("1-exact-duplicate")
+                check("exact duplicate shown", exists("同じ名前がすでにあります"))
+                tapNow("保存"); advance(300)
+                check("exact duplicate not added", attributes("闇") == 1)
+                tapNow("キャンセル"); advance(300)
+
+                // 全角・大文字だけが違う同じ名前: 足されず、入力欄は開いたまま（属性・種族・カテゴリの画面と同じ）。
+                press("属性を追加")
+                type("ＬＩＧＨＴ", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                shot("2-width-duplicate-stays-open")
+                check("width duplicate not added", repo.library.master.attributes.none { it.name == "ＬＩＧＨＴ" })
+                check("name field still open", exists("属性名"))
+                tapNow("キャンセル"); advance(300)
+
+                // 新しい名前（前後の空白は除いて保存）: 足され、編集中のカードの属性になる。
+                press("属性を追加")
+                type("　雷 ", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                shot("3-new-name-added")
+                val thunder = repo.library.master.attributes.firstOrNull { it.name == "雷" }
+                check("new name added once, trimmed", thunder != null && attributes("雷") == 1)
+                check("name field closed", !exists("属性名"))
+
+                // 名前の変更: 別の項目と大文字小文字だけが違う名前は止まり、新しい名前なら変わる。
+                val fireIndex = repo.library.master.attributes.indexOfFirst { it.name == "炎" }
+                tapDesc("名前を変更", fireIndex); advance(300)
+                type("light", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                shot("4-rename-to-duplicate-stays-open")
+                check("rename to a case duplicate refused", repo.library.master.attributes.any { it.name == "炎" } &&
+                    repo.library.master.attributes.none { it.name == "light" })
+                check("rename field still open", exists("属性名"))
+                tapNow("キャンセル"); advance(300)
+                tapDesc("名前を変更", fireIndex); advance(300)
+                type("火", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                check("rename to a new name done", repo.library.master.attributes.any { it.name == "火" } &&
+                    repo.library.master.attributes.none { it.name == "炎" })
+
+                tapNow("閉じる"); advance(300)
+                tapDesc("保存"); advance(300)
+                check("the card took the added attribute", thunder != null && repo.library.card(card.id)?.attributeId == thunder.id)
+            }
+            // 途中で操作に失敗すると場面はそこで止まる（scene が例外を受け止める）。確かめた数で見張る。
+            val checks = 10
+            val done = checksDone(tag)
+            if (failures.isNotEmpty() || done != checks) {
+                throw AssertionError("editor-master-names-$tag FAILED: $failures（確かめた数 $done / $checks）")
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

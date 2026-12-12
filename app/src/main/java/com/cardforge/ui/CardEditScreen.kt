@@ -632,42 +632,21 @@ fun CardEditScreen(
         MasterEntryManagerDialog(
             kind = kind,
             entries = entries,
+            // 追加も名前の変更も、「属性・種族・カテゴリ」の画面と同じ確かめ（repository.addMasterEntry /
+            // renameMasterEntry の checkName）を通す。以前はここだけ自前で書き換えていて、同じ名前の「闇」を
+            // 2つ作れた（全角・半角や大文字・小文字だけが違うものも）。止めたときは false（入力欄を開いたまま）。
             onAdd = { name ->
-                val entry = NamedEntry(newId(), name)
-                // 追加したものは、そのままこのカードに設定する。
-                when (kind) {
-                    MasterKind.ATTRIBUTE -> {
-                        repository.updateMaster(master.copy(attributes = master.attributes + entry))
-                        card = card.copy(attributeId = entry.id)
+                repository.addMasterEntry(kind, name).onSuccess { entry ->
+                    // 追加したものは、そのままこのカードに設定する。
+                    card = when (kind) {
+                        MasterKind.ATTRIBUTE -> card.copy(attributeId = entry.id)
+                        MasterKind.RACE -> card.copy(raceId = entry.id)
+                        MasterKind.CATEGORY -> card.copy(categoryIds = card.categoryIds + entry.id)
+                        MasterKind.COUNTER -> card
                     }
-
-                    MasterKind.RACE -> {
-                        repository.updateMaster(master.copy(races = master.races + entry))
-                        card = card.copy(raceId = entry.id)
-                    }
-
-                    MasterKind.CATEGORY -> {
-                        repository.updateMaster(master.copy(categories = master.categories + entry))
-                        card = card.copy(categoryIds = card.categoryIds + entry.id)
-                    }
-
-                    MasterKind.COUNTER ->
-                        repository.updateMaster(master.copy(counters = master.counters + entry))
-                }
+                }.isSuccess
             },
-            onRename = { entry, name ->
-                val renamed = entry.copy(name = name)
-                fun merge(list: List<NamedEntry>) =
-                    list.map { if (it.id == entry.id) renamed else it }
-                repository.updateMaster(
-                    when (kind) {
-                        MasterKind.ATTRIBUTE -> master.copy(attributes = merge(master.attributes))
-                        MasterKind.RACE -> master.copy(races = merge(master.races))
-                        MasterKind.CATEGORY -> master.copy(categories = merge(master.categories))
-                        MasterKind.COUNTER -> master.copy(counters = merge(master.counters))
-                    }
-                )
-            },
+            onRename = { entry, name -> repository.renameMasterEntry(kind, entry.id, name).isSuccess },
             onDelete = { entry ->
                 repository.deleteMasterEntry(kind, entry.id)
                 // 編集中のカードからも外す。
