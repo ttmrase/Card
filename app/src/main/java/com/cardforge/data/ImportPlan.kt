@@ -487,8 +487,12 @@ fun planImport(
             if (sameImage && incoming.copy(imagePath = null) == existing.copy(imagePath = null)) {
                 CardImport(incoming, ImportStatus.SAME, existing, sameImage = true)
             } else {
+                // ファイルに読める絵が無い（readImportFile が付けずに取り込むと決めた絵・入っていない絵）なら、
+                // 上書きした結果は絵の無いカード。違いの文もそれで決める（以前は imagePath の鍵だけを見て
+                // 「イラストが変わります」と言い、取り込むと手元の絵が外れていた）。
+                val after = if (imageIn == null && incoming.imagePath != null) incoming.copy(imagePath = null) else incoming
                 CardImport(
-                    incoming, ImportStatus.CONFLICT, existing, describeCardChanges(existing, incoming, names, sameImage),
+                    incoming, ImportStatus.CONFLICT, existing, describeCardChanges(existing, after, names, sameImage),
                     sameImage = sameImage
                 )
             }
@@ -516,12 +520,22 @@ fun planImport(
     deckPlans.filter { it.missingCards > 0 }.forEach {
         notes += "デッキ「${it.incoming.name}」の${it.missingCards}枚は、ファイルにも手元にも無いカードなので入りません。"
     }
+    // 取り込んだ後にある属性などの ID（手元のものと、足すもの）。
+    val knownEntries = MasterKind.entries.associateWith { kind ->
+        (library.master.entries(kind).map { it.id } + masterPlans.filter { it.kind == kind }.mapNotNull { it.addedAs?.id })
+            .toHashSet()
+    }
+    val missingEntries = MissingEntries(knownEntries)
     cardPlans.forEach { plan ->
-        val lost = CardReferences.of(plan.incoming).cards.filterNot { it in available }
+        val refs = CardReferences.of(plan.incoming)
+        val lost = refs.cards.filterNot { it in available }
         if (lost.isNotEmpty()) {
             notes += "「${plan.incoming.name}」が出すトークンが、ファイルにも手元にもありません（その効果ではトークンを出せません）。"
         }
+        // 同じなので飛ばすカードは、取り込んでも何も変わらないので言わない。
+        if (plan.status != ImportStatus.SAME) missingEntries.add(plan.incoming, refs)
     }
+    notes += missingEntries.notes()
 
     return ImportPlan(library, file, cardPlans, deckPlans, masterPlans, notes, mapping)
 }
@@ -560,6 +574,65 @@ internal fun describeCardChanges(before: CardDef, after: CardDef, names: MasterD
     }
     if (out.isEmpty()) out += "細かな設定が変わります"
     return out
+}
+
+/** 属性・種族・カテゴリ（どのカードに当てはまるかを決めるもの）。カウンターは数えるだけなので別に言う。 */
+private val MATCHING_KINDS = listOf(MasterKind.ATTRIBUTE, MasterKind.RACE, MasterKind.CATEGORY)
+
+/**
+ * ファイルにも手元にも無い属性・種族・カテゴリ・カウンター（[known] に無い ID）を指すカードを集め、知らせの文にする。
+ *
+ * 前の版（f45d860）の書き出しは、「効果を与える」で与える効果の中の場合分け・制限・縛りを見ずに属性などを集めたので、
+ * そこでだけ使う属性などはファイルに入っていない。取り込むと、その指定はどのカードにも当てはまらない
+ * （以前は取り込んだ後の確かめ（validateCard）でしか分からなかった）。
+ * 知らせは「カードに付いている」「効果の中」「カウンター」の3つまで（何千枚あっても並べすぎない）。
+ */
+internal class MissingEntries(private val known: Map<MasterKind, Set<String>>) {
+    private val ownCards = mutableListOf<String>()
+    private val ownKinds = mutableSetOf<MasterKind>()
+    private val effectCards = mutableListOf<String>()
+    private val effectKinds = mutableSetOf<MasterKind>()
+    private val counterCards = mutableListOf<String>()
+
+    /** [card] を調べる。[refs] は `CardReferences.of(card)`。 */
+    fun add(card: CardDef, refs: CardRefs) {
+        val missing = MasterKind.entries.associateWith { kind ->
+            refs.ids(kind.refKind).filterTo(HashSet()) { it !in known[kind].orEmpty() }
+        }
+        if (missing.values.all { it.isEmpty() }) return
+        fun own(kind: MasterKind): List<String> = when (kind) {
+            MasterKind.ATTRIBUTE -> listOfNotNull(card.attributeId)
+            MasterKind.RACE -> listOfNotNull(card.raceId)
+            MasterKind.CATEGORY -> card.categoryIds
+            MasterKind.COUNTER -> emptyList()
+        }
+        // 効果の中だけで指しているもの（カード自身の属性・種族・カテゴリを除いて集め直す。足りないものがあるときだけ）。
+        val inEffect = CardReferences.of(card.copy(attributeId = null, raceId = null, categoryIds = emptyList()))
+        val ownHere = MATCHING_KINDS.filter { kind -> own(kind).any { it in missing.getValue(kind) } }
+        val effectHere = MATCHING_KINDS.filter { kind -> inEffect.ids(kind.refKind).any { it in missing.getValue(kind) } }
+        if (ownHere.isNotEmpty()) { ownCards += card.name; ownKinds += ownHere }
+        if (effectHere.isNotEmpty()) { effectCards += card.name; effectKinds += effectHere }
+        if (missing.getValue(MasterKind.COUNTER).isNotEmpty()) counterCards += card.name
+    }
+
+    fun notes(): List<String> = buildList {
+        fun labels(kinds: Set<MasterKind>) = MATCHING_KINDS.filter { it in kinds }.joinToString("・") { it.label }
+        if (ownCards.isNotEmpty()) {
+            add("${quoted(ownCards)}に付いている${labels(ownKinds)}が、ファイルにも手元にもありません（取り込んだ後に選び直してください）。")
+        }
+        if (effectCards.isNotEmpty()) {
+            add(
+                "${quoted(effectCards)}の効果が、ファイルにも手元にも無い${labels(effectKinds)}を指しています" +
+                    "（当てはまるカードが無くなります。取り込んだ後に選び直してください）。"
+            )
+        }
+        if (counterCards.isNotEmpty()) {
+            add(
+                "${quoted(counterCards)}の効果が、ファイルにも手元にも無いカウンターの種類を使っています" +
+                    "（名前が「カウンター」と出ます。動きは変わりません）。"
+            )
+        }
+    }
 }
 
 private fun entryName(entries: List<NamedEntry>, id: String?): String =
