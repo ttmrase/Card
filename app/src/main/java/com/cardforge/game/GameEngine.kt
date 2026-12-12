@@ -780,10 +780,14 @@ class GameEngine(
     private fun primaryPlayer(ref: PlayerRef, controller: PlayerState): PlayerState =
         playersFor(ref, controller).first()
 
-    /** カードの中身を見ないと判定できないフィルタが含まれているか。 */
+    /**
+     * カードの中身を見ないと判定できないフィルタが含まれているか。
+     * 「効果モンスター」かどうかや、前の処理で扱ったカードと同じ名前かどうかも、中身を見る判定。
+     */
     private fun needsCardInfo(filters: List<CardFilter>): Boolean = filters.any {
         it is AttributeFilter || it is RaceFilter || it is CategoryFilter ||
             it is LevelFilter || it is AtkFilter || it is DefFilter || it is NameFilter ||
+            it is HasEffectFilter || it is AffectedNameFilter ||
             (it is AnyFilter && needsCardInfo(it.filters)) ||
             (it is NotFilter && needsCardInfo(listOf(it.filter)))
     }
