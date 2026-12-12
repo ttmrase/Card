@@ -20,6 +20,57 @@ data class CardExchange(
     val images: Map<String, String> = emptyMap()
 )
 
+// ---------------------------------------------------------------------------
+// 取り込むファイルの上限（b8 項目4）。どんなファイルを渡されても、時間と記憶が上限で抑えられるように。
+// ---------------------------------------------------------------------------
+
+/**
+ * 取り込むファイルの大きさの上限（バイト）。これより大きいファイルは読まずに断る。
+ * 読んだ文字・JSON の木・カードがそれぞれ記憶を使うので、端末の記憶（数百MB）に余裕を残す大きさにしてある。
+ * アプリが書き出すイラストは長辺 1024px なので、イラスト付きのカードでも百枚単位で収まる。
+ */
+const val MAX_IMPORT_BYTES = 32 * 1024 * 1024
+
+/** [readImportFile] が見る、文字数の上限。UTF-8 の1バイトは1文字を超えないので、バイトの上限と同じ数。 */
+const val MAX_IMPORT_CHARS = MAX_IMPORT_BYTES
+
+/** イラスト1枚の上限（Base64 を戻したバイト数）。超えるものは付けずに取り込む。 */
+const val MAX_IMPORT_IMAGE_BYTES = 8 * 1024 * 1024
+
+/**
+ * カード1枚の JSON の入れ子の深さの上限。カード編集画面で作れるカードは、深くても30段ほど
+ * （効果 → 処理 → 対象 → 条件の「または」「〜を除く」の入れ子）。これを大きく超えるカードは読まない:
+ * 読めてしまうと、保存・文の組み立て・比べる処理が入れ子を順にたどるときに、スタックが尽きて落ちる。
+ */
+const val MAX_CARD_DEPTH = 100
+
+/** 大きすぎるファイルを断る文（画面にそのまま出せる）。 */
+const val IMPORT_TOO_LARGE =
+    "ファイルが大きすぎるので読み込めません（32MBまで）。イラストの多いカードは、何回かに分けて書き出してください。"
+
+/**
+ * 取り込むファイルの中身を、上限 [maxBytes] までで読む。超えたら途中でやめて [ImportReadError]（[IMPORT_TOO_LARGE]）。
+ * 読めなければ（端末のファイルが開けないなど）その例外。UTF-8 として読めないところは置き換え文字になる
+ * （そのあと [readImportFile] が「読み込めませんでした」と答える）。
+ * 例: `context.contentResolver.openInputStream(uri)?.use { readImportText(it) }`
+ */
+fun readImportText(input: java.io.InputStream, maxBytes: Int = MAX_IMPORT_BYTES): Result<String> = runCatching {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) throw ImportReadError(IMPORT_TOO_LARGE)
+        out.write(buffer, 0, n)
+    }
+    out.toByteArray().decodeToString()
+}
+
+/** Base64 の文字数から、戻したときのおおよそのバイト数（改行などを含めて多めに数える）。 */
+internal fun decodedSizeOf(base64: String): Long = base64.length.toLong() * 3 / 4
+
 /**
  * イラストを書き出しファイルに入れる形（Base64・改行なし）。
  * 以前の android.util.Base64（NO_WRAP）と同じ文字になるので、前の版でも読める。
@@ -42,13 +93,19 @@ data class ImportSummary(
     val keptBothCards: Int = 0,
     /** 同じだった、または「飛ばす」を選んだカード。 */
     val skippedCards: Int = 0,
-    val overwrittenDecks: Int = 0
+    val overwrittenDecks: Int = 0,
+    /**
+     * 取り込みをやめた理由（画面にそのまま出せる文）。null なら取り込めた。
+     * やめたときは何も変えていない（書きかけのイラストも消してある）。数はどれも 0。
+     */
+    val failure: String? = null
 ) {
     val total: Int get() = addedCards + updatedCards + addedDecks
 
     /** 結果の1文。例: 「取り込みました：新しいカード3枚・上書きしたカード2枚・新しいデッキ1個。」 */
     val message: String
         get() {
+            failure?.let { return it }
             val parts = mutableListOf<String>()
             if (addedCards > 0) parts += "新しいカード${addedCards}枚"
             if (updatedCards > 0) parts += "上書きしたカード${updatedCards}枚"
@@ -70,6 +127,7 @@ data class ImportSummary(
      * （「取り込みました」とだけ言って、アプリを閉じたら消えていた、ということが無いように）。
      */
     fun reportAfterSave(saved: Boolean): String = when {
+        failure != null -> failure
         saved -> message
         changedLibrary -> "取り込みましたが、" + SaveMessages.NOT_SAVED + SaveMessages.IMPORT_AGAIN
         else -> "手元とまったく同じでしたが、前の変更が" + SaveMessages.NOT_SAVED + SaveMessages.IMPORT_AGAIN
