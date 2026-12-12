@@ -371,11 +371,16 @@ class LibraryRepository internal constructor(
         persist()
     }
 
+    /**
+     * カードを複製する。複製は「名前（2）」のような重ならない名前で、元のカードのすぐ後ろに入る
+     * （一覧のどの並び順でも元のカードの隣に出る。CardOrder.kt の [duplicateIn]）。
+     * 以前は「名前のコピー」で一覧のいちばん下に足され、2回複製すると同じ名前が並んでいた（lib-07）。
+     */
     fun duplicateCard(cardId: String): CardDef? {
-        val source = library.card(cardId) ?: return null
-        val copy = source.copy(id = newId(), name = source.name + "のコピー")
-        upsertCard(copy)
-        return copy
+        val result = library.duplicateIn(cardId) ?: return null
+        library = result.library
+        persist()
+        return result.copy
     }
 
     // -- デッキ -------------------------------------------------------------
