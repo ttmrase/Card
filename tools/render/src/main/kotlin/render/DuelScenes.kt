@@ -53,6 +53,8 @@ object DuelScenes {
         put("duel-back") { backPresses("duel-back", sizes.first()) }
         // エンジンが出す合図（セット・反転・無効・命中・手札に加える）と、その音の順番。振る舞いの確認なので1つだけ。
         put("duel-signals") { engineSignals("duel-signals", sizes.first()) }
+        // CPU の1ターンを、演出の速さ3段階で通す（止まらないこと・おおよその長さ）。振る舞いの確認なので1つだけ。
+        put("duel-cpu-pace") { cpuPace("duel-cpu-pace") }
     }
 
     /**
@@ -747,6 +749,45 @@ object DuelScenes {
                 check(s.turn == before + 1) { "あとからターンが進んだ" }
             }
         }
+    }
+
+    /**
+     * CPU の1ターンの長さを、設定の「演出の速さ」3段階で計る（AiPacing と DuelFx.caughtUp）。
+     * デッキは毎回シャッフルされるので、CPU の手は回ごとに違う。長さはおおよその目安。
+     */
+    private fun cpuPace(name: String) {
+        val notes = mutableListOf<String>()
+        for (speed in com.cardforge.data.FxSpeed.entries) {
+            val repo = freshRepository()
+            val c = stagedDuel(repo, versusAi = true)
+            val settings = com.cardforge.data.AppSettings(confirmEndTurn = false, fxSpeed = speed)
+            val scene = "$name-${speed.name.lowercase()}"
+            sceneAt(scene, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = settings) }) {
+                advance(600)
+                val logFrom = c.state.log.size
+                tap("ターン終了")
+                var elapsed = 0L
+                var guard = 0
+                while ((c.state.turnPlayerIndex != 0 || c.busy) && !c.state.finished && guard++ < 900) {
+                    advance(50)
+                    elapsed += 50
+                    if (c.pendingPrompt != null) {
+                        advance(200)
+                        elapsed += 200
+                        when {
+                            exists("発動しない") -> declineResponse()
+                            exists("いいえ") -> tap("いいえ")
+                        }
+                    }
+                }
+                check(c.state.turnPlayerIndex == 0 && !c.busy) { "$scene: CPU のターンが終わらない" }
+                shot("0-back-to-me")
+                val moves = c.state.log.drop(logFrom).count { it.contains("CPU") }
+                notes += "${speed.label}（×${speed.factor}）: ターン終了から自分の番まで ${elapsed}ms、CPU の行のログ $moves 行"
+                println("$scene ok: ${elapsed}ms")
+            }
+        }
+        note(name, notes)
     }
 
     /**

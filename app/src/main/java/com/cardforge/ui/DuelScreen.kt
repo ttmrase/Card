@@ -145,10 +145,10 @@ fun DuelTable(
             onCue = { signal -> feedback.signalPeaked(signal) }
         )
     }
-    // AI は演出が追いつくのを待ってから次の手を打つ。
+    // AI は演出が追いつく（山場を越える）のを待ってから次の手を打つ。何も起きなかった手のあとは待たない（AiPacing）。
     SideEffect {
         controller.awaitPresentation = {
-            withTimeoutOrNull(12_000) { snapshotFlow { fx.idle }.first { it } }
+            withTimeoutOrNull(12_000) { snapshotFlow { fx.caughtUp }.first { it } }
         }
     }
     // 相手の手番になったら AI に打たせる。

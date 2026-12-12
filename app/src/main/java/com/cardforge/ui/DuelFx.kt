@@ -207,6 +207,16 @@ class DuelFx(private val state: GameState) {
             it.signal.kind != BoardSignalKind.TURN_START && it.progress.value >= SETTLE_AT
         }
 
+    /**
+     * CPU が次の手を打ってよいほど、演出が追いついたか。待ち行列が空で、再生中の演出がどれも
+     * [AI_RESUME_AT] まで進んでいる（山場を越えて、余韻だけが残っている）。
+     *
+     * 最後まで待つ（[idle]）と、1手ごとに余韻の分だけ間延びする（duel-fx-05）。次の手の演出は待ち行列で
+     * 順番を待つので、演出どうしが重なることは無い。遊び方に覆われていても（[covered]）待たない（これまでどおり）。
+     */
+    val caughtUp: Boolean
+        get() = state.signals.isEmpty() && playing.all { it.progress.value >= AI_RESUME_AT }
+
     /** 召喚や攻撃の演出が自分でカードを描くあいだ、盤面の方は隠す。 */
     fun isHidden(card: CardInstance): Boolean =
         state.signals.any { it.kind == BoardSignalKind.SUMMONED && it.card === card } ||
@@ -345,6 +355,9 @@ class DuelFx(private val state: GameState) {
 
         /** 演出がどこまで進めば、次の操作を受け付けてよいか。 */
         const val SETTLE_AT = 0.6f
+
+        /** 演出がどこまで進めば、CPU が次の手を打ってよいか（[caughtUp]）。 */
+        const val AI_RESUME_AT = 0.8f
 
         /** 端末がアニメーションを無効にしているときの、最低の速さ（設定の「最速」と同じ）。 */
         const val REDUCED_MOTION_SPEED = 2.5f

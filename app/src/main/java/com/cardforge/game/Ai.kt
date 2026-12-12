@@ -73,7 +73,8 @@ class AiController(
     private val engine: GameEngine,
     private val aiIndex: Int,
     /**
-     * 1手ごとの間。0 だとテストが速く回り、実機では相手の動きを追える。
+     * 1手ごとの基本の間。0 だとテストが速く回り、実機では相手の動きを追える。
+     * 実際の間は手の種類と演出の速さで変わる（[AiPacing.pauseAfter]）。
      */
     private val pauseMillis: Long = 0L,
     /** 1手ごとに、画面の演出が追いつくのを待つ。テストでは何もしない。 */
@@ -98,22 +99,41 @@ class AiController(
     private fun stillMine(): Boolean =
         !state.finished && state.turn == myTurn && state.turnPlayerIndex == aiIndex
 
-    /** 相手の行動が見えるように、1手ごとに少し待つ。 */
-    private suspend fun pause() {
+    /**
+     * 相手の行動が見えるように、1手のあとで待つ。何が見えたか（[outcome]）と演出の速さで、待ち方を決める
+     * （[AiPacing]）。画面に何も起きなかった手のあとは、演出も待たず、間も置かない。
+     */
+    private suspend fun pause(outcome: AiStepOutcome) {
         if (!stillMine()) return
+        if (!AiPacing.waitsForPresentation(outcome)) return
         pacer()
-        val wait = (pauseMillis / pauseScale().coerceAtLeast(0.1f)).toLong()
+        val wait = AiPacing.pauseAfter(outcome, pauseMillis, pauseScale())
         if (wait > 0) delay(wait)
+    }
+
+    /** 1手（[block]）を打ち、その手で画面に何が起きたかを見て待つ。 */
+    private suspend fun step(kind: AiStep, block: suspend () -> Unit) {
+        val signals = state.signalCount
+        val phase = state.phase
+        val turn = state.turn
+        block()
+        pause(
+            AiStepOutcome(
+                kind,
+                signals = (state.signalCount - signals).toInt(),
+                phaseChanged = state.phase != phase || state.turn != turn
+            )
+        )
     }
 
     suspend fun playTurn() {
         if (state.finished || state.turnPlayerIndex != aiIndex) return
         myTurn = state.turn
 
-        // メインフェイズ1。
+        // メインフェイズ1。ターンの帯とドローは、この手番が回ってきたときに出ている。まずそれを見届ける。
         if (state.phase == Phase.DRAW) engine.advancePhase()
         if (!stillMine()) return
-        pause()
+        pause(AiStepOutcome(AiStep.TURN_START, signals = 1, phaseChanged = true))
         playMainPhase()
         if (!stillMine()) return
 
@@ -121,18 +141,17 @@ class AiController(
         if (state.turn > 1) {
             while (state.phase != Phase.BATTLE && stillMine()) {
                 if (state.phase == Phase.MAIN2 || state.phase == Phase.END) break
-                engine.advancePhase()
-                pause()
+                step(AiStep.PHASE) { engine.advancePhase() }
             }
             if (stillMine() && state.phase == Phase.BATTLE) playBattlePhase()
         }
         if (!stillMine()) return
 
         // 残りの伏せカードを置いてターンを終える。
-        if (state.phase == Phase.BATTLE) engine.advancePhase()
-        if (!stillMine()) return
-        setSpellsAndTraps()
-        pause()
+        step(AiStep.SET_CARDS) {
+            if (state.phase == Phase.BATTLE) engine.advancePhase()
+            if (stillMine()) setSpellsAndTraps()
+        }
         if (stillMine()) engine.endTurnImmediately()
     }
 
@@ -144,13 +163,11 @@ class AiController(
                 .filter { it.card.kind != CardKind.TRAP }
                 .sortedByDescending { it.card.kind == CardKind.SPELL }
             val next = playable.firstOrNull() ?: return@repeat
-            engine.activateCard(next, me)
-            pause()
+            step(AiStep.ACTIVATE) { engine.activateCard(next, me) }
         }
         if (!stillMine()) return
 
-        summonBestMonster()
-        pause()
+        step(AiStep.SUMMON) { summonBestMonster() }
     }
 
     private suspend fun summonBestMonster() {
@@ -183,8 +200,7 @@ class AiController(
 
             val defenders = engine.attackTargets()
             if (defenders.isEmpty()) {
-                engine.declareAttack(attacker, null)
-                pause()
+                step(AiStep.ATTACK) { engine.declareAttack(attacker, null) }
                 continue
             }
 
@@ -194,8 +210,7 @@ class AiController(
                 attacker.hasAttacked = true
                 continue
             }
-            engine.declareAttack(attacker, target)
-            pause()
+            step(AiStep.ATTACK) { engine.declareAttack(attacker, target) }
         }
     }
 

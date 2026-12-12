@@ -459,6 +459,9 @@ class GameState(
 
     private var signalSeq = 0L
 
+    /** これまでに積んだ合図の数（演出が済んで消えた分も、上限で捨てた分も数える）。CPU が「1手で何か起きたか」を見る。 */
+    val signalCount: Long get() = signalSeq
+
     fun signal(
         kind: BoardSignalKind,
         text: String,
