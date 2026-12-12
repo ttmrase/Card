@@ -4971,7 +4971,8 @@ class GameEngine(
      * 文の中のカードの呼び名も、[viewer] に見せてよい名前にする。
      */
     fun previewAttack(attacker: CardInstance, target: CardInstance?, viewer: Int? = null): AttackPreview {
-        whyCannotAttack(attacker)?.let { return AttackPreview.CannotAttack(attacker, target, it) }
+        // 理由は見る人に合わせる（相手の手札で働く効果の名前は出さない）。
+        whyCannotAttack(attacker, viewer?.let { state.players[it] })?.let { return AttackPreview.CannotAttack(attacker, target, it) }
         if (target != null && viewer != null && !state.mayKnow(target, viewer)) {
             return AttackPreview.Unknown(attacker, target, atkOf(attacker))
         }
@@ -5324,11 +5325,15 @@ class GameEngine(
     /**
      * [player] の [kind] の行動を [card] について止めている制限を1つ、言葉にして返す。
      * 止めているものが無ければ null。[allowed] と同じ順に見る。
+     *
+     * [reader] は理由を読む人（ふつうは制限を受けている本人）。その人に見えないカード（相手の手札で働く
+     * 永続の効果など）は、出どころとして名前を出さない（決定14。[statusOf] と同じ [sourceFor] の決まり）。
      */
     private fun blockingRestriction(
         player: PlayerState,
         kind: RestrictionKind,
-        card: CardInstance?
+        card: CardInstance?,
+        reader: PlayerState? = player
     ): StatusLine? {
         fun blocks(restrictionKind: RestrictionKind, filters: List<CardFilter>, except: Boolean): Boolean {
             if (!coversKind(restrictionKind, kind)) return false
@@ -5352,7 +5357,7 @@ class GameEngine(
                         player.name, it.kind, it.filters, it.except, state.master
                     ),
                     // 理由は制限を受けている本人が読む。その人に見えないカードなら名前を出さない。
-                    source = originSource(player, it.origin),
+                    source = originSource(reader, it.origin),
                     duration = durationUntil(it.untilTurn)
                 )
             }
@@ -5369,20 +5374,22 @@ class GameEngine(
                             EffectTextRenderer.restrictionSentence(
                                 player.name, action.kind, action.filters, action.except, state.master
                             ),
-                            source = source, duration = StatusDuration.WHILE_SOURCE
+                            source = sourceFor(reader, source), duration = StatusDuration.WHILE_SOURCE
                         )
                     }
             }
         }
     }
 
-    /** [inst] の攻撃を封じているものを言葉にして返す。封じられていなければ null。 */
-    private fun attackLockLine(inst: CardInstance): StatusLine? {
+    /**
+     * [inst] の攻撃を封じているものを言葉にして返す。封じられていなければ null。
+     * [reader]（ふつうはそのモンスターを持つプレイヤー）に見えないカードは、出どころとして名前を出さない。
+     */
+    private fun attackLockLine(inst: CardInstance, reader: PlayerState? = locate(inst)?.player): StatusLine? {
         if (inst.attackLockedThisTurn) {
-            // 理由はそのモンスターを持つプレイヤーが読む。その人に見えないカードなら名前を出さない。
             return StatusLine(
                 StatusKind.ATTACK_LOCK, "攻撃できない",
-                source = originSource(locate(inst)?.player, inst.attackLockOrigin),
+                source = originSource(reader, inst.attackLockOrigin),
                 duration = StatusDuration.THIS_TURN
             )
         }
@@ -5393,7 +5400,7 @@ class GameEngine(
                     .any { affects(it.scope, source, owner, inst) }
                 if (!locks) null
                 else StatusLine(
-                    StatusKind.ATTACK_LOCK, "攻撃できない", source = source,
+                    StatusKind.ATTACK_LOCK, "攻撃できない", source = sourceFor(reader, source),
                     duration = StatusDuration.WHILE_SOURCE, intrinsic = source === inst
                 )
             }
@@ -5502,16 +5509,18 @@ class GameEngine(
     /**
      * 攻撃できない理由。できるなら null。
      * 「最初のターンは攻撃できない」「このターンは、もう攻撃した」など。
+     * 理由を読むのは [viewer]（省くとそのモンスターを持つプレイヤー）。その人に見えないカードの名前は出さない。
      */
-    fun whyCannotAttack(inst: CardInstance): ActionRefusal? {
+    fun whyCannotAttack(inst: CardInstance, viewer: PlayerState? = null): ActionRefusal? {
         if (canAttack(inst)) return null
         if (state.finished) return notNow("デュエルは終わっている。")
         val loc = locate(inst)
         if (loc == null || loc.zone != ZoneType.MONSTER_ZONE) {
             return notAllowed("攻撃できるのは、フィールドのモンスターだけ。")
         }
-        attackLockLine(inst)?.let { return notAllowed(it.sentence + "。") }
-        blockingRestriction(loc.player, RestrictionKind.ATTACK, inst)
+        val reader = viewer ?: loc.player
+        attackLockLine(inst, reader)?.let { return notAllowed(it.sentence + "。") }
+        blockingRestriction(loc.player, RestrictionKind.ATTACK, inst, reader)
             ?.let { return notAllowed(it.sentence + "。") }
 
         if (loc.player !== state.turnPlayer) return notNow("自分のターンにしか攻撃できない。")

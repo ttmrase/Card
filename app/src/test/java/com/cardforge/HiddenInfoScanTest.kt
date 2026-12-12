@@ -335,4 +335,33 @@ class HiddenInfoScanTest {
         val leaks = listOf(21L, 22L).flatMap { play(it, library, library.decks.first(), maxTurns = 14, aiIndex = 1, mirror = true) }
         assertNoLeaks(leaks)
     }
+
+    /**
+     * 手札で働く永続の効果（【場所】手札）の持ち主が、相手の手札にいる。相手が読む理由（攻撃・通常召喚・表示形式）は、
+     * そのカードの名前を出さない（レビュー b2 の r5-02）。
+     */
+    private fun withHandLocks(): Pair<Library, Deck> {
+        val (base, deck) = StressLibrary.build()
+        fun lock(name: String, vararg actions: Action) = CardDef(
+            id = newId(), name = name, kind = CardKind.MONSTER, level = 4, atk = 1000, def = 1000,
+            effect = EffectText(
+                clauses = listOf(
+                    EffectClause(mode = ActivationMode.CONTINUOUS, locations = listOf(ActivationLocation.HAND), actions = actions.toList())
+                )
+            )
+        )
+        val locks = listOf(
+            lock("封じの手", RestrictAction(who = PlayerRef.OPPONENT, kind = RestrictionKind.DIRECT_ATTACK)),
+            lock("見えざる檻", RestrictAction(who = PlayerRef.OPPONENT, kind = RestrictionKind.CHANGE_POSITION))
+        )
+        val withLocks = deck.copy(cardIds = deck.cardIds + locks.flatMap { listOf(it.id, it.id, it.id) })
+        return base.copy(cards = base.cards + locks, decks = base.decks + withLocks) to withLocks
+    }
+
+    @Test
+    fun `reasons do not name a continuous source in the other player's hand`() {
+        val (library, deck) = withHandLocks()
+        val leaks = listOf(1L, 2L).flatMap { play(it, library, deck, maxTurns = 8) }
+        assertNoLeaks(leaks)
+    }
 }
