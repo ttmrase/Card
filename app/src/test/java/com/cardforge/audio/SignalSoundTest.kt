@@ -61,12 +61,26 @@ class SignalSoundTest {
     }
 
     @Test
-    fun `the attack hits on its cue and the swing comes first`() {
+    fun `the swing comes with the attack and the hit only with the strike`() {
+        // エンジンが当たった瞬間（STRIKE）を出すようになったので、当たる音と手応えはそこだけで出す。
+        // 攻撃（宣言）の山場でも出すと、1回の攻撃で当たる音が2度求められる（y1-sound の引き継ぎ §7）。
         assertEquals(Sfx.ATTACK_SWING, startSoundOf(signal(BoardSignalKind.ATTACK), 0)!!.sfx)
-        assertEquals(Sfx.ATTACK_HIT, cueSoundOf(signal(BoardSignalKind.ATTACK))!!.sfx)
-        assertEquals(Haptic.TAP, cueHapticOf(signal(BoardSignalKind.ATTACK)))
+        assertNull(cueSoundOf(signal(BoardSignalKind.ATTACK)))
+        assertNull(cueHapticOf(signal(BoardSignalKind.ATTACK)))
+        assertEquals(Sfx.ATTACK_HIT, startSoundOf(signal(BoardSignalKind.STRIKE), 0)!!.sfx)
+        assertEquals(Haptic.TAP, startHapticOf(signal(BoardSignalKind.STRIKE), 0))
+        assertEquals("当たった瞬間は、始まりが山場", 0f, DuelFx.cueOf(BoardSignalKind.STRIKE), 0f)
+        // 攻撃の山場（攻撃したカードが届く瞬間）は、STRIKE を待たせる区切りとして残る。
         assertTrue(DuelFx.cueOf(BoardSignalKind.ATTACK) > 0f)
         assertNull(cueSoundOf(signal(BoardSignalKind.DAMAGE)))
+        // 当たる音を求めるのは、どの出来事のどの瞬間でも STRIKE の始まりの1か所だけ。
+        val hits = BoardSignalKind.entries.flatMap { kind ->
+            listOfNotNull(
+                startSoundOf(signal(kind), 0)?.takeIf { it.sfx == Sfx.ATTACK_HIT }?.let { "$kind start" },
+                cueSoundOf(signal(kind))?.takeIf { it.sfx == Sfx.ATTACK_HIT }?.let { "$kind cue" }
+            )
+        }
+        assertEquals(listOf("STRIKE start"), hits)
     }
 
     @Test

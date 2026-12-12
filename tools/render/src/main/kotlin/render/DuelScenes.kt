@@ -46,9 +46,283 @@ object DuelScenes {
             put("duel-cancel${size.suffix}") { cancelSelections("duel-cancel${size.suffix}", size) }
             put("duel-options${size.suffix}") { optionPrompts("duel-options${size.suffix}", size) }
             put("duel-response${size.suffix}") { responsePrompts("duel-response${size.suffix}", size) }
+            put("duel-hidden${size.suffix}") { hiddenCards("duel-hidden${size.suffix}", size) }
+            put("duel-endturn${size.suffix}") { endTurnConfirm("duel-endturn${size.suffix}", size) }
         }
         // 戻る（デスクトップでは Esc）の扱い。見た目ではなく振る舞いの確認なので、大きさは1つだけ。
         put("duel-back") { backPresses("duel-back", sizes.first()) }
+        // エンジンが出す合図（セット・反転・無効・命中・手札に加える）と、その音の順番。振る舞いの確認なので1つだけ。
+        put("duel-signals") { engineSignals("duel-signals", sizes.first()) }
+        // CPU の1ターンを、演出の速さ3段階で通す（止まらないこと・おおよその長さ）。振る舞いの確認なので1つだけ。
+        put("duel-cpu-pace") { cpuPace("duel-cpu-pace") }
+    }
+
+    /**
+     * 決定14：相手の裏側のカードは、タップしても詳細が開かない。表のカードは開き、いまの攻守が札に出る。
+     * 効果の対象を選ぶ一覧では、相手の伏せたカードは裏のまま「CPUの裏側のカード」と出て、名前も効果も出ない。
+     */
+    private fun hiddenCards(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val alma = cpu.monsterZones[1]!!
+        alma.atkMod = 300
+        val breaker = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "砕きの術", kind = CardKind.SPELL,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            actions = listOf(
+                                com.cardforge.model.DestroyAction(
+                                    com.cardforge.model.CardScope(
+                                        who = PlayerRef.OPPONENT, zone = com.cardforge.model.ZoneType.FIELD
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        me.hand.add(0, breaker)
+        // デッキに無い名前にしておく（自分の手札に同じ名前があると、画面に名前があっても見分けられない）。
+        cpu.monsterZones[3] = CardInstance(
+            newId(), CardDef(id = newId(), name = "秘密の門番", kind = CardKind.MONSTER, level = 4, atk = 1000, def = 2000)
+        ).also { it.faceDown = true; it.position = com.cardforge.model.Position.DEFENSE }
+        cpu.spellTrapZones[2] = CardInstance(
+            newId(), CardDef(id = newId(), name = "秘密の結界", kind = CardKind.TRAP)
+        ).also { it.faceDown = true }
+        val notes = mutableListOf<String>()
+        val secretNames = listOf("秘密の門番", "秘密の結界")
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            if (size.suffix.isEmpty()) {
+                // 盤面の位置は 400x860 のときだけ分かっている（README）。相手モンスターの列 y=344。
+                tapAt(278f, 344f)
+                advance(400)
+                val leaked = secretNames.filter { exists(it) }
+                notes += "tap on the CPU's face-down monster: names on screen=$leaked"
+                shot("0-tap-face-down")
+                check(leaked.isEmpty()) { "face-down card opened: $leaked" }
+                tapAt(122f, 344f)
+                advance(500)
+                shot("1-tap-face-up")
+                notes += "tap on a face-up monster: live ATK 2400 shown=${exists("2400")}"
+                check(exists("2400")) { "face-up preview did not open with the live ATK" }
+                pressBack()
+            }
+            check(c.act { activateCard(breaker, me) }) { "activate refused" }
+            var guard = 0
+            // 問い合わせは、発動の帯が過ぎてから出る。
+            while (!exists("破壊するカードを選択") && guard++ < 60) advance(100)
+            advance(300)
+            val pick = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(pick != null) { "no selection" }
+            val hidden = pick.candidates.filter { pick.isHidden(it) }
+            notes += "candidates=${pick.candidates.size} hidden=${hidden.size}"
+            val leaked = secretNames.filter { exists(it) }
+            notes += "secret names on screen: $leaked; label shown: ${exists("CPUの裏側のカード")}"
+            shot("2-select")
+            check(hidden.size == 2 && leaked.isEmpty() && exists("CPUの裏側のカード")) { "hidden candidates shown" }
+            c.resolveSelection(listOf(alma), pick)
+            advance(1500)
+            shot("3-done")
+            println("$name ok: hidden=${hidden.size}")
+        }
+        note(name, notes)
+    }
+
+    /** 端末の「戻る」（デスクトップでは Esc）。開いている詳細を閉じる。 */
+    @OptIn(ExperimentalTestApi::class)
+    private fun Scene.pressBack() {
+        node("閉じる").performKeyInput { pressKey(Key.Escape) }
+        advance(400)
+    }
+
+    /**
+     * 頼まれた音（間引く前）をすべて [SfxLog] に書く出力。1回の攻撃で当たる音が2度頼まれていないかを見るため、
+     * 鳴らすかどうかを決める前の段階で記録する。
+     */
+    private class AskLog : com.cardforge.ui.SoundOutput {
+        override fun prepare() {}
+        override fun play(sfx: com.cardforge.audio.Sfx, volume: Float, rate: Float, limited: Boolean): Boolean {
+            android.media.SfxLog.add("ask ${sfx.name}")
+            return true
+        }
+        override val preparing: Boolean get() = false
+    }
+
+    /** 本物の Feedback（音は [AskLog]、振動は置き換えの View）を渡し、記録の時刻を画面のコマに合わせる。 */
+    @androidx.compose.runtime.Composable
+    private fun Recorded(repo: com.cardforge.data.LibraryRepository, content: @androidx.compose.runtime.Composable () -> Unit) {
+        val feedback = androidx.compose.runtime.remember {
+            com.cardforge.ui.Feedback(AskLog(), android.view.View()) { repo.settings }
+        }
+        val base = androidx.compose.runtime.remember { android.media.SfxLog.now + 10_000 }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            while (true) androidx.compose.runtime.withFrameMillis { android.media.SfxLog.now = base + it }
+        }
+        androidx.compose.runtime.CompositionLocalProvider(com.cardforge.ui.LocalFeedback provides feedback) { content() }
+    }
+
+    /**
+     * 本物のエンジンを通して、新しい合図を1つずつ出す: モンスターと罠のセット（SET）、反転召喚（FLIPPED）、
+     * 罠で無効にされる攻撃（ATTACK → ACTIVATED → NEGATED。当たる音は出ない）、裏側守備の相手への攻撃
+     * （ATTACK → FLIPPED → STRIKE → DESTROYED）、デッキからのサーチ（TARGETED → ADDED_TO_HAND）。
+     * 合図の並びと、頼まれた音の時刻を notes に残し、当たる音が STRIKE と同じ数だけ頼まれたことを確かめる。
+     */
+    private fun engineSignals(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        // 相手の伏せ罠（静寂の結界：無効にする）を、このターンに使えるようにしておく。
+        cpu.spellTrapZones[2]!!.setOnTurn = 1
+        val vel = me.monsterZones[3]!!
+        val dragon = me.monsterZones[1]!!
+        val alma = cpu.monsterZones[1]!!
+        val guardian = cpu.monsterZones[3]!!
+        val setMonster = CardInstance(
+            newId(), CardDef(id = newId(), name = "伏せる兵", kind = CardKind.MONSTER, level = 3, atk = 900, def = 900)
+        )
+        val setTrapCard = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "伏せる罠", kind = CardKind.TRAP,
+                effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))
+            )
+        )
+        val search = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "探索の書", kind = CardKind.SPELL,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            actions = listOf(
+                                com.cardforge.model.ToHandAction(
+                                    com.cardforge.model.CardScope(
+                                        who = PlayerRef.SELF, zone = com.cardforge.model.ZoneType.DECK
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        me.hand.add(0, search)
+        me.hand.add(0, setTrapCard)
+        me.hand.add(0, setMonster)
+
+        val notes = mutableListOf<String>()
+        val signals = mutableListOf<com.cardforge.game.BoardSignal>()
+        s.listener = object : com.cardforge.game.GameStateListener {
+            override fun signalled(signal: com.cardforge.game.BoardSignal) {
+                signals += signal
+                notes += "%5d ms  signal %s %s".format(android.media.SfxLog.elapsed, signal.kind, signal.text)
+            }
+        }
+
+        sceneAt(name, size.w, size.h, size.font, content = { Recorded(repo) { DuelTable(c, repo.library.master, {}, {}) } }) {
+            /**
+             * 画面が前の操作のあとを描き終えるのを待ってから操作する（入口は、描き直す前の古い画面からの操作を断る）。
+             * 断られ続けたら、そのときの様子を書いて止める。
+             */
+            fun actWhenReady(what: String, block: suspend com.cardforge.game.GameEngine.() -> Unit) {
+                repeat(40) {
+                    if (c.act(block)) return
+                    advance(100)
+                }
+                error(
+                    "$what: refused (busy=${c.busy} revision=${c.revision} prompt=${c.pendingPrompt?.javaClass?.simpleName} " +
+                        "signals=${s.signals.size} log=${s.log.size})"
+                )
+            }
+
+            /** 自分への問い合わせには控えめに答えながら [ms] 進める。 */
+            fun pump(ms: Long) {
+                var left = ms
+                while (left > 0) {
+                    advance(100)
+                    left -= 100
+                    when (val p = c.pendingPrompt) {
+                        is DuelPrompt.CardSelection ->
+                            if (p.playerIndex == 0) c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p)
+                        is DuelPrompt.Confirm -> if (p.playerIndex == 0) c.resolveConfirm(false, p)
+                        is DuelPrompt.Options -> if (p.playerIndex == 0) c.resolveOption(0, p)
+                        null -> Unit
+                    }
+                }
+            }
+            advance(1800)
+            android.media.SfxLog.reset()
+            notes += "--- set a monster and a trap"
+            actWhenReady("set monster") { normalSummon(setMonster, me, asSet = true) }
+            advance(200)
+            shot("0-set-monster")
+            pump(800)
+            actWhenReady("set trap") { setSpellTrap(setTrapCard, me) }
+            pump(900)
+            notes += "--- flip summon"
+            actWhenReady("flip summon") { changePosition(vel, me) }
+            advance(200)
+            shot("1-flip")
+            pump(900)
+            notes += "--- to the battle phase"
+            actWhenReady("to battle") { advancePhase() }
+            pump(1800)
+            notes += "--- attack that the CPU negates"
+            actWhenReady("first attack") { declareAttack(vel, alma) }
+            pump(1600)
+            shot("2-negated")
+            pump(1600)
+            notes += "--- attack on a face-down defender"
+            actWhenReady("second attack") { declareAttack(dragon, guardian) }
+            advance(400)
+            shot("3-attack")
+            advance(300)
+            shot("4-strike")
+            pump(2400)
+            notes += "--- to main phase 2, search the deck"
+            actWhenReady("to main 2") { advancePhase() }
+            pump(1600)
+            actWhenReady("search") { activateCard(search, me) }
+            var guard = 0
+            while (c.pendingPrompt == null && guard++ < 60) advance(100)
+            val pick = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(pick != null && pick.playerIndex == 0) { "サーチの選択が出ていない: ${c.pendingPrompt?.message}" }
+            c.resolveSelection(listOf(pick.candidates.first()), pick)
+            advance(500)
+            shot("5-added-to-hand")
+            pump(1500)
+
+            val sfx = android.media.SfxLog.snapshot()
+            notes += "--- requested sounds and haptics"
+            notes += sfx
+            val strikes = signals.count { it.kind == com.cardforge.game.BoardSignalKind.STRIKE }
+            val hits = sfx.count { it.endsWith("ask ATTACK_HIT") }
+            val kinds = signals.map { it.kind }.toSet()
+            notes += "--- checks"
+            notes += "STRIKE signals: $strikes, ATTACK_HIT requests: $hits"
+            notes += "kinds seen: $kinds"
+            notes += "defender still on the field: ${cpu.monsterZones.any { it === guardian }}"
+            notes += "searched card in hand: ${me.hand.size} cards; state.signals left: ${s.signals.size}; busy=${c.busy}"
+            check(hits == strikes) { "当たる音の数（$hits）が STRIKE の数（$strikes）と違う" }
+            for (k in listOf("SET", "FLIPPED", "NEGATED", "STRIKE", "ADDED_TO_HAND")) {
+                check(kinds.any { it.name == k }) { "$k が出ていない: $kinds" }
+            }
+            check(s.signals.isEmpty() && !c.busy) { "演出か操作が止まったまま（残り ${s.signals.size}、busy=${c.busy}）" }
+            println("$name ok: strikes=$strikes hits=$hits kinds=${kinds.size}")
+        }
+        s.listener = null
+        note(name, notes)
     }
 
     /**
@@ -446,7 +720,9 @@ object DuelScenes {
         val repo = freshRepository()
         val c = stagedDuel(repo, versusAi)
         val s = c.state
-        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+        // ここで見るのは2回押しの扱い。「ターン終了」の前の確認は切っておく（確認は duel-endturn で見る）。
+        val noConfirm = com.cardforge.data.AppSettings(confirmEndTurn = false)
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}, settings = noConfirm) }) {
             advance(300)
             val before = s.turn
             println("$name before: turn=${s.turn} player=${s.turnPlayerIndex} phase=${s.phase} busy=${c.busy}")
@@ -473,6 +749,93 @@ object DuelScenes {
                 check(s.turn == before + 1) { "あとからターンが進んだ" }
             }
         }
+    }
+
+    /**
+     * CPU の1ターンの長さを、設定の「演出の速さ」3段階で計る（AiPacing と DuelFx.caughtUp）。
+     * デッキは毎回シャッフルされるので、CPU の手は回ごとに違う。長さはおおよその目安。
+     */
+    private fun cpuPace(name: String) {
+        val notes = mutableListOf<String>()
+        for (speed in com.cardforge.data.FxSpeed.entries) {
+            val repo = freshRepository()
+            val c = stagedDuel(repo, versusAi = true)
+            val settings = com.cardforge.data.AppSettings(confirmEndTurn = false, fxSpeed = speed)
+            val scene = "$name-${speed.name.lowercase()}"
+            sceneAt(scene, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = settings) }) {
+                advance(600)
+                val logFrom = c.state.log.size
+                tap("ターン終了")
+                var elapsed = 0L
+                var guard = 0
+                while ((c.state.turnPlayerIndex != 0 || c.busy) && !c.state.finished && guard++ < 900) {
+                    advance(50)
+                    elapsed += 50
+                    if (c.pendingPrompt != null) {
+                        advance(200)
+                        elapsed += 200
+                        when {
+                            exists("発動しない") -> declineResponse()
+                            exists("いいえ") -> tap("いいえ")
+                        }
+                    }
+                }
+                check(c.state.turnPlayerIndex == 0 && !c.busy) { "$scene: CPU のターンが終わらない" }
+                shot("0-back-to-me")
+                val moves = c.state.log.drop(logFrom).count { it.contains("CPU") }
+                notes += "${speed.label}（×${speed.factor}）: ターン終了から自分の番まで ${elapsed}ms、CPU の行のログ $moves 行"
+                println("$scene ok: ${elapsed}ms")
+            }
+        }
+        note(name, notes)
+    }
+
+    /**
+     * 「ターン終了」の前の確認（duel-ux-07）。まだ攻撃できるモンスターがいれば、共通の確認ダイアログで聞く。
+     * 「キャンセル」ならターンはそのまま、「終了する」でターンが終わる。攻撃できるモンスターがいなければ聞かずに終わる。
+     */
+    private fun endTurnConfirm(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val notes = mutableListOf<String>()
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(600)
+            val check = c.engine.endTurnCheck(s.players[0])
+            notes += "確認の文: ${check.sentence}（攻撃できる: ${check.attackers.map { it.card.name }}、通常召喚: ${check.canNormalSummon}）"
+            tap("ターン終了")
+            advance(400)
+            shot("1-confirm")
+            check(exists("ターンを終了しますか？")) { "確認が出ない" }
+            check(s.turn == 3) { "確認の前にターンが進んだ" }
+
+            tap("キャンセル")
+            advance(400)
+            check(!exists("ターンを終了しますか？") && s.turn == 3 && s.phase == Phase.MAIN1) { "キャンセルでターンが動いた" }
+            notes += "キャンセル: ターン${s.turn} ${s.phase.label}のまま"
+
+            tap("ターン終了")
+            advance(400)
+            tap("終了する")
+            advance(400)
+            check(s.turn == 4) { "「終了する」でターンが終わらない: ターン${s.turn}" }
+            notes += "終了する: ターン${s.turn}（${s.turnPlayer.name}のターン）"
+            waitForMyTurn(c)
+
+            // 攻撃できるモンスターがいなければ（バトルフェイズのあと）、聞かずに終わる。
+            s.phase = Phase.MAIN2
+            advance(400)
+            val turn = s.turn
+            val quiet = c.engine.endTurnCheck(s.players[0])
+            tap("ターン終了")
+            advance(200)
+            shot("2-no-confirm")
+            check(!exists("ターンを終了しますか？")) { "攻撃できるモンスターがいないのに確認が出た" }
+            check(s.turn == turn + 1) { "確認なしでターンが終わらない" }
+            notes += "メインフェイズ2: 確認なしでターン${turn}→${s.turn}（文: ${quiet.sentence}）"
+            println("$name ok")
+        }
+        note(name, notes)
     }
 
     /**

@@ -45,6 +45,7 @@ import com.cardforge.game.BoardSignalKind
 import com.cardforge.game.CardInstance
 import com.cardforge.game.GameState
 import com.cardforge.game.PlayerState
+import com.cardforge.game.hiddenLabel
 import com.cardforge.game.ownerIndexOf
 import com.cardforge.model.CardKind
 import com.cardforge.model.MasterData
@@ -144,10 +145,10 @@ fun DuelTable(
             onCue = { signal -> feedback.signalPeaked(signal) }
         )
     }
-    // AI は演出が追いつくのを待ってから次の手を打つ。
+    // AI は演出が追いつく（山場を越える）のを待ってから次の手を打つ。何も起きなかった手のあとは待たない（AiPacing）。
     SideEffect {
         controller.awaitPresentation = {
-            withTimeoutOrNull(12_000) { snapshotFlow { fx.idle }.first { it } }
+            withTimeoutOrNull(12_000) { snapshotFlow { fx.caughtUp }.first { it } }
         }
     }
     // 相手の手番になったら AI に打たせる。
@@ -183,11 +184,20 @@ fun DuelTable(
     var showLog by remember { mutableStateOf(false) }
     var zoneViewer by remember { mutableStateOf<Pair<String, List<CardInstance>>?>(null) }
     var showSurrender by remember { mutableStateOf(false) }
+    // 「ターン終了」の確認に出す文。攻撃できるモンスターが残っているときだけ入る（設定で切れる）。
+    var endTurnWarning by remember { mutableStateOf<String?>(null) }
+
+    // カードの詳細を開く。見ている人が知ってはいけないカード（相手の裏側のカード・手札）は開かない（決定14）。
+    val inspect: (CardInstance) -> Unit = { card ->
+        if (controller.mayInspect(card, bottomIndex)) detail = card
+    }
 
     // 長押しでカードの詳細を開く。指を離す前に開くので、振動で「開いた」と伝える。
     val inspectByHold: (CardInstance) -> Unit = { card ->
-        feedback.haptic(Haptic.HEAVY)
-        detail = card
+        if (controller.mayInspect(card, bottomIndex)) {
+            feedback.haptic(Haptic.HEAVY)
+            detail = card
+        }
     }
 
     // 攻撃を選んでいる途中でフェイズや手番が変わったら取り消す。
@@ -261,7 +271,7 @@ fun DuelTable(
                         player = top,
                         turn = state.turn,
                         fx = fx,
-                        onInspect = { detail = it },
+                        onInspect = inspect,
                         modifier = Modifier.height(44.dp)
                     )
                     ZoneRow(
@@ -270,7 +280,7 @@ fun DuelTable(
                         fx = fx,
                         isRevealed = { !it.faceDown },
                         modifier = Modifier.weight(1f),
-                        onClick = { detail = it }
+                        onClick = inspect
                     )
                     ZoneRow(
                         zones = top.monsterZones,
@@ -286,7 +296,7 @@ fun DuelTable(
                                 attacker = null
                                 controller.act { declareAttack(current, card) }
                             } else {
-                                detail = card
+                                inspect(card)
                             }
                         },
                         onLongClick = inspectByHold
@@ -307,7 +317,12 @@ fun DuelTable(
                             if (current != null) controller.act { declareAttack(current, null) }
                         },
                         onNextPhase = { controller.act { advancePhase() } },
-                        onEndTurn = { controller.act { endTurnImmediately() } }
+                        onEndTurn = {
+                            // まだ攻撃できるモンスターがいるのにターンを終えようとしたら、一度確かめる。
+                            val warning = if (settings.confirmEndTurn) engine.endTurnCheck(bottom).sentence else null
+                            if (warning != null) endTurnWarning = warning
+                            else controller.act { endTurnImmediately() }
+                        }
                     )
 
                     ZoneRow(
@@ -324,7 +339,7 @@ fun DuelTable(
                                 else -> null
                             }
                         },
-                        onClick = { if (interactive) selected = it else detail = it },
+                        onClick = { if (interactive) selected = it else inspect(it) },
                         onLongClick = inspectByHold
                     )
                     ZoneRow(
@@ -334,7 +349,7 @@ fun DuelTable(
                         isRevealed = { true },
                         modifier = Modifier.weight(1f),
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
-                        onClick = { if (interactive) selected = it else detail = it },
+                        onClick = { if (interactive) selected = it else inspect(it) },
                         onLongClick = inspectByHold
                     )
                     PlayerPanel(
@@ -349,7 +364,7 @@ fun DuelTable(
                         fx = fx,
                         engine = engine,
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
-                        onClick = { card -> if (interactive) selected = card else detail = card },
+                        onClick = { card -> if (interactive) selected = card else inspect(card) },
                         onLongClick = inspectByHold,
                         modifier = Modifier.height(98.dp)
                     )
@@ -417,6 +432,9 @@ fun DuelTable(
                         "${master.counterName(id.takeIf { it != "counter" })}×$n"
                     }
             ).joinToString("\n").ifEmpty { null },
+            // 札の攻守も、いまの値（効果での増減を入れた値）で見せる。
+            atk = if (card.card.kind == CardKind.MONSTER) engine.atkOf(card) else null,
+            def = if (card.card.kind == CardKind.MONSTER) engine.defOf(card) else null,
             onDismiss = { detail = null }
         )
     }
@@ -444,6 +462,20 @@ fun DuelTable(
     // 演出が一段落してから出す。相手のカードの発動を見てから答えられるように。
     controller.pendingPrompt?.takeIf { settled }?.let { prompt ->
         PromptDialog(prompt = prompt, master = master, controller = controller)
+    }
+
+    endTurnWarning?.let { warning ->
+        ConfirmDialog(
+            title = "ターンを終了しますか？",
+            message = warning,
+            confirmLabel = "終了する",
+            danger = false,
+            onConfirm = {
+                endTurnWarning = null
+                controller.act { endTurnImmediately() }
+            },
+            onDismiss = { endTurnWarning = null }
+        )
     }
 
     if (showSurrender) {
@@ -1002,27 +1034,36 @@ private fun CardSelectionDialog(
                                         }
                                     },
                                     // デッキをサーチしているときなどに効果を確かめられる。
+                                    // 答える人から見えない候補（相手の裏側のカードなど）は開かない（決定14）。
                                     onLongClick = {
-                                        feedback.haptic(Haptic.HEAVY)
-                                        preview = card
+                                        if (!prompt.isHidden(card)) {
+                                            feedback.haptic(Haptic.HEAVY)
+                                            preview = card
+                                        }
                                     }
                                 )
                         ) {
+                            // 答える人が知ってはいけない候補（相手の裏側のカードや手札）は、裏のまま名前を出さない（決定14）。
+                            val hidden = prompt.isHidden(card)
                             Row(
                                 Modifier.padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CardFace(card.card, Modifier.size(width = 34.dp, height = 47.dp))
+                                if (hidden) CardBack(Modifier.size(width = 34.dp, height = 47.dp))
+                                else CardFace(card.card, Modifier.size(width = 34.dp, height = 47.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(card.card.name, fontWeight = FontWeight.Bold)
                                     Text(
+                                        if (hidden) controller.state.hiddenLabel(card) else card.card.name,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (!hidden) Text(
                                         EffectTextRenderer.summary(card.card, master),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     val owner = controller.state.ownerIndexOf(card)
-                                    if (owner != null) {
+                                    if (owner != null && !hidden) {
                                         Text(
                                             controller.state.players[owner].name + "のカード",
                                             fontSize = 10.sp,

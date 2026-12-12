@@ -45,6 +45,19 @@ class CardInstance(
     var attackLockedThisTurn by mutableStateOf(false)
 
     /**
+     * 発動した効果による攻撃力・守備力の増減を、1回ずつ出どころと一緒に残したもの。
+     * 合計は [atkMod]・[defMod] に入っている（増減を直接書き換えた分は、ここには残らない）。
+     * フィールドを離れると [atkMod]・[defMod] と一緒に消える。
+     */
+    val statChanges: SnapshotStateList<StatChange> = mutableStateListOf()
+
+    /** そのターンだけの耐性（[turnProtections]）を与えた効果の出どころ。種類ごとに、最初に与えたもの。 */
+    val turnProtectionOrigins: SnapshotStateMap<ProtectionKind, EffectOrigin> = mutableStateMapOf()
+
+    /** そのターンの攻撃の封じ（[attackLockedThisTurn]）を掛けた効果の出どころ。最初に掛けたもの。 */
+    var attackLockOrigin by mutableStateOf<EffectOrigin?>(null)
+
+    /**
      * このカードを特殊召喚した効果を持つカードの uid。
      * 「このカードの効果によって特殊召喚されたモンスター」の判定に使う。
      */
@@ -74,7 +87,9 @@ class CardInstance(
         hasAttacked = false
         positionChangedThisTurn = false
         turnProtections.clear()
+        turnProtectionOrigins.clear()
         attackLockedThisTurn = false
+        attackLockOrigin = null
     }
 
     override fun toString(): String = "${card.name}#${uid.take(4)}"
@@ -85,37 +100,75 @@ class CardInstance(
     }
 }
 
-/** 画面に見せる出来事の種類。演出と音を選ぶのに使う。 */
+/**
+ * 画面に見せる出来事の種類。演出と音を選ぶのに使う。
+ *
+ * ## 合図を出す時と順番
+ *
+ * どの合図も、エンジンが盤面を書き換えた**あと**に積む。画面は合図の番が来るまで、場を離れたカードを
+ * 残像で描き、召喚されたカードを隠す（DuelFx）。同じ処理の中の合図は、起きた順に積む:
+ *
+ * - 通常召喚: [SUMMONED]（相手の応答を聞いたあと）。無効にされたら [NEGATED] → [DESTROYED]。
+ * - モンスターのセット・魔法罠のセット・効果でのセット: [SET]（置いたあと）。応答は無い。
+ * - 反転召喚: [FLIPPED]（[BoardSignal.flip] = FLIP_SUMMON）。効果で表にした: [FLIPPED]（EFFECT）。
+ *   効果で表のモンスターを裏にした: [SET]（[BoardSignal.from] = [BoardSignal.to] = MONSTER_ZONE）。
+ * - 発動: [ACTIVATED] → （相手の応答の [ACTIVATED] …）→ 無効にされたら [NEGATED] → その後片付け
+ *   （モンスターなら [DESTROYED]。魔法・罠が墓地へ行くのは合図にならない）。
+ * - 攻撃: [ATTACK]（宣言）→ （攻撃の誘発・応答）→ 無効にされたら [NEGATED] で終わり。
+ *   続くなら、裏側の相手を表にして [FLIPPED]（ATTACKED）→ [STRIKE]（当たった瞬間。戦闘の結果つき）
+ *   → [DAMAGE]（戦闘ダメージがあれば）→ [DESTROYED]（攻撃された側が先、相打ちなら次に攻撃した側）。
+ *   中断（フェイズが終わる・攻撃したモンスターが場を離れた・攻撃対象にできない）なら [STRIKE] は出ない。
+ * - サーチ・墓地や除外からの回収: （選んだなら [TARGETED]）→ [ADDED_TO_HAND]。
+ *   場から手札へ戻したときは [ADDED_TO_HAND] ではなく [RETURNED]（[BoardSignal.to] = HAND）。
+ * - ドロー: [DRAW] 1つ（[BoardSignal.amount] 枚、[BoardSignal.cards] に引いたカード）。
+ *   通常のドローにも効果のドローにも [ADDED_TO_HAND] は出さない（音と演出を二重にしないため）。
+ */
 enum class BoardSignalKind(val label: String) {
     TURN_START("ターン開始"),
     SUMMONED("召喚"),
     ACTIVATED("発動"),
+
+    /** 攻撃の宣言。当たる瞬間は別の [STRIKE]。応答で無効になれば [STRIKE] は来ない。 */
     ATTACK("攻撃"),
     TARGETED("対象"),
     DESTROYED("破壊"),
     SENT_TO_GRAVEYARD("墓地へ"),
     BANISHED("除外"),
+
+    /** 場から手札かデッキへ戻った。行き先は [BoardSignal.to]（HAND か DECK）。 */
     RETURNED("戻る"),
     VANISHED("消滅"),
     DAMAGE("ダメージ"),
     RECOVER("回復"),
     DRAW("ドロー"),
 
-    // ここから下は、演出と音の受け口だけを先に用意したもの。エンジンはまだ出していない。
-
-    /** カードを裏向きで置いた。相手のカードの名前や表は、演出でも字幕でも見せないこと。 */
+    /**
+     * カードを裏向きで置いた。[BoardSignal.from] は元の場所（手札・デッキ・墓地、効果で裏にしたなら MONSTER_ZONE）、
+     * [BoardSignal.to] は置いた場所（MONSTER_ZONE か SPELL_TRAP_ZONE）、[BoardSignal.text] はプレイヤーの名前。
+     * 相手のカードの名前や表は、演出でも字幕でも見せないこと（[BoardSignal.cardHiddenFrom]）。
+     */
     SET("セット"),
 
-    /** 裏向きのカードが表になった。 */
+    /** 裏向きのカードが表になった。理由は [BoardSignal.flip]。表になったので名前は誰に見せてもよい。 */
     FLIPPED("反転"),
 
-    /** 攻撃が当たった瞬間。[ATTACK]（攻撃の宣言と突進）とは別に出す。 */
+    /**
+     * 攻撃が当たった瞬間（ダメージ計算の直前）。[ATTACK]（宣言）とは別に出す。
+     * [BoardSignal.card] が攻撃したモンスター、[BoardSignal.target] が攻撃されたモンスター（直接攻撃なら null）、
+     * [BoardSignal.amount] が戦闘ダメージ、[BoardSignal.battle] が結果（誰が破壊されるか、誰がダメージを受けるか）。
+     */
     STRIKE("命中"),
 
-    /** 発動や効果が無効になった。 */
+    /**
+     * 発動・召喚・攻撃が無効になった。何が無効になったかは [BoardSignal.negated]、無効にされたカードは
+     * [BoardSignal.card]、無効にしたカードは [BoardSignal.by]。
+     */
     NEGATED("無効"),
 
-    /** デッキや墓地からカードを手札に加えた（通常のドロー以外）。 */
+    /**
+     * デッキ・墓地・除外ゾーンからカードを手札に加えた（通常のドロー以外。場からなら [RETURNED]）。
+     * [BoardSignal.from] が元の場所、[BoardSignal.playerIndex] が手札の持ち主。
+     */
     ADDED_TO_HAND("手札に加える");
 
     /** そのカードが元の場所から去る出来事か。 */
@@ -124,25 +177,169 @@ enum class BoardSignalKind(val label: String) {
             this == RETURNED || this == VANISHED
 }
 
+/** 裏側のカードが表になった理由（[BoardSignalKind.FLIPPED]）。 */
+enum class FlipCause {
+    /** プレイヤーが表にした（反転召喚）。 */
+    FLIP_SUMMON,
+
+    /** 攻撃されて表になった。 */
+    ATTACKED,
+
+    /** 効果で表にした。 */
+    EFFECT
+}
+
+/** 何が無効になったか（[BoardSignalKind.NEGATED]）。 */
+enum class NegatedAction(val label: String) {
+    ACTIVATION("発動"),
+    SUMMON("召喚"),
+    ATTACK("攻撃")
+}
+
+/** 戦闘の決着の形（攻撃した側から見て）。 */
+enum class BattleOutcome {
+    /** 直接攻撃。 */
+    DIRECT,
+
+    /** 攻撃した側の勝ち。攻撃されたモンスターが破壊される（耐性があれば残る）。 */
+    ATTACKER_WINS,
+
+    /** 攻撃表示の相手の方が強かった。攻撃したモンスターが破壊される。 */
+    DEFENDER_WINS,
+
+    /** 攻撃表示どうしで攻撃力が同じ。両方が破壊される。 */
+    BOTH_DESTROYED,
+
+    /** 守備表示の相手の守備力の方が高かった。どちらも破壊されず、攻撃した側がダメージを受ける。 */
+    BLOCKED,
+
+    /** 守備表示の相手の守備力と同じだった。何も起きない（相殺）。 */
+    STANDOFF
+}
+
+/**
+ * 戦闘1回の結果。[BoardSignalKind.STRIKE] に付ける。
+ *
+ * 当たった瞬間（ダメージ計算の直前）に、エンジンと同じ判定（耐性・「ダメージを与えられない／受けない」）で
+ * 計算したもの。このあとの [BoardSignalKind.DAMAGE]・[BoardSignalKind.DESTROYED] が実際に起きたこと。
+ * ダメージで決着がつくと破壊は起きないし、ダメージで誘発した効果が割り込めば、ずれることもある。
+ */
+data class BattleResult(
+    val outcome: BattleOutcome,
+    /** 攻撃したモンスター。 */
+    val attacker: CardInstance,
+    /** 攻撃されたモンスター。直接攻撃なら null。 */
+    val defender: CardInstance?,
+    val attackerPlayer: Int,
+    val defenderPlayer: Int,
+    /** 比べた値：攻撃したモンスターの攻撃力。 */
+    val attack: Int,
+    /** 比べた値：攻撃されたモンスターの攻撃力（攻撃表示）か守備力（守備表示）。直接攻撃なら null。 */
+    val defense: Int? = null,
+    /** 攻撃されたモンスターが守備表示だったか。 */
+    val defenderInDefense: Boolean = false,
+    /** この戦闘で破壊されるモンスター（耐性で残るものは入れない）。 */
+    val destroyed: List<CardInstance> = emptyList(),
+    /** 戦闘で破壊されるはずだったが、耐性で残るモンスター。 */
+    val survived: List<CardInstance> = emptyList(),
+    /** 戦闘ダメージ。無ければ 0。 */
+    val damage: Int = 0,
+    /** 戦闘ダメージを受けるプレイヤー。無ければ null。 */
+    val damagedPlayer: Int? = null,
+    /** ダメージが出るはずだったが、「与えられない・受けない」の制限で 0 になった。 */
+    val damagePrevented: Boolean = false
+)
+
 /**
  * 画面に見せる出来事1つ。
  *
  * 演出を盤面の正しい場所に出せるよう、どのカード・どのプレイヤーの出来事かを添える。
+ * 演出は [text] を読み解かずに、ここに並ぶデータで見せ方を決める（[text] は字幕にそのまま出す文）。
  */
 data class BoardSignal(
     val id: Long,
     val kind: BoardSignalKind,
+    /** 字幕に出す文。両方のプレイヤーが読むので、知ってはいけないカードの名前は入れない（決定14）。 */
     val text: String,
     /** 出来事の主役のカード。 */
     val card: CardInstance? = null,
     /** 出来事の起きた側のプレイヤー。ダメージなら受けた側。 */
     val playerIndex: Int? = null,
-    /** ダメージ・回復の量、ドローした枚数。 */
+    /** ダメージ・回復の量、ドローした枚数、戦闘ダメージ（[BoardSignalKind.STRIKE]）。 */
     val amount: Int = 0,
-    /** 攻撃宣言で、攻撃されたモンスター。直接攻撃なら null。 */
+    /** 攻撃宣言と命中で、攻撃されたモンスター。直接攻撃なら null。 */
     val target: CardInstance? = null,
     /** ダメージ・回復の直前のライフ。演出が始まるまで前の値を見せるのに使う。 */
-    val lifeBefore: Int? = null
+    val lifeBefore: Int? = null,
+    /** カードが元いた場所（[BoardSignalKind.SET]・[BoardSignalKind.ADDED_TO_HAND]・[BoardSignalKind.FLIPPED]）。 */
+    val from: ZoneType? = null,
+    /** カードの行き先（[BoardSignalKind.SET]・[BoardSignalKind.RETURNED]・[BoardSignalKind.ADDED_TO_HAND]）。 */
+    val to: ZoneType? = null,
+    /** [BoardSignalKind.FLIPPED] の理由。 */
+    val flip: FlipCause? = null,
+    /** [BoardSignalKind.NEGATED] で無効になったもの。 */
+    val negated: NegatedAction? = null,
+    /** [BoardSignalKind.NEGATED] で、無効にしたカード（応答で発動したカード）。 */
+    val by: CardInstance? = null,
+    /** [BoardSignalKind.STRIKE] の戦闘の結果。 */
+    val battle: BattleResult? = null,
+    /**
+     * [BoardSignalKind.DRAW] で引いたカード（引いた順）。何のカードかは、引いた人にしか見せてはいけない
+     * （[cardHiddenFrom] がそれを表す）。
+     */
+    val cards: List<CardInstance> = emptyList(),
+    /**
+     * 合図を出した時点で、[card] が何のカードかを知ってはいけないプレイヤー（決定14）。空なら両方が知ってよい。
+     * 演出は、見ている人がここに入っていれば、そのカードの表や名前を描かない。
+     *
+     * - [card] が無く [cards] がある合図（[BoardSignalKind.DRAW]）では、[cards] のどれかを知ってはいけない人。
+     * - カードが動いた合図（[BoardSignalKind.RETURNED]・[BoardSignalKind.ADDED_TO_HAND]）では、動く直前に
+     *   見えていたかで決める。字幕が名前を書いたカードは、行き先の手札で見えなくなっても両方が知ってよい
+     *   （相手もいま見ていた）。つまり、字幕に名前があるなら、ここは空。
+     */
+    val cardHiddenFrom: Set<Int> = emptySet(),
+    /** [target] について同じ。 */
+    val targetHiddenFrom: Set<Int> = emptySet()
+) {
+    /**
+     * 見る人 [viewer] が、[card]（ドローなら [cards]）の表や名前を見てよいか。null は「両方のプレイヤー」
+     * （2人で1台の画面や、字幕のように2人とも見るもの）。
+     */
+    fun cardKnownTo(viewer: Int?): Boolean =
+        if (viewer == null) cardHiddenFrom.isEmpty() else viewer !in cardHiddenFrom
+}
+
+/**
+ * 発動した効果が盤面に残したもの（攻守の増減・そのターンの耐性・攻撃の封じ・制限・許可・追加の通常召喚）の出どころ。
+ * 「いま何が効いているか」を、どのカードのせいかと一緒に言えるようにするために残す。
+ *
+ * [card] は効果を発動したカード、[name] はその名前、[turn] は掛けたターン、[playerIndex] は発動したプレイヤー。
+ * カードはそのあと別の場所へ動くことがあるので、見る人に名前を出してよいかは、出すときに決める
+ * （[GameEngine.statusOf] など。裏側や手札に戻って見えなくなったカードは名前を出さない）。
+ */
+data class EffectOrigin(
+    val card: CardInstance,
+    val name: String,
+    val turn: Int,
+    val playerIndex: Int
+)
+
+/** 発動した効果による攻撃力・守備力の増減1回分（[CardInstance.statChanges]）。 */
+data class StatChange(
+    val stat: StatKind,
+    val amount: Int,
+    /** 増減させた効果の出どころ。分からなければ null。 */
+    val origin: EffectOrigin? = null
+)
+
+/** 「このターン、〜は直接攻撃できる」のような許可。 */
+data class PlayPermission(
+    val kind: PermissionKind,
+    val filters: List<CardFilter>,
+    val except: Boolean,
+    val untilTurn: Int,
+    /** 許可を与えた効果の出どころ。分からなければ null。 */
+    val origin: EffectOrigin? = null
 )
 
 /**
@@ -150,20 +347,14 @@ data class BoardSignal(
  *
  * [untilTurn] のターンが終わると消える。
  */
-/** 「このターン、〜は直接攻撃できる」のような許可。 */
-data class PlayPermission(
-    val kind: PermissionKind,
-    val filters: List<CardFilter>,
-    val except: Boolean,
-    val untilTurn: Int
-)
-
 data class PlayRestriction(
     val kind: RestrictionKind,
     val filters: List<CardFilter>,
     /** true なら [filters] に当てはまるもの「以外」を禁止する。 */
     val except: Boolean,
-    val untilTurn: Int
+    val untilTurn: Int,
+    /** 制限を掛けた効果（【制限】ならその発動）の出どころ。分からなければ null。 */
+    val origin: EffectOrigin? = null
 )
 
 /**
@@ -203,6 +394,9 @@ class PlayerState(
 
     /** そのターンに通常召喚できる回数。効果で増やせる。 */
     var normalSummonLimit by mutableIntStateOf(1)
+
+    /** そのターンの通常召喚の回数を増やした効果の出どころ（増やした順）。ターンが変わると消える。 */
+    val extraSummonOrigins: SnapshotStateList<EffectOrigin> = mutableStateListOf()
 
     /** 通常召喚をもう使い切ったか。 */
     var normalSummonUsed: Boolean
@@ -245,7 +439,23 @@ class GameState(
     var winnerIndex by mutableStateOf<Int?>(null)
     var finished by mutableStateOf(false)
 
+    /**
+     * 決着の中身（誰が・なぜ負けたか）。エンジンが決着をつけたときに入る。決着前は null
+     * （[finished] を直接書き換えた場合も null のまま）。
+     */
+    var outcome by mutableStateOf<DuelOutcome?>(null)
+
+    /** ログの文。両方のプレイヤーが読むので、知ってはいけないカードの名前は入れない（決定14）。 */
     val log: SnapshotStateList<String> = mutableStateListOf()
+
+    /**
+     * ログの各行をデータで表したもの。[log] と同じ行が同じ順に並ぶ（同じ数だけ古いものから捨てる）。
+     * ターン・主語のプレイヤー・種類・出てくるカード（見る人ごとに見せてよいか）を持つので、
+     * 画面はターンごとにまとめたり、自分のカードの名前だけを出したりできる。
+     */
+    val logEntries: SnapshotStateList<LogEntry> = mutableStateListOf()
+
+    private var logSeq = 0L
 
     /** トークンを作るための定義。ライブラリのトークンカードを持ち込む。 */
     var tokenDefs: List<CardDef> = emptyList()
@@ -257,6 +467,9 @@ class GameState(
 
     private var signalSeq = 0L
 
+    /** これまでに積んだ合図の数（演出が済んで消えた分も、上限で捨てた分も数える）。CPU が「1手で何か起きたか」を見る。 */
+    val signalCount: Long get() = signalSeq
+
     fun signal(
         kind: BoardSignalKind,
         text: String,
@@ -264,12 +477,54 @@ class GameState(
         playerIndex: Int? = null,
         amount: Int = 0,
         target: CardInstance? = null,
-        lifeBefore: Int? = null
+        lifeBefore: Int? = null,
+        from: ZoneType? = null,
+        to: ZoneType? = null,
+        flip: FlipCause? = null,
+        negated: NegatedAction? = null,
+        by: CardInstance? = null,
+        battle: BattleResult? = null,
+        cards: List<CardInstance> = emptyList(),
+        /**
+         * [card] を知ってはいけないプレイヤーを、呼ぶ側が決めるとき。カードが動いた合図で、動く前に見えていた
+         * カード（字幕に名前を書いたもの）は、動いた先で見えなくなっても空にする。null なら積んだ時点の盤面で決める。
+         */
+        cardHiddenFrom: Set<Int>? = null
     ) {
-        signals.add(BoardSignal(signalSeq++, kind, text, card, playerIndex, amount, target, lifeBefore))
+        // 誰がそのカードを知ってよいかは、積んだ時点の盤面で決める（Visibility.kt）。
+        // [card] が無く [cards] だけがある合図（ドロー）は、[cards] のどれかを知ってはいけない人。
+        val hidden = cardHiddenFrom
+            ?: card?.let { hiddenFrom(it) }
+            ?: cards.flatMapTo(mutableSetOf()) { hiddenFrom(it) }
+        val made = BoardSignal(
+            signalSeq++, kind, text, card, playerIndex, amount, target, lifeBefore,
+            from = from, to = to, flip = flip, negated = negated, by = by, battle = battle, cards = cards,
+            cardHiddenFrom = hidden,
+            targetHiddenFrom = target?.let { hiddenFrom(it) } ?: emptySet()
+        )
+        signals.add(made)
         // 画面が見ていない場合に溜まり続けないよう、古いものは捨てる。
         while (signals.size > MAX_SIGNALS) signals.removeAt(0)
+        listener?.signalled(made)
     }
+
+    /**
+     * いま発動を処理している最中のカード。発動したカードは、その間は両方のプレイヤーに公開されている
+     * （手札で発動した効果も、ログや問い合わせに名前が出る）。エンジンが出し入れする。
+     */
+    val activating: MutableList<CardInstance> = mutableListOf()
+
+    /**
+     * いま相手に見せている最中のカード（「見せる」コストや効果の処理中）。「その場で見せる」だけの
+     * カードは公開の印（[CardInstance.revealedUntilTurn]）が付かないので、見せている間だけここに入れる。
+     */
+    val revealing: MutableList<CardInstance> = mutableListOf()
+
+    /**
+     * ログや合図を書いた瞬間に知らせを受ける口。記録やテストに使う。
+     * 画面は [log]・[signals] を読めばよく、これを使う必要は無い。
+     */
+    var listener: GameStateListener? = null
 
     /**
      * このターンに起きた出来事。
@@ -282,15 +537,177 @@ class GameState(
 
     fun opponentOf(player: PlayerState): PlayerState = players[1 - player.index]
 
-    fun addLog(message: String) {
+    /** ログに1行書く。種類も主語も分からない行（デュエルの外から書く説明など）。 */
+    fun addLog(message: String) = addLog(message, LogKind.NOTE)
+
+    /**
+     * ログに1行書く。[actor] はその行の主語のプレイヤー、[cards] は文に出てくるカード。
+     * カードごとに、書いた時点で誰が知ってよいか（[LogCardRef.hiddenFrom]）を決めて残す。
+     *
+     * 決めるのはカードそのもので、文の字面ではない。同じ名前のカードが両方の場にあるのはよくあることで、
+     * 「Aの「竜」が攻撃宣言。」の「竜」は攻撃したカードの名前であって、裏側の攻撃対象（同じ「竜」）の名前ではない。
+     * [shown] は、いまは見えていないが、この行が名前を書いてよいと決めたカード（破壊されて墓地へ行く直前の
+     * 裏側のカード、表から裏にした直後のカードなど）。[cards] に無くても指しているカードとして加える。
+     */
+    fun addLog(
+        message: String,
+        kind: LogKind,
+        actor: Int? = null,
+        cards: List<CardInstance> = emptyList(),
+        shown: List<CardInstance> = emptyList()
+    ) {
+        val refs = (cards + shown).distinctBy { System.identityHashCode(it) }.map { card ->
+            val named = shown.any { it === card }
+            LogCardRef(card, if (named) emptySet() else hiddenFrom(card))
+        }
+        val entry = LogEntry(logSeq++, turn, actor, kind, message, refs)
         log.add(message)
-        if (log.size > 300) log.removeAt(0)
+        logEntries.add(entry)
+        while (log.size > MAX_LOG) log.removeAt(0)
+        while (logEntries.size > MAX_LOG) logEntries.removeAt(0)
+        listener?.logged(entry)
+    }
+
+    /** 最後の [count] 行を取り下げる（やめた発動の行を消すとき）。文とデータの両方から消す。 */
+    fun withdrawLog(count: Int) {
+        repeat(count) {
+            if (log.isNotEmpty()) log.removeAt(log.lastIndex)
+            if (logEntries.isNotEmpty()) logEntries.removeAt(logEntries.lastIndex)
+        }
     }
 
     private companion object {
         /** 演出が追いつかないときに溜めておく合図の上限。 */
         const val MAX_SIGNALS = 40
+
+        /** 残しておくログの行数。 */
+        const val MAX_LOG = 300
     }
+}
+
+/** 決着の理由。 */
+enum class DuelEndReason {
+    /** ライフが0になった。 */
+    LIFE_ZERO,
+
+    /** ドローするカードがデッキに無かった。 */
+    DECK_OUT,
+
+    /** 降参した。 */
+    SURRENDER,
+
+    /** それ以外（エンジンの外から決着をつけた場合など）。 */
+    OTHER
+}
+
+/**
+ * 決着の中身（[GameState.outcome]）。[loserIndex] は負けた側（降参したなら降参した人）、[text] は
+ * 「Aが降参した」「Bのライフが0になった」のような理由の文（ログの決着の行の前半と同じ）。
+ */
+data class DuelOutcome(
+    val winnerIndex: Int?,
+    val reason: DuelEndReason,
+    val loserIndex: Int?,
+    val text: String
+) {
+    /** 降参した人。降参で決着したのでなければ null。 */
+    val concededBy: Int? get() = loserIndex.takeIf { reason == DuelEndReason.SURRENDER }
+}
+
+/** ログの1行の種類。画面が色分けや絞り込みに使う。 */
+enum class LogKind {
+    /** デュエルの始まり・ターンの始まり。 */
+    TURN,
+
+    /** フェイズの移り変わり（スキップ・エンドフェイズへ・ターンを終える）。 */
+    PHASE,
+    DRAW,
+
+    /** 召喚・特殊召喚・トークン（出せなかったことも）。 */
+    SUMMON,
+
+    /** カードを裏向きで置いた。 */
+    SET,
+
+    /** 表示形式の変更・反転召喚・効果での表示形式の変更。 */
+    POSITION,
+
+    /** 発動した・発動できなかった。 */
+    ACTIVATE,
+
+    /** コストの支払い（ライフ・捨てる・リリース・除外など）。 */
+    COST,
+
+    /** 無効にした・無効になった。 */
+    NEGATE,
+
+    /** 攻撃の宣言・直接攻撃・攻撃の中断。 */
+    ATTACK,
+
+    /** 戦闘の中のこと（攻撃されて反転・相殺・戦闘ダメージが止められた）。 */
+    BATTLE,
+    DAMAGE,
+    RECOVER,
+
+    /** カードの移動（破壊・墓地へ・除外・手札へ・デッキへ・捨てる）。 */
+    MOVE,
+
+    /** 攻撃力・守備力の増減。 */
+    STAT,
+    COUNTER,
+
+    /** 制限・許可・耐性・攻撃の封じ・通常召喚の回数。 */
+    RULE,
+
+    /** カードを相手に見せた。 */
+    REVEAL,
+
+    /** 決着。 */
+    RESULT,
+
+    /** それ以外の説明（処理できなかった理由など）。 */
+    NOTE
+}
+
+/**
+ * ログの1行が指しているカード。名前を伏せた行のカードも入る。
+ * [hiddenFrom] は、行を書いた時点でそれが何のカードかを知ってはいけなかったプレイヤー（決定14）。
+ * 画面は、見る人がここに入っていなければ名前を出し、詳細を開けるようにしてよい。
+ */
+data class LogCardRef(val card: CardInstance, val hiddenFrom: Set<Int>) {
+    /** 見る人 [viewer] に、このカードの名前を見せてよいか。null は「両方のプレイヤー」。 */
+    fun shownTo(viewer: Int?): Boolean = if (viewer == null) hiddenFrom.isEmpty() else viewer !in hiddenFrom
+}
+
+/**
+ * ログの1行をデータで表したもの（[GameState.logEntries]）。[text] は [GameState.log] の同じ行と同じ文。
+ */
+data class LogEntry(
+    /** 通し番号。取り下げた行の番号は使い回さない。 */
+    val seq: Long,
+    /** 書いたときのターン。 */
+    val turn: Int,
+    /** その行の主語のプレイヤー（行った人・受けた人）。決まらなければ null。 */
+    val actor: Int?,
+    val kind: LogKind,
+    val text: String,
+    /** 文に出てくるカード。 */
+    val cards: List<LogCardRef> = emptyList()
+) {
+    /** 見る人 [viewer] に名前を見せてよいカード。null は「両方のプレイヤー」。 */
+    fun cardsShownTo(viewer: Int?): List<CardInstance> = cards.filter { it.shownTo(viewer) }.map { it.card }
+}
+
+/**
+ * [GameState] に書き込まれたものを、書いたその場で受け取る。
+ * 呼ばれる時点の盤面は、書いたときのまま（次の処理はまだ動いていない）。
+ */
+interface GameStateListener {
+    /** ログに1行書いた（[LogEntry.text] が [GameState.log] に加えた文）。 */
+    fun logged(entry: LogEntry) {}
+
+    /** 画面への合図を1つ積んだ。 */
+    fun signalled(signal: BoardSignal) {}
 }
 
 /** デッキ構築の結果からデュエルの初期状態を作る。 */
@@ -323,7 +740,7 @@ object GameSetup {
             drawInitial(p1)
         }
 
-        state.addLog("デュエル開始！ 先攻は ${state.turnPlayer.name}。")
+        state.addLog("デュエル開始！ 先攻は ${state.turnPlayer.name}。", LogKind.TURN, state.turnPlayerIndex)
         state.signal(
             BoardSignalKind.TURN_START,
             "${state.turnPlayer.name}のターン",

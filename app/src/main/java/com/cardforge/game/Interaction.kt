@@ -98,8 +98,17 @@ data class PromptInfo(
     /** 応答の問い合わせなら、何に対するものか。 */
     val trigger: PromptTrigger? = null,
     /** 選択肢ごとの効果の文。選択肢と同じ並び。無ければ空。 */
-    val optionTexts: List<String> = emptyList()
-)
+    val optionTexts: List<String> = emptyList(),
+    /**
+     * カードを選ぶ問い合わせで、答える人が「何のカードか」を知ってはいけない候補（決定14）。
+     * 相手の手札や裏側のカード、相手のデッキのカードなど。画面はこれをカードの裏で見せ、名前も詳細も出さない。
+     * エンジンが問い合わせのたびに Visibility.kt の決まりで埋める。[subject] も同じ決まりで、見せられなければ null。
+     */
+    val hiddenCandidates: List<CardInstance> = emptyList()
+) {
+    /** [card] が、答える人から見えない候補か。 */
+    fun hides(card: CardInstance): Boolean = hiddenCandidates.any { it === card }
+}
 
 /**
  * エンジンがプレイヤーに選択を求めるための窓口。

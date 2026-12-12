@@ -13,6 +13,10 @@ import com.cardforge.model.Library
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** エンジンが待っているプレイヤーへの問い合わせ。 */
@@ -42,7 +46,13 @@ sealed interface DuelPrompt {
         /** この問い合わせのきっかけになったカード。中身を確かめられるようにする。 */
         override val subject: CardInstance? = null,
         override val info: PromptInfo = PromptInfo(subject = subject)
-    ) : DuelPrompt
+    ) : DuelPrompt {
+        /**
+         * 候補 [card] が、答える人から見えないカードか（決定14）。true なら、画面はカードの裏で見せ、
+         * 名前・効果・詳細を出さない。
+         */
+        fun isHidden(card: CardInstance): Boolean = info.hides(card)
+    }
 
     data class Confirm(
         override val playerIndex: Int,
@@ -90,8 +100,12 @@ class DuelController(
     val toasts: SnapshotStateList<DuelToast> = mutableStateListOf()
     private var toastSeq = 0L
 
-    fun toast(message: String) {
-        toasts.add(DuelToast(toastSeq++, message))
+    /**
+     * お知らせを出す。[playerIndex] は宛先のプレイヤー（エンジンがそのプレイヤーにだけ伝えたもの）。
+     * 2人で1台を使うときは、画面がこれを見て、宛先でない人に見せない工夫ができる。null は両方へ。
+     */
+    fun toast(message: String, playerIndex: Int? = null) {
+        toasts.add(DuelToast(toastSeq++, message, playerIndex))
         while (toasts.size > 4) toasts.removeAt(0)
     }
 
@@ -131,6 +145,9 @@ class DuelController(
     /** いま動いている操作。終わると完了する。動いていなければ null。 */
     private var running: CompletableDeferred<Unit>? = null
 
+    /** いま動いている操作のコルーチン（プレイヤーの操作か、AI の1ターン）。降参したときに打ち切る。 */
+    private var runningJob: Job? = null
+
     /** 画面のコルーチンの置き場。画面が出ている間だけ入っている。 */
     private var scope: CoroutineScope? = null
 
@@ -139,6 +156,19 @@ class DuelController(
 
     val humanIndex: Int = 0
     val aiIndex: Int? = if (config.versusAi) 1 else null
+
+    /**
+     * 画面を見ている人。AI 戦では人間、2人対戦では盤面の下側に出ているプレイヤー（[bottomIndex]）。
+     * ログと字幕はどちらの遊び方でも両方が読むものなので、これではなく [isPublic] で決める。
+     */
+    fun screenViewer(bottomIndex: Int): Int = if (config.versusAi) humanIndex else bottomIndex
+
+    /**
+     * 画面を見ている人に、[card] の詳細（名前・効果）を開いてよいか（決定14）。
+     * 相手の裏側のカード・手札・デッキのカードは false。画面はタップや長押しで詳細を開く前にこれを見る。
+     */
+    fun mayInspect(card: CardInstance, bottomIndex: Int): Boolean =
+        state.mayKnow(card, screenViewer(bottomIndex))
 
     private val engineRef: GameEngine
     private val aiController: AiController?
@@ -212,9 +242,13 @@ class DuelController(
         val scope = scope ?: return false
         val shown = shownRevision
         if (shown != null && shown != revision) return false
+        // 2人対戦で端末を渡している途中なら、持っている人はまだ操作する人ではない。
+        if (waitingFor != null) return false
         val ticket = begin() ?: return false
         // 画面を離れて、動き出す前に止められた場合でも、必ず後片付けをする。
-        scope.launch { guarded(block) }.invokeOnCompletion { end(ticket) }
+        val job = scope.launch { guarded(block) }
+        runningJob = job
+        job.invokeOnCompletion { end(ticket) }
         return true
     }
 
@@ -237,6 +271,7 @@ class DuelController(
     private fun end(ticket: CompletableDeferred<Unit>) {
         if (running !== ticket) return
         running = null
+        runningJob = null
         // 答えを待つ処理はもう無いので、出たままの問い合わせがあれば片付ける。
         pendingPrompt = null
         revision++
@@ -276,6 +311,7 @@ class DuelController(
     fun resolveSelection(selected: List<CardInstance>, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return
         if (of != null && of !== prompt) return
+        if (waitingFor != null) return
         pendingPrompt = null
         prompt.deferred.complete(selected)
     }
@@ -283,6 +319,7 @@ class DuelController(
     fun resolveConfirm(answer: Boolean, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.Confirm ?: return
         if (of != null && of !== prompt) return
+        if (waitingFor != null) return
         pendingPrompt = null
         prompt.deferred.complete(answer)
     }
@@ -290,6 +327,7 @@ class DuelController(
     fun resolveOption(index: Int, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.Options ?: return
         if (of != null && of !== prompt) return
+        if (waitingFor != null) return
         pendingPrompt = null
         prompt.deferred.complete(index)
     }
@@ -303,6 +341,7 @@ class DuelController(
     fun cancelPrompt(of: DuelPrompt? = null): Boolean {
         val prompt = pendingPrompt ?: return false
         if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         if (!prompt.cancellable) return false
         when (prompt) {
             is DuelPrompt.CardSelection -> {
@@ -354,6 +393,7 @@ class DuelController(
     fun declineResponsesThisTurn(of: DuelPrompt? = null): Boolean {
         val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return false
         if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         if (!canDeclineResponsesThisTurn(prompt)) return false
         setSkipResponses(prompt.playerIndex, true)
         resolveSelection(emptyList(), prompt)
@@ -406,16 +446,111 @@ class DuelController(
         val turn = state.turn
         aiThinking = true
         try {
-            val completed = guarded { ai.playTurn() }
-            // 途中で打ち切られると、相手の番のまま進まなくなる。
-            // ターンだけは終わらせて、デュエルを続けられるようにする。
-            if (!completed && !state.finished && state.turnPlayerIndex == aiIndex && state.turn == turn) {
-                guarded { endTurnImmediately() }
+            // AI の1ターンは子のコルーチンで打つ。降参（[concede]）はこれだけを打ち切り、呼び出し元は止めない。
+            coroutineScope {
+                runningJob = launch {
+                    val completed = guarded { ai.playTurn() }
+                    // 途中で打ち切られると、相手の番のまま進まなくなる。
+                    // ターンだけは終わらせて、デュエルを続けられるようにする。
+                    if (!completed && !state.finished && state.turnPlayerIndex == aiIndex && state.turn == turn) {
+                        guarded { endTurnImmediately() }
+                    }
+                }
             }
         } finally {
             aiThinking = false
             end(ticket)
         }
+    }
+
+    // -- 2人対戦の端末の受け渡し ---------------------------------------------------
+    //
+    // 2人で1台を使うとき、画面を見てよいのは「いま答える人」だけ。手番が替わったときと、
+    // 手番の途中で相手に問い合わせ（応答など）が出たときは、端末を渡してもらってから見せる。
+    // ここでは「誰が見ているべきか」と「誰を待っているか」だけを決める。覆いを描くのは画面。
+
+    /**
+     * 端末の受け渡しを使うか。画面が設定（hotseatHandover）から入れる。AI 戦では入れても働かない。
+     * 既定は使わない（この値を入れない画面やテストでは、これまでどおり）。
+     */
+    var handoverEnabled by mutableStateOf(false)
+
+    /** 受け渡しが働いているか。2人対戦で、[handoverEnabled] のとき。 */
+    val handoverActive: Boolean get() = handoverEnabled && !config.versusAi
+
+    /**
+     * いま端末を持っている（画面を見ている）と確かめたプレイヤー。デュエルの始めは誰とも確かめていないので null。
+     * 受け渡しが働いているとき、画面はこの人を下側に描く（この人の手札だけを表で見せる）。
+     */
+    var holder by mutableStateOf<Int?>(null)
+        private set
+
+    /**
+     * いま画面を見ているべきプレイヤー。答えを待っている問い合わせがあればその宛先。
+     * 無ければ、操作の途中（効果の処理中）は今の持ち主のまま（途中で行ったり来たりさせない）、
+     * 操作が終わっていればターンプレイヤー。
+     */
+    val expectedViewer: Int
+        get() = pendingPrompt?.playerIndex ?: holder?.takeIf { busy } ?: state.turnPlayerIndex
+
+    /**
+     * 端末を渡してもらうのを待っている相手。待っていなければ null。
+     * 受け渡しが働いていて、決着がついておらず、見ているべき人がまだ持っていないとき。
+     * 画面はこれが入っている間、盤面と手札を覆って「〇〇に渡してください」と出し、[confirmHandover] を待つ。
+     * その間は問い合わせを出さず（[shownPrompt] は null）、操作も答えも受け付けない。
+     */
+    val waitingFor: Int?
+        get() {
+            if (!handoverActive || state.finished) return null
+            return expectedViewer.takeIf { it != holder }
+        }
+
+    /** 画面に出してよい問い合わせ。端末を渡してもらうのを待っている間は null（宛先の人がまだ見ていない）。 */
+    val shownPrompt: DuelPrompt?
+        get() = if (waitingFor != null) null else pendingPrompt
+
+    /**
+     * 画面に出してよいお知らせ。受け渡しが働いているときは、宛先のあるお知らせ（[DuelToast.playerIndex]）は
+     * その人が端末を持つまで残しておく（消さずに待たせる）。両方へのお知らせはいつでも出す。
+     */
+    val shownToasts: List<DuelToast>
+        get() = if (!handoverActive) toasts.toList()
+        else toasts.filter { it.playerIndex == null || it.playerIndex == holder }
+
+    /**
+     * [waitingFor] の人が端末を持ったことを知らせる（覆いの「タップして続ける」）。
+     * 待っていなければ何もせずに false。
+     */
+    fun confirmHandover(): Boolean {
+        val next = waitingFor ?: return false
+        holder = next
+        return true
+    }
+
+    // -- 降参 -----------------------------------------------------------------
+
+    /**
+     * [playerIndex] が降参する。相手の勝ちで決着する（[GameState.outcome] に降参した人が残る）。
+     *
+     * いつでもできる：問い合わせの答え待ちの最中でも、AI の番の途中でも。動いている操作はその場で打ち切る。
+     * 出ていた問い合わせは消え、打ち切った操作の続き（効果の処理・AI の次の手・あとからの問い合わせ）は起きない。
+     * 操作中の印（[busy]）は、打ち切った操作の後片付けで下りる（同じコルーチンの置き場が次に動いたとき）。
+     *
+     * もう決着がついていれば何もせずに false。
+     */
+    fun concede(playerIndex: Int): Boolean {
+        if (state.finished || playerIndex !in state.players.indices) return false
+        engineRef.surrender(playerIndex)
+        // もう答えられない問い合わせは、すぐに片付ける。
+        pendingPrompt = null
+        val job = runningJob
+        if (job != null) {
+            job.cancel(CancellationException("降参した"))
+        } else if (running == null) {
+            // 何も動いていなければ、決着を描き直してもらうだけ。
+            revision++
+        }
+        return true
     }
 
     companion object {
@@ -458,6 +593,8 @@ class DuelController(
             val deferred = CompletableDeferred<List<CardInstance>>()
             // 画面の「決定」は min 枚選ぶまで押せない。候補より多くを求める問い合わせは
             // エンジンが出さないはずだが、出てしまっても先へ進めるよう、候補の枚数までに抑える。
+            // 打ち切られた操作（降参など）からは、もう問い合わせを出さない。
+            currentCoroutineContext().ensureActive()
             val least = min.coerceIn(0, candidates.size)
             pendingPrompt = DuelPrompt.CardSelection(
                 playerIndex, prompt, candidates, least, max.coerceAtLeast(least), deferred, info.subject, info
@@ -485,6 +622,8 @@ class DuelController(
             prompt: String,
             info: PromptInfo
         ): Boolean {
+            // 打ち切られた操作（降参など）からは、もう問い合わせを出さない。
+            currentCoroutineContext().ensureActive()
             val deferred = CompletableDeferred<Boolean>()
             pendingPrompt = DuelPrompt.Confirm(playerIndex, prompt, deferred, info.subject, info)
             return deferred.await()
@@ -505,13 +644,15 @@ class DuelController(
             // 選ぶものが1つしかなくても、やめられる問い合わせなら聞く（やめる機会を残す）。
             if (options.isEmpty()) return 0
             if (options.size == 1 && !info.cancellable) return 0
+            // 打ち切られた操作（降参など）からは、もう問い合わせを出さない。
+            currentCoroutineContext().ensureActive()
             val deferred = CompletableDeferred<Int>()
             pendingPrompt = DuelPrompt.Options(playerIndex, prompt, options, deferred, info)
             return deferred.await()
         }
 
         override suspend fun notify(playerIndex: Int, message: String) {
-            toast(message)
+            toast(message, playerIndex)
         }
 
         override fun skipsResponses(playerIndex: Int): Boolean =
@@ -519,8 +660,11 @@ class DuelController(
     }
 }
 
-/** 画面の上に出すお知らせ1つ。同じ文面が続いても区別できるよう番号を持つ。 */
-data class DuelToast(val id: Long, val text: String)
+/**
+ * 画面の上に出すお知らせ1つ。同じ文面が続いても区別できるよう番号を持つ。
+ * [playerIndex] は宛先（エンジンがそのプレイヤーに伝えたもの）。両方へのお知らせなら null。
+ */
+data class DuelToast(val id: Long, val text: String, val playerIndex: Int? = null)
 
 /** プレイヤーごとに、UI と AI のどちらに問い合わせるかを振り分ける。 */
 private class RoutingInteraction(

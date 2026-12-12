@@ -40,6 +40,7 @@ import com.cardforge.game.BoardSignalKind
 import com.cardforge.game.CardInstance
 import com.cardforge.game.GameState
 import com.cardforge.model.CardKind
+import com.cardforge.model.ZoneType
 import com.cardforge.ui.theme.*
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
@@ -206,6 +207,16 @@ class DuelFx(private val state: GameState) {
             it.signal.kind != BoardSignalKind.TURN_START && it.progress.value >= SETTLE_AT
         }
 
+    /**
+     * CPU が次の手を打ってよいほど、演出が追いついたか。待ち行列が空で、再生中の演出がどれも
+     * [AI_RESUME_AT] まで進んでいる（山場を越えて、余韻だけが残っている）。
+     *
+     * 最後まで待つ（[idle]）と、1手ごとに余韻の分だけ間延びする（duel-fx-05）。次の手の演出は待ち行列で
+     * 順番を待つので、演出どうしが重なることは無い。遊び方に覆われていても（[covered]）待たない（これまでどおり）。
+     */
+    val caughtUp: Boolean
+        get() = state.signals.isEmpty() && playing.all { it.progress.value >= AI_RESUME_AT }
+
     /** 召喚や攻撃の演出が自分でカードを描くあいだ、盤面の方は隠す。 */
     fun isHidden(card: CardInstance): Boolean =
         state.signals.any { it.kind == BoardSignalKind.SUMMONED && it.card === card } ||
@@ -318,8 +329,9 @@ class DuelFx(private val state: GameState) {
 
             BoardSignalKind.SENT_TO_GRAVEYARD -> anchorOf(Anchor.grave(owner))
             BoardSignalKind.BANISHED -> anchorOf(Anchor.banish(owner))
+            // 行き先はエンジンが合図に付ける（文は読まない）。
             BoardSignalKind.RETURNED ->
-                if (signal.text.contains("デッキ")) anchorOf(Anchor.deck(owner)) else anchorOf(Anchor.hand(owner))
+                if (signal.to == ZoneType.DECK) anchorOf(Anchor.deck(owner)) else anchorOf(Anchor.hand(owner))
 
             BoardSignalKind.DAMAGE, BoardSignalKind.RECOVER ->
                 anchorOf(Anchor.lp(owner)) ?: anchorOf(Anchor.panel(owner))
@@ -343,6 +355,9 @@ class DuelFx(private val state: GameState) {
 
         /** 演出がどこまで進めば、次の操作を受け付けてよいか。 */
         const val SETTLE_AT = 0.6f
+
+        /** 演出がどこまで進めば、CPU が次の手を打ってよいか（[caughtUp]）。 */
+        const val AI_RESUME_AT = 0.8f
 
         /** 端末がアニメーションを無効にしているときの、最低の速さ（設定の「最速」と同じ）。 */
         const val REDUCED_MOTION_SPEED = 2.5f
@@ -378,7 +393,10 @@ class DuelFx(private val state: GameState) {
 
         /**
          * 演出の山場が、始まりからどれだけ進んだところにあるか（0〜1）。
-         * 0 なら山場は無い（始まりが山場）。攻撃は斬撃が出る瞬間、召喚はカードが降り始める瞬間。
+         * 0 なら山場は無い（始まりが山場）。攻撃は攻撃したカードが相手に届く瞬間、召喚はカードが降り始める瞬間。
+         *
+         * 次の演出は山場より先に始めない（[run]）。攻撃の山場には音も振動も付けないが（当たる音は STRIKE）、
+         * 続く STRIKE（当たった瞬間）が、攻撃したカードが届く前に始まらないよう、順番の区切りとして残す。
          */
         fun cueOf(kind: BoardSignalKind): Float = when (kind) {
             BoardSignalKind.ATTACK -> 0.4f

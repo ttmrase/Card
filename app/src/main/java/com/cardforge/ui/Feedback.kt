@@ -56,6 +56,13 @@ interface SoundOutput {
      */
     fun playWhenReady(sfx: Sfx, volume: Float, rate: Float): Boolean = play(sfx, volume, rate, limited = true)
 
+    /**
+     * [playWhenReady] と同じ。取っておいた音は、鳴らす直前に [stillWanted] を確かめ、false なら鳴らさずに捨てる。
+     * 取っておいている間に音を切られたとき（音を入れてすぐ切った、など）に、切った後で鳴らないようにするため。
+     */
+    fun playWhenReady(sfx: Sfx, volume: Float, rate: Float, stillWanted: () -> Boolean): Boolean =
+        playWhenReady(sfx, volume, rate)
+
     /** 音の用意が終わっていない間 true。 */
     val preparing: Boolean
 }
@@ -66,19 +73,29 @@ interface SoundOutput {
  * 時計を外から渡すので、端末なしでテストできる。裏のスレッドと読み込み完了の知らせの両方から呼ばれる。
  */
 internal class HeldSound(private val now: () -> Long) {
-    class Request(val sfx: Sfx, val volume: Float, val rate: Float, val until: Long)
+    class Request(
+        val sfx: Sfx,
+        val volume: Float,
+        val rate: Float,
+        val until: Long,
+        /** 鳴らす直前に確かめる。false なら捨てる（その間に音を切られた）。 */
+        val stillWanted: () -> Boolean = { true }
+    )
 
     private val held = AtomicReference<Request?>(null)
 
     /** [sfx] を取っておく。前に取っておいたものは捨てる。 */
-    fun hold(sfx: Sfx, volume: Float, rate: Float) {
-        held.set(Request(sfx, volume, rate, now() + WAIT_MS))
+    fun hold(sfx: Sfx, volume: Float, rate: Float, stillWanted: () -> Boolean = { true }) {
+        held.set(Request(sfx, volume, rate, now() + WAIT_MS, stillWanted))
     }
 
-    /** 取っておいた音が [ready]（読み込み済み）なら取り出す。待つ時間を過ぎていたら捨てる。取り出すのは1回だけ。 */
+    /**
+     * 取っておいた音が [ready]（読み込み済み）なら取り出す。待つ時間を過ぎていたか、もう要らない（[Request.stillWanted]）
+     * なら捨てる。取り出すのは1回だけ。
+     */
     fun take(ready: (Sfx) -> Boolean): Request? {
         val request = held.get() ?: return null
-        if (now() > request.until) {
+        if (now() > request.until || !runCatching { request.stillWanted() }.getOrDefault(false)) {
             held.compareAndSet(request, null)
             return null
         }
@@ -217,12 +234,15 @@ class SoundEngine(context: Context) : SoundOutput {
         return id != 0 && id in target.loaded
     }
 
-    override fun playWhenReady(sfx: Sfx, volume: Float, rate: Float): Boolean {
+    override fun playWhenReady(sfx: Sfx, volume: Float, rate: Float): Boolean =
+        playWhenReady(sfx, volume, rate) { true }
+
+    override fun playWhenReady(sfx: Sfx, volume: Float, rate: Float, stillWanted: () -> Boolean): Boolean {
         if (play(sfx, volume, rate, limited = true)) return true
         val current = bank.value ?: return false
         // 読み込みは済んでいる（間引かれた、音量が 0 など）か、もう全部の読み込みを終えた（この音は失敗した）なら待たない。
         if (ready(current, sfx) || current.settled.intValue >= Sfx.entries.size) return false
-        held.hold(sfx, volume, rate)
+        held.hold(sfx, volume, rate, stillWanted)
         // 取っておく間に読み込みが済んでいたら、すぐ鳴らす。
         playHeld(current)
         return true
@@ -412,8 +432,12 @@ class Feedback internal constructor(
             // 画面の操作の音は、押したことへの返事。用意の途中なら、読み込めたところで鳴らす
             // （音を入れた瞬間の確かめの音が、まだ読み込めていないだけで消えないように）。
             // 盤面の音は、遅れて鳴ると絵とずれるので、用意の途中なら鳴らさない。
-            if (limited && sfx.group == Sfx.Group.UI) out.playWhenReady(sfx, s.soundVolume * volume, rate)
-            else out.play(sfx, s.soundVolume * volume, rate, limited)
+            // 取っておいた音は、鳴らす直前にもう一度設定を見る。その間に音を切られていたら鳴らさない。
+            if (limited && sfx.group == Sfx.Group.UI) {
+                out.playWhenReady(sfx, s.soundVolume * volume, rate) { settings().soundOn }
+            } else {
+                out.play(sfx, s.soundVolume * volume, rate, limited)
+            }
         }.getOrDefault(false)
     }
 

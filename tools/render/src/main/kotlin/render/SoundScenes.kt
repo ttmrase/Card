@@ -461,6 +461,40 @@ object SoundScenes {
             }
         },
 
+        // 音を入れて（確かめの音を頼む）、音の用意が済む前にまた切る。DuelScreen の帯の「効果音」と同じ順
+        // （設定を変え、入れたときだけ UI_CONFIRM を頼む）。取っておいた確かめの音は、鳴らす直前に設定を見直すので、
+        // 切った後には鳴らない。以前は用意が済んだところで鳴っていた（レビュー b2 の r5-05、場面 r5-sound-on-off を元にしたもの）。
+        "snd-sound-on-off" to {
+            val dir = File("cache-sound-on-off-${System.nanoTime()}")
+            System.setProperty("cardforge.cache", dir.absolutePath)
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(soundOn = false) }
+            val cold = SoundEngine(Context())
+            val fb = Feedback(cold, android.view.View()) { repo.settings }
+            sceneAt("snd-sound-on-off", 400, 860, 1f, content = {
+                val base = remember { SfxLog.now + 10_000 }
+                LaunchedEffect(Unit) { while (true) withFrameMillis { SfxLog.now = base + it } }
+                Text("snd-sound-on-off")
+            }) {
+                advance(200)
+                SfxLog.reset()
+                // 1回目：入れる。確かめの音を頼む。
+                repo.updateSettings { it.copy(soundOn = !it.soundOn) }
+                if (repo.settings.soundOn) fb.sound(Sfx.UI_CONFIRM)
+                val preparingAfterOn = cold.preparing
+                // 2回目：すぐ切る（音は頼まない）。
+                repo.updateSettings { it.copy(soundOn = !it.soundOn) }
+                val offAt = SfxLog.snapshot().size
+                val start = System.currentTimeMillis()
+                while (cold.preparing && System.currentTimeMillis() - start < 30_000) Thread.sleep(20)
+                advance(100)
+                val after = SfxLog.snapshot().drop(offAt)
+                println("SFXLOG snd-sound-on-off: preparing right after on=$preparingAfterOn, soundOn=${repo.settings.soundOn}; " +
+                    "played after the sound was switched off (expected none): $after")
+            }
+            cold.release()
+        },
+
         // 「初期データで始める」を押しても書けなかったとき（端末の空きが無いなど）。
         // 知らせは閉じずに残り、書けなかったことを伝える。書けるようになってから押し直せば閉じる。
         "snd-loadproblem-savefail" to {
