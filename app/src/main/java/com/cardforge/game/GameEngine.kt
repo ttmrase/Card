@@ -560,6 +560,7 @@ class GameEngine(
         if (inst.ownerIndex !in state.players.indices) inst.ownerIndex = loc.player.index
         // 「その領域にある限り」見せていたカードは、領域を移ると見えなくなる（デッキで見せたカードを引いても、手札では伏せる）。
         inst.revealedUntilTurn = -1
+        inst.timesMoved++
         when (loc.zone) {
             ZoneType.MONSTER_ZONE -> loc.player.monsterZones[loc.index] = null
             ZoneType.SPELL_TRAP_ZONE -> loc.player.spellTrapZones[loc.index] = null
@@ -2339,6 +2340,7 @@ class GameEngine(
             val card = player.deck.removeAt(0)
             // デッキで見せていたカードも、手札に入れば相手からは見えない（見せたのは「その領域にある限り」）。
             card.revealedUntilTurn = -1
+            card.timesMoved++
             if (card.ownerIndex !in state.players.indices) card.ownerIndex = player.index
             player.hand.add(card)
             drawn += card
@@ -3729,6 +3731,7 @@ class GameEngine(
         if (placeOnField) {
             val zone = controller.freeSpellTrapZones().firstOrNull() ?: return null
             controller.hand.remove(inst)
+            inst.timesMoved++
             controller.spellTrapZones[zone] = inst
         }
         if (isOnField(inst)) inst.faceDown = false
@@ -3761,6 +3764,7 @@ class GameEngine(
             val zone = controller.spellTrapZones.indexOfFirst { it === inst }
             if (zone >= 0) {
                 controller.spellTrapZones[zone] = null
+                inst.timesMoved++
                 controller.hand.add(start.handIndex.coerceAtMost(controller.hand.size), inst)
             }
         }
@@ -3860,14 +3864,15 @@ class GameEngine(
         }
 
         // 発動時の効果処理。カードの【コスト】で選んだモンスターは最初の効果で出す。
-        val zoneBefore = locate(inst)?.zone
+        val movesBefore = inst.timesMoved
         summonReserve = reserved
         runOnActivationClauses(effect, controller, inst)
         summonReserve = null
 
-        // 効果自身がカードを動かしていたら、そのままにしておく。
-        if (locate(inst)?.zone == zoneBefore) {
-            disposeAfterActivation(inst, effect.afterActivationForCard(inst.card.kind))
+        // 効果自身がカードを動かしていたら（手札に戻した・セットし直した…）、そのままにしておく。領域の種類だけを
+        // 比べると、魔法・罠ゾーンに伏せ直したカードを動かなかったものとして墓地へ送ってしまう（[CardInstance.timesMoved]）。
+        if (inst.timesMoved == movesBefore) {
+            disposeAfterActivation(inst, effect.afterActivationForCard(inst.card.kind), written = effect.afterActivation != null)
         }
         return Activation.DONE
     }
@@ -4171,16 +4176,22 @@ class GameEngine(
             return Activation.DONE
         }
 
-        val zoneBefore = locate(inst)?.zone
+        val movesBefore = inst.timesMoved
         // 「このカードの発動時に」処理する効果は、番号の効果より先に処理する。
         if (isCardActivation) runOnActivationClauses(effect, controller, inst)
         summonReserve = reserved
         runClause(clause, controller, inst)
 
         // 【発動後】の処理。省略時は魔法・罠なら墓地へ、モンスターならそのまま。
-        // 効果自身がカードを動かしていたら、そのままにしておく。場を離れたあとの誘発も、片付けるものは無い。
-        if (!lastKnown && locate(inst)?.zone == zoneBefore) {
-            disposeAfterActivation(inst, effect.afterActivationFor(clauseIndex, inst.card.kind))
+        // 効果自身がカードを動かしていたら（手札に戻した・セットし直した…）、そのままにしておく（[CardInstance.timesMoved]）。
+        // 場を離れたあとの誘発（[lastKnown]）は、離れた先が墓地・除外ゾーンのときだけ、書いてある行き先へ動かす
+        // （「破壊された場合…【発動後】除外する」）。手札・デッキへ離れたカードは、そこで片付けない。
+        val after = effect.afterActivationFor(clauseIndex, inst.card.kind)
+        val written = (clause.afterActivation ?: effect.afterActivation) != null
+        val landed = locate(inst)?.zone
+        val disposable = !lastKnown || landed == ZoneType.GRAVEYARD || landed == ZoneType.BANISHED
+        if (disposable && inst.timesMoved == movesBefore) {
+            disposeAfterActivation(inst, after, written)
         }
         return Activation.DONE
     }
@@ -4545,9 +4556,33 @@ class GameEngine(
      * 動かしたら出来事も起こす（「このカードが墓地へ送られた場合」が、発動を終えた魔法でも起きる）。墓地へ行くのは
      * 魔法・罠のいつもの片付けなので、画面への合図は出さない（[BoardSignalKind] の決まり）。手札・デッキへ戻る・
      * 除外されるのは、いつもと違う行き先なので合図を出す。
+     *
+     * 墓地・除外ゾーンで使ったカードも、書いてある行き先（除外する・手札に戻す・デッキに戻す）へ動かす。ヘルプの
+     * 【発動後】は「使ったあと、そのカードをどうするか」で、墓地の効果に「除外する」と書けば、使うたびに墓地に残って
+     * 毎ターン使える、にはならない。省略時の決まり（魔法・罠は墓地へ、モンスターはそのまま）は場や手札から片付けるための
+     * ものなので、墓地・除外ゾーンでは何もしない。除外ゾーンのカードを墓地へ送るのは、「墓地へ送る」と書いてある
+     * とき（[written]）だけ。
      */
-    private suspend fun disposeAfterActivation(inst: CardInstance, after: AfterActivation) {
+    private suspend fun disposeAfterActivation(inst: CardInstance, after: AfterActivation, written: Boolean = false) {
         val zone = locate(inst)?.zone ?: return
+        if (zone == ZoneType.GRAVEYARD || zone == ZoneType.BANISHED) {
+            val to = when (after) {
+                AfterActivation.BANISH -> MoveDestination.BANISHED
+                AfterActivation.TO_HAND -> MoveDestination.HAND
+                AfterActivation.TO_DECK -> MoveDestination.DECK_TOP
+                AfterActivation.TO_GRAVE -> MoveDestination.GRAVEYARD.takeIf { written }
+                AfterActivation.STAY_ON_FIELD -> null
+            } ?: return
+            // もう行き先にある（除外ゾーンで使ったカードを「除外する」）。
+            val already = (to == MoveDestination.BANISHED && zone == ZoneType.BANISHED) ||
+                (to == MoveDestination.GRAVEYARD && zone == ZoneType.GRAVEYARD)
+            if (already) return
+            val events = relocate(inst, to)
+            // 墓地・除外ゾーンのカードは誰にでも見えていたので、手札に加えた合図に名前を出してよい。
+            if (to == MoveDestination.HAND) signalAddedToHand(inst, zone, wasPublic = true)
+            if (events.isNotEmpty()) emit(*events.toTypedArray())
+            return
+        }
         val onFieldOrHand =
             zone == ZoneType.SPELL_TRAP_ZONE || zone == ZoneType.MONSTER_ZONE || zone == ZoneType.HAND
         if (!onFieldOrHand) return
@@ -5219,6 +5254,7 @@ class GameEngine(
         controller.hand.remove(inst)
         // 手札で見せていたカードでも、裏側でセットしたら相手からは見えない（見せたのは手札にある間だけ）。
         inst.revealedUntilTurn = -1
+        inst.timesMoved++
         controller.monsterZones[zone] = inst
         controller.normalSummonsUsed += 1
         inst.summonedOnTurn = state.turn
@@ -5270,6 +5306,7 @@ class GameEngine(
         controller.hand.remove(inst)
         // 手札で見せていたカードでも、伏せたら相手からは見えない。
         inst.revealedUntilTurn = -1
+        inst.timesMoved++
         controller.spellTrapZones[zone] = inst
         inst.faceDown = true
         inst.setOnTurn = state.turn
