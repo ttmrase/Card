@@ -45,6 +45,7 @@ import com.cardforge.game.BoardSignalKind
 import com.cardforge.game.CardInstance
 import com.cardforge.game.GameState
 import com.cardforge.game.PlayerState
+import com.cardforge.game.hiddenLabel
 import com.cardforge.game.ownerIndexOf
 import com.cardforge.model.CardKind
 import com.cardforge.model.MasterData
@@ -424,6 +425,9 @@ fun DuelTable(
                         "${master.counterName(id.takeIf { it != "counter" })}×$n"
                     }
             ).joinToString("\n").ifEmpty { null },
+            // 札の攻守も、いまの値（効果での増減を入れた値）で見せる。
+            atk = if (card.card.kind == CardKind.MONSTER) engine.atkOf(card) else null,
+            def = if (card.card.kind == CardKind.MONSTER) engine.defOf(card) else null,
             onDismiss = { detail = null }
         )
     }
@@ -1018,21 +1022,27 @@ private fun CardSelectionDialog(
                                     }
                                 )
                         ) {
+                            // 答える人が知ってはいけない候補（相手の裏側のカードや手札）は、裏のまま名前を出さない（決定14）。
+                            val hidden = prompt.isHidden(card)
                             Row(
                                 Modifier.padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CardFace(card.card, Modifier.size(width = 34.dp, height = 47.dp))
+                                if (hidden) CardBack(Modifier.size(width = 34.dp, height = 47.dp))
+                                else CardFace(card.card, Modifier.size(width = 34.dp, height = 47.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(card.card.name, fontWeight = FontWeight.Bold)
                                     Text(
+                                        if (hidden) controller.state.hiddenLabel(card) else card.card.name,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (!hidden) Text(
                                         EffectTextRenderer.summary(card.card, master),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     val owner = controller.state.ownerIndexOf(card)
-                                    if (owner != null) {
+                                    if (owner != null && !hidden) {
                                         Text(
                                             controller.state.players[owner].name + "のカード",
                                             fontSize = 10.sp,

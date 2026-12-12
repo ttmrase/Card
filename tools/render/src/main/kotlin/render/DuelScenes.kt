@@ -46,11 +46,99 @@ object DuelScenes {
             put("duel-cancel${size.suffix}") { cancelSelections("duel-cancel${size.suffix}", size) }
             put("duel-options${size.suffix}") { optionPrompts("duel-options${size.suffix}", size) }
             put("duel-response${size.suffix}") { responsePrompts("duel-response${size.suffix}", size) }
+            put("duel-hidden${size.suffix}") { hiddenCards("duel-hidden${size.suffix}", size) }
         }
         // 戻る（デスクトップでは Esc）の扱い。見た目ではなく振る舞いの確認なので、大きさは1つだけ。
         put("duel-back") { backPresses("duel-back", sizes.first()) }
         // エンジンが出す合図（セット・反転・無効・命中・手札に加える）と、その音の順番。振る舞いの確認なので1つだけ。
         put("duel-signals") { engineSignals("duel-signals", sizes.first()) }
+    }
+
+    /**
+     * 決定14：相手の裏側のカードは、タップしても詳細が開かない。表のカードは開き、いまの攻守が札に出る。
+     * 効果の対象を選ぶ一覧では、相手の伏せたカードは裏のまま「CPUの裏側のカード」と出て、名前も効果も出ない。
+     */
+    private fun hiddenCards(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val alma = cpu.monsterZones[1]!!
+        alma.atkMod = 300
+        val breaker = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "砕きの術", kind = CardKind.SPELL,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            actions = listOf(
+                                com.cardforge.model.DestroyAction(
+                                    com.cardforge.model.CardScope(
+                                        who = PlayerRef.OPPONENT, zone = com.cardforge.model.ZoneType.FIELD
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        me.hand.add(0, breaker)
+        // デッキに無い名前にしておく（自分の手札に同じ名前があると、画面に名前があっても見分けられない）。
+        cpu.monsterZones[3] = CardInstance(
+            newId(), CardDef(id = newId(), name = "秘密の門番", kind = CardKind.MONSTER, level = 4, atk = 1000, def = 2000)
+        ).also { it.faceDown = true; it.position = com.cardforge.model.Position.DEFENSE }
+        cpu.spellTrapZones[2] = CardInstance(
+            newId(), CardDef(id = newId(), name = "秘密の結界", kind = CardKind.TRAP)
+        ).also { it.faceDown = true }
+        val notes = mutableListOf<String>()
+        val secretNames = listOf("秘密の門番", "秘密の結界")
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            if (size.suffix.isEmpty()) {
+                // 盤面の位置は 400x860 のときだけ分かっている（README）。相手モンスターの列 y=344。
+                tapAt(278f, 344f)
+                advance(400)
+                val leaked = secretNames.filter { exists(it) }
+                notes += "tap on the CPU's face-down monster: names on screen=$leaked"
+                shot("0-tap-face-down")
+                check(leaked.isEmpty()) { "face-down card opened: $leaked" }
+                tapAt(122f, 344f)
+                advance(500)
+                shot("1-tap-face-up")
+                notes += "tap on a face-up monster: live ATK 2400 shown=${exists("2400")}"
+                check(exists("2400")) { "face-up preview did not open with the live ATK" }
+                pressBack()
+            }
+            check(c.act { activateCard(breaker, me) }) { "activate refused" }
+            var guard = 0
+            // 問い合わせは、発動の帯が過ぎてから出る。
+            while (!exists("破壊するカードを選択") && guard++ < 60) advance(100)
+            advance(300)
+            val pick = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(pick != null) { "no selection" }
+            val hidden = pick.candidates.filter { pick.isHidden(it) }
+            notes += "candidates=${pick.candidates.size} hidden=${hidden.size}"
+            val leaked = secretNames.filter { exists(it) }
+            notes += "secret names on screen: $leaked; label shown: ${exists("CPUの裏側のカード")}"
+            shot("2-select")
+            check(hidden.size == 2 && leaked.isEmpty() && exists("CPUの裏側のカード")) { "hidden candidates shown" }
+            c.resolveSelection(listOf(alma), pick)
+            advance(1500)
+            shot("3-done")
+            println("$name ok: hidden=${hidden.size}")
+        }
+        note(name, notes)
+    }
+
+    /** 端末の「戻る」（デスクトップでは Esc）。開いている詳細を閉じる。 */
+    @OptIn(ExperimentalTestApi::class)
+    private fun Scene.pressBack() {
+        node("閉じる").performKeyInput { pressKey(Key.Escape) }
+        advance(400)
     }
 
     /**
@@ -140,6 +228,21 @@ object DuelScenes {
         }
 
         sceneAt(name, size.w, size.h, size.font, content = { Recorded(repo) { DuelTable(c, repo.library.master, {}, {}) } }) {
+            /**
+             * 画面が前の操作のあとを描き終えるのを待ってから操作する（入口は、描き直す前の古い画面からの操作を断る）。
+             * 断られ続けたら、そのときの様子を書いて止める。
+             */
+            fun actWhenReady(what: String, block: suspend com.cardforge.game.GameEngine.() -> Unit) {
+                repeat(40) {
+                    if (c.act(block)) return
+                    advance(100)
+                }
+                error(
+                    "$what: refused (busy=${c.busy} revision=${c.revision} prompt=${c.pendingPrompt?.javaClass?.simpleName} " +
+                        "signals=${s.signals.size} log=${s.log.size})"
+                )
+            }
+
             /** 自分への問い合わせには控えめに答えながら [ms] 進める。 */
             fun pump(ms: Long) {
                 var left = ms
@@ -158,36 +261,36 @@ object DuelScenes {
             advance(1800)
             android.media.SfxLog.reset()
             notes += "--- set a monster and a trap"
-            check(c.act { normalSummon(setMonster, me, asSet = true) }) { "セットできない" }
+            actWhenReady("set monster") { normalSummon(setMonster, me, asSet = true) }
             advance(200)
             shot("0-set-monster")
             pump(800)
-            check(c.act { setSpellTrap(setTrapCard, me) }) { "罠をセットできない" }
+            actWhenReady("set trap") { setSpellTrap(setTrapCard, me) }
             pump(900)
             notes += "--- flip summon"
-            check(c.act { changePosition(vel, me) }) { "反転召喚できない" }
+            actWhenReady("flip summon") { changePosition(vel, me) }
             advance(200)
             shot("1-flip")
             pump(900)
             notes += "--- to the battle phase"
-            c.act { advancePhase() }
+            actWhenReady("to battle") { advancePhase() }
             pump(1800)
             notes += "--- attack that the CPU negates"
-            check(c.act { declareAttack(vel, alma) }) { "攻撃できない" }
+            actWhenReady("first attack") { declareAttack(vel, alma) }
             pump(1600)
             shot("2-negated")
             pump(1600)
             notes += "--- attack on a face-down defender"
-            check(c.act { declareAttack(dragon, guardian) }) { "2回目の攻撃ができない" }
+            actWhenReady("second attack") { declareAttack(dragon, guardian) }
             advance(400)
             shot("3-attack")
             advance(300)
             shot("4-strike")
             pump(2400)
             notes += "--- to main phase 2, search the deck"
-            c.act { advancePhase() }
+            actWhenReady("to main 2") { advancePhase() }
             pump(1600)
-            check(c.act { activateCard(search, me) }) { "探索の書を発動できない" }
+            actWhenReady("search") { activateCard(search, me) }
             var guard = 0
             while (c.pendingPrompt == null && guard++ < 60) advance(100)
             val pick = c.pendingPrompt as? DuelPrompt.CardSelection
