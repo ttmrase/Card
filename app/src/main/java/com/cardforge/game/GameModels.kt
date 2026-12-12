@@ -431,6 +431,12 @@ class GameState(
     var winnerIndex by mutableStateOf<Int?>(null)
     var finished by mutableStateOf(false)
 
+    /**
+     * 決着の中身（誰が・なぜ負けたか）。エンジンが決着をつけたときに入る。決着前は null
+     * （[finished] を直接書き換えた場合も null のまま）。
+     */
+    var outcome by mutableStateOf<DuelOutcome?>(null)
+
     /** ログの文。両方のプレイヤーが読むので、知ってはいけないカードの名前は入れない（決定14）。 */
     val log: SnapshotStateList<String> = mutableStateListOf()
 
@@ -547,6 +553,35 @@ class GameState(
         /** 残しておくログの行数。 */
         const val MAX_LOG = 300
     }
+}
+
+/** 決着の理由。 */
+enum class DuelEndReason {
+    /** ライフが0になった。 */
+    LIFE_ZERO,
+
+    /** ドローするカードがデッキに無かった。 */
+    DECK_OUT,
+
+    /** 降参した。 */
+    SURRENDER,
+
+    /** それ以外（エンジンの外から決着をつけた場合など）。 */
+    OTHER
+}
+
+/**
+ * 決着の中身（[GameState.outcome]）。[loserIndex] は負けた側（降参したなら降参した人）、[text] は
+ * 「Aが降参した」「Bのライフが0になった」のような理由の文（ログの決着の行の前半と同じ）。
+ */
+data class DuelOutcome(
+    val winnerIndex: Int?,
+    val reason: DuelEndReason,
+    val loserIndex: Int?,
+    val text: String
+) {
+    /** 降参した人。降参で決着したのでなければ null。 */
+    val concededBy: Int? get() = loserIndex.takeIf { reason == DuelEndReason.SURRENDER }
 }
 
 /** ログの1行の種類。画面が色分けや絞り込みに使う。 */

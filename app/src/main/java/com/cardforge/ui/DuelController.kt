@@ -13,6 +13,10 @@ import com.cardforge.model.Library
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** エンジンが待っているプレイヤーへの問い合わせ。 */
@@ -141,6 +145,9 @@ class DuelController(
     /** いま動いている操作。終わると完了する。動いていなければ null。 */
     private var running: CompletableDeferred<Unit>? = null
 
+    /** いま動いている操作のコルーチン（プレイヤーの操作か、AI の1ターン）。降参したときに打ち切る。 */
+    private var runningJob: Job? = null
+
     /** 画面のコルーチンの置き場。画面が出ている間だけ入っている。 */
     private var scope: CoroutineScope? = null
 
@@ -237,7 +244,9 @@ class DuelController(
         if (shown != null && shown != revision) return false
         val ticket = begin() ?: return false
         // 画面を離れて、動き出す前に止められた場合でも、必ず後片付けをする。
-        scope.launch { guarded(block) }.invokeOnCompletion { end(ticket) }
+        val job = scope.launch { guarded(block) }
+        runningJob = job
+        job.invokeOnCompletion { end(ticket) }
         return true
     }
 
@@ -260,6 +269,7 @@ class DuelController(
     private fun end(ticket: CompletableDeferred<Unit>) {
         if (running !== ticket) return
         running = null
+        runningJob = null
         // 答えを待つ処理はもう無いので、出たままの問い合わせがあれば片付ける。
         pendingPrompt = null
         revision++
@@ -429,16 +439,47 @@ class DuelController(
         val turn = state.turn
         aiThinking = true
         try {
-            val completed = guarded { ai.playTurn() }
-            // 途中で打ち切られると、相手の番のまま進まなくなる。
-            // ターンだけは終わらせて、デュエルを続けられるようにする。
-            if (!completed && !state.finished && state.turnPlayerIndex == aiIndex && state.turn == turn) {
-                guarded { endTurnImmediately() }
+            // AI の1ターンは子のコルーチンで打つ。降参（[concede]）はこれだけを打ち切り、呼び出し元は止めない。
+            coroutineScope {
+                runningJob = launch {
+                    val completed = guarded { ai.playTurn() }
+                    // 途中で打ち切られると、相手の番のまま進まなくなる。
+                    // ターンだけは終わらせて、デュエルを続けられるようにする。
+                    if (!completed && !state.finished && state.turnPlayerIndex == aiIndex && state.turn == turn) {
+                        guarded { endTurnImmediately() }
+                    }
+                }
             }
         } finally {
             aiThinking = false
             end(ticket)
         }
+    }
+
+    // -- 降参 -----------------------------------------------------------------
+
+    /**
+     * [playerIndex] が降参する。相手の勝ちで決着する（[GameState.outcome] に降参した人が残る）。
+     *
+     * いつでもできる：問い合わせの答え待ちの最中でも、AI の番の途中でも。動いている操作はその場で打ち切る。
+     * 出ていた問い合わせは消え、打ち切った操作の続き（効果の処理・AI の次の手・あとからの問い合わせ）は起きない。
+     * 操作中の印（[busy]）は、打ち切った操作の後片付けで下りる（同じコルーチンの置き場が次に動いたとき）。
+     *
+     * もう決着がついていれば何もせずに false。
+     */
+    fun concede(playerIndex: Int): Boolean {
+        if (state.finished || playerIndex !in state.players.indices) return false
+        engineRef.surrender(playerIndex)
+        // もう答えられない問い合わせは、すぐに片付ける。
+        pendingPrompt = null
+        val job = runningJob
+        if (job != null) {
+            job.cancel(CancellationException("降参した"))
+        } else if (running == null) {
+            // 何も動いていなければ、決着を描き直してもらうだけ。
+            revision++
+        }
+        return true
     }
 
     companion object {
@@ -481,6 +522,8 @@ class DuelController(
             val deferred = CompletableDeferred<List<CardInstance>>()
             // 画面の「決定」は min 枚選ぶまで押せない。候補より多くを求める問い合わせは
             // エンジンが出さないはずだが、出てしまっても先へ進めるよう、候補の枚数までに抑える。
+            // 打ち切られた操作（降参など）からは、もう問い合わせを出さない。
+            currentCoroutineContext().ensureActive()
             val least = min.coerceIn(0, candidates.size)
             pendingPrompt = DuelPrompt.CardSelection(
                 playerIndex, prompt, candidates, least, max.coerceAtLeast(least), deferred, info.subject, info
@@ -508,6 +551,8 @@ class DuelController(
             prompt: String,
             info: PromptInfo
         ): Boolean {
+            // 打ち切られた操作（降参など）からは、もう問い合わせを出さない。
+            currentCoroutineContext().ensureActive()
             val deferred = CompletableDeferred<Boolean>()
             pendingPrompt = DuelPrompt.Confirm(playerIndex, prompt, deferred, info.subject, info)
             return deferred.await()
@@ -528,6 +573,8 @@ class DuelController(
             // 選ぶものが1つしかなくても、やめられる問い合わせなら聞く（やめる機会を残す）。
             if (options.isEmpty()) return 0
             if (options.size == 1 && !info.cancellable) return 0
+            // 打ち切られた操作（降参など）からは、もう問い合わせを出さない。
+            currentCoroutineContext().ensureActive()
             val deferred = CompletableDeferred<Int>()
             pendingPrompt = DuelPrompt.Options(playerIndex, prompt, options, deferred, info)
             return deferred.await()

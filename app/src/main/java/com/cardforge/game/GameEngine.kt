@@ -1880,7 +1880,7 @@ class GameEngine(
             // 決着の一撃は誘発を起こさないが、画面には見せる。
             announce(event)
             player.life = 0
-            finish(state.opponentOf(player).index, "${player.name}のライフが0になった")
+            finish(state.opponentOf(player).index, "${player.name}のライフが0になった", DuelEndReason.LIFE_ZERO, player.index)
             return
         }
         emit(event)
@@ -1899,7 +1899,7 @@ class GameEngine(
         repeat(count) {
             if (state.finished) return
             if (player.deck.isEmpty()) {
-                finish(state.opponentOf(player).index, "${player.name}のデッキが尽きた")
+                finish(state.opponentOf(player).index, "${player.name}のデッキが尽きた", DuelEndReason.DECK_OUT, player.index)
                 return
             }
             val card = player.deck.removeAt(0)
@@ -1910,10 +1910,20 @@ class GameEngine(
         emit(GameEvent(GameEventType.CARD_DRAWN, player.index, amount = count, cards = drawn))
     }
 
-    fun finish(winnerIndex: Int?, reason: String) {
+    /**
+     * 決着をつける。[reason] は理由の文（ログと [GameState.outcome] に入る）、[cause] はその種類、
+     * [loserIndex] は負けた側。もう決着がついていれば何もしない。
+     */
+    fun finish(
+        winnerIndex: Int?,
+        reason: String,
+        cause: DuelEndReason = DuelEndReason.OTHER,
+        loserIndex: Int? = null
+    ) {
         if (state.finished) return
         state.finished = true
         state.winnerIndex = winnerIndex
+        state.outcome = DuelOutcome(winnerIndex, cause, loserIndex, reason)
         val winner = winnerIndex?.let { state.players[it].name } ?: "引き分け"
         log("$reason。勝者: $winner", LogKind.RESULT, winnerIndex?.let { state.players[it] })
     }
@@ -5143,8 +5153,12 @@ class GameEngine(
         startNextTurn()
     }
 
+    /**
+     * [playerIndex] が降参する。相手の勝ちで決着し、[GameState.outcome] に降参した人が残る。
+     * 盤面には触らない（処理の途中で降参したときに、続きを打ち切るのは画面の入口 [com.cardforge.ui.DuelController.concede] の役目）。
+     */
     fun surrender(playerIndex: Int) {
-        finish(1 - playerIndex, "${state.players[playerIndex].name}が降参した")
+        finish(1 - playerIndex, "${state.players[playerIndex].name}が降参した", DuelEndReason.SURRENDER, playerIndex)
     }
 
     // =======================================================================
