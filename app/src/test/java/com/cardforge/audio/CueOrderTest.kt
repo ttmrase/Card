@@ -136,7 +136,13 @@ class CueOrderTest {
         for (speed in listOf(1f, 1.6f, 2.5f)) {
             val state = battle()
             val kinds = state.signals.map { it.kind }
-            assertTrue("the engine queued $kinds", kinds.take(3) == listOf(BoardSignalKind.ATTACK, BoardSignalKind.DAMAGE, BoardSignalKind.DESTROYED))
+            // 攻撃の宣言、当たった瞬間（STRIKE。当たる音はここで鳴る）、ダメージ、破壊の順。
+            assertTrue(
+                "the engine queued $kinds",
+                kinds.take(4) == listOf(
+                    BoardSignalKind.ATTACK, BoardSignalKind.STRIKE, BoardSignalKind.DAMAGE, BoardSignalKind.DESTROYED
+                )
+            )
             val log = play(state, speed)
             val hit = log.indexOfFirst { it.endsWith("sound ATTACK_HIT") }
             val damage = log.indexOfFirst { it.endsWith("sound DAMAGE") || it.endsWith("sound DAMAGE_BIG") }

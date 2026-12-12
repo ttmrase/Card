@@ -52,7 +52,7 @@ fun startSoundOf(signal: BoardSignal, viewer: Int?): SoundCue? = when (signal.ki
     BoardSignalKind.ACTIVATED ->
         SoundCue(if (signal.card?.card?.kind == CardKind.TRAP) Sfx.ACTIVATE_TRAP else Sfx.ACTIVATE)
 
-    // 振りかぶる音。当たる音は山場で鳴らす（cueSoundOf）。
+    // 振りかぶる音（攻撃の宣言）。当たる音は、当たった瞬間の STRIKE で鳴らす。
     BoardSignalKind.ATTACK -> SoundCue(Sfx.ATTACK_SWING)
     BoardSignalKind.TARGETED -> SoundCue(Sfx.TARGET)
     BoardSignalKind.DESTROYED -> SoundCue(Sfx.DESTROY)
@@ -65,8 +65,8 @@ fun startSoundOf(signal: BoardSignal, viewer: Int?): SoundCue? = when (signal.ki
     BoardSignalKind.DRAW -> SoundCue(Sfx.DRAW)
     BoardSignalKind.SET -> SoundCue(Sfx.SET)
     BoardSignalKind.FLIPPED -> SoundCue(Sfx.FLIP)
-    // 攻撃が当たった瞬間そのものの合図。これが出るようになったら、
-    // ATTACK の山場で鳴らしている当たる音（cueSoundOf）は外すこと。二重に鳴らさないため。
+    // 攻撃が当たった瞬間そのものの合図。当たる音はここだけで鳴らす（ATTACK の山場では鳴らさない）。
+    // 応答で無効にされた攻撃は STRIKE が来ないので、当たる音もしない。
     BoardSignalKind.STRIKE -> SoundCue(Sfx.ATTACK_HIT)
     BoardSignalKind.NEGATED -> SoundCue(Sfx.NEGATE)
     // ドローと同じ紙の音を少し高くして、「引いた」のではなく「加えた」と聞き分けられるようにする。
@@ -91,15 +91,17 @@ fun startHapticOf(signal: BoardSignal, viewer: Int?): Haptic? {
     }
 }
 
-/** 演出の山場（攻撃が当たる瞬間）で鳴らす音。無ければ null。 */
-fun cueSoundOf(signal: BoardSignal): SoundCue? = when (signal.kind) {
-    BoardSignalKind.ATTACK -> SoundCue(Sfx.ATTACK_HIT)
-    else -> null
-}
+/**
+ * 演出の山場で鳴らす音。無ければ null。
+ *
+ * 攻撃が当たる音は、エンジンが当たった瞬間に出す STRIKE の始まりで鳴らす（[startSoundOf]）。
+ * ATTACK（宣言）の山場では鳴らさない。両方で鳴らすと、1回の攻撃で当たる音が2度求められる。
+ */
+@Suppress("UNUSED_PARAMETER")
+fun cueSoundOf(signal: BoardSignal): SoundCue? = null
 
-/** 演出の山場に合わせる振動。無ければ null。 */
+/** 演出の山場に合わせる振動。無ければ null。当たった手応えは STRIKE の始まり（[startHapticOf]）。 */
 fun cueHapticOf(signal: BoardSignal): Haptic? = when (signal.kind) {
-    BoardSignalKind.ATTACK -> Haptic.TAP
     // 召喚されたカードが場に降りる瞬間。
     BoardSignalKind.SUMMONED -> Haptic.TICK
     else -> null

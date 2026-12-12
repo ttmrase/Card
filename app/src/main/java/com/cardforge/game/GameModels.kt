@@ -85,37 +85,75 @@ class CardInstance(
     }
 }
 
-/** 画面に見せる出来事の種類。演出と音を選ぶのに使う。 */
+/**
+ * 画面に見せる出来事の種類。演出と音を選ぶのに使う。
+ *
+ * ## 合図を出す時と順番
+ *
+ * どの合図も、エンジンが盤面を書き換えた**あと**に積む。画面は合図の番が来るまで、場を離れたカードを
+ * 残像で描き、召喚されたカードを隠す（DuelFx）。同じ処理の中の合図は、起きた順に積む:
+ *
+ * - 通常召喚: [SUMMONED]（相手の応答を聞いたあと）。無効にされたら [NEGATED] → [DESTROYED]。
+ * - モンスターのセット・魔法罠のセット・効果でのセット: [SET]（置いたあと）。応答は無い。
+ * - 反転召喚: [FLIPPED]（[BoardSignal.flip] = FLIP_SUMMON）。効果で表にした: [FLIPPED]（EFFECT）。
+ *   効果で表のモンスターを裏にした: [SET]（[BoardSignal.from] = [BoardSignal.to] = MONSTER_ZONE）。
+ * - 発動: [ACTIVATED] → （相手の応答の [ACTIVATED] …）→ 無効にされたら [NEGATED] → その後片付け
+ *   （モンスターなら [DESTROYED]。魔法・罠が墓地へ行くのは合図にならない）。
+ * - 攻撃: [ATTACK]（宣言）→ （攻撃の誘発・応答）→ 無効にされたら [NEGATED] で終わり。
+ *   続くなら、裏側の相手を表にして [FLIPPED]（ATTACKED）→ [STRIKE]（当たった瞬間。戦闘の結果つき）
+ *   → [DAMAGE]（戦闘ダメージがあれば）→ [DESTROYED]（攻撃された側が先、相打ちなら次に攻撃した側）。
+ *   中断（フェイズが終わる・攻撃したモンスターが場を離れた・攻撃対象にできない）なら [STRIKE] は出ない。
+ * - サーチ・墓地や除外からの回収: （選んだなら [TARGETED]）→ [ADDED_TO_HAND]。
+ *   場から手札へ戻したときは [ADDED_TO_HAND] ではなく [RETURNED]（[BoardSignal.to] = HAND）。
+ * - ドロー: [DRAW] 1つ（[BoardSignal.amount] 枚、[BoardSignal.cards] に引いたカード）。
+ *   通常のドローにも効果のドローにも [ADDED_TO_HAND] は出さない（音と演出を二重にしないため）。
+ */
 enum class BoardSignalKind(val label: String) {
     TURN_START("ターン開始"),
     SUMMONED("召喚"),
     ACTIVATED("発動"),
+
+    /** 攻撃の宣言。当たる瞬間は別の [STRIKE]。応答で無効になれば [STRIKE] は来ない。 */
     ATTACK("攻撃"),
     TARGETED("対象"),
     DESTROYED("破壊"),
     SENT_TO_GRAVEYARD("墓地へ"),
     BANISHED("除外"),
+
+    /** 場から手札かデッキへ戻った。行き先は [BoardSignal.to]（HAND か DECK）。 */
     RETURNED("戻る"),
     VANISHED("消滅"),
     DAMAGE("ダメージ"),
     RECOVER("回復"),
     DRAW("ドロー"),
 
-    // ここから下は、演出と音の受け口だけを先に用意したもの。エンジンはまだ出していない。
-
-    /** カードを裏向きで置いた。相手のカードの名前や表は、演出でも字幕でも見せないこと。 */
+    /**
+     * カードを裏向きで置いた。[BoardSignal.from] は元の場所（手札・デッキ・墓地、効果で裏にしたなら MONSTER_ZONE）、
+     * [BoardSignal.to] は置いた場所（MONSTER_ZONE か SPELL_TRAP_ZONE）、[BoardSignal.text] はプレイヤーの名前。
+     * 相手のカードの名前や表は、演出でも字幕でも見せないこと（[BoardSignal.cardHiddenFrom]）。
+     */
     SET("セット"),
 
-    /** 裏向きのカードが表になった。 */
+    /** 裏向きのカードが表になった。理由は [BoardSignal.flip]。表になったので名前は誰に見せてもよい。 */
     FLIPPED("反転"),
 
-    /** 攻撃が当たった瞬間。[ATTACK]（攻撃の宣言と突進）とは別に出す。 */
+    /**
+     * 攻撃が当たった瞬間（ダメージ計算の直前）。[ATTACK]（宣言）とは別に出す。
+     * [BoardSignal.card] が攻撃したモンスター、[BoardSignal.target] が攻撃されたモンスター（直接攻撃なら null）、
+     * [BoardSignal.amount] が戦闘ダメージ、[BoardSignal.battle] が結果（誰が破壊されるか、誰がダメージを受けるか）。
+     */
     STRIKE("命中"),
 
-    /** 発動や効果が無効になった。 */
+    /**
+     * 発動・召喚・攻撃が無効になった。何が無効になったかは [BoardSignal.negated]、無効にされたカードは
+     * [BoardSignal.card]、無効にしたカードは [BoardSignal.by]。
+     */
     NEGATED("無効"),
 
-    /** デッキや墓地からカードを手札に加えた（通常のドロー以外）。 */
+    /**
+     * デッキ・墓地・除外ゾーンからカードを手札に加えた（通常のドロー以外。場からなら [RETURNED]）。
+     * [BoardSignal.from] が元の場所、[BoardSignal.playerIndex] が手札の持ち主。
+     */
     ADDED_TO_HAND("手札に加える");
 
     /** そのカードが元の場所から去る出来事か。 */
@@ -124,26 +162,129 @@ enum class BoardSignalKind(val label: String) {
             this == RETURNED || this == VANISHED
 }
 
+/** 裏側のカードが表になった理由（[BoardSignalKind.FLIPPED]）。 */
+enum class FlipCause {
+    /** プレイヤーが表にした（反転召喚）。 */
+    FLIP_SUMMON,
+
+    /** 攻撃されて表になった。 */
+    ATTACKED,
+
+    /** 効果で表にした。 */
+    EFFECT
+}
+
+/** 何が無効になったか（[BoardSignalKind.NEGATED]）。 */
+enum class NegatedAction(val label: String) {
+    ACTIVATION("発動"),
+    SUMMON("召喚"),
+    ATTACK("攻撃")
+}
+
+/** 戦闘の決着の形（攻撃した側から見て）。 */
+enum class BattleOutcome {
+    /** 直接攻撃。 */
+    DIRECT,
+
+    /** 攻撃した側の勝ち。攻撃されたモンスターが破壊される（耐性があれば残る）。 */
+    ATTACKER_WINS,
+
+    /** 攻撃表示の相手の方が強かった。攻撃したモンスターが破壊される。 */
+    DEFENDER_WINS,
+
+    /** 攻撃表示どうしで攻撃力が同じ。両方が破壊される。 */
+    BOTH_DESTROYED,
+
+    /** 守備表示の相手の守備力の方が高かった。どちらも破壊されず、攻撃した側がダメージを受ける。 */
+    BLOCKED,
+
+    /** 守備表示の相手の守備力と同じだった。何も起きない（相殺）。 */
+    STANDOFF
+}
+
+/**
+ * 戦闘1回の結果。[BoardSignalKind.STRIKE] に付ける。
+ *
+ * 当たった瞬間（ダメージ計算の直前）に、エンジンと同じ判定（耐性・「ダメージを与えられない／受けない」）で
+ * 計算したもの。このあとの [BoardSignalKind.DAMAGE]・[BoardSignalKind.DESTROYED] が実際に起きたこと。
+ * ダメージで決着がつくと破壊は起きないし、ダメージで誘発した効果が割り込めば、ずれることもある。
+ */
+data class BattleResult(
+    val outcome: BattleOutcome,
+    /** 攻撃したモンスター。 */
+    val attacker: CardInstance,
+    /** 攻撃されたモンスター。直接攻撃なら null。 */
+    val defender: CardInstance?,
+    val attackerPlayer: Int,
+    val defenderPlayer: Int,
+    /** 比べた値：攻撃したモンスターの攻撃力。 */
+    val attack: Int,
+    /** 比べた値：攻撃されたモンスターの攻撃力（攻撃表示）か守備力（守備表示）。直接攻撃なら null。 */
+    val defense: Int? = null,
+    /** 攻撃されたモンスターが守備表示だったか。 */
+    val defenderInDefense: Boolean = false,
+    /** この戦闘で破壊されるモンスター（耐性で残るものは入れない）。 */
+    val destroyed: List<CardInstance> = emptyList(),
+    /** 戦闘で破壊されるはずだったが、耐性で残るモンスター。 */
+    val survived: List<CardInstance> = emptyList(),
+    /** 戦闘ダメージ。無ければ 0。 */
+    val damage: Int = 0,
+    /** 戦闘ダメージを受けるプレイヤー。無ければ null。 */
+    val damagedPlayer: Int? = null,
+    /** ダメージが出るはずだったが、「与えられない・受けない」の制限で 0 になった。 */
+    val damagePrevented: Boolean = false
+)
+
 /**
  * 画面に見せる出来事1つ。
  *
  * 演出を盤面の正しい場所に出せるよう、どのカード・どのプレイヤーの出来事かを添える。
+ * 演出は [text] を読み解かずに、ここに並ぶデータで見せ方を決める（[text] は字幕にそのまま出す文）。
  */
 data class BoardSignal(
     val id: Long,
     val kind: BoardSignalKind,
+    /** 字幕に出す文。両方のプレイヤーが読むので、知ってはいけないカードの名前は入れない（決定14）。 */
     val text: String,
     /** 出来事の主役のカード。 */
     val card: CardInstance? = null,
     /** 出来事の起きた側のプレイヤー。ダメージなら受けた側。 */
     val playerIndex: Int? = null,
-    /** ダメージ・回復の量、ドローした枚数。 */
+    /** ダメージ・回復の量、ドローした枚数、戦闘ダメージ（[BoardSignalKind.STRIKE]）。 */
     val amount: Int = 0,
-    /** 攻撃宣言で、攻撃されたモンスター。直接攻撃なら null。 */
+    /** 攻撃宣言と命中で、攻撃されたモンスター。直接攻撃なら null。 */
     val target: CardInstance? = null,
     /** ダメージ・回復の直前のライフ。演出が始まるまで前の値を見せるのに使う。 */
-    val lifeBefore: Int? = null
-)
+    val lifeBefore: Int? = null,
+    /** カードが元いた場所（[BoardSignalKind.SET]・[BoardSignalKind.ADDED_TO_HAND]・[BoardSignalKind.FLIPPED]）。 */
+    val from: ZoneType? = null,
+    /** カードの行き先（[BoardSignalKind.SET]・[BoardSignalKind.RETURNED]・[BoardSignalKind.ADDED_TO_HAND]）。 */
+    val to: ZoneType? = null,
+    /** [BoardSignalKind.FLIPPED] の理由。 */
+    val flip: FlipCause? = null,
+    /** [BoardSignalKind.NEGATED] で無効になったもの。 */
+    val negated: NegatedAction? = null,
+    /** [BoardSignalKind.NEGATED] で、無効にしたカード（応答で発動したカード）。 */
+    val by: CardInstance? = null,
+    /** [BoardSignalKind.STRIKE] の戦闘の結果。 */
+    val battle: BattleResult? = null,
+    /** [BoardSignalKind.DRAW] で引いたカード（引いた順）。何のカードかは、引いた人にしか見せてはいけない。 */
+    val cards: List<CardInstance> = emptyList(),
+    /**
+     * 合図を出した時点で、[card] が何のカードかを知ってはいけないプレイヤー（決定14）。空なら両方が知ってよい。
+     * 演出は、見ている人がここに入っていれば、そのカードの表や名前を描かない。
+     */
+    val cardHiddenFrom: Set<Int> = emptySet(),
+    /** [target] について同じ。 */
+    val targetHiddenFrom: Set<Int> = emptySet()
+) {
+    /**
+     * 見る人 [viewer] が、[card] の表や名前を見てよいか。null は「両方のプレイヤー」
+     * （2人で1台の画面や、字幕のように2人とも見るもの）。
+     */
+    fun cardKnownTo(viewer: Int?): Boolean =
+        if (viewer == null) cardHiddenFrom.isEmpty() else viewer !in cardHiddenFrom
+}
 
 /**
  * 「このターン、〜以外を特殊召喚できない」のような制限。
@@ -264,9 +405,22 @@ class GameState(
         playerIndex: Int? = null,
         amount: Int = 0,
         target: CardInstance? = null,
-        lifeBefore: Int? = null
+        lifeBefore: Int? = null,
+        from: ZoneType? = null,
+        to: ZoneType? = null,
+        flip: FlipCause? = null,
+        negated: NegatedAction? = null,
+        by: CardInstance? = null,
+        battle: BattleResult? = null,
+        cards: List<CardInstance> = emptyList()
     ) {
-        val made = BoardSignal(signalSeq++, kind, text, card, playerIndex, amount, target, lifeBefore)
+        // 誰がそのカードを知ってよいかは、積んだ時点の盤面で決める（Visibility.kt）。
+        val made = BoardSignal(
+            signalSeq++, kind, text, card, playerIndex, amount, target, lifeBefore,
+            from = from, to = to, flip = flip, negated = negated, by = by, battle = battle, cards = cards,
+            cardHiddenFrom = card?.let { hiddenFrom(it) } ?: emptySet(),
+            targetHiddenFrom = target?.let { hiddenFrom(it) } ?: emptySet()
+        )
         signals.add(made)
         // 画面が見ていない場合に溜まり続けないよう、古いものは捨てる。
         while (signals.size > MAX_SIGNALS) signals.removeAt(0)
