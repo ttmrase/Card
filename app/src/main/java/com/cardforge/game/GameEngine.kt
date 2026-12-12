@@ -111,6 +111,15 @@ class GameEngine(
     private var activationDepth = 0
 
     /**
+     * いま途中にある、ターンの始まり（[startNextTurn] のドローフェイズからメインフェイズ1に入るまで）の数。
+     * 始まったばかりのターンを効果が終わらせると、その中で次のターンが始まって増えていく。
+     */
+    private var turnStartDepth = 0
+
+    /** 始まったばかりのターンを、効果だけで続けて終わらせられる回数（両方のプレイヤーに1回ずつ）。 */
+    private val MAX_TURNS_ENDED_AT_START = 2
+
+    /**
      * いま発動を処理している最中のカード。
      * 解決の途中で同じカードをもう一度発動できてしまうのを防ぐ。
      */
@@ -2715,11 +2724,21 @@ class GameEngine(
      * 誘発効果（[isTriggeredBy]）と同じ決まりで見る。カードは【場所】に実際に置かれている
      * 必要があり（手札の魔法を場に出してまでは起こさない）、裏側のモンスターの効果は起きない。
      */
+    /**
+     * このターンにもう起きた、フェイズの【強制】の効果（[phaseMandatoryKey]）。ターンが変わると忘れる。
+     * 「エンドフェイズに、ターンを終了する」のような効果が、同じフェイズにもう一度入ったときに
+     * また起きて、終わらなくなるのを防ぐ。1つの効果は、1つのフェイズに1度だけ起きる。
+     */
+    private val phaseMandatoryFired = mutableSetOf<String>()
+
+    private fun phaseMandatoryKey(inst: CardInstance, index: Int) = "${inst.uid}#$index@${state.phase}"
+
     private fun phaseMandatoryReady(inst: CardInstance, index: Int, controller: PlayerState): Boolean {
         val effect = effectOf(inst) ?: return false
         val clause = effect.clauses.getOrNull(index) ?: return false
         if (!clause.hasWork || !isPhaseMandatory(effect, index)) return false
         if (state.phase !in effect.phasesFor(index)) return false
+        if (phaseMandatoryKey(inst, index) in phaseMandatoryFired) return false
         if (inst.uid in resolvingCards) return false
         if (!activationAllowed(inst, controller)) return false
         if (!isInLocation(inst, effectiveLocations(effect, index))) return false
@@ -3460,6 +3479,13 @@ class GameEngine(
         val kind = pendingAdvance ?: return
         pendingAdvance = null
         if (state.finished) return
+        // 始まったばかりのターンが効果で終わり、次のターンもまた始まるところで終わる、が続いている。
+        // 両方のプレイヤーの「ドローフェイズに、ターンを終了する」（【強制】）のような組み合わせで、誰も何もできないまま
+        // ターンだけが進み続けるのを、ここで止める。そのターンは普通に続く。
+        if (turnStartDepth > MAX_TURNS_ENDED_AT_START) {
+            log("効果だけでターンが続けて終わったため、このターンはフェイズを進めない。", LogKind.PHASE, state.turnPlayer)
+            return
+        }
         when (kind) {
             PhaseAdvance.SKIP_PHASE -> {
                 log("${state.phase.label}をスキップした。", LogKind.PHASE, state.turnPlayer)
@@ -3469,8 +3495,10 @@ class GameEngine(
             PhaseAdvance.TO_END_PHASE -> {
                 if (state.phase != Phase.END) {
                     log("エンドフェイズになった。", LogKind.PHASE, state.turnPlayer)
+                    // 途中のフェイズの効果がターンを終えたら、そこで止める。新しいターンまでエンドフェイズへ進めない。
+                    val turn = state.turn
                     var guard = 0
-                    while (state.phase != Phase.END && !state.finished && guard++ < 5) {
+                    while (state.phase != Phase.END && !state.finished && state.turn == turn && guard++ < 5) {
                         advancePhase()
                     }
                 }
@@ -4970,8 +4998,8 @@ class GameEngine(
 
             Phase.MAIN2 -> {
                 state.phase = Phase.END
-                offerPhaseActivations()
-                runEndPhase()
+                // エンドフェイズの効果がフェイズやターンを進めたら、手札の上限はもうこのターンのものではない。
+                if (offerPhaseActivations()) runEndPhase()
             }
 
             Phase.END -> startNextTurn()
@@ -4983,9 +5011,13 @@ class GameEngine(
      *
      * エンドフェイズのように手が出せないフェイズでも、
      * 「エンドフェイズに発動できる」効果を使えるようにするための窓口。
+     *
+     * 終わったときにまだ同じターンの同じフェイズにいれば true。効果がフェイズやターンを進めた
+     * （その先の処理はもう済んでいる）か、決着がついたら false。呼んだ側は false なら自分の続き
+     * （ドロー・手札の上限・次のターン）をしてはいけない。新しいフェイズの分を2度することになる。
      */
-    private suspend fun offerPhaseActivations() {
-        if (state.finished) return
+    private suspend fun offerPhaseActivations(): Boolean {
+        if (state.finished) return false
         val turn = state.turn
         val phase = state.phase
         // 発動した効果がフェイズやターンを進めたら、そこから先は新しいフェイズの側で聞く。
@@ -4994,7 +5026,7 @@ class GameEngine(
 
         // 【強制】の効果は、聞かずに必ず発動する。断れないし、「このターンは応答しない」でも消えない。
         for (player in order) {
-            if (!samePhase()) return
+            if (!samePhase()) return false
             runPhaseMandatoryEffects(player, ::samePhase)
         }
 
@@ -5025,11 +5057,12 @@ class GameEngine(
                 activateCard(card, player)
             }
         }
+        return samePhase()
     }
 
     /**
      * [player] のカードの、いまのフェイズの【強制】の効果をすべて発動する。
-     * 1つの効果は、このフェイズに1度だけ。強制なので、コストの選択もやめられない。
+     * 1つの効果は、このフェイズに1度だけ（[phaseMandatoryFired]）。強制なので、コストの選択もやめられない。
      */
     private suspend fun runPhaseMandatoryEffects(player: PlayerState, samePhase: () -> Boolean) {
         val cards = (
@@ -5042,6 +5075,7 @@ class GameEngine(
                 // 前の効果で動いたカードもあるので、1つずつその場で確かめる。
                 if (locate(inst)?.player !== player) break
                 if (!phaseMandatoryReady(inst, index, player)) continue
+                phaseMandatoryFired += phaseMandatoryKey(inst, index)
                 activateClause(inst, index, player, cancellable = false)
             }
         }
@@ -5055,8 +5089,9 @@ class GameEngine(
         }
     }
 
-    /** エンドフェイズの手札上限（6枚）処理。 */
+    /** エンドフェイズの手札上限（6枚）処理。決着がついた後は何も聞かない。 */
     private suspend fun runEndPhase() {
+        if (state.finished) return
         val player = state.turnPlayer
         val excess = player.hand.size - 6
         if (excess > 0) {
@@ -5074,9 +5109,11 @@ class GameEngine(
         if (state.finished) return
         state.turnPlayerIndex = 1 - state.turnPlayerIndex
         state.turn += 1
+        val turn = state.turn
 
         state.eventsThisTurn.clear()
         lastHandled = emptyList()
+        phaseMandatoryFired.clear()
         state.players.forEach { player ->
             player.normalSummonsUsed = 0
             player.normalSummonLimit = 1
@@ -5096,11 +5133,18 @@ class GameEngine(
             playerIndex = player.index,
             amount = state.turn
         )
-        offerPhaseActivations()
-        draw(player, 1)
-        if (!state.finished) {
+        turnStartDepth++
+        try {
+            // ドローフェイズの効果がフェイズを飛ばしたりターンを終えたりしたら、ドローもメインフェイズ1も
+            // もうその効果の側で済んでいる（または飛ばされた）。ここで続けると、相手のターンにドローしてしまう。
+            if (!offerPhaseActivations()) return
+            draw(player, 1)
+            // ドローで起きた効果がターンを進めた場合も同じ。
+            if (state.finished || state.turn != turn || state.phase != Phase.DRAW) return
             state.phase = Phase.MAIN1
             offerPhaseActivations()
+        } finally {
+            turnStartDepth--
         }
     }
 
@@ -5144,12 +5188,22 @@ class GameEngine(
         return EndTurnCheck(attackers, summon)
     }
 
-    /** バトルフェイズを飛ばしてターンを終える。 */
+    /**
+     * バトルフェイズを飛ばしてターンを終える。
+     *
+     * すでにエンドフェイズなら、そのフェイズの効果はもう聞いてある（エンドフェイズの効果が「ターンを終了する」
+     * を使ったときもここに来る）。もう一度聞くと、同じ【強制】の効果が起きてはまたここに来て、終わらなくなる。
+     * エンドフェイズの効果や手札を捨てたことで起きた効果がターンを進めたら、次のターンはもう始まっている。
+     */
     suspend fun endTurnImmediately() {
         if (state.finished) return
-        state.phase = Phase.END
-        offerPhaseActivations()
+        val turn = state.turn
+        if (state.phase != Phase.END) {
+            state.phase = Phase.END
+            if (!offerPhaseActivations()) return
+        }
         runEndPhase()
+        if (state.finished || state.turn != turn || state.phase != Phase.END) return
         startNextTurn()
     }
 
