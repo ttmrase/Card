@@ -250,4 +250,36 @@ class NeverWorksReviewTest {
         a.monsterZones[1] = receiver
         assertEquals(1, engine.effectOf(receiver)?.clauses?.size)
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // F3: 「このカードが原因のときだけ」の注意は、出来事を名詞で、遊ぶ人から見た言い方で言う
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `the this-card player event warning reads as plain Japanese for each event`() {
+        fun selfOnly(event: GameEventType, def: (EffectText) -> CardDef) =
+            coded(def(effect(one(DrawAction(PlayerRef.SELF, 1), conditions = listOf(EventCondition(event, selfOnly = true))))),
+                IssueCode.SELF_PLAYER_EVENT).single().message
+        assertEquals(
+            "ドローは、カードが起こすものとして扱われないので、「このカードが原因のときだけ」のドローは決して起きません。" +
+                "この【条件】は満たされないので、この効果は発動しません。「このカードが原因のときだけ」のチェックを外してください。",
+            selfOnly(GameEventType.CARD_DRAWN) { monsterDef("x", it) }
+        )
+        assertEquals(
+            "ライフの回復は、カードが起こすものとして扱われないので、「このカードが原因のときだけ」のライフの回復は決して起きません。" +
+                "この【条件】は満たされないので、この効果は発動しません。「このカードが原因のときだけ」のチェックを外してください。",
+            selfOnly(GameEventType.LIFE_RECOVERED) { monsterDef("x", it) }
+        )
+        assertEquals(
+            "「このカードが原因のときだけ」のダメージは、このカードが戦闘で与えたダメージのことです。魔法カードは戦闘しないので、決して起きません。" +
+                "この【条件】は満たされないので、この効果は発動しません。「このカードが原因のときだけ」のチェックを外してください。",
+            selfOnly(GameEventType.DAMAGE_TAKEN) { spellDef("x", it) }
+        )
+        // 出来事の名前（「カードをドローした」などの動詞の形）を、名詞の場所に入れない。
+        for (event in listOf(GameEventType.CARD_DRAWN, GameEventType.LIFE_RECOVERED)) {
+            val message = selfOnly(event) { monsterDef("x", it) }
+            assertFalse(message, message.contains(event.label))
+        }
+        assertFalse(selfOnly(GameEventType.DAMAGE_TAKEN) { spellDef("x", it, CardKind.TRAP) }.contains(GameEventType.DAMAGE_TAKEN.label))
+    }
 }

@@ -408,12 +408,17 @@ internal class EngineRuleChecker(
 
             is EventCondition -> {
                 if (!condition.selfOnly) return
+                // 遊ぶ人から見た言い方で、出来事は名詞で言う（以前は「…のカードをドローしたは起きず」と、出来事の名前
+                // （動詞の形）をそのまま入れ、エンジンが何を記録するかの話をしていた）。
                 val why = when (condition.event) {
-                    GameEventType.CARD_DRAWN -> "ドローは、原因になったカードを記録しません"
-                    GameEventType.LIFE_RECOVERED -> "ライフの回復は、原因になったカードを記録しません"
+                    GameEventType.CARD_DRAWN ->
+                        "ドローは、カードが起こすものとして扱われないので、「このカードが原因のときだけ」のドローは決して起きません。"
+                    GameEventType.LIFE_RECOVERED ->
+                        "ライフの回復は、カードが起こすものとして扱われないので、「このカードが原因のときだけ」のライフの回復は決して起きません。"
                     GameEventType.DAMAGE_TAKEN ->
                         if (holderKnown && card.kind != CardKind.MONSTER) {
-                            "ダメージの原因として記録されるのは、戦闘したモンスターだけです（${card.kind.label}カードは戦闘しません）"
+                            "「このカードが原因のときだけ」のダメージは、このカードが戦闘で与えたダメージのことです。" +
+                                "${card.kind.label}カードは戦闘しないので、決して起きません。"
                         } else return
 
                     else -> return
@@ -430,8 +435,7 @@ internal class EngineRuleChecker(
                 val head = if (place == ConditionPlace.GRANTED) "与える効果の【条件】：" else ""
                 warn(
                     target, IssueCode.SELF_PLAYER_EVENT,
-                    head + "${why}。そのため「このカードが原因のときだけ」の${condition.event.label}は起きず、$outcome" +
-                        "「このカードが原因のときだけ」のチェックを外してください。",
+                    head + why + outcome + "「このカードが原因のときだけ」のチェックを外してください。",
                     effectNeverRuns = !nested && place != ConditionPlace.BRANCH,
                     inGranted = place == ConditionPlace.GRANTED
                 )
