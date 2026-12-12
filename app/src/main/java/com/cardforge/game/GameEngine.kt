@@ -221,6 +221,16 @@ class GameEngine(
     private var triggerBudgetNoted = false
 
     /**
+     * この操作の中で、プレイヤーが「発動しない」と答えた任意の誘発効果（カードの uid と効果番号：[declineKey]）。同じ操作の
+     * 中では、もう聞かない。発動した効果だけを数えていた（[triggersInOperation]）ので、断り続けると、1枚動くたびに、
+     * 答えるカード全部について聞き直していた（5枚が「墓地へ送られた場合」に答える盤面で39枚を墓地へ送ると200回、2人対戦では
+     * そのたびに端末を渡し合う）。同時に起きた出来事への任意の誘発は、まとめて1度だけ聞くのと同じにする。
+     */
+    private val declinedInOperation = HashSet<String>()
+
+    private fun declineKey(inst: CardInstance, index: Int) = "${inst.uid}#$index"
+
+    /**
      * いちばん外側の処理が始まるなら（発動の入れ子も誘発の途中でもない）、ここから新しい操作として数え直す。
      * 発動・召喚・攻撃（[activationDepth] を上げる入口）と、出来事を起こす入口（[emitEach]）で呼ぶ。
      */
@@ -228,6 +238,7 @@ class GameEngine(
         if (activationDepth == 0 && triggerDepth == 0) {
             triggersInOperation = 0
             triggerBudgetNoted = false
+            declinedInOperation.clear()
         }
     }
 
@@ -5499,12 +5510,19 @@ class GameEngine(
             // 場を離れてどこにも無くなったカード（ゲームから取り除かれたトークン）は、その出来事のときに操っていた
             // プレイヤーのカードとして、自分自身が離れたことへの誘発だけを見る（「このカードがフィールドを離れた場合」）。
             // 離れる前の場所で判定するのは、ほかのカードと同じ（[leftFrom]）。
+            // 自分自身の出来事（場を離れた・召喚された）なら、どこへ行ったカードも見る。召喚されたトークンがその出来事の
+            // 前に取り除かれた場合も同じ（「このカードが召喚された場合」）。
+            val ownEvent = event.type in LEAVING_EVENTS || event.type in SUMMON_EVENTS
             val vanished = event.card?.takeIf {
-                event.type in LEAVING_EVENTS && event.playerIndex == player.index && locate(it) == null
+                ownEvent && event.playerIndex == player.index && locate(it) == null
             }
+            // デッキへ戻ったカードも、自分自身の出来事にだけは答える（[leftFrom]・[summonedSelf] が、離れる前の場所で
+            // 判定し、戻った先で処理する）。手札へ戻ったカードは誘発するのに、デッキへ戻すと「このカードがフィールドを
+            // 離れた場合」も、応答で戻された「このカードが召喚された場合」も起きなかった。デッキのほかのカードは見ない。
+            val inDeck = event.card?.takeIf { card -> ownEvent && player.deck.any { it === card } }
             val candidates = (
                 player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished +
-                    listOfNotNull(vanished)
+                    listOfNotNull(vanished, inDeck)
                 ).toList()
 
             for (inst in candidates) {
@@ -5516,12 +5534,15 @@ class GameEngine(
                 val effect = effectOf(inst) ?: continue
                 for (index in effect.clauses.indices) {
                     if (state.finished || state.turn != turn) return
+                    val clause = effect.clauses[index]
+                    // この操作の中で一度「発動しない」と答えた任意の効果は、もう聞かない（[declinedInOperation]）。
+                    val optional = clause.mode == ActivationMode.OPTIONAL
+                    if (optional && declineKey(inst, index) in declinedInOperation) continue
                     if (!isTriggeredBy(inst, index, player, event)) continue
 
-                    val clause = effect.clauses[index]
                     // この操作の中で誘発できる数を使い切った（[MAX_TRIGGERS_PER_OPERATION]）。聞きもしない。
                     if (!triggerBudgetLeft()) return
-                    if (clause.mode == ActivationMode.OPTIONAL) {
+                    if (optional) {
                         val label = "「${inst.card.name}」の" +
                             "${EffectNumbers.circled(index)}を発動しますか？"
                         // 何が起きたから聞いているのかと、その効果の中身を添える。
@@ -5531,7 +5552,10 @@ class GameEngine(
                             trigger = triggerOf(event, player),
                             optionTexts = listOfNotNull(clauseTexts(inst)[index])
                         )
-                        if (!askConfirm(player.index, label, info)) continue
+                        if (!askConfirm(player.index, label, info)) {
+                            declinedInOperation += declineKey(inst, index)
+                            continue
+                        }
                     }
                     triggersInOperation++
                     // 「〜できる」効果は、コストを選ぶところでやめてもよい。強制の効果はやめられない。
@@ -5551,48 +5575,76 @@ class GameEngine(
     }
 
     /**
-     * 効果を与える永続効果（[GrantEffectAction]）についての、盤面を見ない下調べ。どのカードかを問わず、
-     * 与える効果を書いたカードがどこかにあるか（[any]）、そのうち出来事 [type] に誘発する効果を与えるものがあるか（[forType]）。
-     * 条件が満たされているか・誰に与えるかは見ない（多めに見積もる）。
+     * 効果を与える永続効果（[GrantEffectAction]）についての下調べ。いま効果を与えられているカード（[any]）と、そのうち
+     * 出来事の種類に誘発する効果を与えられているカード（[forType]）。与えられた効果（[effectOfNow]）と同じ決まりで求める。
+     * [unknown] なら求められなかった（永続効果を求めている途中）ので、どのカードも与えられうるものとして扱う。
      */
-    private class GrantHint(val any: Boolean, val forType: Boolean)
+    private class GrantHint(
+        val any: Set<CardInstance> = emptySet(),
+        val forType: Set<CardInstance> = emptySet(),
+        val unknown: Boolean = false
+    ) {
+        companion object {
+            val NONE = GrantHint()
+            val UNKNOWN = GrantHint(unknown = true)
+        }
+    }
 
+    /**
+     * 出来事 [type] についての [GrantHint]。効果を与える効果が1つも書かれていなければ、盤面を見ずに [GrantHint.NONE]。
+     * 書かれていれば、いま働いている与える効果ごとに、受け取るカードを数える。それまでは「どこかに1枚でも、この種類に
+     * 誘発する効果を与えるカードがあれば、全部のカードを調べる」だったので、条件も相手も合わない与える効果が1枚あるだけで
+     * 下調べが止まり、24枚を墓地へ送るのが 40 ms から 0.9 秒に戻っていた。
+     */
     private fun grantHint(type: GameEventType): GrantHint {
-        var any = false
-        for (player in state.players) {
-            val cards = player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished
-            for (inst in cards) {
-                val effect = inst.card.effect ?: continue
-                for (clause in effect.clauses) {
-                    if (!clause.mode.isContinuous) continue
+        val written = state.players.any { player ->
+            (player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished).any { inst ->
+                inst.card.effect?.clauses?.any { clause ->
+                    clause.mode.isContinuous && clause.actions.any { it is GrantEffectAction }
+                } == true
+            }
+        }
+        if (!written) return GrantHint.NONE
+        return query {
+            withoutRecursion(GrantHint.UNKNOWN) {
+                val any = HashSet<CardInstance>()
+                val forType = HashSet<CardInstance>()
+                for ((source, owner, clause) in ownContinuous()) {
                     for (action in clause.actions) {
                         if (action !is GrantEffectAction) continue
-                        any = true
                         val given = action.granted
+                        // 与えられない効果（[grantsFor] と同じ）。
+                        if (!given.hasWork || given.actions.any { it is GrantEffectAction }) continue
+                        // 受け取るカードは [affects] と同じ。
+                        val receivers = if (action.scope.selfOnly) listOf(source)
+                        else candidates(action.scope, owner, source, respectProtection = false)
+                        any += receivers
                         // 旧データの「タイミング」も出来事の条件として読む（[EffectText.conditionsFor]）。
                         if (given.mode.isStandalone && flatten(EffectText(clauses = listOf(given)).conditionsFor(0)).any {
                                 it is EventCondition && it.window == EventWindow.IMMEDIATE && it.event == type
                             }
-                        ) return GrantHint(any = true, forType = true)
+                        ) {
+                            forType += receivers
+                        }
                     }
                 }
+                GrantHint(any, forType)
             }
         }
-        return GrantHint(any, forType = false)
     }
 
     /**
-     * [inst] が、出来事 [type] に誘発しうるか。書いてある中身（自前の効果）と、与えられうる効果（[hint]）だけで決める。
+     * [inst] が、出来事 [type] に誘発しうるか。書いてある中身（自前の効果）と、いま与えられている効果（[hint]）だけで決める。
      * false なら決して誘発しない（[isTriggeredByNow] は、効果の【条件】の出来事が当てはまることを求める）。
      */
     private fun mayTriggerOn(inst: CardInstance, type: GameEventType, hint: GrantHint): Boolean {
-        if (hint.forType) return true
-        val own = inst.card.effect ?: return hint.any
+        if (hint.unknown || inst in hint.forType) return true
+        val own = inst.card.effect ?: return false
         fun triggersOn(conditions: List<Condition>) = flatten(conditions).any {
             it is EventCondition && it.window == EventWindow.IMMEDIATE && it.event == type
         }
         // カード全体の【条件】は、与えられた効果にも掛かる（[effectOfNow] は自前の効果に足すので）。
-        if (hint.any && triggersOn(own.conditions)) return true
+        if (inst in hint.any && triggersOn(own.conditions)) return true
         return own.clauses.indices.any { i ->
             own.clauses[i].mode.isStandalone && triggersOn(own.conditionsFor(i))
         }
