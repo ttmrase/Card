@@ -282,4 +282,113 @@ class NeverWorksReviewTest {
         }
         assertFalse(selfOnly(GameEventType.DAMAGE_TAKEN) { spellDef("x", it, CardKind.TRAP) }.contains(GameEventType.DAMAGE_TAKEN.label))
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // F5: 【場所】がフィールドでない効果で、このカード自身にだけ効く処理（攻撃力・耐性など）を数えるもの
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private val self = CardScope(selfOnly = true)
+
+    @Test
+    fun `a monster's own stat change from the graveyard or the hand is warned and can never be activated`() = runBlocking {
+        val cases = listOf(
+            Triple(listOf(ActivationLocation.GRAVEYARD), ModifyStatAction(self, StatKind.ATK, 500) as Action, "「墓地」"),
+            Triple(listOf(ActivationLocation.HAND), GrantProtectionAction(self), "「手札」"),
+            Triple(listOf(ActivationLocation.HAND, ActivationLocation.BANISHED), PreventAttackAction(self), "「手札」・「除外ゾーン」"),
+            Triple(listOf(ActivationLocation.GRAVEYARD), ChangePositionAction(self, Position.DEFENSE), "「墓地」")
+        )
+        for ((locations, step, where) in cases) {
+            val def = monsterDef("墓地の亡霊", effect(one(step, DrawAction(PlayerRef.SELF, 1), locations = locations)))
+            val note = coded(def, IssueCode.OFF_FIELD_TARGET).single()
+            assertEquals(IssueTarget.Clause(0, EffectPart.STEP, 0), note.target)
+            assertTrue(note.neverWorks)
+            assertTrue(note.effectNeverRuns)
+            assertTrue(note.message, note.message.contains("この効果の【場所】は${where}なので、発動するとき、このカード自身はフィールドにありません。この効果は発動できません。"))
+            assertTrue(note.message, note.message.endsWith("【場所】に「フィールド」を選ぶか、対象を選び直してください。"))
+
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            a.deck += List(2) { inst(monsterDef("山札$it")) }
+            val card = inst(def)
+            when (locations.first()) {
+                ActivationLocation.HAND -> a.hand += card
+                else -> a.graveyard += card
+            }
+            assertFalse("$step from $locations", engine.isActivatable(card, a))
+            assertFalse(engine.activateCard(card, a))
+        }
+        // 魔法カードの耐性（場のカードにだけ効く）も同じ。
+        val spell = spellDef("墓地の加護", effect(one(GrantProtectionAction(self), locations = listOf(ActivationLocation.GRAVEYARD))))
+        assertTrue(coded(spell, IssueCode.OFF_FIELD_TARGET).single().effectNeverRuns)
+        val (state, engine) = scriptedGame(Scripted())
+        val card = inst(spell)
+        state.players[0].graveyard += card
+        assertFalse(engine.isActivatable(card, state.players[0]))
+    }
+
+    @Test
+    fun `the same step works with the field in its location and is not warned`() = runBlocking {
+        val def = monsterDef("場と墓地の亡霊", effect(one(ModifyStatAction(self, StatKind.ATK, 500),
+            locations = listOf(ActivationLocation.GRAVEYARD, ActivationLocation.FIELD))))
+        assertTrue(issues(def).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        assertTrue(engine.activateCard(card, a))
+        assertEquals(1500, engine.atkOf(card))
+    }
+
+    @Test
+    fun `cases that can work are not warned - a step that may not be counted, a summon first, a leaving trigger`() = runBlocking {
+        // 数えない処理（カウンター・「〜することができる」）: 先に自分を特殊召喚すれば、その処理は働く。
+        val summonFirst = monsterDef("蘇る兵", effect(EffectClause(locations = listOf(ActivationLocation.HAND),
+            actions = listOf(SpecialSummonAction(self), ModifyStatAction(self, StatKind.ATK, 500)), optionalSteps = listOf(1))))
+        assertTrue(issues(summonFirst).none { it.code != null })
+        run {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val card = inst(summonFirst)
+            a.hand += card
+            assertTrue(engine.activateCard(card, a))
+            assertEquals("summoned itself, then raised its own attack", 1500, engine.atkOf(card))
+        }
+        val counter = monsterDef("墓地の印", effect(one(AddCounterAction(self), DrawAction(PlayerRef.SELF, 1), locations = listOf(ActivationLocation.GRAVEYARD))))
+        assertTrue(coded(counter, IssueCode.OFF_FIELD_TARGET).isEmpty())
+
+        // 「このカードが破壊された場合」: 同じ出来事への別のカードの誘発が先にこのカードを場に戻すと、その攻撃力は上がる。
+        // 【場所】に関わらず、自分が離れたことへの誘発には言わない（レビューの勧めた「離れた場合」の注意は、この盤面で誤りになる）。
+        val avenger = monsterDef("仇討ちの兵", effect(one(ModifyStatAction(self, StatKind.ATK, 500), mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.DESTROYED, selfOnly = true)))))
+        val fromHand = monsterDef("捨てられた兵", effect(one(ModifyStatAction(self, StatKind.ATK, 500), mode = ActivationMode.MANDATORY,
+            locations = listOf(ActivationLocation.HAND, ActivationLocation.GRAVEYARD),
+            conditions = listOf(EventCondition(GameEventType.SENT_TO_GRAVEYARD, selfOnly = true)))))
+        assertTrue(issues(avenger).none { it.code != null })
+        assertTrue(issues(fromHand).none { it.code != null })
+        fun reviver(event: GameEventType) = monsterDef("蘇生の祭壇", effect(one(
+            SpecialSummonAction(CardScope(triggerCard = TriggerCardRef.EVENT_CARD)), mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(event, who = PlayerRef.SELF, filters = listOf(KindFilter(CardKind.MONSTER)))))))
+        run {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            a.monsterZones[0] = inst(reviver(GameEventType.DESTROYED))
+            val card = inst(avenger)
+            a.monsterZones[1] = card
+            engine.destroy(card)
+            assertTrue(a.monsters.any { it === card })
+            assertEquals("its own destroyed trigger raised its attack after the revival", 1500, engine.atkOf(card))
+        }
+        run {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            a.monsterZones[0] = inst(reviver(GameEventType.SENT_TO_GRAVEYARD))
+            val card = inst(fromHand)
+            a.hand += card
+            val discard = inst(spellDef("手札断ち", effect(one(DiscardAction(PlayerRef.SELF, 1)))))
+            a.hand += discard
+            assertTrue(engine.activateCard(discard, a))
+            assertTrue(a.monsters.any { it === card })
+            assertEquals("discarded, revived, then its own trigger raised its attack", 1500, engine.atkOf(card))
+        }
+    }
 }

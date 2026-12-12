@@ -103,8 +103,12 @@ internal class EngineRuleChecker(
         }
 
         val required = requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
+        val selfOffField = selfOffFieldWhenActivated(index, clause)
         clause.actions.forEachIndexed { i, action ->
-            checkActivatedStep(action, at(EffectPart.STEP, i), required = i in required, ownClause = true, grantedAt = null)
+            checkActivatedStep(
+                action, at(EffectPart.STEP, i), required = i in required, ownClause = true, grantedAt = null,
+                selfOffField = selfOffField
+            )
         }
         clause.branches.forEachIndexed { b, branch ->
             branch.conditions.forEachIndexed { i, condition ->
@@ -157,13 +161,15 @@ internal class EngineRuleChecker(
      * 「このカード自身」を指す処理は見ない。
      * [grantedAt] は、与える効果の中の処理なら、その処理の呼び名（「与える効果の2つ目の処理：」）。[target] は与える処理なので、
      * どの処理のことかは文の頭で言う。
+     * [selfOffField] は、この効果を発動するときに、このカード自身が決してフィールドに無いなら、その【場所】（[selfOffFieldWhenActivated]）。
      */
     private fun checkActivatedStep(
         action: Action,
         target: IssueTarget,
         required: Boolean,
         ownClause: Boolean,
-        grantedAt: String?
+        grantedAt: String?,
+        selfOffField: String? = null
     ) {
         val inGranted = grantedAt != null
         val prefix = grantedAt.orEmpty()
@@ -191,7 +197,7 @@ internal class EngineRuleChecker(
 
             is ModifyStatAction, is ChangePositionAction, is PreventAttackAction,
             is AddCounterAction, is RemoveCounterAction, is GrantProtectionAction ->
-                checkFieldOnly(action, target, required, ownClause, prefix, inGranted)
+                checkFieldOnly(action, target, required, ownClause, prefix, inGranted, selfOffField)
 
             is ActivateCardAction -> checkActivateCard(action, target, required, prefix, inGranted)
 
@@ -251,7 +257,8 @@ internal class EngineRuleChecker(
         required: Boolean,
         ownClause: Boolean,
         prefix: String,
-        inGranted: Boolean
+        inGranted: Boolean,
+        selfOffField: String?
     ) {
         val scope = scopeOfFieldOnly(action) ?: return
         val monsterZoneOnly = action is ModifyStatAction || action is ChangePositionAction || action is PreventAttackAction
@@ -268,13 +275,29 @@ internal class EngineRuleChecker(
         val outcome = if (required) "この効果は発動できません。" else "この処理は何もしません。"
 
         if (scope.selfOnly) {
-            // 魔法・罠カードは、モンスターゾーンに置かれることが無い。与える効果の「このカード」は受け取ったカードなので見ない。
-            if (ownClause && monsterZoneOnly && card.kind != CardKind.MONSTER) {
+            // 与える効果の「このカード」は受け取ったカードなので見ない。
+            if (!ownClause) return
+            // 魔法・罠カードは、モンスターゾーンに置かれることが無い。
+            if (monsterZoneOnly && card.kind != CardKind.MONSTER) {
                 warn(
                     target, IssueCode.OFF_FIELD_TARGET,
                     prefix + "${what}は${where}にだけ効きます。${card.kind.label}カード自身には効かないので、$outcome" +
                         "対象を選び直してください。",
                     effectNeverRuns = required, inGranted = inGranted
+                )
+                return
+            }
+            // 【場所】がフィールドでない効果では、発動するときこのカードはフィールドに無い。エンジンは発動する前に
+            // 「最後まで処理できるか」でこの処理の対象を数え、このカードを数えないので、効果は発動できない。
+            // 数えない処理（カウンター、「〜することができる」など）は、処理するまでに別のカードの誘発でこのカードが
+            // 場に戻ることがあり（墓地から特殊召喚される、など）、「何もしない」と言い切れないので言わない。
+            if (required && selfOffField != null) {
+                warn(
+                    target, IssueCode.OFF_FIELD_TARGET,
+                    prefix + "${what}は${where}にだけ効きます。この効果の【場所】は${selfOffField}なので、発動するとき、" +
+                        "このカード自身はフィールドにありません。この効果は発動できません。" +
+                        "【場所】に「フィールド」を選ぶか、対象を選び直してください。",
+                    effectNeverRuns = true
                 )
             }
             return
@@ -469,6 +492,39 @@ internal class EngineRuleChecker(
 
     // ---- 小さな道具 ---------------------------------------------------------------
 
+    /**
+     * [index] の効果を発動するときに、このカード自身が決してフィールドに無いなら、その効果の【場所】（「「墓地」」など）。
+     *
+     * 発動する効果（任意・強制）は、カードがいまある場所が【場所】に入っているときだけ発動できる（GameEngine
+     * canActivateFrom・isInLocation）。【場所】にフィールドが無ければ、発動できる時のカードは手札・墓地・除外ゾーンにある。
+     * ただし次のときは言い切れないので null：
+     * - 【条件】に「破壊された・墓地へ送られた・除外された・フィールドを離れた」がある。自分が離れたことへの誘発は、
+     *   離れる前の場所でも発動し（GameEngine leftFrom）、その出来事への別のカードの誘発が先にこのカードを場に戻すことがある。
+     * - 効果の中に、カードを場に出す処理（特殊召喚・素材召喚・魔法・罠ゾーンに置く・発動させる）がある。そのあとで
+     *   このカードを指すつもりの書き方なので、ここでは言わない（そういう効果もいまのエンジンでは発動できないことがあるが、
+     *   「【場所】にフィールドを」という直し方は合わない）。
+     */
+    private fun selfOffFieldWhenActivated(index: Int, clause: EffectClause): String? {
+        if (!clause.mode.isStandalone) return null
+        val locations = effect.locationsFor(index).ifEmpty { listOf(ActivationLocation.FIELD) }
+        if (ActivationLocation.FIELD in locations) return null
+        if (effect.conditionsFor(index).any { readsLeaving(it) }) return null
+        val steps = clause.actions + clause.branches.flatMap { it.actions }
+        if (steps.any { it.mayPutCardsOnField() }) return null
+        return locations.joinToString("・") { "「${it.label}」" }
+    }
+
+    /** カードが場を離れたことを見る【条件】か（「または」の中も見る）。 */
+    private fun readsLeaving(condition: Condition): Boolean = when (condition) {
+        is EventCondition -> condition.event in LEAVING_EVENTS
+        is AnyOfCondition -> condition.conditions.any { readsLeaving(it) }
+        else -> false
+    }
+
+    private fun Action.mayPutCardsOnField(): Boolean =
+        this is SpecialSummonAction || this is MaterialSummonAction || this is SetSpellTrapAction ||
+            this is PlaceSpellTrapAction || this is ActivateCardAction
+
     /** 【コスト】の「カードを動かす」で自身を指す。エンジンは払えないものとして扱う（GameEngine costStep）。 */
     private fun isSelfMove(cost: Cost): Boolean = cost is MoveCost && cost.scope.selfOnly
 
@@ -544,6 +600,11 @@ internal class EngineRuleChecker(
     private companion object {
         val MONSTER_REACH = setOf(ZoneType.MONSTER_ZONE, ZoneType.FIELD)
         val FIELD_REACH = setOf(ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE, ZoneType.FIELD)
+
+        /** カードが場を離れたことの出来事（GameEngine LEAVING_EVENTS と同じ）。 */
+        val LEAVING_EVENTS = setOf(
+            GameEventType.DESTROYED, GameEventType.SENT_TO_GRAVEYARD, GameEventType.BANISHED, GameEventType.LEFT_FIELD
+        )
 
         const val CONTINUOUS_KINDS =
             "永続で働くのは、攻撃力・守備力の変化、耐性、攻撃できなくする、〜できなくする・〜できるようにする、" +
