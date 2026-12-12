@@ -36,7 +36,6 @@ import com.cardforge.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.File
 
 // 共通部品の置き場所:
 //   Common.kt               … 画面の枠（ScreenScaffold・下のバー・お知らせ）、細かな道具
@@ -81,91 +80,51 @@ fun rememberCardImage(path: String?, maxPx: Int = 640): ImageBitmap? {
 /**
  * 読み込んだイラストの置き場。合計のメモリに上限があり、最後に使ったのが古いものから捨てる。
  *
- * 鍵は「読み込む大きさ＋ファイルの場所」。置いたときのファイルの更新時刻を覚えておき、同じ場所の
- * ファイルが差し替えられていたら読み直す（イラストを入れ替えた直後に、古い絵が出たままにならない）。
- * なお、取り込みや切り抜きのたびに新しい名前のファイルが作られるので、ふつうは場所そのものが変わる。
+ * 決め事（読み込む大きさ・間引き率・捨てる順・ファイルの差し替え）は [CardImageStore]（端末に頼らず、
+ * ユニットテストで確かめてある）。ここは端末での読み込み（BitmapFactory）と、アプリに1つの置き場。
  */
 internal object CardImageCache {
-    private class Entry(val image: ImageBitmap, val stamp: Long, val bytes: Long)
+    /**
+     * 置き場の1枚。描画ハーネス（ComponentScenes.seedImage）が、この名前・この引数の並び（絵・印・バイト数）で
+     * [entries] へ直接入れて「イラスト付きのカード」を描くので、名前と並びは変えないこと。
+     */
+    class Entry<T>(val image: T, val stamp: Long, val bytes: Long)
 
     /** 合計の上限。アプリが使えるメモリの 1/8、ただし 32MB まで。 */
     private val maxBytes: Long = minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)
 
-    // 第3引数の true で「最後に使った順」に並ぶ（先頭がいちばん古い）。読むだけでも順番が動くので、必ず錠を掛けて触る。
-    private val entries = LinkedHashMap<String, Entry>(32, 0.75f, true)
-    private var totalBytes = 0L
+    // 第3引数の true で「最後に使った順」に並ぶ（先頭がいちばん古い）。触るのは store だけ（錠も store が掛ける）。
+    private val entries = LinkedHashMap<String, Entry<ImageBitmap>>(32, 0.75f, true)
 
-    // 同じ絵を、同時に何か所からも読み込まないための錠（鍵のハッシュで振り分ける）。
-    private val gates = Array(8) { Any() }
+    private val store = CardImageStore(maxBytes, BitmapDecoder, ::fileStamp, entries)
 
     /** 出す大きさの目安を、3段階の読み込む大きさに丸める（少しずつ違う大きさごとに読み直さないように）。 */
-    fun sizeFor(maxPx: Int): Int = when {
-        maxPx <= 160 -> 160
-        maxPx <= 320 -> 320
-        else -> 640
-    }
-
-    private fun keyOf(path: String, size: Int): String = "$size|$path"
+    fun sizeFor(maxPx: Int): Int = CardImageSizing.bucketFor(maxPx)
 
     /** すでに置いてあれば、その絵。ファイルが変わっていないかは確かめない（画面を組むときに呼ぶので、ファイルには触らない）。 */
-    fun peek(path: String, size: Int): ImageBitmap? =
-        synchronized(entries) { entries[keyOf(path, size)]?.image }
+    fun peek(path: String, size: Int): ImageBitmap? = store.peek(path, size)
 
     /**
      * 絵を返す。置いてあってファイルが変わっていなければそれを返し、そうでなければ読み込んで置く。
      * ファイルが無くなっていれば null（置いてあった絵も捨てる）。裏のスレッドで呼ぶこと。
      */
-    fun load(path: String, size: Int): ImageBitmap? {
-        val key = keyOf(path, size)
-        val file = File(path)
-        // 無いファイルは 0 が返る。
-        val stamp = file.lastModified()
-        synchronized(gates[(key.hashCode() and Int.MAX_VALUE) % gates.size]) {
-            val kept = synchronized(entries) { entries[key] }
-            if (kept != null && kept.stamp == stamp) return kept.image
-            val image = if (stamp == 0L && !file.exists()) null else decode(path, size)
-            synchronized(entries) {
-                entries.remove(key)?.let { totalBytes -= it.bytes }
-                if (image != null) {
-                    val bytes = image.width.toLong() * image.height * 4
-                    entries[key] = Entry(image, stamp, bytes)
-                    totalBytes += bytes
-                    trim()
-                }
-            }
-            return image
-        }
-    }
-
-    /** 上限に収まるまで、古いものから捨てる。いま入れた1枚（いちばん最後）だけは必ず残す。 */
-    private fun trim() {
-        val each = entries.entries.iterator()
-        while (totalBytes > maxBytes && each.hasNext()) {
-            val eldest = each.next()
-            if (!each.hasNext()) break
-            totalBytes -= eldest.value.bytes
-            each.remove()
-        }
-    }
-
-    /** 短い辺が [size] px を下回らない範囲で、できるだけ小さく読み込む。 */
-    private fun decode(path: String, size: Int): ImageBitmap? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        val widthSample = bounds.outWidth / size
-        val heightSample = bounds.outHeight / size
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = maxOf(1, minOf(widthSample, heightSample))
-        }
-        BitmapFactory.decodeFile(path, options)?.asImageBitmap()
-    }.getOrNull()
+    fun load(path: String, size: Int): ImageBitmap? = store.load(path, size)
 
     /** 置いてある絵を全部捨てる。 */
-    fun clear() {
-        synchronized(entries) {
-            entries.clear()
-            totalBytes = 0L
+    fun clear() = store.clear()
+
+    /** 端末での読み込み。短い辺が読み込む大きさを下回らない範囲で、できるだけ小さく読む（間引き率は store が決める）。 */
+    private object BitmapDecoder : CardImageDecoder<ImageBitmap> {
+        override fun sizeOf(path: String): ImageSize? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            return if (bounds.outWidth > 0 && bounds.outHeight > 0) ImageSize(bounds.outWidth, bounds.outHeight) else null
         }
+
+        override fun decode(path: String, sampleSize: Int): ImageBitmap? =
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })?.asImageBitmap()
+
+        override fun bytesOf(image: ImageBitmap): Long = image.width.toLong() * image.height * 4
     }
 }
 
