@@ -283,18 +283,26 @@ data class BoardSignal(
     val by: CardInstance? = null,
     /** [BoardSignalKind.STRIKE] の戦闘の結果。 */
     val battle: BattleResult? = null,
-    /** [BoardSignalKind.DRAW] で引いたカード（引いた順）。何のカードかは、引いた人にしか見せてはいけない。 */
+    /**
+     * [BoardSignalKind.DRAW] で引いたカード（引いた順）。何のカードかは、引いた人にしか見せてはいけない
+     * （[cardHiddenFrom] がそれを表す）。
+     */
     val cards: List<CardInstance> = emptyList(),
     /**
      * 合図を出した時点で、[card] が何のカードかを知ってはいけないプレイヤー（決定14）。空なら両方が知ってよい。
      * 演出は、見ている人がここに入っていれば、そのカードの表や名前を描かない。
+     *
+     * - [card] が無く [cards] がある合図（[BoardSignalKind.DRAW]）では、[cards] のどれかを知ってはいけない人。
+     * - カードが動いた合図（[BoardSignalKind.RETURNED]・[BoardSignalKind.ADDED_TO_HAND]）では、動く直前に
+     *   見えていたかで決める。字幕が名前を書いたカードは、行き先の手札で見えなくなっても両方が知ってよい
+     *   （相手もいま見ていた）。つまり、字幕に名前があるなら、ここは空。
      */
     val cardHiddenFrom: Set<Int> = emptySet(),
     /** [target] について同じ。 */
     val targetHiddenFrom: Set<Int> = emptySet()
 ) {
     /**
-     * 見る人 [viewer] が、[card] の表や名前を見てよいか。null は「両方のプレイヤー」
+     * 見る人 [viewer] が、[card]（ドローなら [cards]）の表や名前を見てよいか。null は「両方のプレイヤー」
      * （2人で1台の画面や、字幕のように2人とも見るもの）。
      */
     fun cardKnownTo(viewer: Int?): Boolean =
@@ -476,13 +484,22 @@ class GameState(
         negated: NegatedAction? = null,
         by: CardInstance? = null,
         battle: BattleResult? = null,
-        cards: List<CardInstance> = emptyList()
+        cards: List<CardInstance> = emptyList(),
+        /**
+         * [card] を知ってはいけないプレイヤーを、呼ぶ側が決めるとき。カードが動いた合図で、動く前に見えていた
+         * カード（字幕に名前を書いたもの）は、動いた先で見えなくなっても空にする。null なら積んだ時点の盤面で決める。
+         */
+        cardHiddenFrom: Set<Int>? = null
     ) {
         // 誰がそのカードを知ってよいかは、積んだ時点の盤面で決める（Visibility.kt）。
+        // [card] が無く [cards] だけがある合図（ドロー）は、[cards] のどれかを知ってはいけない人。
+        val hidden = cardHiddenFrom
+            ?: card?.let { hiddenFrom(it) }
+            ?: cards.flatMapTo(mutableSetOf()) { hiddenFrom(it) }
         val made = BoardSignal(
             signalSeq++, kind, text, card, playerIndex, amount, target, lifeBefore,
             from = from, to = to, flip = flip, negated = negated, by = by, battle = battle, cards = cards,
-            cardHiddenFrom = card?.let { hiddenFrom(it) } ?: emptySet(),
+            cardHiddenFrom = hidden,
             targetHiddenFrom = target?.let { hiddenFrom(it) } ?: emptySet()
         )
         signals.add(made)

@@ -1887,9 +1887,17 @@ class GameEngine(
      * 字幕の文は、動く前に両方に見えていたカード（[wasPublic]）なら名前、そうでなければ「カード」。
      */
     private fun signalAddedToHand(inst: CardInstance, origin: ZoneType?, wasPublic: Boolean) {
-        if (origin == null || origin == ZoneType.MONSTER_ZONE || origin == ZoneType.SPELL_TRAP_ZONE) return
-        if (origin == ZoneType.HAND) return
-        val hand = locate(inst)?.takeIf { it.zone == ZoneType.HAND } ?: return
+        addedToHandSignal(inst, origin, wasPublic)?.invoke()
+    }
+
+    /**
+     * 手札に加えた合図を、いまの盤面で作る（出すのは返した関数を呼んだとき）。出さないなら null。
+     * 動く前に見えていたカードは、字幕に名前を書き、誰にでも表を見せてよい（相手もいまそのカードを見ていた）。
+     */
+    private fun addedToHandSignal(inst: CardInstance, origin: ZoneType?, wasPublic: Boolean): (() -> Unit)? {
+        if (origin == null || origin == ZoneType.MONSTER_ZONE || origin == ZoneType.SPELL_TRAP_ZONE) return null
+        if (origin == ZoneType.HAND) return null
+        val hand = locate(inst)?.takeIf { it.zone == ZoneType.HAND } ?: return null
         val what = if (wasPublic) "「${inst.card.name}」" else "カード"
         val whence = when (origin) {
             ZoneType.DECK -> "デッキ"
@@ -1897,10 +1905,16 @@ class GameEngine(
             ZoneType.BANISHED -> "除外ゾーン"
             else -> null
         }
-        state.signal(
-            BoardSignalKind.ADDED_TO_HAND, if (whence != null) "$what（${whence}から）" else what,
-            card = inst, playerIndex = hand.player.index, from = origin, to = ZoneType.HAND
-        )
+        val text = if (whence != null) "$what（${whence}から）" else what
+        val hiddenFrom = if (wasPublic) emptySet() else state.hiddenFrom(inst)
+        val player = hand.player.index
+        return {
+            state.signal(
+                BoardSignalKind.ADDED_TO_HAND, text,
+                card = inst, playerIndex = player, from = origin, to = ZoneType.HAND,
+                cardHiddenFrom = hiddenFrom
+            )
+        }
     }
 
     /** [moveForCost] で動かし、手札に着いたものを画面に知らせる。 */
@@ -4125,11 +4139,9 @@ class GameEngine(
         // 見えないまま見えない場所へ動いたカード（伏せカードが手札・デッキへ戻った）や、
         // 手札・デッキで対象になったカードも同じ。発動したカードは発動を見せているので名前を出す。
         // 決まりは Visibility.kt（[GameState.isPublic]）。動いた出来事では、動く前に見えていたカードなら名前を出してよい。
-        val what = card?.let {
-            val masked = event.type != GameEventType.ACTIVATED && isHidden(it) &&
-                (isOnField(it) || event.cardHidden || kind == BoardSignalKind.TARGETED)
-            if (masked) maskedCaption(it, kind) else "「${it.card.name}」"
-        } ?: who
+        val masked = card != null && event.type != GameEventType.ACTIVATED && isHidden(card) &&
+            (isOnField(card) || event.cardHidden || kind == BoardSignalKind.TARGETED)
+        val what = card?.let { if (masked) maskedCaption(it, kind) else "「${it.card.name}」" } ?: who
         // 攻撃宣言では、攻撃された側のモンスターを添える（直接攻撃なら無し）。
         val target = if (event.type == GameEventType.ATTACK_DECLARED) {
             event.sourceCard?.takeIf { it !== card && state.nonTurnPlayer.monsters.any { m -> m === it } }
@@ -4157,7 +4169,10 @@ class GameEngine(
             lifeBefore = lifeBefore,
             // 戻った先。演出は文を読まずにこれで飛ばす先を決める。
             to = if (kind == BoardSignalKind.RETURNED) card?.let { locate(it)?.zone } else null,
-            cards = event.cards
+            cards = event.cards,
+            // 字幕に名前を書いたカード（表のまま手札へ戻ったものなど、動く前に見えていたもの）は、誰に見せてもよい。
+            // 印と字幕が食い違うと、名前は出ているのに表を描かない、が起きる。
+            cardHiddenFrom = if (card != null && !masked) emptySet() else null
         )
     }
 
