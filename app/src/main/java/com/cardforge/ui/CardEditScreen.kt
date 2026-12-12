@@ -22,6 +22,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.MasterKind
+import com.cardforge.data.togglingCategory
+import com.cardforge.data.withoutOwnEntry
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.Gold
@@ -411,11 +413,8 @@ fun CardEditScreen(
                             selected = category.id in card.categoryIds,
                             color = Gold
                         ) {
-                            card = card.copy(
-                                categoryIds =
-                                    if (category.id in card.categoryIds) card.categoryIds - category.id
-                                    else card.categoryIds + category.id
-                            )
+                            // 同じカテゴリが2回入っていても、1回押せば全部外れる（`- id` は1つしか外さなかった）。
+                            card = card.togglingCategory(category.id)
                         }
                     }
                 }
@@ -600,10 +599,10 @@ fun CardEditScreen(
                 loadingPreset = false
             },
             onAppend = { preset ->
+                // 保存した効果の共通の【条件】【コスト】【制限】なども、足す効果に移して足す（model/PresetAppend.kt）。
+                // 以前は①②…だけをつなぎ、共通の指定を黙って捨てていた。
                 val current = card.effect ?: EffectText()
-                card = card.copy(
-                    effect = current.copy(clauses = current.clauses + preset.effect.clauses)
-                )
+                card = card.copy(effect = current.appendingPreset(preset.effect, card.kind))
                 loadingPreset = false
             },
             onDelete = { repository.deleteEffectPreset(it.id) },
@@ -632,55 +631,26 @@ fun CardEditScreen(
         MasterEntryManagerDialog(
             kind = kind,
             entries = entries,
+            // 追加も名前の変更も、「属性・種族・カテゴリ」の画面と同じ確かめ（repository.addMasterEntry /
+            // renameMasterEntry の checkName）を通す。以前はここだけ自前で書き換えていて、同じ名前の「闇」を
+            // 2つ作れた（全角・半角や大文字・小文字だけが違うものも）。止めたときは false（入力欄を開いたまま）。
             onAdd = { name ->
-                val entry = NamedEntry(newId(), name)
-                // 追加したものは、そのままこのカードに設定する。
-                when (kind) {
-                    MasterKind.ATTRIBUTE -> {
-                        repository.updateMaster(master.copy(attributes = master.attributes + entry))
-                        card = card.copy(attributeId = entry.id)
+                repository.addMasterEntry(kind, name).onSuccess { entry ->
+                    // 追加したものは、そのままこのカードに設定する。
+                    card = when (kind) {
+                        MasterKind.ATTRIBUTE -> card.copy(attributeId = entry.id)
+                        MasterKind.RACE -> card.copy(raceId = entry.id)
+                        MasterKind.CATEGORY -> card.copy(categoryIds = card.categoryIds + entry.id)
+                        MasterKind.COUNTER -> card
                     }
-
-                    MasterKind.RACE -> {
-                        repository.updateMaster(master.copy(races = master.races + entry))
-                        card = card.copy(raceId = entry.id)
-                    }
-
-                    MasterKind.CATEGORY -> {
-                        repository.updateMaster(master.copy(categories = master.categories + entry))
-                        card = card.copy(categoryIds = card.categoryIds + entry.id)
-                    }
-
-                    MasterKind.COUNTER ->
-                        repository.updateMaster(master.copy(counters = master.counters + entry))
-                }
+                }.isSuccess
             },
-            onRename = { entry, name ->
-                val renamed = entry.copy(name = name)
-                fun merge(list: List<NamedEntry>) =
-                    list.map { if (it.id == entry.id) renamed else it }
-                repository.updateMaster(
-                    when (kind) {
-                        MasterKind.ATTRIBUTE -> master.copy(attributes = merge(master.attributes))
-                        MasterKind.RACE -> master.copy(races = merge(master.races))
-                        MasterKind.CATEGORY -> master.copy(categories = merge(master.categories))
-                        MasterKind.COUNTER -> master.copy(counters = merge(master.counters))
-                    }
-                )
-            },
+            onRename = { entry, name -> repository.renameMasterEntry(kind, entry.id, name).isSuccess },
             onDelete = { entry ->
                 repository.deleteMasterEntry(kind, entry.id)
-                // 編集中のカードからも外す。
-                card = when (kind) {
-                    MasterKind.ATTRIBUTE ->
-                        if (card.attributeId == entry.id) card.copy(attributeId = null) else card
-
-                    MasterKind.RACE ->
-                        if (card.raceId == entry.id) card.copy(raceId = null) else card
-
-                    MasterKind.CATEGORY -> card.copy(categoryIds = card.categoryIds - entry.id)
-                    MasterKind.COUNTER -> card
-                }
+                // 編集中のカードからも、ライブラリと同じ決まりで外す（カテゴリが2回入っていても全部。
+                // 以前は1つ残り、消した項目を指したまま保存された）。
+                card = card.withoutOwnEntry(kind, entry.id)
             },
             onDismiss = { managingMaster = null }
         )

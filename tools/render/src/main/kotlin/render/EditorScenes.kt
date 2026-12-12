@@ -4,12 +4,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.ActionDialog
 import com.cardforge.ui.CardEditScreen
 import com.cardforge.ui.ConditionDialog
 import com.cardforge.ui.CostDialog
+import kotlinx.serialization.descriptors.elementDescriptors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -30,7 +34,21 @@ object EditorScenes {
         "editor-roundtrip-dialogs" to { editorRoundTripDialogs() },
         // コスト・条件・処理のダイアログを、いろいろな項目で直接開き、何も変えずに「決定」して、同じものが返るかを見る。
         // 初期データに無い形（カウンターの種類を決めていないコストなど。r-data-02）も入れてある。
-        "editor-cost-roundtrip" to { editorCostRoundTrip() }
+        "editor-cost-roundtrip" to { editorCostRoundTrip() },
+        // 処理・条件・コスト・制限・縛りの全ての種類（sealed の階層から数えるので、後から足した種類も漏れない）を、
+        // 珍しい値も含めていくつもの形で本物のダイアログに入れて開き、
+        // ①何も触らずに「決定」→ 元とまったく同じが返るか、②プレビューの文が元の値の文と同じか、
+        // ③見えている欄を1つ変えて「決定」→ その欄だけが変わり、ダイアログが見せない値が残るか、を確かめる。
+        "editor-dialog-values" to { DialogValueScene.run() },
+        // カード編集画面の「属性を追加・編集」から足す・名前を変えるときも、「属性・種族・カテゴリ」の画面と同じ
+        // 同じ名前の確かめを通る（まったく同じ名前・全角半角や大文字小文字だけが違う名前は足せない）。
+        "editor-master-names" to { editorMasterNames() },
+        // 初期データの効果を全部「保存した効果」にし、本物のカード編集画面の「保存した効果」→「効果を追加」で
+        // 同じ種類のカードに足して保存する。保存したカードが validateCard に止められず、文に空の所が無いかを見る。
+        "editor-preset-append" to { editorPresetAppend() },
+        // 古い書き方の召喚の制限（場合分けの中などに残る RestrictSummonAction）を処理のダイアログで開いた見え方。
+        // 以前は「発動を無効にし破壊する」と出て、「決定」でその処理に書き換わっていた。2つの大きさで撮る。
+        "editor-legacy-summon-lock" to { legacySummonLock() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -200,14 +218,10 @@ object EditorScenes {
 
     /**
      * ダイアログのまま確かめる分の、分かっている不具合（直るまでは KNOWN、直ったら NOW-PASSES と出る）。
-     * 処理と条件のダイアログはこのレーンでは直せない（ui/EffectDialogs.kt の ActionDialog / ConditionDialog。
-     * requests/ui-track.md に、counterKindAtOpen を使う1行の直し方を書いた）。
+     * 処理と条件のダイアログが種類なしのカウンターを最初の種類に変えていた3件は、b8-editor-dialogs で直したので消した
+     * （ActionDialog / ConditionDialog も counterKindAtOpen を使う）。
      */
-    private val KNOWN_ITEM_FAILURES = mapOf(
-        "処理 AddCounterAction 種類なし" to "ActionDialog が種類なしのカウンターを最初の種類に変える（r-data-02 の残り）",
-        "処理 RemoveCounterAction 種類なし" to "ActionDialog が種類なしのカウンターを最初の種類に変える（r-data-02 の残り）",
-        "条件 CounterCondition 種類なし" to "ConditionDialog が種類なしのカウンターを最初の種類に変える（r-data-02 の残り）"
-    )
+    private val KNOWN_ITEM_FAILURES = emptyMap<String, String>()
 
     private fun editorCostRoundTrip() {
         val dark = NamedEntry("attr-dark", "闇")
@@ -284,6 +298,173 @@ object EditorScenes {
 
     // -----------------------------------------------------------------------
 
+    /** editor-master-names で確かめた数（大きさごと）。 */
+    private val masterChecks = mutableMapOf<String, Int>()
+    private fun checksDone(tag: String): Int = masterChecks[tag] ?: 0
+
+    private fun editorMasterNames() {
+        for ((tag, size) in listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))) {
+            val repo = freshRepository()
+            repo.addMasterEntry(com.cardforge.data.MasterKind.ATTRIBUTE, "Light")
+            val card = repo.library.cards.first { it.kind == CardKind.MONSTER }
+            val failures = mutableListOf<String>()
+            fun check(label: String, ok: Boolean) {
+                out.println("CHECK editor-master-names-$tag $label: $ok")
+                masterChecks.merge(tag, 1, Int::plus)
+                if (!ok) failures += label
+            }
+            fun attributes(name: String) = repo.library.master.attributes.count { it.name.trim() == name }
+            val (w, h, fs) = size
+            var backs = 0
+            sceneAt("editor-master-names-$tag", w, h, fs, content = { CardEditScreen(repo, card.id, onBack = { backs++ }) }) {
+                // 管理のダイアログの「属性を追加」は、項目が多いと一覧に押し出されて見えない（UI 側への頼みごと）。
+                // 画面の位置ではなく、要素の「押す」操作を直接呼ぶ。
+                fun press(text: String) {
+                    node(text).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                    advance(300)
+                }
+                // 狭い画面では属性の欄が下にあるので、先に見える所まで送る。
+                bringIntoView("属性")
+                tapDesc("属性を追加・編集"); advance(300)
+                shot("0-manager")
+
+                // まったく同じ名前: 入力欄が知らせ、保存しても足されない。
+                press("属性を追加")
+                type("闇", intoNodeWithText = "属性名"); advance(200)
+                shot("1-exact-duplicate")
+                check("exact duplicate shown", exists("同じ名前がすでにあります"))
+                tapNow("保存"); advance(300)
+                check("exact duplicate not added", attributes("闇") == 1)
+                tapNow("キャンセル"); advance(300)
+
+                // 全角・大文字だけが違う同じ名前: 足されず、入力欄は開いたまま（属性・種族・カテゴリの画面と同じ）。
+                press("属性を追加")
+                type("ＬＩＧＨＴ", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                shot("2-width-duplicate-stays-open")
+                check("width duplicate not added", repo.library.master.attributes.none { it.name == "ＬＩＧＨＴ" })
+                check("name field still open", exists("属性名"))
+                tapNow("キャンセル"); advance(300)
+
+                // 新しい名前（前後の空白は除いて保存）: 足され、編集中のカードの属性になる。
+                press("属性を追加")
+                type("　雷 ", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                shot("3-new-name-added")
+                val thunder = repo.library.master.attributes.firstOrNull { it.name == "雷" }
+                check("new name added once, trimmed", thunder != null && attributes("雷") == 1)
+                check("name field closed", !exists("属性名"))
+
+                // 名前の変更: 別の項目と大文字小文字だけが違う名前は止まり、新しい名前なら変わる。
+                val fireIndex = repo.library.master.attributes.indexOfFirst { it.name == "炎" }
+                tapDesc("名前を変更", fireIndex); advance(300)
+                type("light", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                shot("4-rename-to-duplicate-stays-open")
+                check("rename to a case duplicate refused", repo.library.master.attributes.any { it.name == "炎" } &&
+                    repo.library.master.attributes.none { it.name == "light" })
+                check("rename field still open", exists("属性名"))
+                tapNow("キャンセル"); advance(300)
+                tapDesc("名前を変更", fireIndex); advance(300)
+                type("火", intoNodeWithText = "属性名"); advance(200)
+                tapNow("保存"); advance(300)
+                check("rename to a new name done", repo.library.master.attributes.any { it.name == "火" } &&
+                    repo.library.master.attributes.none { it.name == "炎" })
+
+                tapNow("閉じる"); advance(300)
+                tapDesc("保存"); advance(300)
+                check("the card took the added attribute", thunder != null && repo.library.card(card.id)?.attributeId == thunder.id)
+            }
+            // 途中で操作に失敗すると場面はそこで止まる（scene が例外を受け止める）。確かめた数で見張る。
+            val checks = 10
+            val done = checksDone(tag)
+            if (failures.isNotEmpty() || done != checks) {
+                throw AssertionError("editor-master-names-$tag FAILED: $failures（確かめた数 $done / $checks）")
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+
+    private fun legacySummonLock() {
+        val legacy = RestrictSummonAction(PlayerRef.OPPONENT, SummonKind.ANY, listOf(KindFilter(CardKind.MONSTER)), except = false)
+        for ((tag, size) in listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))) {
+            val (w, h, fs) = size
+            var result: com.cardforge.model.Action? = null
+            sceneAt("editor-legacy-summon-lock-$tag", w, h, fs, content = {
+                ActionDialog(initial = legacy, master = MasterData(), onDismiss = {}, onConfirm = { result = it })
+            }) {
+                advance(300)
+                shot("0")
+                out.println("CHECK editor-legacy-summon-lock-$tag label shown: ${exists("召喚の制限（古い書き方）")} note shown: ${exists(LEGACY_SUMMON_LOCK_NOTE)}")
+                tapNow("決定"); advance(200)
+                out.println("CHECK editor-legacy-summon-lock-$tag kept as is: ${result == legacy}")
+            }
+        }
+    }
+
+    private fun editorPresetAppend() {
+        val repo = freshRepository()
+        val master = repo.library.master
+        val sources = repo.library.cards.filter { it.effect?.isEmpty == false }
+        val failures = mutableListOf<String>()
+        var currentId by mutableStateOf<String?>(null)
+        var generation by mutableStateOf(0)
+        var saves = 0
+        scene("editor-preset-append", {
+            currentId?.let { id -> key(id, generation) { CardEditScreen(repo, id, onBack = { saves++ }) } }
+        }) {
+            sources.forEachIndexed { i, source ->
+                // 同じ種類の、別のカードに足す（同じ種類が1枚だけなら、そのカード自身に）。
+                // （効果の欄は効果を持つカードにだけ出るので、効果を持つカードに足す。）
+                val sameKind = repo.library.cards.filter { it.kind == source.kind && !it.isToken && it.effect?.isEmpty == false }
+                val target = sameKind.firstOrNull { it.id != source.id } ?: source
+                val original = repo.library.card(target.id)!!
+                val label = "${i + 1} 「${source.name}」→「${target.name}」"
+                val problem = runCatching {
+                    // 保存した効果は1つだけにする（一覧は LazyColumn なので、画面の外の行はまだ作られていない）。
+                    repo.library.effectPresets.forEach { repo.deleteEffectPreset(it.id) }
+                    repo.saveEffectPreset("見本：" + source.name, source.effect!!)
+                    currentId = target.id
+                    generation++
+                    advance(300)
+                    tap("保存した効果"); advance(300)
+                    tapNow("効果を追加"); advance(300)
+                    val before = saves
+                    tapDesc("保存"); advance(300)
+                    val stored = repo.library.card(target.id)
+                    when {
+                        saves != before + 1 -> "保存されなかった"
+                        stored == null -> "保存後にカードが見つからない"
+                        stored.effect?.clauses?.size != (original.effect?.clauses?.size ?: 0) +
+                            source.effect!!.clauses.count { it.hasWork } -> "効果の数が合わない"
+                        else -> {
+                            val blocking = validateCard(stored, master, repo.library).filter { it.blocksSaving }
+                            val text = EffectTextRenderer.renderGenerated(stored, master)
+                            val empty = listOf("未設定", "－", "「」", "：。", "、、", "、。", "。。").filter { it in text } +
+                                Regex("【([^】]*)】(?=$| ／ | ⇒ |、|。)", RegexOption.MULTILINE).findAll(text)
+                                    .map { it.value }.filterNot { it in setOf("【任意】", "【強制】", "【誘発即時】") }
+                            when {
+                                blocking.isNotEmpty() -> "保存を止める問題: " + blocking.joinToString { it.text }
+                                empty.isNotEmpty() -> "文に空の所: $empty / $text"
+                                else -> null
+                            }
+                        }
+                    }
+                }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                report("editor-preset-append", label, problem, failures)
+                if (problem != null) shot("fail-${i + 1}")
+                // 次の見本のために、足す先のカードを元に戻す。
+                repo.upsertCard(original)
+            }
+            currentId = null
+            advance(100)
+        }
+        finish("editor-preset-append", sources.size, failures)
+    }
+
+    // -----------------------------------------------------------------------
+
     private fun storedProblem(stored: CardDef?, original: CardDef, saved: Boolean, screen: () -> String): String? = when {
         !saved -> "保存されなかった ${screen()}".trim()
         stored == null -> "保存後にカードが見つからない"
@@ -324,5 +505,770 @@ object EditorScenes {
         }
         walk(json.encodeToJsonElement(CardDef.serializer(), a), json.encodeToJsonElement(CardDef.serializer(), b), "card")
         return found
+    }
+}
+
+// ===========================================================================
+// editor-dialog-values: 効果の編集ダイアログが、開いた値を1つも落とさないかの見張り。
+//
+// 見本は sealed の階層（処理・条件・コスト・数の決め方・フィルタ）の全ての子を含む（足りなければ場面が失敗する）。
+// 全ての「誰の」「どこの」、選び方、「〜まで」、数で決める枚数、全てのフィルタ、消した属性への参照、
+// 以前のダイアログが書いた形（count = 1 と countValue = FixedValue(2) など）、読み込んだデータにしか無い形
+// （効果ごとの制限の効果番号、「このカードだけ」なのに付いている条件、古い書き方の召喚の制限など）も入れる。
+//
+// 見本ごとに:
+//   ① 開いて何も触らずに「決定」→ 元とまったく同じ（== で比べる）。
+//   ② 開いたときのプレビューの文が、元の値の文（EffectTextRenderer）と同じ（ダイアログの中の値が同じ意味）。
+//   ③ 見えている欄を1つ変えて「決定」→ 期待した値（元の値のその欄だけを変えたもの）とまったく同じ。
+//      ダイアログが見せない値（使われていない count、古い形の表示形式、種類なしのカウンターなど）は残っていること。
+// ===========================================================================
+
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+private object DialogValueScene {
+    private val out = PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8")
+    private val json = Json { encodeDefaults = true }
+
+    // ---- 見本の材料 ----------------------------------------------------------
+
+    private val dark = NamedEntry("attr-dark", "闇")
+    private val light = NamedEntry("attr-light", "光")
+    private val dragon = NamedEntry("race-dragon", "ドラゴン族")
+    private val catA = NamedEntry("cat-a", "アララギ")
+    private val catV = NamedEntry("cat-v", "VALIS")
+    private val mana = NamedEntry("ctr-mana", "魔力カウンター")
+    private val poison = NamedEntry("ctr-poison", "毒カウンター")
+    private val master = MasterData(
+        attributes = listOf(dark, light), races = listOf(dragon),
+        categories = listOf(catA, catV), counters = listOf(mana, poison)
+    )
+    private val sheep = CardDef(id = "tok-sheep", name = "羊トークン", kind = CardKind.MONSTER, isToken = true)
+    private val tokens = listOf(sheep)
+
+    /** 全ての種類のフィルタ（入れ子・消した属性への参照も）。 */
+    private val allFilters: List<CardFilter> = listOf(
+        KindFilter(CardKind.MONSTER), AttributeFilter(dark.id), RaceFilter(dragon.id), CategoryFilter(catA.id),
+        LevelFilter(Cmp.LE, 4), AtkFilter(Cmp.GE, 1500), DefFilter(Cmp.LT, 2000), PositionFilter(Position.DEFENSE),
+        NameFilter("竜"), HasEffectFilter(true), NotFilter(CategoryFilter(catV.id)), AffectedNameFilter(exclude = true),
+        AnyFilter(listOf(AttributeFilter(light.id), LevelFilter(Cmp.GE, 7))), SummonedByThisFilter(),
+        AttributeFilter("attr-deleted")
+    )
+
+    /** 全ての数の決め方（種類なしのカウンターも）。 */
+    private val allSpecs: List<ValueSpec> = listOf(
+        FixedValue(3),
+        AffectedCountValue(multiplier = 2, base = 1),
+        CounterValue(CardScope(who = PlayerRef.BOTH, selection = SelectionMode.ALL), mana.id, 1, 0),
+        CounterValue(counterId = null),
+        LevelValue(LevelSource.SUMMON_TARGET, 100, 0),
+        CountValue(
+            CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, selection = SelectionMode.ALL,
+                filters = listOf(KindFilter(CardKind.SPELL))),
+            multiplier = 300, base = 100
+        )
+    )
+
+    /** 対象指定の見本。全ての「誰の」×「どこの」と、珍しい指定。 */
+    private val scopes: List<CardScope> = buildList {
+        PlayerRef.entries.forEach { who -> ZoneType.entries.forEach { zone -> add(CardScope(who, zone)) } }
+        add(CardScope(filters = allFilters))
+        add(CardScope(count = 3, selection = SelectionMode.RANDOM, upTo = true))
+        // 「全ての」なら枚数は使われない（見えない値）。
+        add(CardScope(selection = SelectionMode.ALL, count = 3))
+        // 数で決める枚数。使われない count = 2 も残ること。
+        allSpecs.forEach { add(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, countSpec = it, count = 2)) }
+        // 「このカード自身」なら、ほかの指定は見えない。
+        add(CardScope(selfOnly = true, filters = listOf(KindFilter(CardKind.MONSTER)), count = 2, who = PlayerRef.BOTH))
+        TriggerCardRef.entries.forEach { add(CardScope(triggerCard = it, who = PlayerRef.SELF, zone = ZoneType.HAND)) }
+        // zones があれば zone は見ない（先頭でない zone も残ること）。
+        add(CardScope(zone = ZoneType.HAND, zones = listOf(ZoneType.DECK, ZoneType.GRAVEYARD)))
+        add(CardScope(zone = ZoneType.GRAVEYARD, zones = listOf(ZoneType.GRAVEYARD)))
+        add(CardScope(excludeSelf = true, who = PlayerRef.BOTH, zone = ZoneType.FIELD, upTo = true, count = 2))
+    }
+
+    /** 対象指定を持つ処理を、その対象指定で作る（全ての対象指定の見本を、種類に順に割り当てる）。 */
+    private val scopedActions: List<(CardScope) -> Action> = listOf(
+        { DestroyAction(it) }, { BanishAction(it) }, { ToHandAction(it) }, { ToGraveAction(it) },
+        { ToDeckAction(it, toBottom = true) },
+        { SpecialSummonAction(it, Position.DEFENSE, PlayerRef.OPPONENT) },
+        { ModifyStatAction(it, StatKind.DEF, delta = -300) },
+        { ChangePositionAction(it, Position.FACE_DOWN_DEFENSE) },
+        { SetSpellTrapAction(it) }, { PlaceSpellTrapAction(it) }, { ActivateCardAction(it) },
+        { GrantProtectionAction(it, ProtectionKind.entries.last(), PlayerRef.BOTH) },
+        { PreventAttackAction(it) },
+        { GrantEffectAction(it, EffectClause(mode = ActivationMode.MANDATORY, actions = listOf(DrawAction(PlayerRef.SELF)))) },
+        { RevealAction(it, RevealDuration.TURN) },
+        { AddCounterAction(it, counterId = null, amount = 2) },
+        { RemoveCounterAction(it, counterId = poison.id, amount = 3) },
+        { ReplaceDestinationAction(it, MoveDestination.DECK_BOTTOM) }
+    )
+
+    /** 見本1つ。[clauseCount] は制限のダイアログに渡す効果の数（0 = 効果ごとの制限）。 */
+    private class Sample(val label: String, val value: Any, val clauseCount: Int = 0)
+
+    private val self = CardScope(selfOnly = true)
+
+    private fun samples(): List<Sample> = buildList {
+        // ---- 処理 ----
+        scopes.forEachIndexed { i, scope ->
+            val build = scopedActions[i % scopedActions.size]
+            val action = build(scope)
+            add(Sample("処理 ${action::class.simpleName} 対象${i + 1}", action))
+        }
+        // 対象指定を持つ処理は、どの種類も最低1回は「ふつうの対象」でも開く。
+        scopedActions.forEach { build ->
+            val action = build(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, filters = listOf(KindFilter(CardKind.MONSTER))))
+            add(Sample("処理 ${action::class.simpleName} ふつう", action))
+        }
+        // 数の欄のある処理: 決まった数（1・2以上・0）、以前の書き方、全ての決め方。
+        PlayerRef.entries.forEach { who ->
+            add(Sample("処理 DrawAction ${who.name} 2枚", DrawAction(who, count = 2)))
+            add(Sample("処理 DamageAction ${who.name} 800", DamageAction(who, amount = 800)))
+            add(Sample("処理 RecoverAction ${who.name} 1000", RecoverAction(who, amount = 1000)))
+            add(Sample("処理 DiscardAction ${who.name} ランダム2枚", DiscardAction(who, count = 2, random = true)))
+            add(Sample("処理 MillAction ${who.name} 3枚", MillAction(who, count = 3)))
+            add(Sample("処理 ExtraSummonAction ${who.name} 2回", ExtraSummonAction(who, count = 2)))
+            add(Sample("処理 CreateTokenAction 出す側${who.name}", CreateTokenAction(sheep.id, count = 2, controller = who)))
+        }
+        add(Sample("処理 DrawAction 以前の書き方", DrawAction(PlayerRef.SELF, count = 1, countValue = FixedValue(2))))
+        add(Sample("処理 DamageAction 以前の書き方", DamageAction(PlayerRef.OPPONENT, amount = 0, amountValue = FixedValue(500))))
+        add(Sample("処理 RecoverAction 0", RecoverAction(PlayerRef.SELF, amount = 0)))
+        add(Sample("処理 MillAction 0枚", MillAction(PlayerRef.OPPONENT, count = 0)))
+        add(Sample("処理 ExtraSummonAction 0回", ExtraSummonAction(PlayerRef.SELF, count = 0)))
+        allSpecs.forEachIndexed { i, spec ->
+            add(Sample("処理 DrawAction 決め方${i + 1}", DrawAction(PlayerRef.SELF, count = 4, countValue = spec)))
+            add(Sample("処理 DamageAction 決め方${i + 1}", DamageAction(PlayerRef.OPPONENT, amount = 700, amountValue = spec)))
+            add(Sample("処理 DiscardAction 決め方${i + 1}", DiscardAction(PlayerRef.OPPONENT, count = 5, countValue = spec)))
+        }
+        add(Sample("処理 ModifyStatAction 以前の書き方", ModifyStatAction(self, StatKind.ATK, delta = 0, deltaValue = FixedValue(-500))))
+        add(Sample("処理 ModifyStatAction 決め方", ModifyStatAction(self, StatKind.ATK, delta = 9, deltaValue = LevelValue(LevelSource.SELF, 100))))
+        add(Sample("処理 SpecialSummonAction 以前の形（表示形式1つ）", SpecialSummonAction(self, Position.DEFENSE)))
+        add(Sample(
+            "処理 SpecialSummonAction 選べる表示形式2つ（先頭と違う position）",
+            SpecialSummonAction(self, Position.ATTACK, PlayerRef.BOTH, listOf(Position.DEFENSE, Position.ATTACK))
+        ))
+        add(Sample(
+            "処理 CreateTokenAction 以前の書き方",
+            CreateTokenAction(sheep.id, count = 1, controller = PlayerRef.OPPONENT, positionChoices = emptyList(), countValue = FixedValue(2))
+        ))
+        add(Sample("処理 CreateTokenAction 消したトークン", CreateTokenAction("tok-deleted", count = 1)))
+        add(Sample("処理 CreateTokenAction トークン未選択", CreateTokenAction(null, positionChoices = Position.entries)))
+        add(Sample("処理 CreateTokenAction 数で決める", CreateTokenAction(sheep.id, count = 3, countValue = AffectedCountValue())))
+        add(Sample("処理 AddCounterAction 種類なし0個", AddCounterAction(self, counterId = null, amount = 0)))
+        add(Sample("処理 AddCounterAction 消した種類", AddCounterAction(self, counterId = "ctr-deleted", amount = 1)))
+        add(Sample("処理 RemoveCounterAction 数で決める", RemoveCounterAction(self, counterId = null, amount = 4, amountValue = LevelValue())))
+        add(Sample("処理 MaterialSummonAction 既定", MaterialSummonAction()))
+        add(Sample(
+            "処理 MaterialSummonAction 体数・以前の形",
+            MaterialSummonAction(
+                requirement = MaterialRequirement.COUNT, count = 3, countValue = null,
+                destination = MoveDestination.BANISHED, positionChoices = emptyList()
+            )
+        ))
+        add(Sample(
+            "処理 MaterialSummonAction 隠れた体数",
+            MaterialSummonAction(requirement = MaterialRequirement.LEVEL_EXACT, count = 4, countValue = AffectedCountValue())
+        ))
+        PhaseAdvance.entries.forEach { add(Sample("処理 AdvancePhaseAction ${it.name}", AdvancePhaseAction(it))) }
+        add(Sample("処理 RestrictAction 既定", RestrictAction()))
+        add(Sample(
+            "処理 RestrictAction 条件つき",
+            RestrictAction(PlayerRef.BOTH, RestrictionKind.ACTIVATE_ANY, allFilters.take(4), except = true, RestrictionDuration.NEXT_TURN)
+        ))
+        add(Sample("処理 PermitAction 既定", PermitAction()))
+        add(Sample(
+            "処理 PermitAction 条件つき",
+            PermitAction(PlayerRef.OPPONENT, PermissionKind.entries.last(), listOf(NotFilter(KindFilter(CardKind.TRAP))), except = false)
+        ))
+        add(Sample(
+            "処理 GrantEffectAction 中身いろいろ",
+            GrantEffectAction(
+                CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL),
+                EffectClause(
+                    mode = ActivationMode.OPTIONAL, quick = true,
+                    conditions = listOf(EventCondition(GameEventType.DESTROYED, selfOnly = true)),
+                    costs = listOf(PayLifeCost(500)),
+                    actions = listOf(DrawAction(PlayerRef.SELF, count = 2), DamageAction(PlayerRef.OPPONENT, amount = 300)),
+                    optionalSteps = listOf(1), linkedSteps = listOf(1),
+                    branches = listOf(EffectBranch(actions = listOf(RestrictSummonAction())))
+                )
+            )
+        ))
+        add(Sample("処理 NegateAction", NegateAction))
+        // 古い書き方の召喚の制限（場合分け・与える効果の中には、読み込んだ後も残る）。
+        add(Sample("処理 RestrictSummonAction 古い書き方", RestrictSummonAction(PlayerRef.OPPONENT, SummonKind.ANY, listOf(KindFilter(CardKind.MONSTER)), except = false)))
+
+        // ---- 条件 ----
+        GameEventType.entries.forEachIndexed { i, event ->
+            val who = PlayerRef.entries[i % PlayerRef.entries.size]
+            add(Sample("条件 EventCondition ${event.name}", EventCondition(event, who, filters = if (i % 2 == 0) listOf(allFilters[i % allFilters.size]) else emptyList())))
+        }
+        add(Sample(
+            "条件 EventCondition 全部の指定",
+            EventCondition(
+                GameEventType.TARGETED, PlayerRef.BOTH, selfOnly = false, filters = allFilters.take(3),
+                cause = CauseFilter.BY_OPPONENT_EFFECT, window = EventWindow.THIS_TURN,
+                sourceFilters = listOf(KindFilter(CardKind.TRAP))
+            )
+        ))
+        CauseFilter.entries.forEach { add(Sample("条件 EventCondition 原因${it.name}", EventCondition(GameEventType.DESTROYED, cause = it, selfOnly = true))) }
+        // 「このカードだけ」なのに対象の条件が付いている（読み込んだデータ）。見えないが残ること。
+        add(Sample(
+            "条件 EventCondition このカードだけ・隠れた条件",
+            EventCondition(GameEventType.SENT_TO_GRAVEYARD, PlayerRef.SELF, selfOnly = true, filters = listOf(AttributeFilter(dark.id)))
+        ))
+        add(Sample("条件 EventCondition 受けたダメージ・このカード", EventCondition(GameEventType.DAMAGE_TAKEN, PlayerRef.OPPONENT, selfOnly = true)))
+        scopes.filterIndexed { i, _ -> i % 3 == 0 }.forEachIndexed { i, scope ->
+            add(Sample("条件 CardExistsCondition 対象${i + 1}", CardExistsCondition(scope, atLeast = 1 + i % 3, negate = i % 2 == 1)))
+        }
+        add(Sample("条件 CardExistsCondition 0枚以上", CardExistsCondition(CardScope(), atLeast = 0)))
+        Cmp.entries.forEachIndexed { i, cmp ->
+            add(Sample("条件 LifeCondition ${cmp.name}", LifeCondition(PlayerRef.entries[i % 3], cmp, 1000 * i)))
+        }
+        ZoneType.entries.forEachIndexed { i, zone ->
+            add(Sample("条件 ZoneCountCondition ${zone.name}", ZoneCountCondition(PlayerRef.entries[i % 3], zone, Cmp.entries[i % Cmp.entries.size], i)))
+        }
+        add(Sample("条件 PhaseCondition 指定なし", PhaseCondition()))
+        add(Sample("条件 PhaseCondition 全部・お互い", PhaseCondition(Phase.entries, PlayerRef.BOTH)))
+        add(Sample("条件 PhaseCondition 1つ・相手", PhaseCondition(listOf(Phase.BATTLE), PlayerRef.OPPONENT)))
+        add(Sample("条件 SelfZoneCondition 空", SelfZoneCondition()))
+        add(Sample("条件 SelfZoneCondition 2つ", SelfZoneCondition(listOf(ZoneType.GRAVEYARD, ZoneType.BANISHED))))
+        add(Sample("条件 CounterCondition 種類なし", CounterCondition(self, counterId = null, cmp = Cmp.GE, value = 2)))
+        add(Sample("条件 CounterCondition 種類あり・相手", CounterCondition(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.FIELD), poison.id, Cmp.EQ, 0)))
+        add(Sample("条件 AnyOfCondition 空", AnyOfCondition()))
+        add(Sample(
+            "条件 AnyOfCondition 3つ",
+            AnyOfCondition(listOf(
+                LifeCondition(PlayerRef.SELF, Cmp.LE, 2000),
+                CounterCondition(self, null, Cmp.GE, 3),
+                AnyOfCondition(listOf(PhaseCondition(listOf(Phase.END))))
+            ))
+        ))
+
+        // ---- コスト ----
+        add(Sample("コスト PayLifeCost 1000", PayLifeCost(1000)))
+        add(Sample("コスト PayLifeCost 0", PayLifeCost(0)))
+        add(Sample("コスト PayLifeCost 以前の書き方", PayLifeCost(0, amountValue = FixedValue(1000))))
+        allSpecs.drop(1).forEachIndexed { i, spec -> add(Sample("コスト PayLifeCost 決め方${i + 1}", PayLifeCost(500, amountValue = spec))) }
+        add(Sample("コスト DiscardCost 1", DiscardCost(1)))
+        add(Sample("コスト DiscardCost 2 条件付き", DiscardCost(2, listOf(KindFilter(CardKind.MONSTER), NameFilter("竜")))))
+        add(Sample("コスト BanishFromGraveCost 3 条件付き", BanishFromGraveCost(3, listOf(AttributeFilter(dark.id)))))
+        add(Sample("コスト TributeCost 2 条件付き", TributeCost(2, listOf(RaceFilter(dragon.id)))))
+        add(Sample("コスト TributeCost 数で決める", TributeCost(2, countValue = LevelValue(LevelSource.SUMMON_TARGET, 1, -4))))
+        add(Sample("コスト MillCost 3", MillCost(3)))
+        add(Sample("コスト MillCost 0", MillCost(0)))
+        MoveDestination.entries.forEachIndexed { i, dest ->
+            add(Sample("コスト MoveCost ${dest.name}", MoveCost(scopes[(i * 5) % scopes.size], dest)))
+        }
+        add(Sample("コスト MoveCost デッキ→除外 まで", MoveCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, count = 2, upTo = true), MoveDestination.BANISHED)))
+        add(Sample("コスト DiscardSelfCost 墓地", DiscardSelfCost(banish = false)))
+        add(Sample("コスト DiscardSelfCost 除外", DiscardSelfCost(banish = true)))
+        RevealDuration.entries.forEach { add(Sample("コスト RevealCost ${it.name}", RevealCost(duration = it))) }
+        add(Sample("コスト RevealCost 対象つき", RevealCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, count = 2), RevealDuration.MOMENT)))
+        add(Sample("コスト CounterCost 種類なし", CounterCost(self, counterId = null, amount = 2)))
+        add(Sample("コスト CounterCost 種類あり", CounterCost(self, counterId = mana.id, amount = 1)))
+        add(Sample("コスト CounterCost 0個", CounterCost(self, counterId = poison.id, amount = 0)))
+        add(Sample("コスト CounterCost 数で決める", CounterCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.FIELD), null, amount = 3, amountValue = LevelValue(LevelSource.SUMMON_TARGET))))
+
+        // ---- 【制限】発動回数 ----
+        LimitScope.entries.forEach { scope ->
+            add(Sample("制限 効果ごと ${scope.name}", UsageLimit(scope, times = 1, categoryId = if (scope == LimitScope.CATEGORY) catA.id else null)))
+        }
+        add(Sample("制限 効果ごと カテゴリ未選択", UsageLimit(LimitScope.CATEGORY, times = 2, categoryId = null)))
+        // 読み込んだデータにしか無い形: 効果ごとの制限に効果番号と数え方、このカードで数えるのにカテゴリ。
+        add(Sample("制限 効果ごと 隠れた効果番号", UsageLimit(LimitScope.SAME_NAME, 1, null, listOf(1), LimitApplies.EACH)))
+        add(Sample("制限 効果ごと 隠れたカテゴリ", UsageLimit(LimitScope.THIS_CARD, 1, catV.id)))
+        add(Sample("制限 効果ごと 0回", UsageLimit(times = 0)))
+        LimitApplies.entries.forEach { applies ->
+            add(Sample("制限 カード全体 ${applies.name}", UsageLimit(LimitScope.SAME_NAME, 2, null, listOf(0, 2), applies), clauseCount = 3))
+        }
+        add(Sample("制限 カード全体 無い効果番号", UsageLimit(LimitScope.THIS_CARD, 1, null, listOf(5)), clauseCount = 2))
+        add(Sample("制限 カード全体 全部の効果", UsageLimit(LimitScope.CATEGORY, 1, catA.id), clauseCount = 2))
+
+        // ---- 【制限】発動に付く縛り ----
+        RestrictionKind.entries.forEachIndexed { i, kind ->
+            add(Sample(
+                "縛り PlayLock ${kind.name}",
+                PlayLock(PlayerRef.entries[i % 3], kind, if (i % 2 == 0) emptyList() else listOf(allFilters[i % allFilters.size]), except = i % 3 != 0)
+            ))
+        }
+    }
+
+    // ---- 見えている欄を1つ変える --------------------------------------------
+
+    /** 欄を1つ変える操作と、そのあと「決定」で返るべき値。 */
+    private class Edit(val label: String, val perform: Probe.() -> Unit, val expected: Any)
+
+    private fun <T> next(list: List<T>, current: T): T = list[(list.indexOf(current) + 1) % list.size]
+
+    /** 対象指定の欄を1つ変える（このカード自身／名指し／自身を除く）。 */
+    private fun scopeEdit(scope: CardScope): Pair<Probe.() -> Unit, CardScope> = when {
+        scope.triggerCard != null -> Pair({ click("指定しない", last = false) }, scope.copy(triggerCard = null))
+        scope.selfOnly -> Pair({ toggle("この効果を持つカード自身を対象にする") }, scope.copy(selfOnly = false))
+        else -> Pair({ toggle("この効果を持つカード自身を除く") }, scope.copy(excludeSelf = !scope.excludeSelf))
+    }
+
+    private fun Action.withScope(s: CardScope): Action = when (this) {
+        is DestroyAction -> copy(scope = s)
+        is BanishAction -> copy(scope = s)
+        is ToHandAction -> copy(scope = s)
+        is ToGraveAction -> copy(scope = s)
+        is ToDeckAction -> copy(scope = s)
+        is SpecialSummonAction -> copy(scope = s)
+        is ModifyStatAction -> copy(scope = s)
+        is ChangePositionAction -> copy(scope = s)
+        is SetSpellTrapAction -> copy(scope = s)
+        is PlaceSpellTrapAction -> copy(scope = s)
+        is ActivateCardAction -> copy(scope = s)
+        is GrantProtectionAction -> copy(scope = s)
+        is PreventAttackAction -> copy(scope = s)
+        is GrantEffectAction -> copy(scope = s)
+        is RevealAction -> copy(scope = s)
+        is AddCounterAction -> copy(scope = s)
+        is RemoveCounterAction -> copy(scope = s)
+        is ReplaceDestinationAction -> copy(scope = s)
+        else -> error("対象指定の無い処理: $this")
+    }
+
+    private fun scopeOf(action: Action): CardScope? = when (action) {
+        is DestroyAction -> action.scope
+        is BanishAction -> action.scope
+        is ToHandAction -> action.scope
+        is ToGraveAction -> action.scope
+        is ToDeckAction -> action.scope
+        is SpecialSummonAction -> action.scope
+        is ModifyStatAction -> action.scope
+        is ChangePositionAction -> action.scope
+        is SetSpellTrapAction -> action.scope
+        is PlaceSpellTrapAction -> action.scope
+        is ActivateCardAction -> action.scope
+        is GrantProtectionAction -> action.scope
+        is PreventAttackAction -> action.scope
+        is GrantEffectAction -> action.scope
+        is RevealAction -> action.scope
+        is AddCounterAction -> action.scope
+        is RemoveCounterAction -> action.scope
+        is ReplaceDestinationAction -> action.scope
+        else -> null
+    }
+
+    /**
+     * 数の欄を1つ変える。決まった数なら [fixedLabel] の欄に1足す、決め方なら「1枚あたり」などに1足す。
+     * 返すのは、変えた後の決め方。
+     */
+    private fun specEdit(spec: ValueSpec, fixedLabel: String): Pair<Probe.() -> Unit, ValueSpec> = when (spec) {
+        is FixedValue -> Pair({ setNumber(fixedLabel, spec.value + 1) }, FixedValue(spec.value + 1))
+        is CountValue -> Pair({ setNumber("1枚あたり", spec.multiplier + 1, last = true) }, spec.copy(multiplier = spec.multiplier + 1))
+        is AffectedCountValue -> Pair({ setNumber("1枚あたり", spec.multiplier + 1, last = true) }, spec.copy(multiplier = spec.multiplier + 1))
+        is CounterValue -> Pair({ setNumber("1個あたり", spec.multiplier + 1, last = true) }, spec.copy(multiplier = spec.multiplier + 1))
+        is LevelValue -> Pair({ setNumber("レベル1あたり", spec.multiplier + 1, last = true) }, spec.copy(multiplier = spec.multiplier + 1))
+    }
+
+    /** 変えた数を、2つの欄にどう書くべきか（決まった数なら plain だけ、決め方なら plain は元のまま）。 */
+    private fun expectedSlots(newSpec: ValueSpec, plainBefore: Int): Pair<Int, ValueSpec?> =
+        if (newSpec is FixedValue) newSpec.value to null else plainBefore to newSpec
+
+    private fun editsFor(sample: Sample): List<Edit> {
+        val v = sample.value
+        fun edit(label: String, expected: Any, perform: Probe.() -> Unit) = Edit(label, perform, expected)
+        fun pickWho(label: String, who: PlayerRef, make: (PlayerRef) -> Any): Edit {
+            val to = next(PlayerRef.entries, who)
+            return edit("「$label」を${to.label}に", make(to)) { pick(label, to.label) }
+        }
+        return when (v) {
+            is DrawAction -> listOf(pickWho("対象プレイヤー", v.who) { v.copy(who = it) }) +
+                specEdit(v.countSpec, "枚数").let { (op, spec) ->
+                    val (plain, s) = expectedSlots(spec, v.count)
+                    listOf(edit("枚数", v.copy(count = plain, countValue = s), op))
+                }
+            is DamageAction -> listOf(pickWho("対象プレイヤー", v.who) { v.copy(who = it) }) +
+                specEdit(v.amountSpec, "ポイント").let { (op, spec) ->
+                    val (plain, s) = expectedSlots(spec, v.amount)
+                    listOf(edit("ポイント", v.copy(amount = plain, amountValue = s), op))
+                }
+            is RecoverAction -> listOf(pickWho("対象プレイヤー", v.who) { v.copy(who = it) })
+            is DiscardAction -> listOf(
+                pickWho("対象プレイヤー", v.who) { v.copy(who = it) },
+                edit("ランダム", v.copy(random = !v.random)) { toggle("ランダムに捨てさせる") }
+            )
+            is MillAction -> listOf(pickWho("対象プレイヤー", v.who) { v.copy(who = it) })
+            is ExtraSummonAction -> listOf(pickWho("誰が", v.who) { v.copy(who = it) })
+            is CreateTokenAction -> listOf(pickWho("出す側", v.controller) { v.copy(controller = it) })
+            is AdvancePhaseAction -> next(PhaseAdvance.entries, v.kind).let { to ->
+                listOf(edit("どう進めるか", v.copy(kind = to)) { pick("どう進めるか", to.label) })
+            }
+            is MaterialSummonAction -> next(MoveDestination.entries, v.destination).let { to ->
+                listOf(edit("素材の行き先", v.copy(destination = to)) { pick("素材の行き先", to.label) })
+            }
+            is RestrictAction -> listOf(edit("以外", v.copy(except = !v.except)) { toggle("指定したカード「以外」を対象にする") })
+            is PermitAction -> listOf(edit("以外", v.copy(except = !v.except)) { toggle("指定したカード「以外」を対象にする") })
+            is GrantEffectAction -> listOf(
+                edit("誘発即時", v.copy(granted = v.granted.copy(quick = !v.granted.quick))) { toggle("与える効果を誘発即時にする") }
+            ) + scopeEdit(v.scope).let { (op, s) -> listOf(edit("対象", v.copy(scope = s), op)) }
+            is SpecialSummonAction -> scopeEdit(v.scope).let { (op, s) -> listOf(edit("対象", v.copy(scope = s), op)) } +
+                pickWho("特殊召喚する側", v.controller) { v.copy(controller = it) }
+            is Action -> scopeOf(v)?.let { scope ->
+                scopeEdit(scope).let { (op, s) -> listOf(edit("対象", v.withScope(s), op)) }
+            } ?: emptyList()
+
+            is EventCondition -> {
+                val to = GameEventType.entries.first { it != v.event && !it.isPlayerEvent }
+                val selfLabel = if (v.event.isPlayerEvent) "このカードが原因のときだけ" else "このカード自身が対象のときだけ"
+                listOf(
+                    edit("出来事", v.copy(event = to)) { pick("出来事", to.label) },
+                    // この場でチェックを入れたら、使われなくなる対象の条件は消える（以前と同じ）。外したら残る。
+                    edit(
+                        "このカードだけ",
+                        if (v.selfOnly) v.copy(selfOnly = false) else v.copy(selfOnly = true, filters = emptyList())
+                    ) { toggle(selfLabel) }
+                )
+            }
+            is CardExistsCondition -> listOf(edit("存在しない", v.copy(negate = !v.negate)) { toggle("逆に「存在しない」ことを条件にする") })
+            is LifeCondition -> next(Cmp.entries, v.cmp).let { to -> listOf(edit("比較", v.copy(cmp = to)) { pick("比較", to.label) }) }
+            is ZoneCountCondition -> next(ZoneType.entries, v.zone).let { to -> listOf(edit("領域", v.copy(zone = to)) { pick("領域", to.label) }) }
+            is PhaseCondition -> Phase.entries[1].let { p ->
+                listOf(edit("フェイズ", v.copy(phases = if (p in v.phases) v.phases - p else v.phases + p)) { click(p.label) })
+            }
+            is SelfZoneCondition -> ZoneType.HAND.let { z ->
+                listOf(edit("場所", v.copy(zones = if (z in v.zones) v.zones - z else v.zones + z)) { click(z.label) })
+            }
+            is CounterCondition -> next(Cmp.entries, v.cmp).let { to -> listOf(edit("比較", v.copy(cmp = to)) { pick("比較", to.label) }) }
+            is AnyOfCondition -> if (v.conditions.isEmpty()) emptyList()
+            else listOf(edit("1つ目を削除", v.copy(conditions = v.conditions.drop(1))) { click("削除", last = false) })
+
+            is PayLifeCost -> specEdit(v.amountSpec, "支払うライフ").let { (op, spec) ->
+                val (plain, s) = expectedSlots(spec, v.amount)
+                listOf(edit("支払うライフ", v.copy(amount = plain, amountValue = s), op))
+            }
+            is TributeCost -> specEdit(v.countSpec, "体数").let { (op, spec) ->
+                val (plain, s) = expectedSlots(spec, v.count)
+                listOf(edit("体数", v.copy(count = plain, countValue = s), op))
+            }
+            is CounterCost -> specEdit(v.amountSpec, "取り除く個数").let { (op, spec) ->
+                val (plain, s) = expectedSlots(spec, v.amount)
+                listOf(edit("取り除く個数", v.copy(amount = plain, amountValue = s), op))
+            } + scopeEdit(v.scope).let { (op, s) -> listOf(edit("対象", v.copy(scope = s), op)) }
+            is DiscardCost -> (if (v.count < 9) v.count + 1 else 1).let { n ->
+                listOf(edit("枚数", v.copy(count = n)) { setNumber("枚数／体数", n) })
+            }
+            is BanishFromGraveCost -> (if (v.count < 9) v.count + 1 else 1).let { n ->
+                listOf(edit("枚数", v.copy(count = n)) { setNumber("枚数／体数", n) })
+            }
+            is MillCost -> listOf(edit("枚数", v.copy(count = v.count + 1)) { setNumber("枚数／体数", v.count + 1) })
+            is MoveCost -> next(MoveDestination.entries, v.destination).let { to ->
+                listOf(edit("動かす先", v.copy(destination = to)) { pick("動かす先", to.label) })
+            }
+            is DiscardSelfCost -> listOf(
+                edit("自身の行き先", v.copy(banish = !v.banish)) {
+                    pick("コストの種類", if (v.banish) "このカードを墓地へ送る" else "このカードを除外する")
+                }
+            )
+            is RevealCost -> next(RevealDuration.entries, v.duration).let { to ->
+                listOf(edit("見せ方", v.copy(duration = to)) { pick("見せ方", to.label) })
+            }
+
+            is UsageLimit -> buildList {
+                add(edit("回数", v.copy(times = v.times + 1)) { setNumber("1ターンに発動できる回数", v.times + 1) })
+                // この場で数える単位をカテゴリから変えたら、使われなくなるカテゴリは消える。
+                if (v.scope == LimitScope.CATEGORY) {
+                    add(edit("数える単位", v.copy(scope = LimitScope.THIS_CARD, categoryId = null)) {
+                        pick("数える単位", LimitScope.THIS_CARD.label)
+                    })
+                }
+            }
+            is PlayLock -> listOf(edit("以外", v.copy(except = !v.except)) { toggle("指定したカード「以外」を対象にする") })
+            else -> emptyList()
+        } + repick(v)
+    }
+
+    /** 「決め方」の項目の名前（ValueSpecEditor の ValueKind.label と同じ。以前のチェックアウトでも動くように書き写す）。 */
+    private fun kindLabel(spec: ValueSpec): String = when (spec) {
+        is FixedValue -> "決まった数"
+        is CountValue -> "カードの枚数で決める"
+        is AffectedCountValue -> "直前の処理で扱った枚数で決める"
+        is CounterValue -> "カウンターの数で決める"
+        is LevelValue -> "モンスターのレベルで決める"
+    }
+
+    /**
+     * ダイアログで最初に出る「決め方」の値（無ければ null）。対象指定の「枚数を別のカードの枚数から決める」は
+     * 処理・コストの数の欄より上に出る（コストのカウンターの対象は枚数を出さない）。
+     */
+    private fun firstSpecShown(v: Any): ValueSpec? {
+        val scope = when (v) {
+            is Action -> scopeOf(v)
+            is MoveCost -> v.scope
+            is RevealCost -> v.scope
+            else -> null
+        }
+        val scopeSpec = scope?.takeIf { !it.selfOnly && it.triggerCard == null && it.selection != SelectionMode.ALL }?.countSpec
+        return scopeSpec ?: when (v) {
+            is DrawAction -> v.countSpec
+            is MillAction -> v.countSpec
+            is DiscardAction -> v.countSpec
+            is DamageAction -> v.amountSpec
+            is RecoverAction -> v.amountSpec
+            is ModifyStatAction -> v.amountSpec
+            is AddCounterAction -> v.amountSpec
+            is RemoveCounterAction -> v.amountSpec
+            is CreateTokenAction -> v.countSpec
+            is PayLifeCost -> v.amountSpec
+            is TributeCost -> v.countSpec
+            is CounterCost -> v.amountSpec
+            else -> null
+        }
+    }
+
+    /**
+     * 「決め方」で、いま選ばれている決め方をもう一度選ぶ（メニューを閉じるつもりで同じ項目を押す）。
+     * 何も変わらないこと（r6b-01: 以前は数えるカード・係数・カウンターの種類などが既定に戻った）。
+     * 決まった数は以前から値を引き継いだので、組み立てる決め方だけを見る。
+     */
+    private fun repick(v: Any): List<Edit> {
+        val spec = firstSpecShown(v)?.takeIf { it !is FixedValue } ?: return emptyList()
+        return listOf(Edit("決め方「${kindLabel(spec)}」を選び直す", { pick("決め方", kindLabel(spec)) }, v))
+    }
+
+    // ---- ダイアログを開く ---------------------------------------------------
+
+    private fun preview(sample: Sample): String = when (val v = sample.value) {
+        is Action -> EffectTextRenderer.actionToText(v, master) + "。"
+        is Condition -> EffectTextRenderer.conditionToText(v, master)
+        is Cost -> EffectTextRenderer.costToText(v, master)
+        is UsageLimit -> EffectTextRenderer.limitToText(v, master, cardWide = sample.clauseCount > 0) + "。"
+        is PlayLock -> EffectTextRenderer.playLockToText(v, master) + "。"
+        else -> error("見本の種類が分からない: $v")
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Host(sample: Sample, onResult: (Any) -> Unit) {
+        when (val v = sample.value) {
+            is Action -> ActionDialog(initial = v, master = master, tokenCards = tokens, onDismiss = {}, onConfirm = onResult)
+            is Condition -> ConditionDialog(master = master, initial = v, onDismiss = {}, onConfirm = onResult)
+            is Cost -> CostDialog(master = master, initial = v, onDismiss = {}, onConfirm = onResult)
+            is UsageLimit -> com.cardforge.ui.LimitDialog(
+                master = master, initial = v, clauseCount = sample.clauseCount, onDismiss = {}, onConfirm = onResult
+            )
+            is PlayLock -> com.cardforge.ui.PlayLockDialog(master = master, initial = v, onDismiss = {}, onConfirm = onResult)
+        }
+    }
+
+    // ---- 見本が全ての種類を含むか ---------------------------------------------
+
+    private fun encode(value: Any): JsonElement = when (value) {
+        is Action -> json.encodeToJsonElement(com.cardforge.model.Action.serializer(), value)
+        is Condition -> json.encodeToJsonElement(Condition.serializer(), value)
+        is Cost -> json.encodeToJsonElement(Cost.serializer(), value)
+        is UsageLimit -> json.encodeToJsonElement(UsageLimit.serializer(), value)
+        is PlayLock -> json.encodeToJsonElement(PlayLock.serializer(), value)
+        else -> error("見本の種類が分からない: $value")
+    }
+
+    /** 見本に入っていない sealed の子（処理・条件・コスト・数の決め方・フィルタ）。空なら全部ある。 */
+    private fun missingTypes(samples: List<Sample>): List<String> {
+        val seen = mutableSetOf<String>()
+        fun walk(e: JsonElement) {
+            when (e) {
+                is JsonObject -> {
+                    (e["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let(seen::add)
+                    e.values.forEach(::walk)
+                }
+                is JsonArray -> e.forEach(::walk)
+                else -> Unit
+            }
+        }
+        samples.forEach { walk(encode(it.value)) }
+        val hierarchies = listOf(
+            "処理" to com.cardforge.model.Action.serializer().descriptor,
+            "条件" to Condition.serializer().descriptor,
+            "コスト" to Cost.serializer().descriptor,
+            "数の決め方" to ValueSpec.serializer().descriptor,
+            "フィルタ" to CardFilter.serializer().descriptor
+        )
+        val missing = mutableListOf<String>()
+        val allNames = mutableListOf<String>()
+        hierarchies.forEach { (label, d) ->
+            val names = d.getElementDescriptor(1).elementDescriptors.map { it.serialName }
+            allNames += names
+            names.filterNot { it in seen }.forEach { missing += "$label:$it" }
+        }
+        // 違う階層で同じ名前があると、上の数え方では見分けられない。そうなったら見本の数え方を見直す。
+        if (allNames.size != allNames.toSet().size) missing += "（同じ serialName が2つの階層にある: 数え方を見直すこと）"
+        return missing
+    }
+
+    // ---- 本体 -----------------------------------------------------------------
+
+    fun run() {
+        val all = samples()
+        val failures = mutableListOf<String>()
+        var checks = 0
+        missingTypes(all).let { missing ->
+            if (missing.isNotEmpty()) failures += "見本に無い種類: $missing"
+            out.println("editor-dialog-values: 見本 ${all.size} 個（足りない種類 ${missing.size}）")
+        }
+        val whoSeen = scopes.map { it.who }.toSet()
+        val zoneSeen = scopes.flatMap { it.zoneList }.toSet()
+        if (whoSeen != PlayerRef.entries.toSet() || zoneSeen != ZoneType.entries.toSet()) failures += "対象指定の見本に無い「誰の」「どこの」がある"
+
+        var current by mutableStateOf<Pair<Int, Sample>?>(null)
+        var opened = 0
+        var result: Any? = null
+        probeScene("editor-dialog-values", {
+            current?.let { (k, sample) -> key(k) { Host(sample) { result = it } } }
+        }) {
+            fun open(sample: Sample) {
+                current = null
+                advance(50)
+                result = null
+                current = (++opened) to sample
+                advance(300)
+            }
+
+            fun check(label: String, problem: String?) {
+                checks++
+                if (problem == null) out.println("PASS editor-dialog-values $label")
+                else {
+                    out.println("FAIL editor-dialog-values $label: $problem")
+                    failures += "$label: $problem"
+                    shot("fail-$checks")
+                }
+            }
+
+            all.forEach { sample ->
+                // ① と ②: 開いて、プレビューを見て、何も触らずに「決定」。
+                val problem = runCatching {
+                    open(sample)
+                    val wanted = preview(sample)
+                    val shown = if (exists(wanted)) null else "プレビューが元の文と違う: 元「$wanted」"
+                    click("決定")
+                    val back = result
+                    when {
+                        back == null -> "「決定」で何も返らなかった"
+                        back != sample.value -> "何も触らずに「決定」したのに変わった: ${sample.value} → $back" + (shown?.let { "／$it" } ?: "")
+                        else -> shown
+                    }
+                }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                check("${sample.label} / そのまま", problem)
+
+                // ③: 見えている欄を1つ変えて「決定」。
+                editsFor(sample).forEach { edit ->
+                    val changed = runCatching {
+                        open(sample)
+                        edit.perform(this)
+                        advance(200)
+                        click("決定")
+                        val back = result
+                        when (back) {
+                            null -> "「決定」で何も返らなかった"
+                            edit.expected -> null
+                            else -> "期待 ${edit.expected} → 実際 $back"
+                        }
+                    }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                    check("${sample.label} / ${edit.label}を変える", changed)
+                }
+            }
+            current = null
+            advance(100)
+        }
+        out.println("editor-dialog-values: ${checks - failures.size} / $checks PASS")
+        if (failures.isNotEmpty()) throw AssertionError("editor-dialog-values FAILED (${failures.size}):\n" + failures.joinToString("\n"))
+    }
+
+    // ---- ダイアログを操作する道具 ---------------------------------------------
+    //
+    // ハーネスの Scene は画面の座標でタップするので、ダイアログの中で送らないと見えない欄に届かない。
+    // ここではセマンティクスの操作（押す・文字を入れる）を直接呼ぶので、欄が送った先にあっても届く。
+
+    private fun probeScene(name: String, content: @androidx.compose.runtime.Composable () -> Unit, script: Probe.() -> Unit) {
+        androidx.compose.ui.test.runDesktopComposeUiTest(width = (W_DP * DENSITY).toInt(), height = (H_DP * DENSITY).toInt()) {
+            mainClock.autoAdvance = false
+            setContent {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(DENSITY)
+                ) { com.cardforge.ui.theme.CardForgeTheme { content() } }
+            }
+            val probe = Probe(name, this)
+            probe.advance(64)
+            probe.script()
+        }
+    }
+
+    class Probe(private val name: String, private val test: androidx.compose.ui.test.DesktopComposeUiTest) {
+        /** 時間を進める。見本が数百あるので、1コマを 100ms と粗くする（動きは見ない。値と文言だけを見る）。 */
+        fun advance(ms: Long) {
+            var left = ms
+            while (left > 0) {
+                val step = minOf(100L, left)
+                test.mainClock.advanceTimeBy(step)
+                left -= step
+            }
+            runCatching { test.waitForIdle() }
+        }
+
+        private fun exact(text: String) = androidx.compose.ui.test.hasText(text, substring = false)
+
+        fun exists(text: String): Boolean = test.onAllNodes(exact(text)).fetchSemanticsNodes().isNotEmpty()
+
+        /** その文言の押せる要素を押す。[last] なら最後のもの（開いたメニューの項目は最後に並ぶ）。 */
+        fun click(text: String, last: Boolean = true) {
+            val nodes = test.onAllNodes(exact(text) and androidx.compose.ui.test.hasClickAction())
+            val count = nodes.fetchSemanticsNodes().size
+            require(count > 0) { "「$text」を押せる要素が無い" }
+            nodes[if (last) count - 1 else 0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            advance(200)
+        }
+
+        /** その文言のすぐ左にあるチェックボックスを押す（最初に見つかった文言のもの）。 */
+        fun toggle(beside: String) {
+            val label = test.onAllNodes(exact(beside)).fetchSemanticsNodes().firstOrNull()
+                ?: error("「$beside」が無い")
+            val boxes = test.onAllNodes(
+                androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ToggleableState)
+            )
+            val found = boxes.fetchSemanticsNodes()
+            // 送った先で見えていない欄は、見える範囲で切られた枠（boundsInRoot）が潰れるので、切られない位置と大きさで比べる。
+            fun centerY(n: androidx.compose.ui.semantics.SemanticsNode) = n.positionInRoot.y + n.size.height / 2f
+            val y = centerY(label)
+            val best = found.indices
+                .filter { found[it].positionInRoot.x + found[it].size.width <= label.positionInRoot.x + 2f }
+                .minByOrNull { kotlin.math.abs(centerY(found[it]) - y) }
+                ?: error("「$beside」の隣にチェックボックスが無い")
+            require(kotlin.math.abs(centerY(found[best]) - y) < 40f * DENSITY) { "「$beside」の隣にチェックボックスが無い" }
+            boxes[best].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            advance(200)
+        }
+
+        /** ラベル [label] のドロップダウンを開き、[item] を選ぶ。 */
+        fun pick(label: String, item: String) {
+            val fields = test.onAllNodes(
+                exact(label) and androidx.compose.ui.test.SemanticsMatcher.expectValue(
+                    androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.DropdownList
+                )
+            )
+            require(fields.fetchSemanticsNodes().isNotEmpty()) { "ドロップダウン「$label」が無い" }
+            fields[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            advance(300)
+            click(item, last = true)
+            advance(300)
+        }
+
+        /** ラベル [label] の数の欄を [value] にする。 */
+        fun setNumber(label: String, value: Int, last: Boolean = false) {
+            val fields = test.onAllNodes(exact(label) and androidx.compose.ui.test.hasSetTextAction())
+            val count = fields.fetchSemanticsNodes().size
+            require(count > 0) { "数の欄「$label」が無い" }
+            fields[if (last) count - 1 else 0].performTextReplacement(value.toString())
+            advance(200)
+        }
+
+        fun shot(label: String) {
+            runCatching {
+                val bitmap = test.captureToImage().asSkiaBitmap()
+                val bytes = org.jetbrains.skia.Image.makeFromBitmap(bitmap)
+                    .encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes
+                java.io.File(outDir, "$name-$label.png").writeBytes(bytes)
+                println("shot: $name-$label.png")
+            }
+        }
     }
 }

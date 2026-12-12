@@ -169,14 +169,19 @@ fun CountSpecEditor(
 }
 
 /** 数値の決め方。 */
-private enum class ValueKind(val label: String) {
+internal enum class ValueKind(val label: String) {
     FIXED("決まった数"),
     CARD_COUNT("カードの枚数で決める"),
     AFFECTED("直前の処理で扱った枚数で決める"),
     COUNTER("カウンターの数で決める"),
     LEVEL("モンスターのレベルで決める");
 
-    fun create(current: ValueSpec): ValueSpec = when (this) {
+    /**
+     * この決め方を選んだときの値。いま選ばれている決め方をもう一度選んだ（メニューを閉じるつもりで同じ項目を
+     * 押した）ときは [current] をそのまま返す。作り直すと、数えるカード・係数・カウンターの種類などが
+     * 表示の変わらないまま既定に戻ってしまう。別の決め方に切り替えたときは、その決め方の既定から始める。
+     */
+    fun create(current: ValueSpec): ValueSpec = if (of(current) == this) current else when (this) {
         FIXED -> FixedValue((current as? FixedValue)?.value ?: 0)
         CARD_COUNT -> CountValue()
         AFFECTED -> AffectedCountValue()

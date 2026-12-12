@@ -47,8 +47,19 @@ private enum class ActionType(val label: String, val usesScope: Boolean) {
     PERMIT("〜できるようにする（許可を与える）", false),
     REVEAL("カードを相手に見せる（公開する）", true),
     EXTRA_SUMMON("通常召喚できる回数を増やす", false),
-    NEGATE("発動を無効にし破壊する", false)
+    NEGATE("発動を無効にし破壊する", false),
+
+    /**
+     * 古いデータの「召喚の制限」（RestrictSummonAction）。今は【制限】の縛りで作るので、一覧には出さない。
+     * 読み込むときに【制限】へ移すのは効果の直下の処理だけなので、場合分けや「効果を与える」の中には残っている。
+     * 以前はこれを「発動を無効にし破壊する」として開き、何も触らずに「決定」しただけで、その処理に書き換えていた。
+     */
+    LEGACY_SUMMON_LOCK("召喚の制限（古い書き方）", false)
 }
+
+/** 述語の一覧に出す種類（古い書き方は、開いたときに表示するだけで選ばせない）。 */
+private val selectableActionTypes: List<ActionType> =
+    ActionType.entries.filter { it != ActionType.LEGACY_SUMMON_LOCK }
 
 private fun typeOf(action: Action): ActionType = when (action) {
     is DestroyAction -> ActionType.DESTROY
@@ -78,8 +89,8 @@ private fun typeOf(action: Action): ActionType = when (action) {
     is ReplaceDestinationAction -> ActionType.REPLACE_DESTINATION
     is RestrictAction -> ActionType.RESTRICT
     is PermitAction -> ActionType.PERMIT
-    // 旧データ用。編集画面では【制限】として扱う。
-    is RestrictSummonAction -> ActionType.NEGATE
+    // 旧データ用。そのまま残す（ほかの種類に読み替えない）。
+    is RestrictSummonAction -> ActionType.LEGACY_SUMMON_LOCK
     is RevealAction -> ActionType.REVEAL
     is ExtraSummonAction -> ActionType.EXTRA_SUMMON
     NegateAction -> ActionType.NEGATE
@@ -135,6 +146,8 @@ fun ActionDialog(
                 is DiscardAction -> initial.who
                 is MillAction -> initial.who
                 is ExtraSummonAction -> initial.who
+                // 「出す側」。以前はここに無く、相手に出すトークンを開いただけで自分に出すトークンになっていた。
+                is CreateTokenAction -> initial.controller
                 else -> PlayerRef.SELF
             }
         )
@@ -204,15 +217,8 @@ fun ActionDialog(
     var material by remember {
         mutableStateOf((initial as? MaterialSummonAction) ?: MaterialSummonAction())
     }
-    var counterId by remember {
-        mutableStateOf(
-            when (initial) {
-                is AddCounterAction -> initial.counterId
-                is RemoveCounterAction -> initial.counterId
-                else -> null
-            } ?: master.counters.firstOrNull()?.id
-        )
-    }
+    // 開いた処理のカウンターの種類のまま（種類なしの「カウンター」も種類なしのまま。r-data-02）。
+    var counterId by remember { mutableStateOf(counterKindAtOpen(initial, master)) }
     var counterAmount by remember {
         mutableStateOf<ValueSpec>(
             when (initial) {
@@ -255,25 +261,49 @@ fun ActionDialog(
         )
     }
 
+    // 数の欄は、開いた処理と同じ種類のままなら元の書き方を残す（model/DialogValues.kt の writeNumber）。
     fun build(): Action = when (type) {
         ActionType.DESTROY -> DestroyAction(scope)
         ActionType.BANISH -> BanishAction(scope)
         ActionType.TO_HAND -> ToHandAction(scope)
         ActionType.TO_GRAVE -> ToGraveAction(scope)
         ActionType.TO_DECK -> ToDeckAction(scope, toBottom)
-        ActionType.SPECIAL_SUMMON -> SpecialSummonAction(
-            scope = scope,
-            position = summonPositions.firstOrNull() ?: Position.ATTACK,
-            controller = summonController,
-            positionChoices = summonPositions
-        )
-        ActionType.MODIFY_STAT -> ModifyStatAction(scope, stat, deltaValue = statValue)
+        ActionType.SPECIAL_SUMMON -> {
+            val before = initial as? SpecialSummonAction
+            val (first, choices) = writePositions(summonPositions, before?.position, before?.positionChoices)
+            SpecialSummonAction(
+                scope = scope,
+                position = first,
+                controller = summonController,
+                positionChoices = choices
+            )
+        }
+        ActionType.MODIFY_STAT -> {
+            val before = (initial as? ModifyStatAction)?.let { NumberSlots(it.delta, it.deltaValue) }
+            val n = writeNumber(statValue, before, default = 0)
+            ModifyStatAction(scope, stat, n.plain, n.spec)
+        }
         ActionType.CHANGE_POSITION -> ChangePositionAction(scope, position)
-        ActionType.DRAW -> DrawAction(who, countValue = countValue)
-        ActionType.DAMAGE -> DamageAction(who, amountValue = amountValue)
-        ActionType.RECOVER -> RecoverAction(who, amountValue = amountValue)
-        ActionType.DISCARD -> DiscardAction(who, random = randomDiscard, countValue = countValue)
-        ActionType.MILL -> MillAction(who, countValue = countValue)
+        ActionType.DRAW -> {
+            val n = writeNumber(countValue, (initial as? DrawAction)?.let { NumberSlots(it.count, it.countValue) }, 1)
+            DrawAction(who, n.plain, n.spec)
+        }
+        ActionType.DAMAGE -> {
+            val n = writeNumber(amountValue, (initial as? DamageAction)?.let { NumberSlots(it.amount, it.amountValue) }, 0)
+            DamageAction(who, n.plain, n.spec)
+        }
+        ActionType.RECOVER -> {
+            val n = writeNumber(amountValue, (initial as? RecoverAction)?.let { NumberSlots(it.amount, it.amountValue) }, 0)
+            RecoverAction(who, n.plain, n.spec)
+        }
+        ActionType.DISCARD -> {
+            val n = writeNumber(countValue, (initial as? DiscardAction)?.let { NumberSlots(it.count, it.countValue) }, 1)
+            DiscardAction(who, n.plain, randomDiscard, n.spec)
+        }
+        ActionType.MILL -> {
+            val n = writeNumber(countValue, (initial as? MillAction)?.let { NumberSlots(it.count, it.countValue) }, 1)
+            MillAction(who, n.plain, n.spec)
+        }
         ActionType.SET_SPELL_TRAP -> SetSpellTrapAction(scope)
         ActionType.PLACE_SPELL_TRAP -> PlaceSpellTrapAction(scope)
         ActionType.ACTIVATE_CARD -> ActivateCardAction(scope)
@@ -282,23 +312,34 @@ fun ActionDialog(
         ActionType.GRANT_EFFECT -> GrantEffectAction(scope, granted)
         ActionType.ADVANCE_PHASE -> AdvancePhaseAction(advance)
         ActionType.MATERIAL_SUMMON -> material
-        ActionType.CREATE_TOKEN ->
-            CreateTokenAction(tokenId, 1, who, tokenPositions, countValue = tokenCount)
-        ActionType.ADD_COUNTER -> counterAmount.let { spec ->
-            if (spec is FixedValue) AddCounterAction(scope, counterId, spec.value.coerceAtLeast(1))
-            else AddCounterAction(scope, counterId, amountValue = spec)
+        ActionType.CREATE_TOKEN -> {
+            val before = initial as? CreateTokenAction
+            val n = writeNumber(tokenCount, before?.let { NumberSlots(it.count, it.countValue) }, 1)
+            CreateTokenAction(tokenId, n.plain, who, writeChoices(tokenPositions, before?.positionChoices), n.spec)
         }
-        ActionType.REMOVE_COUNTER -> counterAmount.let { spec ->
-            if (spec is FixedValue) RemoveCounterAction(scope, counterId, spec.value.coerceAtLeast(1))
-            else RemoveCounterAction(scope, counterId, amountValue = spec)
+        ActionType.ADD_COUNTER -> {
+            val before = (initial as? AddCounterAction)?.let { NumberSlots(it.amount, it.amountValue) }
+            val n = writeNumber(counterAmount, before, 1) { it.coerceAtLeast(1) }
+            AddCounterAction(scope, counterId, n.plain, n.spec)
+        }
+        ActionType.REMOVE_COUNTER -> {
+            val before = (initial as? RemoveCounterAction)?.let { NumberSlots(it.amount, it.amountValue) }
+            val n = writeNumber(counterAmount, before, 1) { it.coerceAtLeast(1) }
+            RemoveCounterAction(scope, counterId, n.plain, n.spec)
         }
         ActionType.REPLACE_DESTINATION -> ReplaceDestinationAction(scope, replaceTo)
         ActionType.RESTRICT -> restrict
         ActionType.PERMIT -> permit
         ActionType.REVEAL -> RevealAction(scope, revealDuration)
-        ActionType.EXTRA_SUMMON -> ExtraSummonAction(who, extraSummons.coerceAtLeast(1))
+        ActionType.EXTRA_SUMMON ->
+            ExtraSummonAction(who, writeTyped(extraSummons, (initial as? ExtraSummonAction)?.count) { it.coerceAtLeast(1) })
         ActionType.NEGATE -> NegateAction
+        // 選んで作ることはできない。開いた処理をそのまま返す。
+        ActionType.LEGACY_SUMMON_LOCK -> initial as? RestrictSummonAction ?: RestrictSummonAction()
     }
+
+    // 開いたときの組み立て。「決定」のときにこれと同じなら（何も変えていなければ）、開いた処理をそのまま返す。
+    val opened = remember { build() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -312,7 +353,7 @@ fun ActionDialog(
             ) {
                 Dropdown(
                     label = "述語（何をする）",
-                    items = ActionType.entries.toList(),
+                    items = selectableActionTypes,
                     selected = type,
                     itemLabel = { it.label },
                     onSelect = { type = it }
@@ -751,6 +792,10 @@ fun ActionDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    // 古いデータの処理。エンジンはこの形の処理を何もしないので、そう伝える。
+                    ActionType.LEGACY_SUMMON_LOCK -> Text(LEGACY_SUMMON_LOCK_NOTE, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+
                     else -> Unit
                 }
 
@@ -766,7 +811,9 @@ fun ActionDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(build()) }) { Text("決定") } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
     )
 
@@ -886,11 +933,8 @@ fun ConditionDialog(
     var counterScope by remember {
         mutableStateOf((initial as? CounterCondition)?.scope ?: CardScope(selfOnly = true))
     }
-    var counterId by remember {
-        mutableStateOf(
-            (initial as? CounterCondition)?.counterId ?: master.counters.firstOrNull()?.id
-        )
-    }
+    // 開いた条件のカウンターの種類のまま（種類なしの「カウンター」も種類なしのまま。r-data-02）。
+    var counterId by remember { mutableStateOf(counterKindAtOpen(initial, master)) }
     var counterValue by remember { mutableIntStateOf((initial as? CounterCondition)?.value ?: 1) }
     var counterCmp by remember { mutableStateOf((initial as? CounterCondition)?.cmp ?: Cmp.GE) }
     var editingAnyOf by remember { mutableStateOf<Int?>(null) }
@@ -939,7 +983,12 @@ fun ConditionDialog(
             event = event,
             who = eventWho,
             selfOnly = eventSelfOnly,
-            filters = if (eventSelfOnly) emptyList() else eventFilters,
+            // 「このカード自身が対象のときだけ」の間は対象の条件を見ない。この場でチェックを入れたときだけ消し、
+            // 開いたときから付いていた条件（読み込んだデータなど）は残す。
+            filters = keepHidden(
+                eventFilters, eventSelfOnly, (initial as? EventCondition)?.selfOnly,
+                meaningless = eventSelfOnly, cleared = emptyList()
+            ),
             cause = eventCause,
             window = eventWindow,
             sourceFilters = eventSourceFilters
@@ -951,10 +1000,17 @@ fun ConditionDialog(
 
         ConditionType.SELF_ZONE -> SelfZoneCondition(selfZones)
         ConditionType.PHASE -> PhaseCondition(phases, phaseWho)
-        ConditionType.EXISTS -> CardExistsCondition(scope, atLeast.coerceAtLeast(1), negate)
+        ConditionType.EXISTS -> CardExistsCondition(
+            scope,
+            writeTyped(atLeast, (initial as? CardExistsCondition)?.atLeast) { it.coerceAtLeast(1) },
+            negate
+        )
         ConditionType.LIFE -> LifeCondition(who, cmp, value)
         ConditionType.ZONE_COUNT -> ZoneCountCondition(who, zone, cmp, value)
     }
+
+    // 開いたときの組み立て。「決定」のときにこれと同じなら、開いた条件をそのまま返す。
+    val opened = remember { build() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1196,7 +1252,9 @@ fun ConditionDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(build()) }) { Text("決定") } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
     )
 
@@ -1326,23 +1384,31 @@ fun CostDialog(
         // 種類を変えず、対象と動かす先がまだ元のコストで書ける形なら、元の種類のまま返す
         // （何も触らずに「決定」したときは元のコストそのもの）。書けない形に変えたときだけ MoveCost になる。
         CostType.MOVE -> UnlistedCosts.rebuild(initial, scope, destination) ?: MoveCost(scope, destination)
-        CostType.PAY_LIFE -> amount.let { spec ->
-            if (spec is FixedValue) PayLifeCost(spec.value.coerceAtLeast(0))
-            else PayLifeCost(0, amountValue = spec)
+        // 数の欄は、開いたコストと同じ種類のままなら元の書き方を残す（model/DialogValues.kt の writeNumber）。
+        // 「0以上」「1以上」に収めるのは、利用者が打った値だけ。
+        CostType.PAY_LIFE -> {
+            val before = (initial as? PayLifeCost)?.let { NumberSlots(it.amount, it.amountValue) }
+            val n = writeNumber(amount, before, 0) { it.coerceAtLeast(0) }
+            PayLifeCost(n.plain, n.spec)
         }
-        CostType.TRIBUTE -> tributeCount.let { spec ->
-            if (spec is FixedValue) TributeCost(spec.value.coerceAtLeast(1), tributeFilters)
-            else TributeCost(1, tributeFilters, countValue = spec)
+        CostType.TRIBUTE -> {
+            val before = (initial as? TributeCost)?.let { NumberSlots(it.count, it.countValue) }
+            val n = writeNumber(tributeCount, before, 1) { it.coerceAtLeast(1) }
+            TributeCost(n.plain, tributeFilters, n.spec)
         }
         CostType.SELF_TO_GRAVE -> DiscardSelfCost(banish = false)
         CostType.SELF_BANISH -> DiscardSelfCost(banish = true)
-        CostType.MILL -> MillCost(count.coerceAtLeast(1))
+        CostType.MILL -> MillCost(writeTyped(count, (initial as? MillCost)?.count) { it.coerceAtLeast(1) })
         CostType.REVEAL -> RevealCost(revealScope, revealDuration)
-        CostType.COUNTER -> counterAmount.let { spec ->
-            if (spec is FixedValue) CounterCost(counterScope, counterId, spec.value.coerceAtLeast(1))
-            else CounterCost(counterScope, counterId, amountValue = spec)
+        CostType.COUNTER -> {
+            val before = (initial as? CounterCost)?.let { NumberSlots(it.amount, it.amountValue) }
+            val n = writeNumber(counterAmount, before, 1) { it.coerceAtLeast(1) }
+            CounterCost(counterScope, counterId, n.plain, n.spec)
         }
     }
+
+    // 開いたときの組み立て。「決定」のときにこれと同じなら、開いたコストをそのまま返す。
+    val opened = remember { build() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1433,7 +1499,9 @@ fun CostDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(build()) }) { Text("決定") } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
     )
 
@@ -1476,11 +1544,21 @@ fun LimitDialog(
 
     fun build() = UsageLimit(
         scope = scope,
-        times = times.coerceAtLeast(1),
-        categoryId = if (scope == LimitScope.CATEGORY) categoryId else null,
-        clauseIndices = if (clauseCount > 0) clauseIndices else emptyList(),
-        applies = if (clauseCount > 0) applies else LimitApplies.TOGETHER
+        times = writeTyped(times, initial?.times) { it.coerceAtLeast(1) },
+        // カテゴリは「カテゴリ」で数えるときだけ使う。この場で数える単位を変えたときだけ消し、
+        // 開いたときから付いていたもの（読み込んだデータなど）は残す。
+        categoryId = keepHidden(
+            categoryId, scope, initial?.scope,
+            meaningless = scope != LimitScope.CATEGORY, cleared = null
+        ),
+        // 効果ごとの制限では、掛ける効果と数え方の欄を出さない（エンジンも見ない）。出さない欄は触れないので、
+        // 開いた値のまま残す。以前は空・「まとめて数える」に戻していた。
+        clauseIndices = clauseIndices,
+        applies = applies
     )
+
+    // 開いたときの組み立て。「決定」のときにこれと同じなら、開いた制限をそのまま返す。
+    val opened = remember { build() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1553,7 +1631,9 @@ fun LimitDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(build()) }) { Text("決定") } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
     )
 }
@@ -1581,6 +1661,9 @@ fun PlayLockDialog(
     var showFilter by remember { mutableStateOf(false) }
 
     fun build() = PlayLock(who, kind, filters, except)
+
+    // 開いたときの組み立て。「決定」のときにこれと同じなら、開いた縛りをそのまま返す。
+    val opened = remember { build() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1630,7 +1713,9 @@ fun PlayLockDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(build()) }) { Text("決定") } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
     )
 

@@ -230,6 +230,73 @@ class CardOrderTest {
         assertNull(library.duplicateIn("no-such-card"))
     }
 
+    /**
+     * r6b-04: 「竜騎士 ガイア」「勇者！」のように元の名前の続きの名前があっても、複製は元の隣に出る。
+     * 以前は名前をそのまま比べ、NFKC で「（」が「(」(0x28) になるので、空白 (0x20) や「!」(0x21) で続く名前が
+     * 元と複製の間に入った。初期データの全てのカードに、続きの名前のカードを足して確かめる。
+     */
+    @Test
+    fun aDuplicateStaysNextToItsOriginalWhenAnotherNameContinuesIt() {
+        val seed = DefaultData.seed()
+        val continuations = listOf(" 改", "！", "!", "　弐", "-EX", "(2)", "＆", "#")
+        val library = seed.copy(
+            cards = seed.cards + listOf(card("竜騎士"), card("竜騎士 ガイア"), card("勇者"), card("勇者！")) +
+                seed.cards.flatMap { source -> continuations.map { source.copy(id = "${source.id}$it", name = source.name + it) } }
+        )
+        val problems = mutableListOf<String>()
+        for (source in library.cards) {
+            val result = library.duplicateIn(source.id, newCardId = "copy-of-${source.id}")!!
+            for (sort in CardSort.entries) {
+                val sorted = sortCards(result.library.cards, sort)
+                val a = sorted.indexOfFirst { it.id == source.id }
+                val b = sorted.indexOfFirst { it.id == result.copy.id }
+                if (kotlin.math.abs(a - b) != 1) problems += "${source.name} → ${result.copy.name} $sort"
+            }
+        }
+        assertEquals(emptyList<String>(), problems)
+    }
+
+    @Test
+    fun copiesFollowTheirOriginalInNumberOrder() {
+        val cards = listOf("竜騎士！", "竜騎士（10）", "竜騎士 ガイア", "竜騎士（2）", "竜騎士", "竜騎士（9）", "竜騎士(3)", "竜").map { card(it) }
+        assertEquals(
+            listOf("竜", "竜騎士", "竜騎士（2）", "竜騎士（9）", "竜騎士（10）", "竜騎士 ガイア", "竜騎士！", "竜騎士(3)"),
+            names(sortCards(cards, CardSort.NAME))
+        )
+        // 名前の比べ方（全角・半角、かな）は複製の番号を外した名前にも同じに効く。
+        val kana = listOf("ドラゴン（2）", "どらごん", "ﾄﾞﾗｺﾞﾝ 改").map { card(it) }
+        assertEquals(listOf("どらごん", "ドラゴン（2）", "ﾄﾞﾗｺﾞﾝ 改"), names(sortCards(kana, CardSort.NAME)))
+        // 比べる形が同じで書き方の違う名前は、書き方ごとに複製をまとめる（どの複製も元の隣）。
+        val cased = listOf("dragon（2）", "Dragon（2）", "dragon", "Dragon", "勇者！（2）", "勇者!", "勇者！").map { card(it) }
+        assertEquals(
+            listOf("Dragon", "Dragon（2）", "dragon", "dragon（2）", "勇者!", "勇者！", "勇者！（2）"),
+            names(sortCards(cased, CardSort.NAME))
+        )
+    }
+
+    @Test
+    fun copyNumbersKeepEveryOrderTotal() {
+        val pool = listOf(
+            "竜", "竜（2）", "竜（02）", "竜（10）", "竜（9）", "竜(2)", "竜 ガイア", "竜！", "竜（2）（3）", "（2）", "（2）（2）",
+            "ドラゴン（2）", "どらごん（2）", "ﾄﾞﾗｺﾞﾝ", "竜（99999999999999999999）", "竜（100000000000000000000）", ""
+        )
+        val r = Random(4)
+        repeat(20) { round ->
+            val cards = List(60) {
+                card(pool[r.nextInt(pool.size)], CardKind.entries[r.nextInt(3)], level = r.nextInt(1, 3), atk = r.nextInt(0, 2) * 500)
+            }
+            for (sort in CardSort.entries) {
+                assertNull("round $round $sort", violation(CardOrder(sort, cards), cards, r, triples = 4000))
+            }
+        }
+        // 桁がいくら多くても、番号は数の順。
+        val big = listOf("竜（100000000000000000000）", "竜（99999999999999999999）", "竜（02）", "竜（10）").map { card(it) }
+        assertEquals(
+            listOf("竜（02）", "竜（10）", "竜（99999999999999999999）", "竜（100000000000000000000）"),
+            names(sortCards(big, CardSort.NAME))
+        )
+    }
+
     @Test
     fun aNewCardComesFirstInNewestAndLastInOldest() {
         val library = DefaultData.seed()

@@ -18,13 +18,17 @@ import com.cardforge.model.NamedEntry
 /**
  * 属性・種族・カテゴリの一覧を出し、その場で追加・名前変更・削除ができる。
  * カード作成中でも直せるよう、カード編集画面からも開ける。
+ *
+ * [onAdd] / [onRename] は、名前を受け付けたら true を返す。false なら名前の入力欄を開いたままにする
+ * （「属性・種族・カテゴリ」の画面と同じ決まりで、全角と半角・大文字と小文字だけが違う同じ名前を止めたとき）。
+ * まったく同じ名前は、入力欄が「同じ名前がすでにあります」と知らせて保存させない。
  */
 @Composable
 fun MasterEntryManagerDialog(
     kind: MasterKind,
     entries: List<NamedEntry>,
-    onAdd: (String) -> Unit,
-    onRename: (NamedEntry, String) -> Unit,
+    onAdd: (String) -> Boolean,
+    onRename: (NamedEntry, String) -> Boolean,
     onDelete: (NamedEntry) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -84,10 +88,13 @@ fun MasterEntryManagerDialog(
             title = "${kind.label}を追加",
             initial = "",
             label = "${kind.label}名",
+            // 同じ種類に同じ名前があれば、入力欄の下で知らせて保存させない（「属性・種族・カテゴリ」の画面と同じ）。
+            existingNames = entries.map { it.name },
             onDismiss = { adding = false },
             onConfirm = {
-                onAdd(it)
-                adding = false
+                // 全角・半角や大文字・小文字だけが違う同じ名前は、呼び出し側（repository.addMasterEntry）が止める。
+                // そのときは入力欄を開いたままにする（何も書き換えない）。
+                if (onAdd(it)) adding = false
             }
         )
     }
@@ -97,10 +104,10 @@ fun MasterEntryManagerDialog(
             title = "${kind.label}の名前を変更",
             initial = entry.name,
             label = "${kind.label}名",
+            existingNames = entries.filter { it.id != entry.id }.map { it.name },
             onDismiss = { editing = null },
             onConfirm = {
-                onRename(entry, it)
-                editing = null
+                if (onRename(entry, it)) editing = null
             }
         )
     }

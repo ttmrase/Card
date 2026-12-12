@@ -554,24 +554,9 @@ class LibraryRepository internal constructor(
         val master = before.master
         val entry = master.entries(kind).firstOrNull { it.id == entryId } ?: return
         val newMaster = master.withEntries(kind, master.entries(kind).filterNot { it.id == entryId })
-        val newCards = before.cards.map { card ->
-            when (kind) {
-                MasterKind.ATTRIBUTE ->
-                    if (card.attributeId == entryId) card.copy(attributeId = null) else card
-
-                MasterKind.RACE ->
-                    if (card.raceId == entryId) card.copy(raceId = null) else card
-
-                // 以前は `categoryIds - entryId` で、2つ入っていると1つ残り、消した項目を指したままになった。
-                MasterKind.CATEGORY ->
-                    if (entryId in card.categoryIds)
-                        card.copy(categoryIds = card.categoryIds.filterNot { it == entryId })
-                    else card
-
-                // カウンターの種類はカード本体には載らないので、そのまま。
-                MasterKind.COUNTER -> card
-            }
-        }
+        // 以前は `categoryIds - entryId` で、2つ入っていると1つ残り、消した項目を指したままになった。
+        // 編集中のカードの下書きも、同じ決まり（withoutOwnEntry）で外す。
+        val newCards = before.cards.map { card -> card.withoutOwnEntry(kind, entryId) }
         val changed = newCards.indices.count { newCards[it] !== before.cards[it] }
         commit(before.copy(master = newMaster, cards = newCards), UndoMessages.masterDeleted(kind, entry.name, changed))
         persist()

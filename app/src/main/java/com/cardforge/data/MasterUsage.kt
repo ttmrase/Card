@@ -94,6 +94,30 @@ data class MasterUsage(
         uses.take(3).joinToString("") { "「${it.card.name}」" } + if (uses.size > 3) "ほか${uses.size - 3}枚" else ""
 }
 
+/**
+ * カードそのものの属性・種族・カテゴリから、[kind] の項目 [entryId] を外したもの。持っていなければ同じカード。
+ *
+ * カテゴリは、同じものが2回入っていても全部外す（`categoryIds - id` は1つしか外さず、消した項目を指したまま残る）。
+ * 効果の中の参照は残す（[LibraryRepository.deleteMasterEntry] の説明のとおり）。ライブラリから項目を消すときと、
+ * 編集中のカードの下書きから外すとき（カード編集画面の「属性・種族・カテゴリ」の管理）で同じ決まりを使う。
+ */
+fun CardDef.withoutOwnEntry(kind: MasterKind, entryId: String): CardDef = when (kind) {
+    MasterKind.ATTRIBUTE -> if (attributeId == entryId) copy(attributeId = null) else this
+    MasterKind.RACE -> if (raceId == entryId) copy(raceId = null) else this
+    MasterKind.CATEGORY ->
+        if (entryId in categoryIds) copy(categoryIds = categoryIds.filterNot { it == entryId }) else this
+    // カウンターの種類はカード本体には載らない。
+    MasterKind.COUNTER -> this
+}
+
+/**
+ * カテゴリ [categoryId] を付け外ししたもの（カード編集画面のカテゴリのチップ）。付いていれば全部外し、無ければ足す。
+ * 同じカテゴリが2回入っているカード（以前の取り込みで作られることがあった）でも、1回押せば外れる。
+ */
+fun CardDef.togglingCategory(categoryId: String): CardDef =
+    if (categoryId in categoryIds) copy(categoryIds = categoryIds.filterNot { it == categoryId })
+    else copy(categoryIds = categoryIds + categoryId)
+
 /** 効果の中だけで指している ID（カード自身の属性・種族・カテゴリを除いて集める）。 */
 private fun effectRefs(card: CardDef): CardRefs =
     CardReferences.of(card.copy(attributeId = null, raceId = null, categoryIds = emptyList()))
