@@ -201,6 +201,29 @@ class ActivationEstimateReviewTest {
         assertTrue(a.graveyard.any { it.card.name == "ただのドロー" })
     }
 
+    @Test(timeout = 120_000)
+    fun `F3-4 activate-a-card candidates that activate cards themselves are checked one level deep`() = runBlocking {
+        val ui = Scripted()
+        val (state, engine) = scriptedGame(ui)
+        val a = state.players[0]
+        val b = state.players[1]
+        // 場の全てのカードに「お互いのデッキのカードを発動する」を与え、デッキは「デッキのカードを発動する」魔法ばかり
+        // （生成したカードの対戦、種 30028003：1手に1秒。候補を確かめるたびに、その候補の候補を「もしも」で確かめていた）。
+        a.monsterZones[4] = testCard("授ける者", CardKind.MONSTER, EffectText(clauses = listOf(EffectClause(mode = ActivationMode.CONTINUOUS,
+            actions = listOf(GrantEffectAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.FIELD, selection = SelectionMode.ALL),
+                EffectClause(mode = ActivationMode.OPTIONAL, quick = true,
+                    actions = listOf(ActivateCardAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.DECK, count = 1))))))))))
+        for (p in listOf(a, b)) {
+            for (z in 0 until 4) p.monsterZones[z] = monster("並ぶ者${p.index}$z").also { it.summonedOnTurn = 1 }
+            repeat(30) { p.deck += testSpell("写し${p.index}$it", ActivateCardAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, count = 1))) }
+        }
+        val t = System.nanoTime()
+        val listed = engine.activatableCards(a)
+        val ms = (System.nanoTime() - t) / 1_000_000
+        assertTrue("every own field card can activate a deck spell: $listed", listed.size >= 5)
+        assertTrue("activatableCards took $ms ms", ms < 1_500)
+    }
+
     // ---------------------------------------------------------------------------------------------------------
     // F3-5
     // ---------------------------------------------------------------------------------------------------------

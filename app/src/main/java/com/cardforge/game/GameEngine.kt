@@ -3126,7 +3126,12 @@ class GameEngine(
      */
     private fun activatableByEffect(card: CardInstance, controller: PlayerState): Boolean {
         if (isOthersCard(card, controller)) return false
-        if (activateByEffectChecks.any { it === card } || activateByEffectChecks.size >= MAX_ACTIVATE_BY_EFFECT_NESTING) return false
+        if (effectOf(card) == null) return false
+        if (activateByEffectChecks.any { it === card }) return false
+        // 候補を確かめている最中に、その候補がまた「カードを発動する」を持っていたら、その先の候補までは「もしも」で
+        // 確かめない（発動できるものとして数える）。全部を確かめると、効果を与えられた場のカードとデッキの全部で
+        // 何十万回にもなった（生成したカードの対戦、種 30028003 で1手1秒）。選んだあとで発動できなければ、元の場所へ戻す。
+        if (activateByEffectChecks.size >= MAX_ACTIVATE_BY_EFFECT_NESTING) return true
         activateByEffectChecks += card
         try {
             if (activatableInPlace(card, controller)) return true
@@ -3153,8 +3158,8 @@ class GameEngine(
     /** [activatableByEffect] で確かめている最中のカード。 */
     private val activateByEffectChecks = mutableListOf<CardInstance>()
 
-    /** 「カードを発動する」の候補が、また「カードを発動する」を持っているときに、確かめる深さの上限。 */
-    private val MAX_ACTIVATE_BY_EFFECT_NESTING = 3
+    /** 「カードを発動する」の候補が、また「カードを発動する」を持っているときに、「もしも」で確かめる深さの上限。 */
+    private val MAX_ACTIVATE_BY_EFFECT_NESTING = 1
 
     /** [card] を、置き直さずにいまの場所のまま発動できるか（[tryActivate] が選ぶのと同じ：番号の効果か、カードの発動）。 */
     private fun activatableInPlace(card: CardInstance, controller: PlayerState): Boolean =
@@ -3501,10 +3506,19 @@ class GameEngine(
                 continue
             }
             val scope = scopeOf(action) ?: continue
+            val needed = requiredCount(scope, controller, source)
+            // 「カードを発動する」は、候補1枚ごとに発動できるかを「もしも」で確かめるので重い。要る数だけ見つかれば止める
+            // （カードを動かさない処理なので、どれを数えたかは後の手順に関係しない）。
+            if (action is ActivateCardAction) {
+                val found = candidates(scope, controller, source).asSequence()
+                    .filter { card -> consumed.none { it === card } && canHandle(action, card, controller) }
+                    .take(needed).count()
+                if (found < needed) return false
+                continue
+            }
             val pool = candidates(scope, controller, source).filter { card ->
                 consumed.none { it === card } && canHandle(action, card, controller)
             }
-            val needed = requiredCount(scope, controller, source)
             if (pool.size < needed) return false
             if (!movesCards(action)) continue
             val picked = pool.take(needed)
