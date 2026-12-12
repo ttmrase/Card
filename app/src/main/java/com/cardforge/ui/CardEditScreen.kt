@@ -479,8 +479,9 @@ fun CardEditScreen(
                 if (card.textOverride == null) {
                     OutlinedButton(
                         onClick = {
-                            card = card.copy(
-                                textOverride = EffectTextRenderer.renderGenerated(card, master)
+                            // 手直しは withTextOverride で書く（後で効果を変えたら古くなったと分かるように）。
+                            card = card.withTextOverride(
+                                EffectTextRenderer.renderGenerated(card, master), master
                             )
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -488,18 +489,18 @@ fun CardEditScreen(
                 } else {
                     OutlinedTextField(
                         value = card.textOverride.orEmpty(),
-                        onValueChange = { card = card.copy(textOverride = it) },
+                        onValueChange = { card = card.withTextOverride(it, master) },
                         label = { Text("表示する効果テキスト") },
                         minLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
-                            card = card.copy(
-                                textOverride = EffectTextRenderer.renderGenerated(card, master)
+                            card = card.withTextOverride(
+                                EffectTextRenderer.renderGenerated(card, master), master
                             )
                         }) { Text("自動生成し直す") }
-                        TextButton(onClick = { card = card.copy(textOverride = null) }) {
+                        TextButton(onClick = { card = card.withTextOverride(null, master) }) {
                             Text("手直しをやめる")
                         }
                     }

@@ -81,7 +81,13 @@ data class CardDef(
     /** null または空 = 効果を持たないカード。 */
     val effect: EffectText? = null,
     /** 旧データ互換。読み込み時に永続の効果へ変換される。 */
-    val continuous: List<ContinuousEffect> = emptyList()
+    val continuous: List<ContinuousEffect> = emptyList(),
+    /**
+     * [textOverride] を書いたときの、効果データの指紋（[textFingerprint]）。
+     * 効果を書き換えて指紋が変わると、手直しした文が古くなったと分かる。
+     * null なら不明（この欄が無かった頃のデータ）で、古いとは言わない。
+     */
+    val textOverrideBasis: String? = null
 ) {
     val hasEffect: Boolean get() = effect != null && !effect.isEmpty
 

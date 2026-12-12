@@ -1,6 +1,11 @@
 package com.cardforge.model
 
 import com.cardforge.text.EffectTextRenderer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 // ---------------------------------------------------------------------------
 // カードの確認: 保存する前に、直したほうがよいところを一覧にする。
@@ -662,6 +667,101 @@ private class CardChecker(
     // ---- 手直しした文 -----------------------------------------------------------
 
     private fun checkTextOverride() {
-        // 項目 3（手直しした文が古くなっていないか）で埋める。
+        if (isTextOverrideStale(card, master)) {
+            warning(
+                IssueTarget.Field(CardField.TEXT_OVERRIDE),
+                "手直しした文を書いたあとに効果が変わりました。カードには古い文が出ます。" +
+                    "文を直すか、自動生成し直してください。"
+            )
+        }
     }
 }
+
+// ---------------------------------------------------------------------------
+// 手直しした文が古くなったかどうか
+//
+// 手直しした文（CardDef.textOverride）は、書いたあとに効果を変えても変わらない。
+// そこで、書いたときの「文の元になるデータ」の指紋を CardDef.textOverrideBasis に残し、
+// いまの指紋と比べる。
+//
+// 指紋は自動生成した文そのものではなく、文の元になるデータから作る。文から作ると、
+// アプリの更新で言い回しが変わっただけで、全ての手直しが「古い」と言われてしまうため。
+// - 文に出ない欄（ID・イラスト・攻撃力・フレーバーなど）は入れない。
+// - 属性・種族・カテゴリ・カウンターは ID ではなく名前で入れる。カードを取り込むと ID が
+//   付け替わることがあるが、名前が同じなら文は変わらないため。逆に名前を変えると文も変わるので、古いと分かる。
+// - 既定値のままの欄は書き出さない。後から既定値つきの欄が増えても指紋は変わらない。
+// ---------------------------------------------------------------------------
+
+private val fingerprintJson = Json { encodeDefaults = false }
+
+/**
+ * 自動生成する文の元になるデータの指紋（16桁の16進数）。
+ * 文の組み立て（EffectTextRenderer.renderGenerated）が読む欄だけから作る。
+ */
+fun textFingerprint(card: CardDef, master: MasterData): String {
+    val source = card.copy(
+        id = "",
+        // 名前は「〜は1枚しか存在できない」の文にだけ出る。
+        name = if (card.uniqueOnField != null) card.name else "",
+        imagePath = null,
+        categoryIds = emptyList(),
+        level = 4,
+        attributeId = null,
+        raceId = null,
+        atk = 0,
+        def = 0,
+        flavor = "",
+        textOverride = null,
+        textOverrideBasis = null,
+        isToken = false
+    )
+    val tree = fingerprintJson.encodeToJsonElement(CardDef.serializer(), source).withEntryNames(master)
+    // FNV-1a（64ビット）。端末やアプリの版によらず同じ値になる。
+    var hash = -0x340d631b7bdddcdbL
+    tree.toString().toByteArray(Charsets.UTF_8).forEach { byte ->
+        hash = (hash xor (byte.toLong() and 0xff)) * 0x100000001b3L
+    }
+    return "%016x".format(hash)
+}
+
+/** 属性・種族・カテゴリ・カウンターの ID を名前に置き換える。見つからない ID はそのまま。 */
+private fun JsonElement.withEntryNames(master: MasterData): JsonElement = when (this) {
+    is JsonObject -> JsonObject(mapValues { (key, value) ->
+        val entries = when (key) {
+            "attributeId" -> master.attributes
+            "raceId" -> master.races
+            "categoryId" -> master.categories
+            "counterId" -> master.counters
+            else -> null
+        }
+        if (entries != null && value is JsonPrimitive && value.isString) {
+            entries.firstOrNull { it.id == value.content }?.let { JsonPrimitive("名前:" + it.name) } ?: value
+        } else {
+            value.withEntryNames(master)
+        }
+    })
+
+    is JsonArray -> JsonArray(map { it.withEntryNames(master) })
+    else -> this
+}
+
+/**
+ * 手直しした文が、そのあとの効果の書き換えで古くなっているか。
+ *
+ * 手直しが無い、または指紋の無い以前のデータなら false（分からないものは古いと言わない）。
+ */
+fun isTextOverrideStale(card: CardDef, master: MasterData): Boolean {
+    if (card.textOverride == null) return false
+    val basis = card.textOverrideBasis ?: return false
+    return basis != textFingerprint(card, master)
+}
+
+/**
+ * 手直しした文を書き込む。編集画面は textOverride を変えるとき、必ずこれを通す。
+ *
+ * いまの効果データの指紋も一緒に残すので、このあと効果を変えると [isTextOverrideStale] が true になる。
+ * [text] が null なら手直しをやめる（指紋も消す）。
+ */
+fun CardDef.withTextOverride(text: String?, master: MasterData): CardDef =
+    if (text == null) copy(textOverride = null, textOverrideBasis = null)
+    else copy(textOverride = text, textOverrideBasis = textFingerprint(this, master))
