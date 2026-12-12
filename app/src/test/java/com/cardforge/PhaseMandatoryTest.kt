@@ -123,6 +123,8 @@ class PhaseMandatoryTest {
             s.turn = 2
             s.phase = Phase.MAIN1
             foe.monsterZones[0] = upkeepMonster()
+            // 配られた手札の誘発効果でライフが動かないよう、手札は空にしておく。
+            s.players.forEach { it.hand.clear() }
             c.setSkipResponses(1, true)
             val before = foe.life
 
@@ -133,7 +135,7 @@ class PhaseMandatoryTest {
                 val p = c.pendingPrompt ?: break
                 when (p) {
                     is DuelPrompt.CardSelection -> c.resolveSelection(p.candidates.take(p.min), p)
-                    is DuelPrompt.Confirm -> c.resolveConfirm(true, p)
+                    is DuelPrompt.Confirm -> c.resolveConfirm(false, p)
                     is DuelPrompt.Options -> c.resolveOption(0, p)
                 }
             }
