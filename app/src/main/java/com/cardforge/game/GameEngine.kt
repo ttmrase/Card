@@ -5296,6 +5296,10 @@ class GameEngine(
      * 通常召喚：この先にメインフェイズがあれば、そのフェイズで通常召喚かセットができる手札のモンスターがあるか
      * （[canNormalSummon]）。どちらも「もしも」の盤面でフェイズだけを進めて、エンジンの判定をそのまま使う。
      * ターンプレイヤーでない・決着がついているなら、何も逃さない。
+     *
+     * 先のフェイズに、入ると聞かずに起きる【強制】の効果（どちらのプレイヤーのものでも）があれば、そのフェイズの分は
+     * 何も逃さないことにする（攻撃なら確認を出さない）。その効果は「もしも」の盤面では起こせず、攻撃を封じたり
+     * フェイズを飛ばしたりすることがあるため。
      */
     fun endTurnCheck(player: PlayerState): EndTurnCheck {
         if (state.finished || player !== state.turnPlayer) return EndTurnCheck()
@@ -5310,22 +5314,37 @@ class GameEngine(
             Phase.END -> null
         }
         fun attackers() = player.monsters.filter { canStartAttack(it) }
+        // 先のフェイズに入ると、聞かずに起きる【強制】の効果がある（攻撃を封じる・フェイズを飛ばす・攻撃力を変える
+        // ことがある）。「もしも」の盤面ではそれを起こせないので、そのフェイズでできるかは言わない。
+        // 攻撃できないモンスターを「まだ攻撃できる」と言って確認を出すより、確認を出さない方がよい。
         val attackers = when {
             !battleAhead -> emptyList()
             phase == Phase.BATTLE -> attackers()
             else -> whatIf {
                 state.phase = Phase.BATTLE
-                attackers()
+                if (phaseMandatoryPending()) emptyList() else attackers()
             }
         }
         val summon = mainAhead != null && whatIf {
             state.phase = mainAhead
+            if (mainAhead != phase && phaseMandatoryPending()) return@whatIf false
             player.hand.any {
                 it.card.kind == CardKind.MONSTER &&
                     (canNormalSummon(it, player) || canNormalSummon(it, player, asSet = true))
             }
         }
         return EndTurnCheck(attackers, summon)
+    }
+
+    /**
+     * いまのフェイズで、どちらかのプレイヤーのカードに、まだ起きていない【強制】のフェイズの効果があるか
+     * （[runPhaseMandatoryEffects] が起こすもの）。盤面は変えない。
+     */
+    private fun phaseMandatoryPending(): Boolean = state.players.any { player ->
+        (player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished).any { inst ->
+            val effect = effectOf(inst)
+            effect != null && effect.clauses.indices.any { phaseMandatoryReady(inst, it, player) }
+        }
     }
 
     /**

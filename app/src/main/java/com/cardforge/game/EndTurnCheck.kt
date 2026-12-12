@@ -14,6 +14,8 @@ package com.cardforge.game
  *
  * [attackers] はこのターンにまだ攻撃できるモンスター（バトルフェイズの前なら、バトルフェイズに入れば攻撃できるもの）。
  * [canNormalSummon] はまだ通常召喚（セット）できる手札のモンスターがあるか（この先にメインフェイズがあるときだけ）。
+ * 先のフェイズに、入ると聞かずに起きる【強制】の効果があるときは、そのフェイズの分は空（false）にする
+ * （その効果で攻撃できなくなることがあり、前もっては分からない）。
  */
 data class EndTurnCheck(
     val attackers: List<CardInstance> = emptyList(),
