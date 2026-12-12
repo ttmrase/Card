@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -37,10 +38,11 @@ fun CardListScreen(
     onCreate: () -> Unit
 ) {
     val library = repository.library
-    var query by remember { mutableStateOf("") }
-    var kindFilter by remember { mutableStateOf<CardKind?>(null) }
-    var categoryFilter by remember { mutableStateOf<String?>(null) }
-    var showTokens by remember { mutableStateOf(false) }
+    // 検索の文字と絞り込みは、ほかの画面（カードの編集など）へ行って戻ったときや、アプリが裏で終了されたときにも残す。
+    var query by rememberSaveable { mutableStateOf("") }
+    var kindFilter by rememberSaveable { mutableStateOf<CardKind?>(null) }
+    var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var showTokens by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<CardDef?>(null) }
     var preview by remember { mutableStateOf<CardDef?>(null) }
     var message by remember { mutableStateOf<String?>(null) }

@@ -48,7 +48,10 @@ object LibraryScenes {
         "lib-deck-noop" to { deckNoop() },
         // 同じ名前のカードを2種類作り、合わせて4枚入れたデッキ（ID で数えていた頃は使えた）をデッキ編集で開く。
         // 3枚までに直って開き（開いただけでは保存しない）、保存するとデュエルに使える。＋ は同名カードを合わせて数える。
-        "lib-deck-same-name" to { deckSameName() }
+        "lib-deck-same-name" to { deckSameName() },
+        // カード一覧で検索の文字と「魔法」の絞り込みを入れ、カードを開いて戻る（アプリの画面の重なりを通す）。
+        // 文字も絞り込みも残っていること（以前は remember なので、戻ると消えていた）。
+        "lib-filters-kept" to { filtersKept() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -290,6 +293,24 @@ object LibraryScenes {
             val saved = repo.library.decks.first { it.id == deck.id }
             val named = saved.cardIds.count { it == scroll.id || it == twin.id }
             out.println("CHECK lib-deck-same-name saved with 3 of the name: ${named == 3} usable now: ${repo.library.canDuelWith(saved)} backs=$backs")
+        }
+    }
+
+    private fun filtersKept() {
+        val repo = freshRepository()
+        scene("lib-filters-kept", { com.cardforge.ui.AppRoot(repo) }) {
+            tap("カードを作る"); advance(400)
+            type("アララギ", intoNodeWithText = "カード名で検索"); advance(300)
+            tap("魔法"); advance(300)
+            shot("0-filtered")
+            val before = dumpTexts().filter { t -> repo.library.cards.any { it.name == t } }
+            tap(before.first()); advance(600)
+            shot("1-editor")
+            tapDesc("戻る"); advance(600)
+            shot("2-back")
+            val after = dumpTexts().filter { t -> repo.library.cards.any { it.name == t } }
+            out.println("CHECK lib-filters-kept search text kept: ${exists("アララギ")} same cards listed: ${before == after} ($before)")
+            out.println("CHECK lib-filters-kept only spells listed: ${after.all { n -> repo.library.cards.first { it.name == n }.kind == CardKind.SPELL }}")
         }
     }
 

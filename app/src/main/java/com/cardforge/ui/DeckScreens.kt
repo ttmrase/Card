@@ -172,9 +172,10 @@ fun DeckEditScreen(
     }
     // 編集中のデッキは、ほかの画面へ行って戻ったときや、アプリが裏で終了されたときにも残す（DraftSavers.kt）。
     var deck by rememberSaveable(deckId, stateSaver = DeckDraftSaver) { mutableStateOf(initial) }
-    var query by remember { mutableStateOf("") }
-    var kindFilter by remember { mutableStateOf<CardKind?>(null) }
-    var categoryFilter by remember { mutableStateOf<String?>(null) }
+    // 検索の文字と絞り込みも、下書きと同じく残す（カードの確認などで離れて戻ったとき）。
+    var query by rememberSaveable(deckId) { mutableStateOf("") }
+    var kindFilter by rememberSaveable(deckId) { mutableStateOf<CardKind?>(null) }
+    var categoryFilter by rememberSaveable(deckId) { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<CardDef?>(null) }
 
     val counts = deck.cardIds.groupingBy { it }.eachCount()
@@ -390,9 +391,10 @@ fun DuelSetupScreen(
 
     var deckA by remember { mutableStateOf(start.deckA) }
     var deckB by remember { mutableStateOf(start.deckB) }
-    var versusAi by remember { mutableStateOf(start.versusAi) }
+    // 対戦相手と先攻は、遊び方の画面などへ行って戻ったときにも残す（デッキの選択は、デッキが変わりうるので前回の設定から選び直す）。
+    var versusAi by rememberSaveable { mutableStateOf(start.versusAi) }
     // 0 = プレイヤー1、1 = 相手、null = ランダム。
-    var firstPlayer by remember { mutableStateOf(start.firstPlayer) }
+    var firstPlayer by rememberSaveable { mutableStateOf(start.firstPlayer) }
 
     ScreenScaffold(title = "デュエル準備", onBack = onBack) { padding ->
         Column(
