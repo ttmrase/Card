@@ -57,9 +57,13 @@ fun CardListScreen(
         message = runCatching {
             val chosenCards = library.cards.filter { it.id in selection.cardIds }
             val chosenDecks = library.decks.filter { it.id in selection.deckIds }
+            // 効果で出すトークンなど、選んでいなくても遊ぶのに要るカードは自動で加わる（lib-20）。
+            val contents = repository.exportContents(chosenCards, chosenDecks)
             val text = repository.buildExport(chosenCards, chosenDecks)
             context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-            "カード${chosenCards.size}枚とデッキ${chosenDecks.size}個を書き出しました。"
+            "カード${contents.cards.size}枚とデッキ${chosenDecks.size}個を書き出しました。" +
+                if (contents.added.isEmpty()) ""
+                else "（効果で出すトークンなど、必要なカード${contents.added.size}枚を自動で加えました）"
         }.getOrElse { "書き出しに失敗しました。" }
     }
 

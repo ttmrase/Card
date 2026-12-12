@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -460,27 +459,28 @@ class LibraryRepository internal constructor(
     // -- 書き出しと取り込み -------------------------------------------------
 
     /**
-     * [cards] と [decks] を、参照しているマスターデータとイラストごと
-     * 1つの JSON にまとめる。
+     * [cards] と [decks] を書き出すときの中身。選んだものに、それだけで遊べるよう足りないもの
+     * （デッキの中身・効果で出すトークン・名指ししているカード・使っている属性など）を加えたもの。
+     * 画面はこれで「自動で加えたカード」を見せられる。例: `repository.exportContents(cards, decks).added`
+     */
+    fun exportContents(cards: List<CardDef>, decks: List<Deck>): ExportContents =
+        exportContents(library, cards, decks)
+
+    /**
+     * [cards] と [decks] を、参照しているマスターデータ・トークン・イラストごと
+     * 1つの JSON にまとめる（中身は [exportContents]）。
      */
     fun buildExport(cards: List<CardDef>, decks: List<Deck>): String {
-        val master = library.master
-        val referenced = cards.flatMap { IdRemapper.referencedIds(it) }.toSet()
-
+        val contents = exportContents(cards, decks)
         val payload = CardExchange(
-            master = MasterData(
-                attributes = master.attributes.filter { it.id in referenced },
-                races = master.races.filter { it.id in referenced },
-                categories = master.categories.filter { it.id in referenced },
-                counters = master.counters.filter { it.id in referenced }
-            ),
-            cards = cards,
-            decks = decks,
-            images = cards.mapNotNull { card ->
+            master = contents.master,
+            cards = contents.cards,
+            decks = contents.decks,
+            images = contents.cards.mapNotNull { card ->
                 val path = card.imagePath ?: return@mapNotNull null
                 val bytes = runCatching { File(path).readBytes() }.getOrNull()
                     ?: return@mapNotNull null
-                path to Base64.encodeToString(bytes, Base64.NO_WRAP)
+                path to encodeImage(bytes)
             }.toMap()
         )
         return json.encodeToString(CardExchange.serializer(), payload)
@@ -557,7 +557,7 @@ class LibraryRepository internal constructor(
         val imagePaths = mutableMapOf<String, String>()
         payload.images.forEach { (originalPath, encoded) ->
             runCatching {
-                val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+                val bytes = decodeImage(encoded) ?: return@runCatching
                 val target = File(imageDir, "${newId()}.jpg")
                 target.writeBytes(bytes)
                 imagePaths[originalPath] = target.absolutePath
