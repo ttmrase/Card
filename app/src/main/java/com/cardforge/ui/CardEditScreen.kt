@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -37,7 +38,9 @@ fun CardEditScreen(
     val original = remember(cardId) { cardId?.let { library.card(it) } }
 
     // 書き換えたかどうかを見るための、開いたときの中身。
-    val initial = remember(cardId) {
+    // 下書きと同じく保存状態に残す（新しいカードの ID が作り直されて、何もしていないのに
+    // 「保存していない変更があります」と聞かれないように）。
+    val initial = rememberSaveable(cardId, saver = CardDefDraftSaver) {
         original ?: CardDef(
             id = newId(),
             name = "",
@@ -48,7 +51,8 @@ fun CardEditScreen(
             def = 1200
         )
     }
-    var card by remember(cardId) { mutableStateOf(initial) }
+    // 編集中の下書き。画像を選んでいる間などにアプリが裏で終了されても戻ってくるよう、保存状態に残す。
+    var card by rememberSaveable(cardId, stateSaver = CardDefDraftSaver) { mutableStateOf(initial) }
     var managingMaster by remember { mutableStateOf<MasterKind?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -479,8 +483,9 @@ fun CardEditScreen(
                 if (card.textOverride == null) {
                     OutlinedButton(
                         onClick = {
-                            card = card.copy(
-                                textOverride = EffectTextRenderer.renderGenerated(card, master)
+                            // 手直しは withTextOverride で書く（後で効果を変えたら古くなったと分かるように）。
+                            card = card.withTextOverride(
+                                EffectTextRenderer.renderGenerated(card, master), master
                             )
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -488,18 +493,18 @@ fun CardEditScreen(
                 } else {
                     OutlinedTextField(
                         value = card.textOverride.orEmpty(),
-                        onValueChange = { card = card.copy(textOverride = it) },
+                        onValueChange = { card = card.withTextOverride(it, master) },
                         label = { Text("表示する効果テキスト") },
                         minLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
-                            card = card.copy(
-                                textOverride = EffectTextRenderer.renderGenerated(card, master)
+                            card = card.withTextOverride(
+                                EffectTextRenderer.renderGenerated(card, master), master
                             )
                         }) { Text("自動生成し直す") }
-                        TextButton(onClick = { card = card.copy(textOverride = null) }) {
+                        TextButton(onClick = { card = card.withTextOverride(null, master) }) {
                             Text("手直しをやめる")
                         }
                     }

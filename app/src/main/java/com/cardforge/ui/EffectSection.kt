@@ -180,7 +180,11 @@ fun EffectEditorSection(
             initial = slot.itemIndex?.let { effect.conditionsAt(slot).getOrNull(it) },
             onDismiss = { conditionSlot = null },
             onConfirm = { condition ->
-                onChange(effect.withConditions(slot) { it.upsert(slot.itemIndex, condition) })
+                val before = slot.itemIndex?.let { effect.conditionsAt(slot).getOrNull(it) }
+                // 何も変えずに「決定」したときは、書き方の違いだけでカードを書き換えない。
+                if (before == null || !before.sameMeaningAs(condition)) {
+                    onChange(effect.withConditions(slot) { it.upsert(slot.itemIndex, condition) })
+                }
                 conditionSlot = null
             }
         )
@@ -192,7 +196,10 @@ fun EffectEditorSection(
             initial = slot.itemIndex?.let { effect.costsAt(slot).getOrNull(it) },
             onDismiss = { costSlot = null },
             onConfirm = { cost ->
-                onChange(effect.withCosts(slot) { it.upsert(slot.itemIndex, cost) })
+                val before = slot.itemIndex?.let { effect.costsAt(slot).getOrNull(it) }
+                if (before == null || !before.sameMeaningAs(cost)) {
+                    onChange(effect.withCosts(slot) { it.upsert(slot.itemIndex, cost) })
+                }
                 costSlot = null
             }
         )
@@ -206,7 +213,8 @@ fun EffectEditorSection(
             clauseCount = if (slot.clauseIndex == null) effect.clauses.size else 0,
             onDismiss = { limitSlot = null },
             onConfirm = { limit ->
-                onChange(effect.withLimits(slot) { it.upsert(slot.itemIndex, limit) })
+                val before = slot.itemIndex?.let { effect.limitsAt(slot).getOrNull(it) }
+                if (before != limit) onChange(effect.withLimits(slot) { it.upsert(slot.itemIndex, limit) })
                 limitSlot = null
             }
         )
@@ -218,7 +226,8 @@ fun EffectEditorSection(
             initial = slot.itemIndex?.let { effect.locksAt(slot).getOrNull(it) },
             onDismiss = { lockSlot = null },
             onConfirm = { lock ->
-                onChange(effect.withLocks(slot) { it.upsert(slot.itemIndex, lock) })
+                val before = slot.itemIndex?.let { effect.locksAt(slot).getOrNull(it) }
+                if (before != lock) onChange(effect.withLocks(slot) { it.upsert(slot.itemIndex, lock) })
                 lockSlot = null
             }
         )
@@ -231,7 +240,10 @@ fun EffectEditorSection(
             tokenCards = tokenCards,
             onDismiss = { actionSlot = null },
             onConfirm = { action ->
-                onChange(effect.withActions(slot) { it.upsert(slot.itemIndex, action) })
+                val before = slot.itemIndex?.let { effect.actionsAt(slot).getOrNull(it) }
+                if (before == null || !before.sameMeaningAs(action)) {
+                    onChange(effect.withActions(slot) { it.upsert(slot.itemIndex, action) })
+                }
                 actionSlot = null
             }
         )
@@ -245,36 +257,12 @@ fun EffectEditorSection(
 private fun <T> List<T>.removedAt(index: Int): List<T> =
     toMutableList().also { it.removeAt(index) }
 
-/**
- * [at] の位置に空の効果を差し込む。
- * 【制限】が名指ししている効果番号もあわせてずらす。
- */
-private fun EffectText.insertClause(at: Int): EffectText = copy(
-    clauses = clauses.toMutableList().also { it.add(at, EffectClause()) },
-    limits = limits.map { limit ->
-        limit.copy(clauseIndices = limit.clauseIndices.map { if (it >= at) it + 1 else it })
-    }
-)
-
-/** [at] の効果を消す。【制限】が名指ししている効果番号もあわせて詰める。 */
-private fun EffectText.removeClause(at: Int): EffectText = copy(
-    clauses = clauses.removedAt(at),
-    limits = limits.map { limit ->
-        limit.copy(
-            clauseIndices = limit.clauseIndices
-                .filter { it != at }
-                .map { if (it > at) it - 1 else it }
-        )
-    }
-)
+// 効果の差し込み・削除と、処理の削除は model/EffectEdits.kt の関数を使う
+// （【制限】の効果番号や「任意」「一体」の番号の付け替えを、テストのある1か所にまとめるため）。
 
 /** 任意にする処理の番号を入れ替える。 */
 private fun List<Int>.toggled(index: Int): List<Int> =
     if (index in this) this - index else this + index
-
-/** [removed] 番目の処理を消したあとの、任意にする処理の番号。 */
-private fun List<Int>.shiftedAfterRemoval(removed: Int): List<Int> =
-    filter { it != removed }.map { if (it > removed) it - 1 else it }
 
 private fun <T> List<T>.replacedAt(index: Int, value: T): List<T> =
     toMutableList().also { it[index] = value }
@@ -502,15 +490,7 @@ private fun ClauseEditor(
             label = "【効果】",
             onAdd = { onActionSlot(slot(null, null)) },
             onEdit = { onActionSlot(slot(null, it)) },
-            onRemove = {
-                onChange(
-                    clause.copy(
-                        actions = clause.actions.removedAt(it),
-                        optionalSteps = clause.optionalSteps.shiftedAfterRemoval(it),
-                        linkedSteps = clause.linkedSteps.shiftedAfterRemoval(it)
-                    )
-                )
-            },
+            onRemove = { onChange(clause.removeStep(it)) },
             onToggleOptional = {
                 onChange(clause.copy(optionalSteps = clause.optionalSteps.toggled(it)))
             },
@@ -600,13 +580,7 @@ private fun ClauseEditor(
                             onChange(
                                 clause.copy(
                                     branches = clause.branches.replacedAt(branchIndex) {
-                                        it.copy(
-                                            actions = it.actions.removedAt(actionIndex),
-                                            optionalSteps =
-                                                it.optionalSteps.shiftedAfterRemoval(actionIndex),
-                                            linkedSteps =
-                                                it.linkedSteps.shiftedAfterRemoval(actionIndex)
-                                        )
+                                        it.removeStep(actionIndex)
                                     }
                                 )
                             )
