@@ -22,9 +22,11 @@ fun playSeededDuel(
     listener: (GameState) -> GameStateListener? = { null },
     atRest: (GameState, GameEngine, String) -> Unit = { _, _, _ -> },
     /** 攻撃の手を何倍選ばれやすくするか。戦闘を多く見たいときに上げる。 */
-    attackBias: Int = 1
+    attackBias: Int = 1,
+    /** true なら B も同じデッキ（同じ名前のカード）で戦う。CPU 戦のふつうの形。false なら B のカードは別の名前。 */
+    mirror: Boolean = false
 ): GameState {
-    val (lib, deckA, deckB) = twoSided(library, deck)
+    val (lib, deckA, deckB) = if (mirror) Triple(library, deck, deck) else twoSided(library, deck)
     val rng = Random(seed)
     val state = GameSetup.build(lib, deckA, "A", deckB, "B", firstPlayer = rng.nextInt(2), random = kotlin.random.Random(seed))
     val cfg = FuzzConfig(maxTurns = maxTurns, aiIndex = aiIndex)

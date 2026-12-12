@@ -19,7 +19,9 @@ import org.junit.Test
  *   見る人ごとに。
  *
  * 2人のデッキに同じ名前のカードが入っていると、相手の手札の名前は自分のカードの名前でもあるので見分けられない。
- * そこで B のデッキは、A と同じカードに「・改」を付けた別の名前で組む。
+ * そこで文を見るときは、B のデッキは A と同じカードに「・改」を付けた別の名前で組む。
+ * ログのカード（LogEntry.cards）はカードそのもので確かめるので、同じデッキどうし（CPU 戦のふつうの形）でも見る。
+ * 名前の字面で公開を決めると、裏側の攻撃対象が攻撃したモンスターと同じ名前のときに、それを相手に見せてしまう。
  *
  * ログと合図の文は、エンジンの決まりどおり「動く直前か直後に、両方に見えていた」カードの名前なら書いてよい:
  * - 書いた時点で見えていなくても、すぐ次の出来事までに公開される場所へ動いたなら漏れではない
@@ -83,20 +85,42 @@ class HiddenInfoScanTest {
 
         /** ひとつ前に何かが届いた時点で、両方に見えていた名前。 */
         var publicBefore: Set<String> = emptySet()
+
+        /** ひとつ前に何かが届いた時点で、見る人ごとに知ってよかったカード（identityHashCode と見る人）。 */
+        var knownBefore: Set<Pair<Int, Int>> = emptySet()
+
+        /** 書いた時点では知ってはいけないのに、ログで見せてよいとしたカード。次に何かが届いたときに確かめ直す。 */
+        val pendingRefs = mutableListOf<Triple<String, CardInstance, Int>>()
+    }
+
+    /** いま見る人ごとに知ってよいカード。 */
+    private fun knownCards(state: GameState): Set<Pair<Int, Int>> =
+        seats(state).flatMap { s -> (0..1).filter { knows(state, s, it) }.map { System.identityHashCode(s.card) to it } }.toSet()
+
+    /** 何かが届いた時点の「見えていたもの」を覚える（次に届いたものの「直前」になる）。 */
+    private fun remember(w: Watch) {
+        w.publicBefore = publicNames(w.state)
+        w.knownBefore = knownCards(w.state)
     }
 
     private inner class LogWatch(private val w: Watch) : GameStateListener {
         override fun logged(entry: LogEntry) {
+            val before = w.knownBefore
             shared(w, "log: ${entry.text}", entry.text)
-            // 構造化したログの「見せてよい」印も、同じ決まりに合っているか。名前を書いた行のカードは公開扱い。
+            // 構造化したログの「見せてよい」印も、同じ決まりに合っているか。カードそのもので確かめる（名前の字面は見ない）。
+            // 決まりより多く見せてよいのは、文の決まりと同じく「動く直前か直後に、その人に見えていた」カードだけ:
+            // ひとつ前に何かが届いた時点で見えていたか、次に何かが届くまでに見えるようになるか。
             val seatOf = seats(w.state).associateBy { System.identityHashCode(it.card) }
             for (ref in entry.cards) {
                 val seat = seatOf[System.identityHashCode(ref.card)] ?: continue
-                if (entry.text.contains("「${ref.card.card.name}」")) continue
                 for (viewer in 0..1) {
-                    if (ref.shownTo(viewer) != knows(w.state, seat, viewer)) {
-                        w.leaks += "${w.where} log ref ${ref.card.card.name} for P$viewer: shownTo=${ref.shownTo(viewer)} " +
-                            "but the rule says ${knows(w.state, seat, viewer)} ('${entry.text}')"
+                    val rule = knows(w.state, seat, viewer)
+                    val shown = ref.shownTo(viewer)
+                    when {
+                        shown == rule -> Unit
+                        shown && (System.identityHashCode(ref.card) to viewer) in before -> Unit
+                        shown -> w.pendingRefs += Triple("${w.where} log ref ${ref.card.card.name} for P$viewer ('${entry.text}')", ref.card, viewer)
+                        else -> w.leaks += "${w.where} log ref ${ref.card.card.name} for P$viewer: hidden but the rule says known ('${entry.text}')"
                     }
                 }
             }
@@ -110,11 +134,18 @@ class HiddenInfoScanTest {
         recheck(w)
         val names = leaked(text, forbiddenNames(w.state, null)).filter { it !in w.publicBefore }
         if (names.isNotEmpty()) w.pending += "${w.where} $what" to names
-        w.publicBefore = publicNames(w.state)
+        remember(w)
     }
 
     /** 書いたあとで公開された名前は許し、まだ見えない名前があれば漏れとして残す。 */
     private fun recheck(w: Watch) {
+        if (w.pendingRefs.isNotEmpty()) {
+            val known = knownCards(w.state)
+            w.pendingRefs.forEach { (what, card, viewer) ->
+                if ((System.identityHashCode(card) to viewer) !in known) w.leaks += "$what: shown but still hidden from them"
+            }
+            w.pendingRefs.clear()
+        }
         if (w.pending.isEmpty()) return
         val forbidden = forbiddenNames(w.state, null)
         w.pending.forEach { (what, names) ->
@@ -130,7 +161,7 @@ class HiddenInfoScanTest {
         private fun check(kind: String, playerIndex: Int, prompt: String, info: PromptInfo, candidates: List<CardInstance>) {
             recheck(w)
             val state = w.state
-            w.publicBefore = publicNames(state)
+            remember(w)
             val names = forbiddenNames(state, playerIndex)
             leaked(prompt, names).takeIf { it.isNotEmpty() }?.let {
                 w.leaks += "${w.where} $kind to P$playerIndex: '$prompt' $it"
@@ -186,7 +217,7 @@ class HiddenInfoScanTest {
 
         override suspend fun notify(playerIndex: Int, message: String) {
             recheck(w)
-            w.publicBefore = publicNames(w.state)
+            remember(w)
             leaked(message, forbiddenNames(w.state, playerIndex)).takeIf { it.isNotEmpty() }?.let {
                 w.leaks += "${w.where} notice to P$playerIndex: '$message' $it"
             }
@@ -200,7 +231,7 @@ class HiddenInfoScanTest {
     private fun checkAtRest(w: Watch, engine: GameEngine) {
         recheck(w)
         val state = w.state
-        w.publicBefore = publicNames(state)
+        remember(w)
         for (viewer in 0..1) {
             val names = forbiddenNames(state, viewer)
             val me = state.players[viewer]
@@ -240,11 +271,11 @@ class HiddenInfoScanTest {
     // デュエル
     // -----------------------------------------------------------------------
 
-    private fun play(seed: Long, library: Library, deck: Deck, maxTurns: Int, aiIndex: Int? = null): List<String> {
+    private fun play(seed: Long, library: Library, deck: Deck, maxTurns: Int, aiIndex: Int? = null, mirror: Boolean = false): List<String> {
         var rests = 0
         var watch: Watch? = null
         playSeededDuel(
-            seed, library, deck, maxTurns, aiIndex,
+            seed, library, deck, maxTurns, aiIndex, mirror = mirror,
             wrap = { state, answers ->
                 val w = watch ?: Watch(state).also { watch = it }
                 PromptWatch(w, answers)
@@ -284,6 +315,24 @@ class HiddenInfoScanTest {
     fun `the real AI against random play delivers no hidden name to anyone`() {
         val (library, deck) = StressLibrary.build()
         val leaks = listOf(7L, 19L).flatMap { play(it, library, deck, maxTurns = 10, aiIndex = 1) }
+        assertNoLeaks(leaks)
+    }
+
+    // 同じデッキどうし。文の名前は両方のカードの名前でもあるので見分けられないが、ログのカードはカードそのもので確かめる。
+    // どの種も、裏側のモンスターへ同じ名前のモンスターが攻撃する場面を含む（レビュー b2 の r5-01。文の字面で
+    // 公開を決めていたときは、その攻撃対象を攻撃した側に見せていた）。
+
+    @Test
+    fun `random play with mirror starter decks shows no face-down card in the structured log`() {
+        val library = DefaultData.seed()
+        val leaks = listOf(17L, 20L).flatMap { play(it, library, library.decks.first(), maxTurns = 14, mirror = true) }
+        assertNoLeaks(leaks)
+    }
+
+    @Test
+    fun `the real AI with mirror starter decks shows no face-down card in the structured log`() {
+        val library = DefaultData.seed()
+        val leaks = listOf(21L, 22L).flatMap { play(it, library, library.decks.first(), maxTurns = 14, aiIndex = 1, mirror = true) }
         assertNoLeaks(leaks)
     }
 }

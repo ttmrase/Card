@@ -190,10 +190,20 @@ class GameEngine(
     /**
      * ログに1行書く。[kind] は行の種類、[actor] は主語のプレイヤー、[cards] は文に出てくるカード
      * （名前を伏せたカードも入れる。誰が知ってよいかは [GameState.addLog] が決める）。
+     *
+     * [shown] は、文に本当の名前を書いたカードのうち、書いた時点ではまだ見えていないもの（動く直前に書く
+     * 「「X」は破壊された。」の裏側のカード、表から裏にした直後のカード）。名前を書くなら必ず渡す。
+     * 渡さないカードは、書いた時点の決まりのまま伏せられる（同じ名前の別のカードを書いた行でも）。
      */
-    private fun log(message: String, kind: LogKind = LogKind.NOTE, actor: PlayerState? = null, vararg cards: CardInstance?) {
+    private fun log(
+        message: String,
+        kind: LogKind = LogKind.NOTE,
+        actor: PlayerState? = null,
+        vararg cards: CardInstance?,
+        shown: List<CardInstance?> = emptyList()
+    ) {
         logCount++
-        state.addLog(message, kind, actor?.index, cards.filterNotNull())
+        state.addLog(message, kind, actor?.index, cards.filterNotNull(), shown.filterNotNull())
     }
 
     /**
@@ -418,7 +428,7 @@ class GameEngine(
      */
     private fun logFailedActivation(inst: CardInstance, controller: PlayerState, reason: String) {
         if (isHidden(inst)) log("${controller.name}はカードを発動できなかった。", LogKind.ACTIVATE, controller, inst)
-        else log("「${inst.card.name}」は発動できなかった：$reason", LogKind.ACTIVATE, controller, inst)
+        else log("「${inst.card.name}」は発動できなかった：$reason", LogKind.ACTIVATE, controller, inst, shown = listOf(inst))
     }
 
     /**
@@ -444,6 +454,10 @@ class GameEngine(
      */
     private fun graveboundName(inst: CardInstance): String =
         if (isHidden(inst) && staysHiddenWhenSentToGrave(inst)) hiddenName(inst) else "「${inst.card.name}」"
+
+    /** [graveboundName] が本当の名前を書くなら、そのカード（ログの [log] の shown に渡す）。 */
+    private fun graveboundShown(inst: CardInstance): List<CardInstance> =
+        if (isHidden(inst) && staysHiddenWhenSentToGrave(inst)) emptyList() else listOf(inst)
 
     // =======================================================================
     // 位置の特定と移動
@@ -528,14 +542,14 @@ class GameEngine(
     fun sendToGraveyard(inst: CardInstance) {
         val replacement = replacedDestination(inst)
         if (replacement != null) {
-            log("${graveboundName(inst)}は墓地へ送られる代わりに${replacement.label}。", LogKind.MOVE, null, inst)
+            log("${graveboundName(inst)}は墓地へ送られる代わりに${replacement.label}。", LogKind.MOVE, null, inst, shown = graveboundShown(inst))
             moveForCost(inst, replacement)
             return
         }
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst, shown = listOf(inst))
             return
         }
         loc.player.graveyard.add(inst)
@@ -558,7 +572,7 @@ class GameEngine(
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst, shown = listOf(inst))
             return
         }
         loc.player.banished.add(inst)
@@ -568,7 +582,7 @@ class GameEngine(
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst, shown = listOf(inst))
             return
         }
         loc.player.hand.add(inst)
@@ -578,7 +592,7 @@ class GameEngine(
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst, shown = listOf(inst))
             return
         }
         if (toBottom) loc.player.deck.add(inst) else loc.player.deck.add(0, inst)
@@ -601,10 +615,11 @@ class GameEngine(
         }
 
         val hidden = isHidden(inst)
+        val keepsName = hidden && staysHiddenWhenSentToGrave(inst)
         log(
-            if (hidden && staysHiddenWhenSentToGrave(inst)) "${hiddenName(inst)}は破壊された。"
+            if (keepsName) "${hiddenName(inst)}は破壊された。"
             else "${loc.player.name}の「${inst.card.name}」は破壊された。",
-            LogKind.MOVE, loc.player, inst
+            LogKind.MOVE, loc.player, inst, shown = if (keepsName) emptyList() else listOf(inst)
         )
         sendToGraveyard(inst)
         if (wasOnField) {
@@ -1535,7 +1550,7 @@ class GameEngine(
             log(
                 if (isHidden(chosen)) "${controller.name}は特殊召喚するモンスターを選んだ。"
                 else "${controller.name}は特殊召喚するモンスターとして「${chosen.card.name}」を選んだ。",
-                LogKind.COST, controller, chosen
+                LogKind.COST, controller, chosen, shown = if (isHidden(chosen)) emptyList() else listOf(chosen)
             )
         }
         when (val outcome = payCostsInner(costs, controller, excluding, cancellable)) {
@@ -1698,10 +1713,10 @@ class GameEngine(
                     untouched = false
                     if (cost.banish) {
                         banish(self)
-                        log("${controller.name}はコストとして「${self.card.name}」を除外した。", LogKind.COST, controller, self)
+                        log("${controller.name}はコストとして「${self.card.name}」を除外した。", LogKind.COST, controller, self, shown = listOf(self))
                     } else {
                         sendToGraveyard(self)
-                        log("${controller.name}はコストとして「${self.card.name}」を墓地へ送った。", LogKind.COST, controller, self)
+                        log("${controller.name}はコストとして「${self.card.name}」を墓地へ送った。", LogKind.COST, controller, self, shown = listOf(self))
                     }
                 }
 
@@ -1826,7 +1841,7 @@ class GameEngine(
         val added = shown.filter { c -> state.revealing.none { it === c } }
         state.revealing += added
         try {
-            log("${controller.name}は${names}を相手に見せた。", LogKind.REVEAL, controller, *shown.toTypedArray())
+            log("${controller.name}は${names}を相手に見せた。", LogKind.REVEAL, controller, *shown.toTypedArray(), shown = shown)
             // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。
             lastAffected = shown
             shown.forEach { card ->
@@ -1982,7 +1997,7 @@ class GameEngine(
                 targets.forEach {
                     val owner = locate(it)?.player?.index ?: controller.index
                     val leftField = isOnField(it)
-                    log("「${it.card.name}」を除外した。", LogKind.MOVE, controller, it)
+                    log("「${it.card.name}」を除外した。", LogKind.MOVE, controller, it, shown = listOf(it))
                     banish(it)
                     emit(
                         *listOfNotNull(
@@ -2004,7 +2019,10 @@ class GameEngine(
                     // 手札は相手から見えない。見えていなかったカード（デッキ・裏側）は、名前を伏せたまま加える。
                     // デッキから手札に加えたカードも公開しない（エンジンは公開扱いにしていない）。
                     val hidden = isHidden(it)
-                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}を手札に加えた。", LogKind.MOVE, controller, it)
+                    log(
+                        "${if (hidden) hiddenName(it) else "「${it.card.name}」"}を手札に加えた。", LogKind.MOVE, controller, it,
+                        shown = if (hidden) emptyList() else listOf(it)
+                    )
                     returnToHand(it)
                     if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it, cardHidden = hidden))
                     else signalAddedToHand(it, origin, wasPublic = !hidden)
@@ -2019,7 +2037,7 @@ class GameEngine(
                     val owner = locate(it)?.player?.index ?: controller.index
                     val leftField = isOnField(it)
                     val hidden = isHidden(it)
-                    log("${graveboundName(it)}を墓地へ送った。", LogKind.MOVE, controller, it)
+                    log("${graveboundName(it)}を墓地へ送った。", LogKind.MOVE, controller, it, shown = graveboundShown(it))
                     sendToGraveyard(it)
                     emit(
                         *listOfNotNull(
@@ -2039,7 +2057,10 @@ class GameEngine(
                     val leftField = isOnField(it)
                     // デッキは見えないので、見えていなかったカードは名前を伏せたまま戻す。
                     val hidden = isHidden(it)
-                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}をデッキに戻した。", LogKind.MOVE, controller, it)
+                    log(
+                        "${if (hidden) hiddenName(it) else "「${it.card.name}」"}をデッキに戻した。", LogKind.MOVE, controller, it,
+                        shown = if (hidden) emptyList() else listOf(it)
+                    )
                     returnToDeck(it, action.toBottom)
                     // 手札に戻す場合と同じく、場から離れたことを知らせる。
                     if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it, cardHidden = hidden))
@@ -2106,7 +2127,7 @@ class GameEngine(
                     log(
                         if (target.faceDown) "${destination.name}はモンスターを1体、裏側守備表示で特殊召喚した。"
                         else "${destination.name}は「${target.card.name}」を特殊召喚した。",
-                        LogKind.SUMMON, destination, target
+                        LogKind.SUMMON, destination, target, shown = if (target.faceDown) emptyList() else listOf(target)
                     )
                     emit(
                         GameEvent(GameEventType.SPECIAL_SUMMONED, destination.index, target),
@@ -2139,7 +2160,11 @@ class GameEngine(
                     val wasFaceDown = it.faceDown
                     applyPosition(it, action.position)
                     // 裏側のまま向きだけ変えたのなら、名前は伏せたまま。
-                    log("${if (hidden && isHidden(it)) hiddenName(it) else "「${it.card.name}」"}を${action.position.label}にした。", LogKind.POSITION, controller, it)
+                    val keepsName = hidden && isHidden(it)
+                    log(
+                        "${if (keepsName) hiddenName(it) else "「${it.card.name}」"}を${action.position.label}にした。", LogKind.POSITION, controller, it,
+                        shown = if (keepsName) emptyList() else listOf(it)
+                    )
                     val owner = locate(it)?.player
                     if (owner != null && wasFaceDown != it.faceDown) {
                         if (wasFaceDown) signalFlipped(it, owner, FlipCause.EFFECT)
@@ -2218,7 +2243,7 @@ class GameEngine(
                     // 発動できなかったカードを、表のまま魔法・罠ゾーンに残さない（何もしないまま場を埋め続ける）。
                     if (placed && outcome != Activation.DONE && origin != null && isOnField(target)) {
                         // 表で置いて見せたカードなので名前を書いてよい。戻す前（見えているうち）に書く。
-                        log("「${target.card.name}」は発動できなかったため、元の場所に戻した。", LogKind.ACTIVATE, controller, target)
+                        log("「${target.card.name}」は発動できなかったため、元の場所に戻した。", LogKind.ACTIVATE, controller, target, shown = listOf(target))
                         putBack(target, origin)
                     }
                 }
@@ -3275,7 +3300,7 @@ class GameEngine(
         val start = beginActivation(inst, controller, placeOnField) ?: return Activation.REFUSED
 
         declareActivation(inst)
-        log("${controller.name}は「${inst.card.name}」を発動。", LogKind.ACTIVATE, controller, inst)
+        log("${controller.name}は「${inst.card.name}」を発動。", LogKind.ACTIVATE, controller, inst, shown = listOf(inst))
 
         when (val paid = payCosts(effect.costs, controller, inst, cardSummonScopeOf(effect), cancellable)) {
             CostOutcome.PAID -> Unit
@@ -3301,7 +3326,7 @@ class GameEngine(
             offerResponse(controller, "「${inst.card.name}」の発動", inst)
         }
         if (blocked) {
-            log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst)
+            log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst, shown = listOf(inst))
             signalNegated(inst, controller, NegatedAction.ACTIVATION)
             disposeAfterActivation(inst, AfterActivation.TO_GRAVE)
             return Activation.DONE
@@ -3562,7 +3587,7 @@ class GameEngine(
         }
 
         declareActivation(inst)
-        log("${controller.name}は「${inst.card.name}」の${EffectNumbers.circled(clauseIndex)}を発動。", LogKind.ACTIVATE, controller, inst)
+        log("${controller.name}は「${inst.card.name}」の${EffectNumbers.circled(clauseIndex)}を発動。", LogKind.ACTIVATE, controller, inst, shown = listOf(inst))
 
         // コストは発動宣言時に支払う。払えなければ発動そのものを取り消す。
         when (
@@ -3599,7 +3624,7 @@ class GameEngine(
             offerResponse(controller, "「${inst.card.name}」の発動", inst)
         }
         if (negated) {
-            log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst)
+            log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst, shown = listOf(inst))
             signalNegated(inst, controller, NegatedAction.ACTIVATION)
             if (isSpellOrTrap) disposeAfterActivation(inst, AfterActivation.TO_GRAVE) else destroy(inst)
             return Activation.DONE
@@ -3764,7 +3789,9 @@ class GameEngine(
             "${controller.name}は${chosen.size}体を${action.destination.label}、" +
                 if (target.faceDown) "モンスターを裏側守備表示で特殊召喚した。"
                 else "「${target.card.name}」を特殊召喚した。",
-                LogKind.SUMMON, controller, target, *chosen.toTypedArray()
+            LogKind.SUMMON, controller, target, *chosen.toTypedArray(),
+            // 名前を書くのは出したモンスターだけ。素材は、同じ名前でも行き先の決まりどおりに伏せる。
+            shown = if (target.faceDown) emptyList() else listOf(target)
         )
         emit(
             GameEvent(GameEventType.SPECIAL_SUMMONED, controller.index, target),
@@ -3859,7 +3886,8 @@ class GameEngine(
             log(
                 if (faceDown) "${controller.name}はカードを1枚セットした。"
                 else "${controller.name}は「${target.card.name}」を魔法・罠ゾーンに表側で置いた。",
-                if (faceDown) LogKind.SET else LogKind.MOVE, controller, target
+                if (faceDown) LogKind.SET else LogKind.MOVE, controller, target,
+                shown = if (faceDown) emptyList() else listOf(target)
             )
             if (faceDown) signalSet(target, controller, origin, ZoneType.SPELL_TRAP_ZONE)
             placedAny = true
@@ -4456,7 +4484,7 @@ class GameEngine(
                 return false
             }
             chosen.forEach {
-                log("${controller.name}は「${it.card.name}」をリリースした。", LogKind.COST, controller, it)
+                log("${controller.name}は「${it.card.name}」をリリースした。", LogKind.COST, controller, it, shown = listOf(it))
                 sendToGraveyard(it)
             }
         }
@@ -4481,7 +4509,7 @@ class GameEngine(
         }
 
         applyPosition(inst, Position.ATTACK)
-        log("${controller.name}は「${inst.card.name}」を召喚した。", LogKind.SUMMON, controller, inst)
+        log("${controller.name}は「${inst.card.name}」を召喚した。", LogKind.SUMMON, controller, inst, shown = listOf(inst))
 
         // 応答の効果がターンを終わらせることになっても、この召喚の出来事を知らせ終えてから進める。
         withPhaseHeld {
@@ -4541,7 +4569,7 @@ class GameEngine(
             else Position.DEFENSE
         )
         inst.positionChangedThisTurn = true
-        log("${controller.name}は「${inst.card.name}」を${inst.displayPosition.label}にした。", LogKind.POSITION, controller, inst)
+        log("${controller.name}は「${inst.card.name}」を${inst.displayPosition.label}にした。", LogKind.POSITION, controller, inst, shown = listOf(inst))
         if (flipped) signalFlipped(inst, controller, FlipCause.FLIP_SUMMON)
         return true
     }
@@ -4605,7 +4633,7 @@ class GameEngine(
     ) {
         if (amount <= 0) return
         if (!allowed(from, RestrictionKind.DEAL_BATTLE_DAMAGE, source)) {
-            log("「${source.card.name}」は戦闘ダメージを与えられない。", LogKind.BATTLE, from, source)
+            log("「${source.card.name}」は戦闘ダメージを与えられない。", LogKind.BATTLE, from, source, shown = listOf(source))
             return
         }
         if (!allowed(to, RestrictionKind.TAKE_BATTLE_DAMAGE, source)) {
@@ -4659,7 +4687,8 @@ class GameEngine(
         val defendingPlayer = state.nonTurnPlayer
 
         attacker.hasAttacked = true
-        log("${attackingPlayer.name}の「${attacker.card.name}」が攻撃宣言。", LogKind.ATTACK, attackingPlayer, attacker, target)
+        // 名前を書くのは攻撃したモンスターだけ。攻撃対象は、裏側なら決まりどおり伏せる（同じ名前でも）。
+        log("${attackingPlayer.name}の「${attacker.card.name}」が攻撃宣言。", LogKind.ATTACK, attackingPlayer, attacker, target, shown = listOf(attacker))
 
         emit(
             GameEvent(
@@ -4730,7 +4759,7 @@ class GameEngine(
         if (target.faceDown) {
             target.faceDown = false
             target.position = Position.DEFENSE
-            log("「${target.card.name}」が反転した。", LogKind.BATTLE, defendingPlayer, target)
+            log("「${target.card.name}」が反転した。", LogKind.BATTLE, defendingPlayer, target, shown = listOf(target))
             signalFlipped(target, defendingPlayer, FlipCause.ATTACKED)
         }
 

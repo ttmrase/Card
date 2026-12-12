@@ -526,11 +526,21 @@ class GameState(
     /**
      * ログに1行書く。[actor] はその行の主語のプレイヤー、[cards] は文に出てくるカード。
      * カードごとに、書いた時点で誰が知ってよいか（[LogCardRef.hiddenFrom]）を決めて残す。
+     *
+     * 決めるのはカードそのもので、文の字面ではない。同じ名前のカードが両方の場にあるのはよくあることで、
+     * 「Aの「竜」が攻撃宣言。」の「竜」は攻撃したカードの名前であって、裏側の攻撃対象（同じ「竜」）の名前ではない。
+     * [shown] は、いまは見えていないが、この行が名前を書いてよいと決めたカード（破壊されて墓地へ行く直前の
+     * 裏側のカード、表から裏にした直後のカードなど）。[cards] に無くても指しているカードとして加える。
      */
-    fun addLog(message: String, kind: LogKind, actor: Int? = null, cards: List<CardInstance> = emptyList()) {
-        val refs = cards.distinctBy { System.identityHashCode(it) }.map { card ->
-            // 文に名前が書いてあるなら、エンジンが「両方に見せてよい」と決めたカード（動く直前に書いた行でも）。
-            val named = message.contains("「${card.card.name}」")
+    fun addLog(
+        message: String,
+        kind: LogKind,
+        actor: Int? = null,
+        cards: List<CardInstance> = emptyList(),
+        shown: List<CardInstance> = emptyList()
+    ) {
+        val refs = (cards + shown).distinctBy { System.identityHashCode(it) }.map { card ->
+            val named = shown.any { it === card }
             LogCardRef(card, if (named) emptySet() else hiddenFrom(card))
         }
         val entry = LogEntry(logSeq++, turn, actor, kind, message, refs)
