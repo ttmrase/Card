@@ -301,22 +301,49 @@ class GameEngine(
     }
 
     /**
-     * 相手から中身が見えていないカードか。
+     * どちらかのプレイヤーから中身が見えていないカードか（[GameState.isPublic] の逆）。
      * 手札（公開中を除く）とデッキのカード、それに伏せてあるカードが当てはまる。
+     * 決まりは Visibility.kt の1か所だけにある。
      */
-    private fun isHidden(inst: CardInstance): Boolean = when (locate(inst)?.zone) {
-        ZoneType.HAND -> !inst.isRevealed(state.turn)
-        ZoneType.DECK -> true
-        ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE -> inst.faceDown
-        else -> false
-    }
+    private fun isHidden(inst: CardInstance): Boolean = !state.isPublic(inst)
 
-    /**
-     * [viewer] がそのカードの中身を見てよいか。
-     * 自分が持っているカードか、相手から見えているカードなら true。
-     */
+    /** [viewer] がそのカードの中身を見てよいか（[GameState.mayKnow]）。 */
     private fun shownTo(viewer: PlayerState, inst: CardInstance): Boolean =
-        locate(inst)?.player === viewer || !isHidden(inst)
+        state.mayKnow(inst, viewer.index)
+
+    // -----------------------------------------------------------------------
+    // 問い合わせの窓口
+    //
+    // エンジンからプレイヤーへの問い合わせは、すべてここを通す。答える人に見えないカード（決定14）を
+    // 候補ごとに印を付け（[PromptInfo.hiddenCandidates]）、見えないきっかけのカード（subject）は外す。
+    // -----------------------------------------------------------------------
+
+    /** 答える人 [playerIndex] 向けに、問い合わせの説明を整える。 */
+    private fun forAnswerer(info: PromptInfo, playerIndex: Int, candidates: List<CardInstance>): PromptInfo =
+        info.copy(
+            subject = info.subject?.takeIf { state.mayKnow(it, playerIndex) },
+            hiddenCandidates = candidates.filter { !state.mayKnow(it, playerIndex) }
+        )
+
+    private suspend fun askCards(
+        playerIndex: Int,
+        prompt: String,
+        candidates: List<CardInstance>,
+        min: Int,
+        max: Int,
+        info: PromptInfo = PromptInfo()
+    ): List<CardInstance> =
+        interaction.chooseCards(playerIndex, prompt, candidates, min, max, forAnswerer(info, playerIndex, candidates))
+
+    private suspend fun askConfirm(playerIndex: Int, prompt: String, info: PromptInfo): Boolean =
+        interaction.confirm(playerIndex, prompt, forAnswerer(info, playerIndex, emptyList()))
+
+    private suspend fun askOption(
+        playerIndex: Int,
+        prompt: String,
+        options: List<String>,
+        info: PromptInfo = PromptInfo()
+    ): Int = interaction.chooseOption(playerIndex, prompt, options, forAnswerer(info, playerIndex, emptyList()))
 
     /**
      * 誘発効果のきっかけになった出来事を、問い合わせに添える形にする。
@@ -372,19 +399,10 @@ class GameEngine(
      * 相手から見えていないカードなら名前を書かず、「Bの裏側のカード」「Bの手札のカード」のように書く。
      * ログはどちらのプレイヤーも読むため（決定14）。
      */
-    private fun logName(inst: CardInstance): String =
-        if (isHidden(inst)) hiddenName(inst) else "「${inst.card.name}」"
+    private fun logName(inst: CardInstance): String = state.publicName(inst)
 
-    /** 名前を伏せるときの呼び名。どこにある、誰のカードかだけを書く。 */
-    private fun hiddenName(inst: CardInstance): String {
-        val loc = locate(inst) ?: return "カード"
-        val where = when (loc.zone) {
-            ZoneType.HAND -> "手札のカード"
-            ZoneType.DECK -> "デッキのカード"
-            else -> "裏側のカード"
-        }
-        return "${loc.player.name}の$where"
-    }
+    /** 名前を伏せるときの呼び名。どこにある、誰のカードかだけを書く（[GameState.hiddenLabel]）。 */
+    private fun hiddenName(inst: CardInstance): String = state.hiddenLabel(inst)
 
     /** 墓地へ送ると、見えない場所（手札・デッキ）へ差し替えられるか。 */
     private fun staysHiddenWhenSentToGrave(inst: CardInstance): Boolean =
@@ -414,28 +432,7 @@ class GameEngine(
         ZoneType.BANISHED -> player.banished.toList()
     }
 
-    fun locate(inst: CardInstance): CardLocation? {
-        for (player in state.players) {
-            val m = player.monsterZones.indexOfFirst { it === inst }
-            if (m >= 0) return CardLocation(player, ZoneType.MONSTER_ZONE, m)
-
-            val s = player.spellTrapZones.indexOfFirst { it === inst }
-            if (s >= 0) return CardLocation(player, ZoneType.SPELL_TRAP_ZONE, s)
-
-            val h = player.hand.indexOfFirst { it === inst }
-            if (h >= 0) return CardLocation(player, ZoneType.HAND, h)
-
-            val d = player.deck.indexOfFirst { it === inst }
-            if (d >= 0) return CardLocation(player, ZoneType.DECK, d)
-
-            val g = player.graveyard.indexOfFirst { it === inst }
-            if (g >= 0) return CardLocation(player, ZoneType.GRAVEYARD, g)
-
-            val b = player.banished.indexOfFirst { it === inst }
-            if (b >= 0) return CardLocation(player, ZoneType.BANISHED, b)
-        }
-        return null
-    }
+    fun locate(inst: CardInstance): CardLocation? = state.locationOf(inst)
 
     fun isOnField(inst: CardInstance): Boolean {
         val zone = locate(inst)?.zone ?: return false
@@ -904,7 +901,7 @@ class GameEngine(
                 if (n <= 0) return emptyList()
                 // 「〜まで」なら選ばない選択も許す。
                 val least = if (scope.upTo) 0 else n
-                interaction.chooseCards(controller.index, prompt, pool, least, n)
+                askCards(controller.index, prompt, pool, least, n)
             }
         }
 
@@ -1470,13 +1467,17 @@ class GameEngine(
             // 払う量が出すモンスターで決まるので、先にそのモンスターを選ぶ。
             val pool = affordableSummons(costs, controller, excluding, summonScope)
             if (pool.isEmpty()) return@withCause CostOutcome.FAILED
-            val chosen = interaction.chooseCards(
+            val chosen = askCards(
                 controller.index, "特殊召喚するモンスターを選択", pool, 1, 1,
                 PromptInfo(PromptPurpose.SUMMON_TARGET, excluding, cancellable)
             ).firstOrNull { picked -> pool.any { it === picked } }
                 ?: return@withCause if (cancellable) CostOutcome.CANCELLED else CostOutcome.FAILED
             summonReserve = chosen
-            log("${controller.name}は特殊召喚するモンスターとして「${chosen.card.name}」を選んだ。")
+            // 手札やデッキから選んだモンスターは、出すまで相手には見えない（決定14）。
+            log(
+                if (isHidden(chosen)) "${controller.name}は特殊召喚するモンスターを選んだ。"
+                else "${controller.name}は特殊召喚するモンスターとして「${chosen.card.name}」を選んだ。"
+            )
         }
         when (val outcome = payCostsInner(costs, controller, excluding, cancellable)) {
             CostOutcome.PAID -> outcome
@@ -1718,7 +1719,7 @@ class GameEngine(
         if (safe.size < min) return CostPick.Short
         val most = minOf(max, safe.size)
         repeat(MAX_COST_PICKS) {
-            val answer = interaction.chooseCards(controller.index, prompt, safe, min, most, info)
+            val answer = askCards(controller.index, prompt, safe, min, most, info)
             if (answer.isEmpty() && info.cancellable) return CostPick.Cancelled
             val chosen = answer.filter { a -> safe.any { it === a } }.distinct().take(most)
             if (chosen.size < min) return CostPick.Short
@@ -1760,23 +1761,30 @@ class GameEngine(
             return
         }
         val names = shown.joinToString("、") { "「${it.card.name}」" }
-        log("${controller.name}は${names}を相手に見せた。")
-        // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。
-        lastAffected = shown
-        shown.forEach { card ->
-            val owner = locate(card)?.player?.index ?: controller.index
-            emit(GameEvent(GameEventType.REVEALED, owner, card))
+        // 見せている間（ログ・お知らせ・「見せた場合」の誘発の間）は、両方に公開されている（Visibility.kt）。
+        val added = shown.filter { c -> state.revealing.none { it === c } }
+        state.revealing += added
+        try {
+            log("${controller.name}は${names}を相手に見せた。")
+            // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。
+            lastAffected = shown
+            shown.forEach { card ->
+                val owner = locate(card)?.player?.index ?: controller.index
+                emit(GameEvent(GameEventType.REVEALED, owner, card))
+            }
+            when (duration) {
+                RevealDuration.MOMENT -> Unit
+                RevealDuration.TURN -> shown.forEach { it.revealedUntilTurn = state.turn }
+                RevealDuration.PERMANENT ->
+                    shown.forEach { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
+            }
+            interaction.notify(
+                state.opponentOf(controller).index,
+                "${controller.name}が公開：$names"
+            )
+        } finally {
+            added.forEach { c -> state.revealing.removeAll { it === c } }
         }
-        when (duration) {
-            RevealDuration.MOMENT -> Unit
-            RevealDuration.TURN -> shown.forEach { it.revealedUntilTurn = state.turn }
-            RevealDuration.PERMANENT ->
-                shown.forEach { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
-        }
-        interaction.notify(
-            state.opponentOf(controller).index,
-            "${controller.name}が公開：$names"
-        )
     }
 
     private fun moveForCost(inst: CardInstance, destination: MoveDestination) {
@@ -1972,9 +1980,9 @@ class GameEngine(
                     val position = if (choices.size <= 1) {
                         choices.first()
                     } else {
-                        val picked = interaction.chooseOption(
+                        val picked = askOption(
                             controller.index,
-                            "「${target.card.name}」を出す表示形式を選択",
+                            "${state.nameFor(target, controller.index)}を出す表示形式を選択",
                             choices.map { it.label },
                             PromptInfo(PromptPurpose.CHOOSE_POSITION, target)
                         )
@@ -2047,7 +2055,7 @@ class GameEngine(
                     val discarded = if (action.random) {
                         player.hand.toList().shuffled(random).take(n)
                     } else {
-                        interaction.chooseCards(
+                        askCards(
                             player.index, "捨てる手札を${n}枚選択", player.hand.toList(), n, n
                         )
                     }
@@ -2093,8 +2101,9 @@ class GameEngine(
                     val outcome = tryActivate(target, controller, cancellable = false)
                     // 発動できなかったカードを、表のまま魔法・罠ゾーンに残さない（何もしないまま場を埋め続ける）。
                     if (placed && outcome != Activation.DONE && origin != null && isOnField(target)) {
-                        putBack(target, origin)
+                        // 表で置いて見せたカードなので名前を書いてよい。戻す前（見えているうち）に書く。
                         log("「${target.card.name}」は発動できなかったため、元の場所に戻した。")
+                        putBack(target, origin)
                     }
                 }
                 shuffleIfDeck(action.scope, controller)
@@ -2409,7 +2418,7 @@ class GameEngine(
             BranchMode.CHOOSE -> {
                 // 効果はもう発動しているので、ここではやめられない。
                 // 「1つ目」だけでは選べないので、それぞれの中身の文を添える。
-                val index = interaction.chooseOption(
+                val index = askOption(
                     controller.index, "適用する効果を選択",
                     matching.indices.map { "${it + 1}つ目の効果" },
                     PromptInfo(
@@ -2466,7 +2475,7 @@ class GameEngine(
         val what = EffectTextRenderer.joinLinked(
             unit.indices.map { EffectTextRenderer.actionToText(actions[it], state.master) }
         )
-        return interaction.confirm(
+        return askConfirm(
             controller.index, "${what}か？（任意）",
             PromptInfo(PromptPurpose.OPTIONAL_STEP, source)
         )
@@ -2990,15 +2999,32 @@ class GameEngine(
     ): Activation {
         activationDepth++
         val fresh = resolvingCards.add(inst.uid)
+        // 発動を宣言すると（[declareActivation]）、終わるまでそのカードは両方に公開される。ここで外す。
+        val wasPublic = state.activating.any { it === inst }
         val outerReserve = holdOuterReserve()
         try {
             return activateCardItselfInner(inst, controller, cancellable)
         } finally {
             summonReserve = outerReserve
             if (fresh) resolvingCards.remove(inst.uid)
+            if (!wasPublic) state.activating.removeAll { it === inst }
             activationDepth--
             if (activationDepth == 0) flushPendingAdvance()
         }
+    }
+
+    /**
+     * 発動を宣言した。ここから発動の処理が終わるまで、そのカードは両方のプレイヤーに公開される
+     * （Visibility.kt）。手札で発動した効果でも、ログ・字幕・相手の応答の問い合わせに名前が出る。
+     * 宣言を取り下げたら（やめた・コストを払えなかった）、[withdrawActivation] で公開もやめる。
+     */
+    private fun declareActivation(inst: CardInstance) {
+        if (state.activating.none { it === inst }) state.activating += inst
+    }
+
+    /** 取り下げた発動。宣言の行もログから消すので、カードは発動する前と同じく見えないものに戻る。 */
+    private fun withdrawActivation(inst: CardInstance) {
+        state.activating.removeAll { it === inst }
     }
 
     /**
@@ -3058,6 +3084,7 @@ class GameEngine(
         start: ActivationStart
     ) {
         restoreActivationStart(inst, controller, start)
+        withdrawActivation(inst)
         rollbackLog(start.logMark)
         interaction.notify(controller.index, "発動をやめた。")
     }
@@ -3090,6 +3117,7 @@ class GameEngine(
         outcome: CostOutcome
     ) {
         restoreActivationStart(inst, controller, start)
+        withdrawActivation(inst)
         if (outcome == CostOutcome.FAILED) rollbackLog(start.logMark)
         val reason = "【コスト】を支払えなかった。"
         logFailedActivation(inst, controller, reason)
@@ -3112,6 +3140,7 @@ class GameEngine(
         val placeOnField = needsFieldPlacement(inst, locations)
         val start = beginActivation(inst, controller, placeOnField) ?: return Activation.REFUSED
 
+        declareActivation(inst)
         log("${controller.name}は「${inst.card.name}」を発動。")
 
         when (val paid = payCosts(effect.costs, controller, inst, cardSummonScopeOf(effect), cancellable)) {
@@ -3227,7 +3256,7 @@ class GameEngine(
             }
             // 番号だけでは中身が分からないので、それぞれの効果の文を添える。
             val texts = choices.map { activationChoiceText(inst, it) }
-            val index = interaction.chooseOption(
+            val index = askOption(
                 controller.index, "発動する内容を選択", labels,
                 PromptInfo(PromptPurpose.CHOOSE_EFFECT, inst, cancellable, optionTexts = texts)
             )
@@ -3313,12 +3342,15 @@ class GameEngine(
     ): Activation {
         activationDepth++
         val fresh = resolvingCards.add(inst.uid)
+        // 発動を宣言すると（[declareActivation]）、終わるまでそのカードは両方に公開される。ここで外す。
+        val wasPublic = state.activating.any { it === inst }
         val outerReserve = holdOuterReserve()
         try {
             return activateClauseInner(inst, clauseIndex, controller, cancellable)
         } finally {
             summonReserve = outerReserve
             if (fresh) resolvingCards.remove(inst.uid)
+            if (!wasPublic) state.activating.removeAll { it === inst }
             activationDepth--
             if (activationDepth == 0) flushPendingAdvance()
         }
@@ -3385,6 +3417,7 @@ class GameEngine(
             return Activation.REFUSED
         }
 
+        declareActivation(inst)
         log("${controller.name}は「${inst.card.name}」の${EffectNumbers.circled(clauseIndex)}を発動。")
 
         // コストは発動宣言時に支払う。払えなければ発動そのものを取り消す。
@@ -3520,8 +3553,7 @@ class GameEngine(
             return
         }
 
-        val target = interaction
-            .chooseCards(controller.index, "特殊召喚するモンスターを選択", targets, 1, 1)
+        val target = askCards(controller.index, "特殊召喚するモンスターを選択", targets, 1, 1)
             .firstOrNull() ?: return
 
         val need = materialNeed(action, target, controller, source)
@@ -3541,8 +3573,7 @@ class GameEngine(
                     "素材にするカードを選択（レベル合計あと$short）"
                 }
             }
-            val picked = interaction
-                .chooseCards(controller.index, label, remaining, 1, 1)
+            val picked = askCards(controller.index, label, remaining, 1, 1)
                 .firstOrNull() ?: break
             chosen += picked
             remaining = remaining.filter { it !== picked }
@@ -3567,9 +3598,9 @@ class GameEngine(
         val position = if (choices.size <= 1) {
             choices.first()
         } else {
-            val picked = interaction.chooseOption(
+            val picked = askOption(
                 controller.index,
-                "「${target.card.name}」を出す表示形式を選択",
+                "${state.nameFor(target, controller.index)}を出す表示形式を選択",
                 choices.map { it.label },
                 PromptInfo(PromptPurpose.CHOOSE_POSITION, target)
             )
@@ -3624,7 +3655,7 @@ class GameEngine(
             val position = if (choices.size <= 1) {
                 choices.first()
             } else {
-                val picked = interaction.chooseOption(
+                val picked = askOption(
                     controller.index,
                     "「${def.name}」を出す表示形式を選択",
                     choices.map { it.label },
@@ -3760,7 +3791,7 @@ class GameEngine(
             val cards = respondableCards(responder)
             if (cards.isEmpty()) return false
 
-            val chosen = interaction.chooseCards(
+            val chosen = askCards(
                 responder.index,
                 "$description に対してカードを発動しますか？（発動しない場合はそのまま決定）",
                 cards, 0, 1, info
@@ -3884,12 +3915,11 @@ class GameEngine(
         // 字幕に出る文なので、伏せてあるカードの名前は入れない（裏側で特殊召喚したときなど）。
         // 見えないまま見えない場所へ動いたカード（伏せカードが手札・デッキへ戻った）や、
         // 手札・デッキで対象になったカードも同じ。発動したカードは発動を見せているので名前を出す。
+        // 決まりは Visibility.kt（[GameState.isPublic]）。動いた出来事では、動く前に見えていたカードなら名前を出してよい。
         val what = card?.let {
-            val masked = event.type != GameEventType.ACTIVATED && (
-                (isOnField(it) && it.faceDown) ||
-                    (isHidden(it) && (event.cardHidden || kind == BoardSignalKind.TARGETED))
-                )
-            if (masked) "裏側のカード" else "「${it.card.name}」"
+            val masked = event.type != GameEventType.ACTIVATED && isHidden(it) &&
+                (isOnField(it) || event.cardHidden || kind == BoardSignalKind.TARGETED)
+            if (masked) maskedCaption(it, kind) else "「${it.card.name}」"
         } ?: who
         // 攻撃宣言では、攻撃された側のモンスターを添える（直接攻撃なら無し）。
         val target = if (event.type == GameEventType.ATTACK_DECLARED) {
@@ -3918,6 +3948,18 @@ class GameEngine(
             lifeBefore = lifeBefore
         )
     }
+
+    /**
+     * 字幕で名前を伏せるときの呼び名。場の裏側のカード（伏せたまま手札・デッキへ戻ったものも）は
+     * 「裏側のカード」、手札やデッキで対象になったカードは「手札のカード」「デッキのカード」。
+     */
+    private fun maskedCaption(card: CardInstance, kind: BoardSignalKind): String =
+        if (kind != BoardSignalKind.TARGETED) "裏側のカード"
+        else when (locate(card)?.zone) {
+            ZoneType.HAND -> "手札のカード"
+            ZoneType.DECK -> "デッキのカード"
+            else -> "裏側のカード"
+        }
 
     private suspend fun dispatch(event: GameEvent) {
         val previousTrigger = currentTrigger
@@ -3956,7 +3998,7 @@ class GameEngine(
                             trigger = triggerOf(event, player),
                             optionTexts = listOfNotNull(clauseTexts(inst)[index])
                         )
-                        if (!interaction.confirm(player.index, label, info)) continue
+                        if (!askConfirm(player.index, label, info)) continue
                     }
                     // 「〜できる」効果は、コストを選ぶところでやめてもよい。強制の効果はやめられない。
                     activateClause(
@@ -4228,7 +4270,7 @@ class GameEngine(
                 return false
             }
             // まだ何も動かしていないので、ここではやめられる。
-            val chosen = interaction.chooseCards(
+            val chosen = askCards(
                 controller.index,
                 "リリースするモンスターを${need}体選択",
                 tributable, need, need,
@@ -4597,7 +4639,7 @@ class GameEngine(
                 // 自分のターンの分は、自分から使う場面なので聞く。
                 if (player !== state.turnPlayer && interaction.skipsResponses(player.index)) break
 
-                val chosen = interaction.chooseCards(
+                val chosen = askCards(
                     player.index,
                     "${state.phase.label}に発動できるカードがあります",
                     candidates, 0, 1,
@@ -4650,7 +4692,7 @@ class GameEngine(
         val player = state.turnPlayer
         val excess = player.hand.size - 6
         if (excess > 0) {
-            val chosen = interaction.chooseCards(
+            val chosen = askCards(
                 player.index, "手札が上限を超えています。捨てるカードを${excess}枚選択",
                 player.hand.toList(), excess, excess,
                 PromptInfo(PromptPurpose.HAND_LIMIT)

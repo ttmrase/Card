@@ -266,10 +266,30 @@ class GameState(
         target: CardInstance? = null,
         lifeBefore: Int? = null
     ) {
-        signals.add(BoardSignal(signalSeq++, kind, text, card, playerIndex, amount, target, lifeBefore))
+        val made = BoardSignal(signalSeq++, kind, text, card, playerIndex, amount, target, lifeBefore)
+        signals.add(made)
         // 画面が見ていない場合に溜まり続けないよう、古いものは捨てる。
         while (signals.size > MAX_SIGNALS) signals.removeAt(0)
+        listener?.signalled(made)
     }
+
+    /**
+     * いま発動を処理している最中のカード。発動したカードは、その間は両方のプレイヤーに公開されている
+     * （手札で発動した効果も、ログや問い合わせに名前が出る）。エンジンが出し入れする。
+     */
+    val activating: MutableList<CardInstance> = mutableListOf()
+
+    /**
+     * いま相手に見せている最中のカード（「見せる」コストや効果の処理中）。「その場で見せる」だけの
+     * カードは公開の印（[CardInstance.revealedUntilTurn]）が付かないので、見せている間だけここに入れる。
+     */
+    val revealing: MutableList<CardInstance> = mutableListOf()
+
+    /**
+     * ログや合図を書いた瞬間に知らせを受ける口。記録やテストに使う。
+     * 画面は [log]・[signals] を読めばよく、これを使う必要は無い。
+     */
+    var listener: GameStateListener? = null
 
     /**
      * このターンに起きた出来事。
@@ -285,12 +305,25 @@ class GameState(
     fun addLog(message: String) {
         log.add(message)
         if (log.size > 300) log.removeAt(0)
+        listener?.logged(message)
     }
 
     private companion object {
         /** 演出が追いつかないときに溜めておく合図の上限。 */
         const val MAX_SIGNALS = 40
     }
+}
+
+/**
+ * [GameState] に書き込まれたものを、書いたその場で受け取る。
+ * 呼ばれる時点の盤面は、書いたときのまま（次の処理はまだ動いていない）。
+ */
+interface GameStateListener {
+    /** ログに1行書いた。 */
+    fun logged(line: String) {}
+
+    /** 画面への合図を1つ積んだ。 */
+    fun signalled(signal: BoardSignal) {}
 }
 
 /** デッキ構築の結果からデュエルの初期状態を作る。 */

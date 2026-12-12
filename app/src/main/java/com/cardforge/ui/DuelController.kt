@@ -42,7 +42,13 @@ sealed interface DuelPrompt {
         /** この問い合わせのきっかけになったカード。中身を確かめられるようにする。 */
         override val subject: CardInstance? = null,
         override val info: PromptInfo = PromptInfo(subject = subject)
-    ) : DuelPrompt
+    ) : DuelPrompt {
+        /**
+         * 候補 [card] が、答える人から見えないカードか（決定14）。true なら、画面はカードの裏で見せ、
+         * 名前・効果・詳細を出さない。
+         */
+        fun isHidden(card: CardInstance): Boolean = info.hides(card)
+    }
 
     data class Confirm(
         override val playerIndex: Int,
@@ -90,8 +96,12 @@ class DuelController(
     val toasts: SnapshotStateList<DuelToast> = mutableStateListOf()
     private var toastSeq = 0L
 
-    fun toast(message: String) {
-        toasts.add(DuelToast(toastSeq++, message))
+    /**
+     * お知らせを出す。[playerIndex] は宛先のプレイヤー（エンジンがそのプレイヤーにだけ伝えたもの）。
+     * 2人で1台を使うときは、画面がこれを見て、宛先でない人に見せない工夫ができる。null は両方へ。
+     */
+    fun toast(message: String, playerIndex: Int? = null) {
+        toasts.add(DuelToast(toastSeq++, message, playerIndex))
         while (toasts.size > 4) toasts.removeAt(0)
     }
 
@@ -139,6 +149,19 @@ class DuelController(
 
     val humanIndex: Int = 0
     val aiIndex: Int? = if (config.versusAi) 1 else null
+
+    /**
+     * 画面を見ている人。AI 戦では人間、2人対戦では盤面の下側に出ているプレイヤー（[bottomIndex]）。
+     * ログと字幕はどちらの遊び方でも両方が読むものなので、これではなく [isPublic] で決める。
+     */
+    fun screenViewer(bottomIndex: Int): Int = if (config.versusAi) humanIndex else bottomIndex
+
+    /**
+     * 画面を見ている人に、[card] の詳細（名前・効果）を開いてよいか（決定14）。
+     * 相手の裏側のカード・手札・デッキのカードは false。画面はタップや長押しで詳細を開く前にこれを見る。
+     */
+    fun mayInspect(card: CardInstance, bottomIndex: Int): Boolean =
+        state.mayKnow(card, screenViewer(bottomIndex))
 
     private val engineRef: GameEngine
     private val aiController: AiController?
@@ -511,7 +534,7 @@ class DuelController(
         }
 
         override suspend fun notify(playerIndex: Int, message: String) {
-            toast(message)
+            toast(message, playerIndex)
         }
 
         override fun skipsResponses(playerIndex: Int): Boolean =
@@ -519,8 +542,11 @@ class DuelController(
     }
 }
 
-/** 画面の上に出すお知らせ1つ。同じ文面が続いても区別できるよう番号を持つ。 */
-data class DuelToast(val id: Long, val text: String)
+/**
+ * 画面の上に出すお知らせ1つ。同じ文面が続いても区別できるよう番号を持つ。
+ * [playerIndex] は宛先（エンジンがそのプレイヤーに伝えたもの）。両方へのお知らせなら null。
+ */
+data class DuelToast(val id: Long, val text: String, val playerIndex: Int? = null)
 
 /** プレイヤーごとに、UI と AI のどちらに問い合わせるかを振り分ける。 */
 private class RoutingInteraction(

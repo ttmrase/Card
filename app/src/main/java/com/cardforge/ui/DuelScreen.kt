@@ -184,10 +184,17 @@ fun DuelTable(
     var zoneViewer by remember { mutableStateOf<Pair<String, List<CardInstance>>?>(null) }
     var showSurrender by remember { mutableStateOf(false) }
 
+    // カードの詳細を開く。見ている人が知ってはいけないカード（相手の裏側のカード・手札）は開かない（決定14）。
+    val inspect: (CardInstance) -> Unit = { card ->
+        if (controller.mayInspect(card, bottomIndex)) detail = card
+    }
+
     // 長押しでカードの詳細を開く。指を離す前に開くので、振動で「開いた」と伝える。
     val inspectByHold: (CardInstance) -> Unit = { card ->
-        feedback.haptic(Haptic.HEAVY)
-        detail = card
+        if (controller.mayInspect(card, bottomIndex)) {
+            feedback.haptic(Haptic.HEAVY)
+            detail = card
+        }
     }
 
     // 攻撃を選んでいる途中でフェイズや手番が変わったら取り消す。
@@ -261,7 +268,7 @@ fun DuelTable(
                         player = top,
                         turn = state.turn,
                         fx = fx,
-                        onInspect = { detail = it },
+                        onInspect = inspect,
                         modifier = Modifier.height(44.dp)
                     )
                     ZoneRow(
@@ -270,7 +277,7 @@ fun DuelTable(
                         fx = fx,
                         isRevealed = { !it.faceDown },
                         modifier = Modifier.weight(1f),
-                        onClick = { detail = it }
+                        onClick = inspect
                     )
                     ZoneRow(
                         zones = top.monsterZones,
@@ -286,7 +293,7 @@ fun DuelTable(
                                 attacker = null
                                 controller.act { declareAttack(current, card) }
                             } else {
-                                detail = card
+                                inspect(card)
                             }
                         },
                         onLongClick = inspectByHold
@@ -324,7 +331,7 @@ fun DuelTable(
                                 else -> null
                             }
                         },
-                        onClick = { if (interactive) selected = it else detail = it },
+                        onClick = { if (interactive) selected = it else inspect(it) },
                         onLongClick = inspectByHold
                     )
                     ZoneRow(
@@ -334,7 +341,7 @@ fun DuelTable(
                         isRevealed = { true },
                         modifier = Modifier.weight(1f),
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
-                        onClick = { if (interactive) selected = it else detail = it },
+                        onClick = { if (interactive) selected = it else inspect(it) },
                         onLongClick = inspectByHold
                     )
                     PlayerPanel(
@@ -349,7 +356,7 @@ fun DuelTable(
                         fx = fx,
                         engine = engine,
                         markOf = { card -> if (usable.any { it === card }) SlotMark.USABLE else null },
-                        onClick = { card -> if (interactive) selected = card else detail = card },
+                        onClick = { card -> if (interactive) selected = card else inspect(card) },
                         onLongClick = inspectByHold,
                         modifier = Modifier.height(98.dp)
                     )
@@ -1002,9 +1009,12 @@ private fun CardSelectionDialog(
                                         }
                                     },
                                     // デッキをサーチしているときなどに効果を確かめられる。
+                                    // 答える人から見えない候補（相手の裏側のカードなど）は開かない（決定14）。
                                     onLongClick = {
-                                        feedback.haptic(Haptic.HEAVY)
-                                        preview = card
+                                        if (!prompt.isHidden(card)) {
+                                            feedback.haptic(Haptic.HEAVY)
+                                            preview = card
+                                        }
                                     }
                                 )
                         ) {
