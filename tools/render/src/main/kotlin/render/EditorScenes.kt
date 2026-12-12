@@ -45,7 +45,10 @@ object EditorScenes {
         "editor-master-names" to { editorMasterNames() },
         // 初期データの効果を全部「保存した効果」にし、本物のカード編集画面の「保存した効果」→「効果を追加」で
         // 同じ種類のカードに足して保存する。保存したカードが validateCard に止められず、文に空の所が無いかを見る。
-        "editor-preset-append" to { editorPresetAppend() }
+        "editor-preset-append" to { editorPresetAppend() },
+        // 古い書き方の召喚の制限（場合分けの中などに残る RestrictSummonAction）を処理のダイアログで開いた見え方。
+        // 以前は「発動を無効にし破壊する」と出て、「決定」でその処理に書き換わっていた。2つの大きさで撮る。
+        "editor-legacy-summon-lock" to { legacySummonLock() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -382,6 +385,23 @@ object EditorScenes {
     }
 
     // -----------------------------------------------------------------------
+
+    private fun legacySummonLock() {
+        val legacy = RestrictSummonAction(PlayerRef.OPPONENT, SummonKind.ANY, listOf(KindFilter(CardKind.MONSTER)), except = false)
+        for ((tag, size) in listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))) {
+            val (w, h, fs) = size
+            var result: com.cardforge.model.Action? = null
+            sceneAt("editor-legacy-summon-lock-$tag", w, h, fs, content = {
+                ActionDialog(initial = legacy, master = MasterData(), onDismiss = {}, onConfirm = { result = it })
+            }) {
+                advance(300)
+                shot("0")
+                out.println("CHECK editor-legacy-summon-lock-$tag label shown: ${exists("召喚の制限（古い書き方）")} note shown: ${exists(LEGACY_SUMMON_LOCK_NOTE)}")
+                tapNow("決定"); advance(200)
+                out.println("CHECK editor-legacy-summon-lock-$tag kept as is: ${result == legacy}")
+            }
+        }
+    }
 
     private fun editorPresetAppend() {
         val repo = freshRepository()
