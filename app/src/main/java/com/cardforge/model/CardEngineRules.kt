@@ -212,16 +212,20 @@ internal class EngineRuleChecker(
             }
 
             is MaterialSummonAction ->
-                if (action.requirement != MaterialRequirement.COUNT &&
-                    (readsHiddenLevels(action.material) || readsHiddenLevels(action.summon))
-                ) {
+                if (action.requirement != MaterialRequirement.COUNT) {
                     // レベルを数える素材召喚は、発動した人が知ってよいカードだけを使う（GameEngine knownForMaterial）。
-                    warn(
-                        target, IssueCode.MATERIAL_HIDDEN_LEVELS,
-                        prefix + "相手の裏側・手札・デッキのカードは、レベルを数える素材には使えません（公開されているカードだけ）。" +
-                            "相手のカードも使うつもりなら、素材の場所を墓地など公開されている場所にしてください。",
-                        inGranted = inGranted
+                    // 出すモンスターの候補は、エンジンがモンスターだけに絞る（materialTargets）。
+                    val parts = listOfNotNull(
+                        hiddenLevelsPart(action.summon, "特殊召喚するモンスター", "選べません", "選べます", monstersOnly = true),
+                        hiddenLevelsPart(action.material, "素材にするカード", "素材にできません", "使えます", monstersOnly = false)
                     )
+                    if (parts.isNotEmpty()) {
+                        warn(
+                            target, IssueCode.MATERIAL_HIDDEN_LEVELS,
+                            prefix + "レベルを数える素材召喚では、相手の中身の見えないカードは使えません。" + parts.joinToString(""),
+                            inGranted = inGranted
+                        )
+                    }
                 }
 
             else -> Unit
@@ -462,14 +466,37 @@ internal class EngineRuleChecker(
         else -> null
     }
 
-    /** レベルを数える素材召喚で、相手の見えないカードが入りうる指定か。 */
-    private fun readsHiddenLevels(scope: CardScope): Boolean {
-        if (scope.selfOnly || scope.triggerCard != null) return false
-        return when (scope.who) {
-            PlayerRef.OPPONENT -> true
-            PlayerRef.BOTH -> scope.zoneList.any { it in HIDDEN_FOR_LEVELS }
-            PlayerRef.SELF -> false
+    /**
+     * レベルを数える素材召喚で、[scope]（[what] の欄）に相手の中身の見えないカードが入りうるなら、その欄についての1文。
+     *
+     * エンジンの決まり（GameState.mayKnow）のとおり、相手の墓地・除外ゾーンのカードと、表側のカードは使える。
+     * 使えないのは、相手の手札・デッキのカード（公開されたものを除く）と、相手の裏側のカードだけ。
+     * 以前は「誰の」が相手なら場所を見ずに注意し、相手の墓地を素材にする、働く儀式にも「墓地にしてください」と言っていた。
+     * [monstersOnly] は、その欄の候補がモンスターだけか（出すモンスターの欄）。魔法・罠ゾーンの裏側のカードは関わらない。
+     */
+    private fun hiddenLevelsPart(scope: CardScope, what: String, cannot: String, can: String, monstersOnly: Boolean): String? {
+        if (scope.selfOnly || scope.triggerCard != null || scope.who == PlayerRef.SELF) return null
+        val zones = scope.zoneList
+        val unseen = zones.filter { it == ZoneType.HAND || it == ZoneType.DECK }
+        val faceDownZones = if (monstersOnly) setOf(ZoneType.MONSTER_ZONE, ZoneType.FIELD)
+        else setOf(ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE, ZoneType.FIELD)
+        val faceDown = zones.filter { it in faceDownZones }
+        if (unseen.isEmpty() && faceDown.isEmpty()) return null
+        val sentences = mutableListOf<String>()
+        if (unseen.isNotEmpty()) {
+            sentences += "相手の${unseen.joinToString("・") { it.label }}のカードは、公開されたものを除いて${cannot}。"
+            // 相手のカードを使える場所（墓地・除外ゾーン・表側のカード）がまだ無いときだけ、場所の選び直しを勧める。
+            if (zones.all { it == ZoneType.HAND || it == ZoneType.DECK }) {
+                sentences += "相手のカードも使うつもりなら、場所に墓地など公開されている場所を選んでください。"
+            }
         }
+        if (faceDown.isNotEmpty()) {
+            // モンスターゾーンだけなら「裏側表示のモンスター」、魔法・罠ゾーンも入るなら伏せたカードも含めて「裏側のカード」。
+            val cards = if (monstersOnly || faceDown.all { it == ZoneType.MONSTER_ZONE }) "モンスター" else "カード"
+            val side = if (cards == "モンスター") "表示の" else "の"
+            sentences += "相手の裏側${side}${cards}は${cannot}（表側${side}${cards}は${can}）。"
+        }
+        return "$what：" + sentences.joinToString("")
     }
 
     private fun zoneText(zones: List<ZoneType>): String = zones.joinToString("・") { "「${it.label}」" }
@@ -477,7 +504,6 @@ internal class EngineRuleChecker(
     private companion object {
         val MONSTER_REACH = setOf(ZoneType.MONSTER_ZONE, ZoneType.FIELD)
         val FIELD_REACH = setOf(ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE, ZoneType.FIELD)
-        val HIDDEN_FOR_LEVELS = setOf(ZoneType.HAND, ZoneType.DECK, ZoneType.MONSTER_ZONE, ZoneType.FIELD)
 
         const val CONTINUOUS_KINDS =
             "永続で働くのは、攻撃力・守備力の変化、耐性、攻撃できなくする、〜できなくする・〜できるようにする、" +
