@@ -95,6 +95,40 @@ class ActivationEstimateReviewTest {
         assertTrue(engine.isActivatable(spell, a))
     }
 
+    /** ①：【コスト】自分の場のカード1枚を手札に戻す ⇒ 相手に100ダメージ。[guard] なら②（永続）：場のカードは自分の効果の対象にならない。 */
+    private fun selfShyTrap(guard: Boolean) = testCard("内気な罠", CardKind.TRAP, EffectText(clauses = listOfNotNull(
+        EffectClause(costs = listOf(MoveCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.FIELD, count = 1, selection = SelectionMode.CHOOSE), MoveDestination.HAND)),
+            actions = listOf(DamageAction(PlayerRef.OPPONENT, 100))),
+        EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(GrantProtectionAction(
+            CardScope(who = PlayerRef.BOTH, zone = ZoneType.FIELD, selection = SelectionMode.ALL), ProtectionKind.NOT_TARGETED, PlayerRef.SELF))
+        ).takeIf { guard }
+    )))
+
+    @Test
+    fun `F3-13 a set trap is estimated face-up, as it is when its cost is paid`() = runBlocking {
+        val ui = Scripted()
+        val (state, engine) = scriptedGame(ui)
+        val a = state.players[0]
+        a.monsterZones[0] = monster("場のモンスター")
+        // 表になると、自分の②が場のカードを「自分の効果の対象にならない」にするので、①のコストで選べるカードが無くなる
+        // （生成したカードの対戦、種 21999001 の RG6）。伏せたままの見積もりでは①を払えるように見え、①を選んで断られた。
+        val guarded = setTrap(a, selfShyTrap(guard = true), zone = 0)
+        assertEquals("① is not offered", emptyList<Int>(), engine.activatableClauses(guarded, a))
+        // 永続の②があるので、カードの発動（①を使わない発動）はできる。それを選び、断られない。
+        assertTrue(engine.isActivatable(guarded, a))
+        assertTrue(state.log.toString(), engine.activateCard(guarded, a))
+        assertFalse(state.log.toString(), state.log.any { it.contains("発動できなかった") })
+        assertEquals("no ① damage", 8000, state.players[1].life)
+        // ②の無い同じ罠は、これまでどおり払える（別の盤面で）。
+        val (state2, engine2) = scriptedGame(Scripted())
+        val a2 = state2.players[0]
+        a2.monsterZones[0] = monster("場のモンスター")
+        val plain = setTrap(a2, selfShyTrap(guard = false), zone = 1)
+        assertTrue("plain: ${engine2.whyCannotActivate(plain, a2)}", engine2.isActivatable(plain, a2))
+        assertTrue(state2.log.toString(), engine2.activateCard(plain, a2))
+        assertEquals(7900, state2.players[1].life)
+    }
+
     // ---------------------------------------------------------------------------------------------------------
     // F3-4
     // ---------------------------------------------------------------------------------------------------------

@@ -3038,28 +3038,40 @@ class GameEngine(
             canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
                 canResolveActions(effect.clauses[index], controller, inst, effect.costsFor(index))
         val (placed, inPlace) = passed.partition { needsFieldPlacement(inst, effectiveLocations(effect, it)) }
-        val ok = inPlace.filter { payable(it) } + asIfPlaced(inst, controller, placed.isNotEmpty()) { placed.filter { payable(it) } }
+        val ok = (if (inPlace.isEmpty()) emptyList() else asIfPlaced(inst, controller, false) { inPlace.filter { payable(it) } }) +
+            (if (placed.isEmpty()) emptyList() else asIfPlaced(inst, controller, true) { placed.filter { payable(it) } })
         return passed.filter { it in ok }
     }
 
     /**
-     * 手札の魔法を魔法・罠ゾーンに出した「もしも」の盤面（[whatIf]）で [block] を動かす。[place] が false か、手札に無いか、
-     * 空きが無ければ、いまの盤面のまま。発動を宣言すると、カードは払う前に場へ出る（[beginActivation]）。コストや処理が
-     * 場のカードを数える（「フィールドのカードの数だけ」）と、手札にあるままの見積もりでは1枚少なく数え、発動できる一覧に
-     * 出たのに払えずに断られていた。セットする・置く効果の空きも、出たカードの分だけ減る。
+     * 発動を宣言したあとの「もしも」の盤面（[whatIf]）で [block] を動かす。発動を宣言すると、払う前に、手札の魔法は
+     * 魔法・罠ゾーンに出て（[place] のとき）、伏せてあった魔法・罠は表になる（[beginActivation]）。コストや処理が場の
+     * カードを数える（「フィールドのカードの数だけ」）と、手札にあるままの見積もりでは1枚少なく数え、発動できる一覧に
+     * 出たのに払えずに断られていた。セットする・置く効果の空きも、出たカードの分だけ減る。伏せたカードは、表になると
+     * 自分の永続の効果（「フィールドのカードは対象にならない」など）が働き出し、コストの候補が変わる。
+     * 手札に無い・空きが無い・伏せてもいないなら、いまの盤面のまま。
      */
     private fun <R> asIfPlaced(inst: CardInstance, controller: PlayerState, place: Boolean, block: () -> R): R {
-        if (!place) return block()
-        val loc = locate(inst)?.takeIf { it.zone == ZoneType.HAND } ?: return block()
-        val zone = controller.freeSpellTrapZones().firstOrNull() ?: return block()
-        return whatIf {
-            loc.player.hand.remove(inst)
-            controller.spellTrapZones[zone] = inst
-            inst.faceDown = false
-            // 盤面を書き換えたので、覚えたカードの場所と永続効果を捨てる。
-            forgetQueryMemo()
-            block()
+        val loc = locate(inst) ?: return block()
+        if (place && loc.zone == ZoneType.HAND) {
+            val zone = controller.freeSpellTrapZones().firstOrNull() ?: return block()
+            return whatIf {
+                loc.player.hand.remove(inst)
+                controller.spellTrapZones[zone] = inst
+                inst.faceDown = false
+                // 盤面を書き換えたので、覚えたカードの場所と永続効果を捨てる。
+                forgetQueryMemo()
+                block()
+            }
         }
+        if (loc.zone == ZoneType.SPELL_TRAP_ZONE && inst.faceDown && inst.card.kind != CardKind.MONSTER) {
+            return whatIf {
+                inst.faceDown = false
+                forgetQueryMemo()
+                block()
+            }
+        }
+        return block()
     }
 
     /** その述語が対象にするカードの範囲。プレイヤーが対象なら null。 */
