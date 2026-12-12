@@ -334,7 +334,10 @@ class GameEngine(
         }
         // 攻撃の出来事は「攻撃した側」と「攻撃された側」の2通りで届く。向きをそろえる。
         val attacked = event.type == GameEventType.ATTACK_TARGETED
-        val card = (if (attacked) event.sourceCard else event.card)?.takeIf { shownTo(viewer, it) }
+        // 発動したカードは、発動したことで相手にも見せている（ログにも名前が出る）。
+        // 手札で発動したモンスター効果のように、まだ手札にあるカードでも伏せない。
+        val card = (if (attacked) event.sourceCard else event.card)
+            ?.takeIf { event.type == GameEventType.ACTIVATED || shownTo(viewer, it) }
         // 攻撃宣言の出来事では、攻撃の対象が sourceCard に入っている（直接攻撃なら対象は無い）。
         val attackTarget = when (event.type) {
             GameEventType.ATTACK_DECLARED -> event.sourceCard?.takeIf {
@@ -3712,7 +3715,8 @@ class GameEngine(
             trigger = PromptTrigger(
                 kind = kind,
                 playerIndex = activator.index,
-                card = subject?.takeIf { shownTo(responder, it) },
+                // 発動は公開されている（手札で発動したカードも）。召喚・攻撃のカードは見えるものだけ。
+                card = subject?.takeIf { kind == PromptTriggerKind.ACTIVATION || shownTo(responder, it) },
                 target = target?.takeIf { shownTo(responder, it) },
                 directAttack = directAttack,
                 summary = description
