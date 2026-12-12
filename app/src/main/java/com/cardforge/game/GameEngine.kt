@@ -4250,6 +4250,49 @@ class GameEngine(
         }
     }
 
+    /**
+     * レベルを数える条件（「レベルの合計が〜以上／ちょうど」）か。そうなら、素材も出すモンスターも、
+     * 発動する人が中身を知ってよいカード（[GameState.mayKnow]）でなければ使えない（[knownForMaterial]）。
+     */
+    private fun readsLevels(action: MaterialSummonAction): Boolean =
+        action.requirement != MaterialRequirement.COUNT
+
+    /**
+     * [card] を、[controller] の儀式召喚の素材・出すモンスターとして数えてよいか。
+     *
+     * 体数だけの条件なら、どのカードでもよい（中身を読まない）。レベルを数える条件では、相手の裏側のモンスター・
+     * 手札・デッキのような、発動する人が中身を知らないカードは使えない。使えるとすると、どのカードを候補に出すか
+     * （「ぴったり」にできる素材だけを出す）や、発動できるかどうかが、見えないカードのレベルで変わり、それを見た
+     * 人に裏側のカードのレベルが分かってしまう（決定14。攻撃できる相手を裏側の中身で変えないのと同じ）。
+     */
+    private fun knownForMaterial(action: MaterialSummonAction, card: CardInstance, controller: PlayerState): Boolean =
+        !readsLevels(action) || state.mayKnow(card, controller.index)
+
+    /** [target] を出すときの素材の候補（出すモンスター自身は除く）。 */
+    private fun materialPool(
+        action: MaterialSummonAction,
+        target: CardInstance,
+        controller: PlayerState,
+        source: CardInstance?
+    ): List<CardInstance> =
+        candidates(action.material, controller, source)
+            .filter { it !== target && knownForMaterial(action, it, controller) }
+
+    /** 出すモンスターの候補。素材の組み合わせが作れるものだけ。 */
+    private fun materialTargets(
+        action: MaterialSummonAction,
+        controller: PlayerState,
+        source: CardInstance?
+    ): List<CardInstance> =
+        candidates(action.summon, controller, source)
+            .filter { it.card.kind == CardKind.MONSTER }
+            .filter { knownForMaterial(action, it, controller) }
+            .filter { summonAllowed(it, controller, SummonKind.SPECIAL) }
+            .filter { specialSummonSourceAllowed(it, source) }
+            .filter { target ->
+                canMeetMaterial(action, materialPool(action, target, controller, source), materialNeed(action, target, controller, source))
+            }
+
     /** 儀式召喚できる状態か。発動できるかの判定に使う。 */
     fun canMaterialSummon(
         action: MaterialSummonAction,
@@ -4259,14 +4302,7 @@ class GameEngine(
 
     private fun canMaterialSummonNow(action: MaterialSummonAction, controller: PlayerState, source: CardInstance?): Boolean {
         if (controller.freeMonsterZones().isEmpty()) return false
-        val targets = candidates(action.summon, controller, source)
-            .filter { it.card.kind == CardKind.MONSTER }
-        return targets.any { target ->
-            if (!summonAllowed(target, controller, SummonKind.SPECIAL)) return@any false
-            if (!specialSummonSourceAllowed(target, source)) return@any false
-            val pool = candidates(action.material, controller, source).filter { it !== target }
-            canMeetMaterial(action, pool, materialNeed(action, target, controller, source))
-        }
+        return materialTargets(action, controller, source).isNotEmpty()
     }
 
     private suspend fun runMaterialSummon(
@@ -4278,14 +4314,7 @@ class GameEngine(
             log("モンスターゾーンに空きが無いため特殊召喚できない。", LogKind.SUMMON, controller)
             return
         }
-        val targets = candidates(action.summon, controller, source)
-            .filter { it.card.kind == CardKind.MONSTER }
-            .filter { summonAllowed(it, controller, SummonKind.SPECIAL) }
-            .filter { specialSummonSourceAllowed(it, source) }
-            .filter { target ->
-                val pool = candidates(action.material, controller, source).filter { it !== target }
-                canMeetMaterial(action, pool, materialNeed(action, target, controller, source))
-            }
+        val targets = materialTargets(action, controller, source)
         if (targets.isEmpty()) {
             log("特殊召喚できるモンスターがいない。", LogKind.SUMMON, controller)
             return
@@ -4298,11 +4327,14 @@ class GameEngine(
 
         val need = materialNeed(action, target, controller, source)
         val chosen = mutableListOf<CardInstance>()
-        var remaining = candidates(action.material, controller, source).filter { it !== target }
+        var remaining = materialPool(action, target, controller, source)
 
         // 条件を満たすまで1体ずつ選ばせる。AI もこの形なら順に選べる。毎回、まだ条件を満たせる候補だけを出す。
+        // 1回ごとに候補が1枚減るので、選べる回数は最初の候補の数まで。上限は最初に決めておく（ループの中で
+        // remaining.size を見ると、選ぶたびに上限も減り、3体全部が要る召喚が2回で打ち切られていた）。
+        val limit = remaining.size
         var guard = 0
-        while (guard++ < remaining.size + 1 && !meetsMaterial(action, chosen, need)) {
+        while (guard++ < limit && !meetsMaterial(action, chosen, need)) {
             val offered = materialChoices(action, chosen, remaining, need)
             if (offered.isEmpty()) break
             val label = when (action.requirement) {
