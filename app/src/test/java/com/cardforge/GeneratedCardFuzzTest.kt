@@ -94,11 +94,13 @@ class GeneratedCardFuzzTest {
      * 決まりを破っていた：41206003（2つのコストで見せた同じカードが「直前に扱ったカード」に2度入り、選ぶ一覧に2枚並んだ。
      * F4-11、prompt-duplicate）、50614004（「カードを発動する」で置いたカードの【発動時】が、デッキの上から3枚送るコストのあとに
      * 2枚ドローしてデッキ切れ。F4-1）、50881004（②の発動がカードの発動になり、【発動時】の「相手は2枚ドローする」で相手が
-     * デッキ切れ。F4-10）。この3つは見直したので、効果でのデッキ切れ（deck-out-by-effect）も決まり破りとして数える。
+     * デッキ切れ。F4-10）。加えて、その修正の確かめで回した 41260003（「当てはまるものを全て適用」の場合分けの1つが
+     * 「相手は1枚ドローする」で、相手のデッキが空でも発動でき、相手がデッキ切れ。どれか1つの場合を処理できれば足りるとして
+     * いた）。この4つは見直したので、効果でのデッキ切れ（deck-out-by-effect）も決まり破りとして数える。
      */
     @Test
     fun `fourth-pass self-play on the seeds that found review b4 fourth-pass bugs`() {
-        val seeds = listOf("regular" to 41206003L, "wider" to 50614004L, "wider" to 50881004L)
+        val seeds = listOf("regular" to 41206003L, "wider" to 50614004L, "wider" to 50881004L, "regular" to 41260003L)
         val soft = tolerated + setOf("activate-card-put-back", "state-off-field", "stat-over-cap", "notice-after-finish")
         val base = F3Kit.base()
         val broken = seeds.flatMap { (kind, seed) ->

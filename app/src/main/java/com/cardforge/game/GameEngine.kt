@@ -3353,17 +3353,28 @@ class GameEngine(
             }
             if (clause.branches.isEmpty()) continue
 
-            // 場合分けは、当てはまるもののうち処理しきれるものが1つでもあればよい（どれを処理するかは分からないので、
-            // 場合分けが使う分は、後の効果の見積もりから差し引かない）。
-            val anyBranch = clause.branches.any { branch ->
-                branch.actions.isNotEmpty() &&
-                    conditionsMet(branch.conditions, controller, source) &&
-                    canResolveActionList(
-                        branch.actions, controller, source,
-                        consumed.toMutableList(), branch.optionalSteps, branch.linkedSteps, tally.copy()
-                    )
+            // 場合分けは、いま当てはまるものを、処理するとおりに見る（[runClauseInner]）。「最初に当てはまるもの」はその1つ、
+            // 「当てはまるものを全て」は全部を順に、「1つ選ぶ」は処理しきれるものが1つあればよい。どれか1つで足りるとして
+            // いたので、「当てはまるものを全て」の中の「相手は1枚ドローする」が、相手のデッキが空でも通り、相手が負けていた
+            // （生成したカードの自己対戦、種 41260003）。場合分けが使う分は、後の効果の見積もりから差し引かない。
+            val matching = clause.branches.filter { branch ->
+                branch.actions.isNotEmpty() && conditionsMet(branch.conditions, controller, source)
             }
-            if (!anyBranch) return false
+            fun resolvable(branch: EffectBranch, t: ResolveTally, used: MutableList<CardInstance>) =
+                canResolveActionList(branch.actions, controller, source, used, branch.optionalSteps, branch.linkedSteps, t)
+            val branchesOk = when (clause.branchMode) {
+                BranchMode.FIRST_MATCH ->
+                    matching.firstOrNull()?.let { resolvable(it, tally.copy(), consumed.toMutableList()) } ?: false
+
+                BranchMode.ALL_MATCHING -> matching.isNotEmpty() && run {
+                    val t = tally.copy()
+                    val used = consumed.toMutableList()
+                    matching.all { resolvable(it, t, used) }
+                }
+
+                BranchMode.CHOOSE -> matching.any { resolvable(it, tally.copy(), consumed.toMutableList()) }
+            }
+            if (!branchesOk) return false
         }
         return true
     }

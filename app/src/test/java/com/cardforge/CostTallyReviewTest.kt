@@ -182,6 +182,52 @@ class CostTallyReviewTest {
         assertTrue(engine.canActivateCardItself(card, a))
     }
 
+    // ---- 場合分け（このパスの自己対戦で見つけた R3-1 の続き：種 41260003） ------------------------------------------------
+
+    /** 自分は100回復し、場合分け（条件なし）：①相手は1枚ドローする ②相手に300ダメージ（いつでも処理できる）。 */
+    private fun branchSpell(mode: BranchMode) = testCard("場合の書", CardKind.SPELL, EffectText(clauses = listOf(EffectClause(
+        actions = listOf(RecoverAction(PlayerRef.SELF, 100)),
+        branchMode = mode,
+        branches = listOf(
+            EffectBranch(actions = listOf(DrawAction(PlayerRef.OPPONENT, 1))),
+            EffectBranch(actions = listOf(DamageAction(PlayerRef.OPPONENT, 300)))
+        )
+    )))).also { it.ownerIndex = 0 }
+
+    @Test
+    fun `every branch of an all-matching effect must be resolvable`() = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = branchSpell(BranchMode.ALL_MATCHING).also { a.hand += it }
+        assertFalse("B's deck is empty: the draw branch would deck B out", engine.isActivatable(card, a))
+        engine.activateCard(card, a)
+        assertFalse("B must not deck out: ${state.outcome?.text}", state.finished)
+        b.deck += testCard("B山札", CardKind.MONSTER)
+        assertTrue(engine.isActivatable(card, a))
+        assertTrue(engine.activateCard(card, a))
+        assertEquals(7700, b.life)
+        assertEquals(1, b.hand.size)
+    }
+
+    @Test
+    fun `the first matching branch must be resolvable when only it applies`() = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val card = branchSpell(BranchMode.FIRST_MATCH).also { a.hand += it }
+        assertFalse("only the draw branch applies, and B's deck is empty", engine.isActivatable(card, a))
+        engine.activateCard(card, a)
+        assertFalse(state.finished)
+    }
+
+    @Test
+    fun `one resolvable branch is enough when the player chooses one`() = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val card = branchSpell(BranchMode.CHOOSE).also { a.hand += it }
+        assertTrue(engine.isActivatable(card, a))
+    }
+
     // ---- F4-3 ----------------------------------------------------------------------------------------------------
 
     private fun onActivationSpell(name: String, cost: Cost, conditions: List<Condition> = emptyList()) = testCard(name, CardKind.SPELL, EffectText(
