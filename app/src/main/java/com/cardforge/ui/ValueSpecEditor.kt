@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -29,13 +30,16 @@ fun ValueSpecEditor(
     meaning: ValueMeaning = ValueMeaning.COUNT,
     onChange: (ValueSpec) -> Unit
 ) {
+    // 「決まった数」に最後に入っていた数。別の決め方に切り替えて「決まった数」へ戻したときに、その数から始める
+    // （以前は 0 から始まり、「0枚ドローする」のようになった）。画面には出さないので、見張らない入れ物でよい。
+    val lastFixed = remember { LastFixedValue() }.also { it.see(spec) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Dropdown(
             label = "決め方",
             items = if (allowFixed) ValueKind.all else ValueKind.all - ValueKind.FIXED,
             selected = ValueKind.of(spec),
             itemLabel = { it.label }
-        ) { kind -> onChange(kind.create(spec, meaning)) }
+        ) { kind -> onChange(kind.create(spec, meaning, lastFixed.value)) }
 
         when (spec) {
             is FixedValue -> BoundedNumberField(
@@ -189,6 +193,19 @@ internal fun BoundedNumberField(
     NumberField(label, value, modifier, min = range.first, max = range.last, onValueChange = onValueChange)
 }
 
+/**
+ * 数の欄の「決まった数」に最後に入っていた数（[ValueSpecEditor] が覚えておく）。[see] に欄のいまの値を渡す。
+ * 別の決め方に切り替えてから「決まった数」に戻したときに [ValueKind.create] へ渡す。
+ */
+internal class LastFixedValue {
+    var value: Int? = null
+        private set
+
+    fun see(spec: ValueSpec) {
+        if (spec is FixedValue) value = spec.value
+    }
+}
+
 /** 数値の決め方。 */
 internal enum class ValueKind(val label: String) {
     FIXED("決まった数"),
@@ -201,14 +218,19 @@ internal enum class ValueKind(val label: String) {
      * この決め方を選んだときの値。いま選ばれている決め方をもう一度選んだ（メニューを閉じるつもりで同じ項目を
      * 押した）ときは [current] をそのまま返す。作り直すと、数えるカード・係数・カウンターの種類などが
      * 表示の変わらないまま既定に戻ってしまう。別の決め方に切り替えたときは、その決め方の既定から始める。
-     * 「カードの枚数で決める」の「1枚あたり」は、欄が何の数か（[meaning]）で決める：枚数・個数なら 1、ポイントなら 100。
+     *
+     * 数えて決める決め方（カードの枚数・直前の処理で扱った枚数・カウンターの数・レベル）の「1枚あたり」は、欄が何の数か
+     * （[meaning]）で決める：枚数・個数なら 1、ポイントなら 100（「破壊した数×100ダメージ」）。以前は「カードの枚数」だけが
+     * これに従い、ほかはポイントの欄でも ×1（「レベル×1ポイント攻撃力アップ」）だった。
+     * [meaning] に既定は無い（以前は既定がポイントで、ValueSpecEditor の既定（枚数）と逆だった。呼ぶ側が必ず決める）。
+     * 「決まった数」に戻したときは、その欄に最後に入っていた数 [lastFixed]、無ければ [ValueMeaning.startFixed] から。
      */
-    fun create(current: ValueSpec, meaning: ValueMeaning = ValueMeaning.POINTS): ValueSpec = if (of(current) == this) current else when (this) {
-        FIXED -> FixedValue((current as? FixedValue)?.value ?: 0)
+    fun create(current: ValueSpec, meaning: ValueMeaning, lastFixed: Int? = null): ValueSpec = if (of(current) == this) current else when (this) {
+        FIXED -> FixedValue(lastFixed ?: meaning.startFixed)
         CARD_COUNT -> CountValue(multiplier = meaning.startMultiplier)
-        AFFECTED -> AffectedCountValue()
-        COUNTER -> CounterValue()
-        LEVEL -> LevelValue()
+        AFFECTED -> AffectedCountValue(multiplier = meaning.startMultiplier)
+        COUNTER -> CounterValue(multiplier = meaning.startMultiplier)
+        LEVEL -> LevelValue(multiplier = meaning.startMultiplier)
     }
 
     companion object {

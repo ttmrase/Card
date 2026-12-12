@@ -57,7 +57,10 @@ object EditorScenes {
         "editor-number-bounds" to { ValueBoundsScenes.numberBounds() },
         // 数の欄ごとに「決め方」を「カードの枚数で決める」に切り替えて「決定」し、「1枚あたり」の始まりを見る。
         // 枚数・個数・体数は ×1、ポイント（攻撃力・守備力・ライフ・ダメージ）は ×100。
-        "editor-count-start" to { ValueBoundsScenes.countStart() }
+        "editor-count-start" to { ValueBoundsScenes.countStart() },
+        // レビュー b4 F6: ほかの数え方（直前の処理で扱った枚数・カウンターの数・レベル）も「1枚あたり」が欄の意味で始まり、
+        // 「決まった数」から別の決め方へ切り替えて戻すと、前の数に戻る（以前は ×1 と 0）。
+        "editor-value-start" to { ValueBoundsScenes.valueStart() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1465,6 +1468,62 @@ private object ValueBoundsScenes {
                 if (got == want) null else "1枚あたり 期待 ×$want → 実際 ×$got（$result）"
             }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
             run.check(label, problem)
+        }
+        run.finish()
+    }
+
+    fun valueStart() {
+        val run = Run("editor-value-start")
+        val self = CardScope(selfOnly = true)
+        fun multiplierOf(spec: ValueSpec?): Int? = when (spec) {
+            is AffectedCountValue -> spec.multiplier
+            is CounterValue -> spec.multiplier
+            is LevelValue -> spec.multiplier
+            is CountValue -> spec.multiplier
+            else -> null
+        }
+        // (名前, 開く値, 返った値から数の欄を読む, 欄の意味の「1枚あたり」, 開いたときの決まった数)
+        data class Field(val label: String, val initial: Any, val read: (Any?) -> ValueSpec?, val start: Int, val fixed: Int)
+        val fields = listOf(
+            Field("ドローの枚数", DrawAction(PlayerRef.SELF, 3), { (it as? DrawAction)?.countSpec }, 1, 3),
+            Field("ダメージ", DamageAction(PlayerRef.OPPONENT, 500), { (it as? DamageAction)?.amountSpec }, 100, 500),
+            Field("攻撃力の変化量", ModifyStatAction(self, StatKind.ATK, delta = -300), { (it as? ModifyStatAction)?.amountSpec }, 100, -300),
+            Field("ライフを払う", PayLifeCost(1000), { (it as? PayLifeCost)?.amountSpec }, 100, 1000),
+            Field("乗せるカウンターの個数", AddCounterAction(self, amount = 2), { (it as? AddCounterAction)?.amountSpec }, 1, 2)
+        )
+        fun open(initial: Any, script: DialogValueScene.Probe.() -> Unit): Any? {
+            var result: Any? = null
+            DialogValueScene.probe(run.name, {
+                val done: (Any) -> Unit = { result = it }
+                when (initial) {
+                    is Action -> ActionDialog(initial = initial, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = done)
+                    is Cost -> CostDialog(master = master, initial = initial, onDismiss = {}, onConfirm = done)
+                }
+            }) {
+                advance(300)
+                script()
+                advance(200)
+                click("決定")
+            }
+            return result
+        }
+        fields.forEach { field ->
+            for (kind in listOf("直前の処理で扱った枚数で決める", "カウンターの数で決める", "モンスターのレベルで決める")) {
+                val problem = runCatching {
+                    val got = field.read(open(field.initial) { pick("決め方", kind) })
+                    if (multiplierOf(got) == field.start) null else "1枚あたり 期待 ×${field.start} → 実際 $got"
+                }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                run.check("${field.label}「$kind」", problem)
+            }
+            val back = runCatching {
+                val got = field.read(open(field.initial) {
+                    pick("決め方", "カードの枚数で決める")
+                    advance(200)
+                    pick("決め方", "決まった数")
+                })
+                if (got == FixedValue(field.fixed)) null else "期待 決まった数 ${field.fixed} → 実際 $got"
+            }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+            run.check("${field.label}「決まった数」へ戻す", back)
         }
         run.finish()
     }
