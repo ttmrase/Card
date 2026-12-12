@@ -326,6 +326,38 @@ class AttackPreviewTest {
         assertTrue(shell.faceDown)
     }
 
+    @Test
+    fun `previews also work while drawing (read-only snapshot) and while composing (mutable snapshot)`() {
+        val (state, engine) = TestBoard.game()
+        val dragon = monster("竜", atk = 1800)
+        val shell = setFaceDown(monster("甲羅", def = 500))
+        state.players[0].monsterZones[0] = dragon
+        state.players[1].monsterZones[0] = shell
+        val expected = engine.previewAttack(dragon, shell)
+
+        // 描画中のような、読むだけのスナップショットの中。
+        val reading = androidx.compose.runtime.snapshots.Snapshot.takeSnapshot()
+        val whileDrawing = try {
+            reading.enter { engine.previewAttack(dragon, shell) to engine.endTurnCheck(state.players[0]) }
+        } finally {
+            reading.dispose()
+        }
+        assertEquals(expected, whileDrawing.first)
+        assertEquals(listOf(dragon), whileDrawing.second.attackers)
+
+        // 画面を組み立てる最中のような、書き込めるスナップショットの中。反映しても盤面は変わらない。
+        val composing = androidx.compose.runtime.snapshots.Snapshot.takeMutableSnapshot()
+        val whileComposing = try {
+            composing.enter { engine.previewAttack(dragon, shell) }.also { composing.apply().check() }
+        } finally {
+            composing.dispose()
+        }
+        assertEquals(expected, whileComposing)
+        assertTrue(shell.faceDown)
+        assertFalse(dragon.hasAttacked)
+        assertEquals(Phase.BATTLE, state.phase)
+    }
+
     // --- 種を決めた自己対戦 ---------------------------------------------------
 
     private class Tally {
