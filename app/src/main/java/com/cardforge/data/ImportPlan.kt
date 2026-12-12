@@ -796,6 +796,7 @@ fun mergeImport(
     val known = cards.map { it.id }.toSet()
     var addedDecks = 0
     var overwrittenDecks = 0
+    val importedDecks = mutableListOf<String>()     // 取り込んだデッキの（取り込んだ後の）ID
     plan.decks.forEach { item ->
         if (!choices.deckSelected(item.incoming.id) || item.status == ImportStatus.SAME) return@forEach
         // 両方残したカードは、取り込んだ方を入れる。取り込めなかったカードは取り除く。
@@ -803,22 +804,25 @@ fun mergeImport(
             cardIds = item.incoming.cardIds.map { renamedIds[it] ?: it }.filter { it in known }
         )
         when (if (item.status == ImportStatus.NEW) null else choices.forDeck(item.incoming.id)) {
-            null -> { decks += cleaned; addedDecks++ }
+            null -> { decks += cleaned; addedDecks++; importedDecks += cleaned.id }
             ConflictChoice.SKIP -> Unit
             ConflictChoice.OVERWRITE -> {
                 val index = decks.indexOfFirst { it.id == cleaned.id }
                 if (index >= 0) decks[index] = cleaned else decks += cleaned
                 overwrittenDecks++
+                importedDecks += cleaned.id
             }
             ConflictChoice.KEEP_BOTH -> {
                 val name = uniqueName(cleaned.name, takenDeckNames)
                 takenDeckNames += name
-                decks += cleaned.copy(id = newId(), name = name); addedDecks++
+                val copy = cleaned.copy(id = newId(), name = name)
+                decks += copy; addedDecks++; importedDecks += copy.id
             }
         }
     }
 
     val addedMaster = plan.master.count { it.addedAs != null }
+    val merged = library.copy(master = master, cards = cards, decks = decks)
     val summary = ImportSummary(
         addedCards = added,
         updatedCards = overwritten,
@@ -826,13 +830,15 @@ fun mergeImport(
         addedMasterEntries = addedMaster,
         keptBothCards = keptBoth,
         skippedCards = skipped,
-        overwrittenDecks = overwrittenDecks
+        overwrittenDecks = overwrittenDecks,
+        // 取り込んだデッキで、同名カードが多すぎてデュエルに使えないもの（取り込んだ後のカードの名前で数える）。
+        notes = merged.copyLimitNotes(importedDecks)
     )
     val unused = imagePaths.values.filterNot { it in usedImages }
     val unchanged = added == 0 && overwritten == 0 && keptBoth == 0 && addedDecks == 0 && overwrittenDecks == 0 &&
         addedMaster == 0
     if (unchanged) return ImportMerge(library, summary, unused)
-    return ImportMerge(library.copy(master = master, cards = cards, decks = decks), summary, unused)
+    return ImportMerge(merged, summary, unused)
 }
 
 /** イラストを書けなかったので取り込みをやめた、という知らせ（[ImportSummary.failure]）。 */

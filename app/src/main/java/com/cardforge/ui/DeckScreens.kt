@@ -25,6 +25,7 @@ import com.cardforge.data.LibraryRepository
 import com.cardforge.data.SaveMessages
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.data.hasUnsavedChangesFrom
+import com.cardforge.data.noUsableDeckHint
 import com.cardforge.data.playablePart
 import com.cardforge.data.resolveSetup
 import com.cardforge.data.whyCannotAdd
@@ -405,10 +406,8 @@ fun DuelSetupScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (usable.isEmpty()) {
-                EmptyHint(
-                    "使用できるデッキがありません。\n" +
-                        "${DeckRules.MIN_SIZE}枚以上のデッキを作成してください。"
-                )
+                // デッキがあるのに使えないときは、デッキごとに理由を言う（data/DeckCheck.kt noUsableDeckHint）。
+                EmptyHint(library.noUsableDeckHint())
                 return@Column
             }
 

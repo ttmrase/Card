@@ -98,7 +98,13 @@ data class ImportSummary(
      * 取り込みをやめた理由（画面にそのまま出せる文）。null なら取り込めた。
      * やめたときは何も変えていない（書きかけのイラストも消してある）。数はどれも 0。
      */
-    val failure: String? = null
+    val failure: String? = null,
+    /**
+     * 取り込んだ結果について知らせること（取り込んだデッキが、同名カードの数でデュエルに使えない、など）。
+     * 下見の知らせ（[ImportPlan.notes]）と違い、選んだ扱い（上書き・両方残す）で取り込んだ後のライブラリで調べてある。
+     * [reportWithNotes] が下見の知らせの後ろに並べる。
+     */
+    val notes: List<String> = emptyList()
 ) {
     val total: Int get() = addedCards + updatedCards + addedDecks
 
@@ -142,8 +148,9 @@ data class ImportSummary(
  */
 fun ImportSummary.reportWithNotes(saved: Boolean, notes: List<String>): String {
     val head = reportAfterSave(saved)
-    if (failure != null || notes.isEmpty()) return head
-    return head + "\n" + notes.joinToString("\n")
+    val all = notes + this.notes
+    if (failure != null || all.isEmpty()) return head
+    return head + "\n" + all.joinToString("\n")
 }
 
 /** 取り込むファイルを読めなかったときの文。読む・下見の失敗（[ImportReadError]）の文があればそれ、無ければ一般の文。 */

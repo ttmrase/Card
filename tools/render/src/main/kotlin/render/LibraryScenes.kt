@@ -51,7 +51,10 @@ object LibraryScenes {
         "lib-deck-same-name" to { deckSameName() },
         // カード一覧で検索の文字と「魔法」の絞り込みを入れ、カードを開いて戻る（アプリの画面の重なりを通す）。
         // 文字も絞り込みも残っていること（以前は remember なので、戻ると消えていた）。
-        "lib-filters-kept" to { filtersKept() }
+        "lib-filters-kept" to { filtersKept() },
+        // レビュー b4 F9: 使えるデッキが無いデュエルの設定。デッキがあるのに使えないときは、デッキごとに理由を出す
+        // （以前は40枚のデッキがあっても「20枚以上のデッキを作成してください」）。2つの大きさで撮る。
+        "lib-setup-unusable" to { setupUnusable() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -293,6 +296,27 @@ object LibraryScenes {
             val saved = repo.library.decks.first { it.id == deck.id }
             val named = saved.cardIds.count { it == scroll.id || it == twin.id }
             out.println("CHECK lib-deck-same-name saved with 3 of the name: ${named == 3} usable now: ${repo.library.canDuelWith(saved)} backs=$backs")
+        }
+    }
+
+    private fun setupUnusable() {
+        for ((tag, size) in listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))) {
+            val repo = freshRepository()
+            val scroll = repo.library.cards.first { it.name == "知識の巻物" }
+            val twin = scroll.copy(id = newId())
+            repo.upsertCard(twin)
+            val others = repo.library.cards.filter { it.name != "知識の巻物" && !it.isToken }.map { it.id }
+            repo.library.decks.forEach { repo.deleteDeck(it.id) }
+            repo.upsertDeck(Deck(id = newId(), name = "双子", cardIds = others + listOf(scroll.id, twin.id, scroll.id, twin.id)))
+            repo.upsertDeck(Deck(id = newId(), name = "作りかけ", cardIds = others.take(10)))
+            val (w, h, fs) = size
+            sceneAt("lib-setup-unusable-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}, {}) }) {
+                advance(300)
+                shot("0")
+                val texts = dumpTexts().joinToString("\n")
+                out.println("CHECK lib-setup-unusable-$tag names the deck and why: ${texts.contains("「双子」：デュエルに使えません（「知識の巻物」が4枚）")}")
+                out.println("CHECK lib-setup-unusable-$tag no longer asks for a 20-card deck: ${!texts.contains("20枚以上のデッキを作成してください")}")
+            }
         }
     }
 

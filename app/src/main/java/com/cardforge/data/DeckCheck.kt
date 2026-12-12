@@ -265,6 +265,43 @@ fun Library.withinCopyLimit(deck: Deck): Deck {
 /** [deck] でデュエルを始められるか（[deckProblems] が空）。 */
 fun Library.canDuelWith(deck: Deck): Boolean = deckProblems(deck).isEmpty()
 
+/**
+ * デッキ [deckIds] のうち、同名カードが3枚を超えるのでデュエルに使えないものの知らせ（デッキごとに1文）。
+ * 取り込み（[mergeImport]）が、取り込んだデッキについて言う。同じ名前のカードを2種類、合わせて4枚以上入れたデッキ
+ * （ID で数えていた頃の書き出し・別の端末のファイル）は、取り込めてもデュエルの設定に出ないので、黙っていると
+ * 「取り込みました」のあとでデッキが消えたように見える（レビュー b4 F9）。
+ */
+fun Library.copyLimitNotes(deckIds: Collection<String>): List<String> {
+    if (deckIds.isEmpty()) return emptyList()
+    val byId = cardsById()
+    val wanted = deckIds.toSet()
+    return decks.filter { it.id in wanted }.mapNotNull { deck ->
+        val over = deckProblems(deck, byId).filter { it.kind == DeckProblemKind.TOO_MANY_COPIES }
+        if (over.isEmpty()) return@mapNotNull null
+        "デッキ「${deck.name}」は、同名カードが${DeckRules.MAX_COPIES}枚を超えているので（${over.joinToString("・") { it.short }}）、" +
+            "このままではデュエルに使えません。デッキ編集で開いて保存すると、${DeckRules.MAX_COPIES + 1}枚目からが外れます。"
+    }
+}
+
+/**
+ * デュエルの設定で、使えるデッキが1つも無いときの文。デッキが無ければ作るように言い、あればデッキごとに
+ * 使えない理由（[deckSummary] の状態）を並べる（以前は、40枚のデッキを持っていても「20枚以上のデッキを作成してください」
+ * と言っていた。同名カードの数え方を変えて、使えなくなったデッキがありうる）。並べるのは [max] 個まで。
+ */
+fun Library.noUsableDeckHint(max: Int = 5): String {
+    if (decks.isEmpty()) {
+        return "使用できるデッキがありません。\n${DeckRules.MIN_SIZE}枚以上のデッキを作成してください。"
+    }
+    val lines = decks.take(max).map { deck -> "・「${deck.name.ifBlank { "名前なし" }}」：${deckSummary(deck).status}" }
+    val rest = decks.size - lines.size
+    return buildString {
+        append("デュエルに使えるデッキがありません。\n")
+        append(lines.joinToString("\n"))
+        if (rest > 0) append("\n（ほか${rest}個）")
+        append("\nデッキ編集で開いて直し、保存してください。")
+    }
+}
+
 /** デュエルに使えるデッキ（ライブラリの並びのまま）。デュエルの設定画面は、この中からだけ選ばせる。 */
 fun Library.duelReadyDecks(): List<Deck> {
     val byId = cardsById()
