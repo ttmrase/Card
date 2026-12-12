@@ -115,6 +115,8 @@ object SoundScenes {
                 s.players[1].graveyard.add(alma)
                 s.players[1].life -= 1400
                 s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0, target = alma)
+                // 当たった瞬間（エンジンは攻撃が当たると STRIKE を出す。当たる音と振動はこの合図に付く）。
+                s.signal(BoardSignalKind.STRIKE, "「アララギの守護竜」→「機械騎士アルマ」", card = dragon, playerIndex = 0, target = alma, amount = 1400)
                 s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 1400, lifeBefore = 8000)
                 s.signal(BoardSignalKind.DESTROYED, "「機械騎士アルマ」", card = alma, playerIndex = 1)
                 // 当たる音が出たコマを撮る（斬撃が見えているはず）。
@@ -126,7 +128,7 @@ object SoundScenes {
                         shot("hit-frame")
                     }
                 }
-                dump("snd-attack (signals: ATTACK, DAMAGE 1400, DESTROYED)")
+                dump("snd-attack (signals: ATTACK, STRIKE, DAMAGE 1400, DESTROYED)")
             }
         },
 
@@ -148,6 +150,8 @@ object SoundScenes {
                 s.players[1].graveyard.add(alma)
                 s.players[1].life -= 1400
                 s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0, target = alma)
+                // 当たった瞬間（エンジンは攻撃が当たると STRIKE を出す。当たる音と振動はこの合図に付く）。
+                s.signal(BoardSignalKind.STRIKE, "「アララギの守護竜」→「機械騎士アルマ」", card = dragon, playerIndex = 0, target = alma, amount = 1400)
                 s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 1400, lifeBefore = 8000)
                 s.signal(BoardSignalKind.DESTROYED, "「機械騎士アルマ」", card = alma, playerIndex = 1)
                 var hitShot = false
@@ -175,9 +179,11 @@ object SoundScenes {
                 s.phase = Phase.BATTLE
                 s.players[1].life -= 3500
                 s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0)
+                // 直接攻撃が当たった瞬間。
+                s.signal(BoardSignalKind.STRIKE, "「アララギの守護竜」→CPU", card = dragon, playerIndex = 0, amount = 3500)
                 s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 3500, lifeBefore = 8000)
                 advance(2500)
-                dump("snd-bighit (direct ATTACK, then DAMAGE 3500)")
+                dump("snd-bighit (direct ATTACK, STRIKE, then DAMAGE 3500)")
             }
         },
 
