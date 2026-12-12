@@ -593,15 +593,18 @@ class DuelController(
             max: Int,
             info: PromptInfo
         ): List<CardInstance> {
-            if (candidates.isEmpty()) return emptyList()
+            // 同じカードは1度だけ並べる。画面の一覧はカードごとに1行（uid が行の鍵）なので、同じカードが2度来ると
+            // 画面ごと落ちる。エンジンは並べないはずだが、出てしまっても遊びを止めない（CardInstance の等しさは同一性）。
+            val unique = if (candidates.size < 2) candidates else candidates.distinct()
+            if (unique.isEmpty()) return emptyList()
             val deferred = CompletableDeferred<List<CardInstance>>()
             // 画面の「決定」は min 枚選ぶまで押せない。候補より多くを求める問い合わせは
             // エンジンが出さないはずだが、出てしまっても先へ進めるよう、候補の枚数までに抑える。
             // 打ち切られた操作（降参など）からは、もう問い合わせを出さない。
             currentCoroutineContext().ensureActive()
-            val least = min.coerceIn(0, candidates.size)
+            val least = min.coerceIn(0, unique.size)
             pendingPrompt = DuelPrompt.CardSelection(
-                playerIndex, prompt, candidates, least, max.coerceAtLeast(least), deferred, info.subject, info
+                playerIndex, prompt, unique, least, max.coerceAtLeast(least), deferred, info.subject, info
             )
             return deferred.await()
         }

@@ -111,6 +111,11 @@ class GameEngine(
      * 書けるようにするためのもので、ターンが変わると忘れる。
      */
     private var lastHandled: List<CardInstance> = emptyList()
+        // 1枚は1度だけ覚える（CardInstance の等しさは同一性）。同じカードが2度入ると、「直前に扱ったカード」から選ぶ
+        // 問い合わせに同じカードが2枚並び（画面の一覧はカードごとに1行なので、落ちる）、レベルや枚数も2度数える。
+        set(value) {
+            field = if (value.size < 2) value else value.distinct()
+        }
 
     private var lastAffected: List<CardInstance>
         get() = affected
@@ -2331,9 +2336,13 @@ class GameEngine(
             log("${controller.name}は${names}を相手に見せた。", LogKind.REVEAL, controller, *shown.toTypedArray(), shown = shown)
             // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。コストで見せたカードは、払い終えてから
             // 覚える（[costShown]。後のコストを、見積もりと同じ「直前に扱ったカード」で数えるため）。
+            // 同じカードを2つのコストで見せても（「このカードを見せ、このカードを見せる」）、覚えるのは1度だけ。2度入れると、
+            // 「直前に扱ったカード」から選ぶ問い合わせに同じカードが2枚並び、レベルも2度数えていた。公開の印は、最初に
+            // 見せる前のものを残す（払えずに断ったときは、そこまで戻す）。
             val payment = costShown
-            if (forCost && payment != null) shown.forEach { card -> payment += card to card.revealedUntilTurn }
-            else lastAffected = shown
+            if (forCost && payment != null) {
+                shown.forEach { card -> if (payment.none { it.first === card }) payment += card to card.revealedUntilTurn }
+            } else lastAffected = shown
             // 公開の印は、「見せた場合」の誘発を起こす前に付ける。誘発がカードを動かせば（見せた罠が自分を手札に戻す）、
             // 動いたところで印は消える（[removeFromCurrent]）。誘発のあとで付けると、動いた先（手札）で印が付き、
             // 相手にずっと見えたままになっていた。見せた領域にある間だけ公開、の決まりどおりにする。
