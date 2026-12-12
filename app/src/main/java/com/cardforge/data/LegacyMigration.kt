@@ -15,11 +15,12 @@ object LegacyMigration {
         var result = card
         if (result.continuous.isNotEmpty()) {
             val converted = result.continuous.map(::toClause)
-            val effect = result.effect ?: EffectText()
-            result = result.copy(
-                continuous = emptyList(),
-                effect = effect.copy(clauses = converted + effect.clauses)
-            )
+            // 変換した永続効果は前（①から）に入れる。カード全体の【制限】が名指ししている効果番号
+            // （「②は1ターンに1度」）も、入れた数だけ後ろへずらす（insertClause が付け替える）。
+            // 以前はリストをつなぐだけで、制限が別の効果を指すようになっていた。
+            var effect = result.effect ?: EffectText()
+            converted.forEachIndexed { index, clause -> effect = effect.insertClause(index, clause) }
+            result = result.copy(continuous = emptyList(), effect = effect)
         }
         result.effect?.let { effect ->
             result = result.copy(effect = moveSummonRestrictions(effect))
@@ -41,10 +42,11 @@ object LegacyMigration {
         if (!hasAction && !hasOldLocks) return effect
 
         val movedToCard = mutableListOf<PlayLock>()
-        val clauses = effect.clauses.mapNotNull { clause ->
+        val emptied = mutableListOf<Int>()
+        val clauses = effect.clauses.mapIndexed { index, clause ->
             val fromOldLocks = clause.summonLocks.map(::toPlayLock)
             val restrictions = clause.actions.filterIsInstance<RestrictSummonAction>()
-            if (restrictions.isEmpty() && fromOldLocks.isEmpty()) return@mapNotNull clause
+            if (restrictions.isEmpty() && fromOldLocks.isEmpty()) return@mapIndexed clause
 
             val locks = fromOldLocks + restrictions.map {
                 toPlayLock(SummonLock(it.who, it.summon, it.filters, it.except))
@@ -53,7 +55,8 @@ object LegacyMigration {
             // 「発動時」の制限だけの効果は、カード全体の【制限】に移す。
             if (rest.isEmpty() && clause.branches.isEmpty()) {
                 movedToCard += locks
-                null
+                emptied += index
+                clause
             } else {
                 clause.copy(
                     actions = rest,
@@ -62,11 +65,16 @@ object LegacyMigration {
                 )
             }
         }
-        return effect.copy(
+        var result = effect.copy(
             summonLocks = emptyList(),
             playLocks = effect.playLocks + effect.summonLocks.map(::toPlayLock) + movedToCard,
             clauses = clauses
         )
+        // 中身の無くなった効果を、後ろから消す。【制限】が名指ししている効果番号も詰める
+        // （removeClause が付け替える。消した効果だけを指していた制限は、「全ての効果」に広げずに取り除く）。
+        // 以前は効果だけを消して番号を詰めず、制限が別の効果や無い効果を指すようになっていた。
+        emptied.sortedDescending().forEach { result = result.removeClause(it) }
+        return result
     }
 
     private fun toPlayLock(lock: SummonLock): PlayLock = PlayLock(

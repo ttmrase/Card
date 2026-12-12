@@ -251,6 +251,29 @@ fun EffectEditorSection(
 }
 
 // ---------------------------------------------------------------------------
+// 編集ダイアログの初期値
+// ---------------------------------------------------------------------------
+
+/**
+ * カウンターを扱う項目（カウンターのコスト・条件・置く／取り除く処理）の編集ダイアログを開いたときの、カウンターの種類。
+ *
+ * 開いた項目がカウンターの項目なら、その種類をそのまま使う。null（種類を決めていない、ただの「カウンター」）も
+ * null のまま。新しく作るとき・ほかの種類の項目を開いたときだけ、最初のカウンターの種類を選んでおく。
+ *
+ * 以前のコストのダイアログは null を最初の種類に置き換えていたので、何も触らずに「決定」しただけで
+ * 「カウンターを2つ取り除く」が「魔力カウンターを2つ取り除く」に変わり、同じカードの効果で置く
+ * ただのカウンターでは払えないコストになっていた（r-data-02）。null はエンジンでは「カウンター」として数える。
+ * 例: `var counterId by remember { mutableStateOf(counterKindAtOpen(initial, master)) }`
+ */
+internal fun counterKindAtOpen(initial: Any?, master: MasterData): String? = when (initial) {
+    is CounterCost -> initial.counterId
+    is CounterCondition -> initial.counterId
+    is AddCounterAction -> initial.counterId
+    is RemoveCounterAction -> initial.counterId
+    else -> master.counters.firstOrNull()?.id
+}
+
+// ---------------------------------------------------------------------------
 // リストの読み書き
 // ---------------------------------------------------------------------------
 

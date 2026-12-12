@@ -1,0 +1,597 @@
+package com.cardforge.data
+
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.model.Deck
+import com.cardforge.model.Library
+import com.cardforge.model.MasterData
+import com.cardforge.model.NamedEntry
+import com.cardforge.model.newId
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+
+// ===========================================================================
+// 取り込みの下見（lib-19）。
+//
+// ファイルを読み、いまのライブラリと突き合わせて「取り込むと何が起きるか」を、何も書く前に示す。
+//   readImportFile(text)            … ファイルを読む（読めないところは飛ばして、何を飛ばしたかを残す）
+//   planImport(library, file, ...)  … 新しい / 同じなので飛ばす / 上書きになる（何が違うか）/ 属性などの対応
+//   mergeImport(library, plan, ...) … 選んだ扱い（飛ばす・上書き・両方残す）で、新しいライブラリを作る
+// どれも純粋な関数で、ファイルにもライブラリにも触れない。書くのは LibraryRepository.applyImport。
+//
+// ファイルの形（CardExchange）は変えていない。前の版のアプリも、この版が書き出したファイルを読める。
+// ===========================================================================
+
+/** いまの版が書き出すファイルの版。これより新しい版のファイルは、読めるところだけを取り込む。 */
+const val CURRENT_EXCHANGE_VERSION = 1
+
+/** ファイルとして読めなかった。[message] は画面にそのまま出せる文。 */
+class ImportReadError(message: String) : Exception(message)
+
+/** 読めたファイルの中身。読めなかった部分は [notes] に書いてある。 */
+data class ImportFile(
+    val formatVersion: Int = CURRENT_EXCHANGE_VERSION,
+    val master: MasterData = MasterData(),
+    val cards: List<CardDef> = emptyList(),
+    val decks: List<Deck> = emptyList(),
+    /** カードが指しているイラストの（書き出した端末での）場所 → Base64 の中身。 */
+    val images: Map<String, String> = emptyMap(),
+    /** 読めずに飛ばしたものなど、利用者に伝えること。 */
+    val notes: List<String> = emptyList()
+) {
+    /** [key] のイラストの中身。無い・壊れていれば null。 */
+    fun imageBytes(key: String?): ByteArray? = key?.let { images[it] }?.let(::decodeImage)
+
+    /** 前の版の API（ImportSelectionDialog など）に渡す形。 */
+    fun toExchange(): CardExchange =
+        CardExchange(formatVersion = formatVersion, master = master, cards = cards, decks = decks, images = images)
+
+    companion object {
+        /** 読み終わった [CardExchange] から（前の版の API から呼ばれたとき）。 */
+        fun of(exchange: CardExchange): ImportFile = ImportFile(
+            formatVersion = exchange.formatVersion,
+            master = exchange.master,
+            cards = exchange.cards.map(LegacyMigration::migrate),
+            decks = exchange.decks,
+            images = exchange.images
+        )
+    }
+}
+
+private val exchangeJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private const val UNREADABLE_FILE =
+    "このファイルは読み込めませんでした。壊れているか、カードの書き出しファイルではありません。"
+
+/**
+ * 書き出しファイルを読む。
+ *
+ * ファイル全体が読めない（空・JSON でない・別のファイル）ときだけ失敗（[ImportReadError]）にする。
+ * 新しい版のアプリで書き出したファイルは、知らない欄を読み飛ばし、この版では読めないカード
+ * （新しい種類の効果を使っているカードなど）は1枚ずつ飛ばして、その旨を [ImportFile.notes] に残す。
+ * 古い形のカードは、読み込むときと同じように今の書き方へ読み替える。
+ */
+fun readImportFile(text: String): Result<ImportFile> {
+    val body = text.trimStart('﻿')
+    if (body.isBlank()) return Result.failure(ImportReadError("ファイルが空です。"))
+    val root = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonObject
+        ?: return Result.failure(ImportReadError(UNREADABLE_FILE))
+    if (listOf("cards", "decks", "master").none { it in root }) return Result.failure(ImportReadError(UNREADABLE_FILE))
+
+    val notes = mutableListOf<String>()
+    val version = (root["formatVersion"] as? JsonPrimitive)?.intOrNull ?: CURRENT_EXCHANGE_VERSION
+    if (version > CURRENT_EXCHANGE_VERSION) {
+        notes += "新しい版のアプリで書き出したファイルです。この版で読めるところだけを取り込みます。"
+    }
+
+    // --- カード（1枚ずつ。読めないものは飛ばす）---
+    val cards = mutableListOf<CardDef>()
+    val unreadable = mutableListOf<String>()
+    var duplicated = 0
+    (root["cards"] as? JsonArray)?.forEach { item ->
+        val card = runCatching { exchangeJson.decodeFromJsonElement(CardDef.serializer(), item) }
+            .mapCatching(LegacyMigration::migrate).getOrNull()
+        when {
+            card == null -> unreadable += nameOf(item) ?: "名前の読めないカード"
+            cards.any { it.id == card.id } -> duplicated++
+            else -> cards += card
+        }
+    }
+    if (unreadable.isNotEmpty()) {
+        notes += "この版では読めないカードが${unreadable.size}枚ありました（${quoted(unreadable)}）。それ以外を取り込みます。"
+    }
+    if (duplicated > 0) notes += "同じカードが重ねて入っていたので、${duplicated}枚分は1枚にまとめました。"
+
+    // --- デッキ ---
+    val decks = mutableListOf<Deck>()
+    var unreadableDecks = 0
+    (root["decks"] as? JsonArray)?.forEach { item ->
+        val deck = runCatching { exchangeJson.decodeFromJsonElement(Deck.serializer(), item) }.getOrNull()
+        if (deck == null) unreadableDecks++ else if (decks.none { it.id == deck.id }) decks += deck
+    }
+    if (unreadableDecks > 0) notes += "この版では読めないデッキが${unreadableDecks}個ありました。"
+
+    // --- 属性・種族・カテゴリ・カウンター ---
+    val masterObject = root["master"] as? JsonObject
+    fun entries(key: String): List<NamedEntry> {
+        val list = mutableListOf<NamedEntry>()
+        (masterObject?.get(key) as? JsonArray)?.forEach { item ->
+            runCatching { exchangeJson.decodeFromJsonElement(NamedEntry.serializer(), item) }.getOrNull()
+                ?.let { if (list.none { e -> e.id == it.id }) list += it }
+        }
+        return list
+    }
+    val master = MasterData(entries("attributes"), entries("races"), entries("categories"), entries("counters"))
+
+    // --- イラスト ---
+    val images = (root["images"] as? JsonObject)?.mapNotNull { (key, value) ->
+        (value as? JsonPrimitive)?.takeIf { it.isString }?.let { key to it.content }
+    }?.toMap().orEmpty()
+
+    return Result.success(ImportFile(version, master, cards, decks, images, notes))
+}
+
+private fun nameOf(item: JsonElement): String? =
+    ((item as? JsonObject)?.get("name") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+
+/** 「A」「B」「C」ほか2枚 のように、長くならないように並べる。 */
+private fun quoted(names: List<String>, max: Int = 3): String =
+    names.take(max).joinToString("") { "「$it」" } + if (names.size > max) "ほか${names.size - max}枚" else ""
+
+// ===========================================================================
+// 下見
+// ===========================================================================
+
+/** 取り込むものの、いまのライブラリとの関係。 */
+enum class ImportStatus {
+    /** 手元に無い。足される。 */
+    NEW,
+
+    /** 手元にまったく同じものがある。何もしない。 */
+    SAME,
+
+    /** 手元に同じ ID の、中身の違うものがある。どうするかを選ぶ（飛ばす・上書き・両方残す）。 */
+    CONFLICT
+}
+
+/** 上書きになるものを、どう扱うか。 */
+enum class ConflictChoice {
+    /** 手元のものを残し、ファイルのものは取り込まない。 */
+    SKIP,
+
+    /** ファイルのもので置き換える（一覧の同じ位置に）。 */
+    OVERWRITE,
+
+    /** 両方残す。ファイルのものは新しい ID と、重ならない名前（「名前（2）」）で足す。 */
+    KEEP_BOTH
+}
+
+data class CardImport(
+    /** ファイルのカード。属性などの ID は手元の ID に貼り替えてある。imagePath はファイルの中の鍵のまま。 */
+    val incoming: CardDef,
+    val status: ImportStatus,
+    /** 同じ ID の手元のカード（[ImportStatus.NEW] なら null）。 */
+    val existing: CardDef?,
+    /** 上書きすると何が変わるか（[ImportStatus.CONFLICT] のときだけ）。例: 「攻撃力が 1500 から 1800 に変わります」 */
+    val differences: List<String> = emptyList(),
+    /** 新しいカードと同じ名前の、手元の別のカード（同名カードの扱いに関わるので知らせる）。 */
+    val sameNameAs: CardDef? = null,
+    /**
+     * 手元のカードと、イラストの中身が同じか（どちらにも絵が無いときも true）。
+     * 同じなら、上書きしても手元の絵のファイルをそのまま使う（同じ絵の写しを増やさない）。
+     */
+    val sameImage: Boolean = false
+)
+
+data class DeckImport(
+    /** ファイルのデッキ（ファイルにも手元にも無いカードは除いてある）。 */
+    val incoming: Deck,
+    val status: ImportStatus,
+    val existing: Deck?,
+    val differences: List<String> = emptyList(),
+    /** ファイルにも手元にも無いので入らないカードの枚数。 */
+    val missingCards: Int = 0
+)
+
+/** ファイルの属性などを、手元の何に対応させるか。 */
+data class MasterImport(
+    val kind: MasterKind,
+    /** ファイルの項目。 */
+    val incoming: NamedEntry,
+    /** 対応させる手元の項目。null なら新しく足す（足すときの ID は [addedAs]）。 */
+    val existing: NamedEntry?,
+    /** 新しく足すときの項目（ID が手元のものと重なるときは新しい ID）。 */
+    val addedAs: NamedEntry? = null
+) {
+    /** 画面に出す1行。 */
+    val text: String
+        get() = if (existing != null) {
+            if (existing.name == incoming.name) "${kind.label}「${incoming.name}」は、手元の「${existing.name}」を使います"
+            else "${kind.label}「${incoming.name}」は、名前の同じ手元の「${existing.name}」を使います"
+        } else "${kind.label}「${incoming.name}」を新しく足します"
+}
+
+/**
+ * 取り込みの下見。[planImport] で作る。
+ *
+ * [base] は下見をしたときのライブラリ。取り込むまでにライブラリが変わっていたら、取り込む側で下見をやり直す。
+ */
+data class ImportPlan(
+    val base: Library,
+    val file: ImportFile,
+    val cards: List<CardImport>,
+    val decks: List<DeckImport>,
+    val master: List<MasterImport>,
+    /** ファイルを読んだときの知らせと、取り込むと困ること（足りないトークンなど）。 */
+    val notes: List<String>,
+    /** ファイルの属性などの ID → 手元の ID。 */
+    val masterMapping: Map<String, String>
+) {
+    val newCards: List<CardImport> get() = cards.filter { it.status == ImportStatus.NEW }
+    val sameCards: List<CardImport> get() = cards.filter { it.status == ImportStatus.SAME }
+    val conflictCards: List<CardImport> get() = cards.filter { it.status == ImportStatus.CONFLICT }
+    val newDecks: List<DeckImport> get() = decks.filter { it.status == ImportStatus.NEW }
+    val conflictDecks: List<DeckImport> get() = decks.filter { it.status == ImportStatus.CONFLICT }
+
+    /**
+     * 全部を取り込んでも何も変わらないか（同じファイルを2回取り込んだときなど）。[mergeImport] と同じ決まりで答える。
+     *
+     * ファイルの属性・種族・カテゴリ・カウンターで手元に無いものは、使うカードを取り込むかどうかに関わらず足す
+     * （以前から。ライブラリを丸ごと移すときに、まだカードに付けていない項目も持っていけるように）。
+     * それだけのファイルも「変わる」と答える（r-data-04: 以前はカードとデッキしか見ず「何も変わらない」と答えたのに、
+     * 取り込むと属性が増え、「元に戻す」も出ていた）。
+     */
+    val changesNothing: Boolean
+        get() = cards.all { it.status == ImportStatus.SAME } && decks.all { it.status == ImportStatus.SAME } &&
+            master.none { it.addedAs != null }
+
+    /** 下見の1行まとめ。例: 「新しいカード12枚・上書きになるカード2枚・同じなので飛ばすカード3枚・新しいデッキ1個」 */
+    val summary: String
+        get() {
+            val parts = mutableListOf<String>()
+            if (newCards.isNotEmpty()) parts += "新しいカード${newCards.size}枚"
+            if (conflictCards.isNotEmpty()) parts += "上書きになるカード${conflictCards.size}枚"
+            if (sameCards.isNotEmpty()) parts += "同じなので飛ばすカード${sameCards.size}枚"
+            if (newDecks.isNotEmpty()) parts += "新しいデッキ${newDecks.size}個"
+            if (conflictDecks.isNotEmpty()) parts += "上書きになるデッキ${conflictDecks.size}個"
+            val sameDecks = decks.count { it.status == ImportStatus.SAME }
+            if (sameDecks > 0) parts += "同じなので飛ばすデッキ${sameDecks}個"
+            val added = master.count { it.existing == null }
+            if (added > 0) parts += "新しい属性・種族など${added}個"
+            return if (parts.isEmpty()) "取り込めるものがありません。" else parts.joinToString("・")
+        }
+}
+
+/**
+ * [file] を [library] に取り込むと何が起きるかを調べる。何も書かない。
+ *
+ * - カードとデッキは ID で突き合わせる（同じファイルを何度取り込んでも増えない）。
+ * - 属性・種族・カテゴリ・カウンターは名前で突き合わせる（同じ名前があればそれを使い、無ければ足す）。
+ *   名前の比べ方は [masterNameKey]（前後の空白・全角半角・英字の大小を無視）。まったく同じ名前を先に探す。
+ * - [localImage] は手元のイラストの中身を読む関数。同じカードかを、絵の中身まで比べるのに使う。
+ */
+fun planImport(
+    library: Library,
+    file: ImportFile,
+    localImage: (String) -> ByteArray? = { null }
+): ImportPlan {
+    // --- 属性・種族・カテゴリ・カウンター ---
+    val mapping = mutableMapOf<String, String>()
+    val masterPlans = mutableListOf<MasterImport>()
+    val usedIds = (library.master.attributes + library.master.races + library.master.categories + library.master.counters)
+        .map { it.id }.toMutableSet()
+    fun plan(kind: MasterKind, incoming: List<NamedEntry>, local: List<NamedEntry>) {
+        val added = mutableListOf<NamedEntry>()
+        incoming.forEach { entry ->
+            val match = local.firstOrNull { it.name == entry.name }
+                ?: local.firstOrNull { sameMasterName(it.name, entry.name) }
+                ?: added.firstOrNull { sameMasterName(it.name, entry.name) }
+            if (match != null) {
+                if (match.id != entry.id) mapping[entry.id] = match.id
+                // ファイルの中で同じ名前が重なっていたもの（2つ目以降）は、表には出さない。
+                if (added.none { it === match }) masterPlans += MasterImport(kind, entry, match)
+            } else {
+                // 手元の別の項目と ID が重なると、カードがどちらを指すのか分からなくなるので、新しい ID にする。
+                val id = if (entry.id in usedIds) newId().also { mapping[entry.id] = it } else entry.id
+                usedIds += id
+                val addedAs = entry.copy(id = id)
+                added += addedAs
+                masterPlans += MasterImport(kind, entry, null, addedAs)
+            }
+        }
+    }
+    plan(MasterKind.ATTRIBUTE, file.master.attributes, library.master.attributes)
+    plan(MasterKind.RACE, file.master.races, library.master.races)
+    plan(MasterKind.CATEGORY, file.master.categories, library.master.categories)
+    plan(MasterKind.COUNTER, file.master.counters, library.master.counters)
+
+    // 違いを言葉にするときに使う名前（手元の項目と、足す項目）。
+    fun addedOf(kind: MasterKind) = masterPlans.filter { it.kind == kind }.mapNotNull { it.addedAs }
+    val names = MasterData(
+        attributes = library.master.attributes + addedOf(MasterKind.ATTRIBUTE),
+        races = library.master.races + addedOf(MasterKind.RACE),
+        categories = library.master.categories + addedOf(MasterKind.CATEGORY),
+        counters = library.master.counters + addedOf(MasterKind.COUNTER)
+    )
+
+    // --- カード ---
+    val cardPlans = file.cards.map { raw ->
+        val incoming = CardReferences.remap(raw, mapping)
+        val existing = library.card(incoming.id)
+        if (existing == null) {
+            val sameName = library.cards.firstOrNull { it.name == incoming.name }
+            CardImport(incoming, ImportStatus.NEW, null, sameNameAs = sameName)
+        } else {
+            val imageIn = file.imageBytes(incoming.imagePath)
+            val imageHere = existing.imagePath?.let(localImage)
+            val sameImage = if (imageIn == null || imageHere == null) imageIn == null && existing.imagePath == null
+            else imageIn.contentEquals(imageHere)
+            if (sameImage && incoming.copy(imagePath = null) == existing.copy(imagePath = null)) {
+                CardImport(incoming, ImportStatus.SAME, existing, sameImage = true)
+            } else {
+                CardImport(
+                    incoming, ImportStatus.CONFLICT, existing, describeCardChanges(existing, incoming, names, sameImage),
+                    sameImage = sameImage
+                )
+            }
+        }
+    }
+
+    // --- デッキ ---
+    val available = (library.cards.map { it.id } + file.cards.map { it.id }).toSet()
+    val deckPlans = file.decks.map { raw ->
+        val kept = raw.cardIds.filter { it in available }
+        val incoming = raw.copy(cardIds = kept)
+        val missing = raw.cardIds.size - kept.size
+        val existing = library.decks.firstOrNull { it.id == incoming.id }
+        when {
+            existing == null -> DeckImport(incoming, ImportStatus.NEW, null, missingCards = missing)
+            existing == incoming -> DeckImport(incoming, ImportStatus.SAME, existing, missingCards = missing)
+            else -> DeckImport(incoming, ImportStatus.CONFLICT, existing, describeDeckChanges(existing, incoming), missing)
+        }
+    }
+
+    // --- 取り込むと困ること ---
+    val notes = file.notes.toMutableList()
+    deckPlans.filter { it.missingCards > 0 }.forEach {
+        notes += "デッキ「${it.incoming.name}」の${it.missingCards}枚は、ファイルにも手元にも無いカードなので入りません。"
+    }
+    cardPlans.forEach { plan ->
+        val lost = CardReferences.of(plan.incoming).cards.filterNot { it in available }
+        if (lost.isNotEmpty()) {
+            notes += "「${plan.incoming.name}」が出すトークンが、ファイルにも手元にもありません（その効果ではトークンを出せません）。"
+        }
+    }
+
+    return ImportPlan(library, file, cardPlans, deckPlans, masterPlans, notes, mapping)
+}
+
+/** 手元の [before] をファイルの [after] で上書きすると何が変わるかを、短い文で並べる。 */
+internal fun describeCardChanges(before: CardDef, after: CardDef, names: MasterData, sameImage: Boolean): List<String> {
+    val out = mutableListOf<String>()
+    fun change(label: String, from: String, to: String) {
+        if (from != to) out += "${label}が${from}から${to}に変わります"
+    }
+    change("名前", "「${before.name}」", "「${after.name}」")
+    change("種類", before.kind.label, after.kind.label)
+    val monster = before.kind == CardKind.MONSTER || after.kind == CardKind.MONSTER
+    if (monster) {
+        change("レベル", "${before.level}", "${after.level}")
+        change("攻撃力", "${before.atk}", "${after.atk}")
+        change("守備力", "${before.def}", "${after.def}")
+        change("属性", entryName(names.attributes, before.attributeId), entryName(names.attributes, after.attributeId))
+        change("種族", entryName(names.races, before.raceId), entryName(names.races, after.raceId))
+    }
+    fun categories(card: CardDef) =
+        if (card.categoryIds.isEmpty()) "なし" else card.categoryIds.joinToString("") { entryName(names.categories, it) }
+    change("カテゴリ", categories(before), categories(after))
+    if (before.isToken != after.isToken) out += if (after.isToken) "トークンになります" else "トークンではなくなります"
+    if (before.effect != after.effect || before.continuous != after.continuous) out += "効果の内容が変わります"
+    if (before.textOverride != after.textOverride) out += "カードに出す効果の文（手直しした文）が変わります"
+    if (before.cannotNormalSummon != after.cannotNormalSummon || before.cannotSpecialSummon != after.cannotSpecialSummon ||
+        before.uniqueOnField != after.uniqueOnField || before.specialSummonOnlyBy != after.specialSummonOnlyBy ||
+        before.selfRestrictions != after.selfRestrictions || before.selfPermissions != after.selfPermissions
+    ) out += "召喚のしかたの設定が変わります"
+    if (before.flavor != after.flavor) out += "フレーバーテキストが変わります"
+    if (!sameImage) out += when {
+        before.imagePath == null -> "イラストが付きます"
+        after.imagePath == null -> "イラストが無くなります"
+        else -> "イラストが変わります"
+    }
+    if (out.isEmpty()) out += "細かな設定が変わります"
+    return out
+}
+
+private fun entryName(entries: List<NamedEntry>, id: String?): String =
+    if (id == null) "なし" else "「" + (entries.firstOrNull { it.id == id }?.name ?: "消した項目") + "」"
+
+internal fun describeDeckChanges(before: Deck, after: Deck): List<String> {
+    val out = mutableListOf<String>()
+    if (before.name != after.name) out += "名前が「${before.name}」から「${after.name}」に変わります"
+    if (before.cardIds != after.cardIds) {
+        out += if (before.cardIds.sorted() == after.cardIds.sorted()) "カードの並びが変わります"
+        else "中身が変わります（いま${before.size}枚 → 取り込むと${after.size}枚）"
+    }
+    return out
+}
+
+// ===========================================================================
+// 取り込む
+// ===========================================================================
+
+/**
+ * どれを、どう取り込むか。
+ *
+ * [selectedCards] / [selectedDecks] は取り込むものの ID（null なら全部）。選ばれていないものは触らない。
+ * 上書きになるものは [cards] / [decks] で1つずつ選べる（ファイルの ID → 扱い）。選んでいなければ [conflictDefault]。
+ * 既定の [ConflictChoice.OVERWRITE] は、以前の取り込みと同じ動き（取り込みは元に戻せる）。
+ */
+data class ImportChoices(
+    val selectedCards: Set<String>? = null,
+    val selectedDecks: Set<String>? = null,
+    val cards: Map<String, ConflictChoice> = emptyMap(),
+    val decks: Map<String, ConflictChoice> = emptyMap(),
+    val conflictDefault: ConflictChoice = ConflictChoice.OVERWRITE
+) {
+    fun forCard(id: String): ConflictChoice = cards[id] ?: conflictDefault
+    fun forDeck(id: String): ConflictChoice = decks[id] ?: conflictDefault
+    fun cardSelected(id: String): Boolean = selectedCards == null || id in selectedCards
+    fun deckSelected(id: String): Boolean = selectedDecks == null || id in selectedDecks
+}
+
+/** 取り込みの結果。 */
+data class ImportMerge(
+    val library: Library,
+    val summary: ImportSummary,
+    /** 書いたイラストのうち、結局どのカードにも使われなかったもの（消してよい）。 */
+    val unusedImages: List<String>
+)
+
+/**
+ * この取り込みで書く必要のあるイラスト（ファイルの中の鍵）。取り込まれるカードの絵だけ。
+ * 上書きするカードの絵が手元と同じ中身なら書かない（手元のファイルをそのまま使う。r-data-06:
+ * 以前は同じ絵でも新しいファイルを書き、古いファイルが残って、取り込むたびに写しが増えていた）。
+ */
+fun ImportPlan.imageKeysToWrite(choices: ImportChoices): List<String> = cards.filter { plan ->
+    plan.incoming.imagePath != null && choices.cardSelected(plan.incoming.id) && when (plan.status) {
+        ImportStatus.NEW -> true
+        ImportStatus.SAME -> false
+        ImportStatus.CONFLICT -> when (choices.forCard(plan.incoming.id)) {
+            ConflictChoice.SKIP -> false
+            ConflictChoice.OVERWRITE -> !plan.keepsLocalImage
+            ConflictChoice.KEEP_BOTH -> true
+        }
+    }
+}.mapNotNull { it.incoming.imagePath }.distinct()
+
+/** 上書きするとき、手元の絵のファイルをそのまま使うか（絵の中身が同じ）。 */
+private val CardImport.keepsLocalImage: Boolean
+    get() = sameImage && existing != null
+
+/**
+ * 下見 [plan] と扱い [choices] から、取り込んだ後のライブラリを作る。
+ *
+ * [imagePaths] はイラストを書いた場所（ファイルの中の鍵 → 手元の場所）。無いものはイラスト無しになる。
+ * 何も変わらないときは [library] をそのまま返す（同じオブジェクト）。
+ */
+fun mergeImport(
+    library: Library,
+    plan: ImportPlan,
+    choices: ImportChoices = ImportChoices(),
+    imagePaths: Map<String, String> = emptyMap()
+): ImportMerge {
+    // --- 属性など（取り込むカードが使うかどうかに関わらず、ファイルにあったものを足す。以前と同じ）---
+    fun added(kind: MasterKind) = plan.master.filter { it.kind == kind }.mapNotNull { it.addedAs }
+    val master = library.master.let { m ->
+        MasterData(
+            attributes = m.attributes + added(MasterKind.ATTRIBUTE),
+            races = m.races + added(MasterKind.RACE),
+            categories = m.categories + added(MasterKind.CATEGORY),
+            counters = m.counters + added(MasterKind.COUNTER)
+        )
+    }
+
+    // --- カード ---
+    val cards = library.cards.toMutableList()
+    val takenNames = (library.cards.map { it.name } + plan.cards.map { it.incoming.name }).toMutableSet()
+    val renamedIds = mutableMapOf<String, String>()
+    val imported = mutableListOf<String>()       // 取り込んだカードの（取り込んだ後の）ID
+    var added = 0
+    var overwritten = 0
+    var keptBoth = 0
+    var skipped = 0
+    val usedImages = mutableSetOf<String>()
+    fun withImage(card: CardDef): CardDef {
+        val path = card.imagePath?.let { imagePaths[it] }
+        path?.let(usedImages::add)
+        return card.copy(imagePath = path)
+    }
+    plan.cards.forEach { item ->
+        val incoming = item.incoming
+        if (!choices.cardSelected(incoming.id)) return@forEach
+        when (item.status) {
+            ImportStatus.SAME -> skipped++
+            ImportStatus.NEW -> {
+                cards += withImage(incoming); imported += incoming.id; added++
+            }
+            ImportStatus.CONFLICT -> when (choices.forCard(incoming.id)) {
+                ConflictChoice.SKIP -> skipped++
+                ConflictChoice.OVERWRITE -> {
+                    // 絵の中身が同じなら、手元のファイルをそのまま指す（新しいファイルは書いていない）。
+                    val card = if (item.keepsLocalImage) incoming.copy(imagePath = item.existing?.imagePath) else withImage(incoming)
+                    val index = cards.indexOfFirst { it.id == incoming.id }
+                    if (index >= 0) cards[index] = card else cards += card
+                    imported += incoming.id; overwritten++
+                }
+                ConflictChoice.KEEP_BOTH -> {
+                    val id = newId()
+                    renamedIds[incoming.id] = id
+                    val name = uniqueName(incoming.name, takenNames)
+                    takenNames += name
+                    cards += withImage(incoming.copy(id = id, name = name)); imported += id; keptBoth++
+                }
+            }
+        }
+    }
+    // 両方残したカードを指しているもの（取り込んだカードの「トークンを出す」）は、取り込んだ方の写しを指すようにする。
+    if (renamedIds.isNotEmpty()) {
+        val importedSet = imported.toSet()
+        cards.replaceAll { if (it.id in importedSet) CardReferences.remap(it, renamedIds) else it }
+    }
+
+    // --- デッキ ---
+    val decks = library.decks.toMutableList()
+    val takenDeckNames = (library.decks.map { it.name } + plan.decks.map { it.incoming.name }).toMutableSet()
+    val known = cards.map { it.id }.toSet()
+    var addedDecks = 0
+    var overwrittenDecks = 0
+    plan.decks.forEach { item ->
+        if (!choices.deckSelected(item.incoming.id) || item.status == ImportStatus.SAME) return@forEach
+        // 両方残したカードは、取り込んだ方を入れる。取り込めなかったカードは取り除く。
+        val cleaned = item.incoming.copy(
+            cardIds = item.incoming.cardIds.map { renamedIds[it] ?: it }.filter { it in known }
+        )
+        when (if (item.status == ImportStatus.NEW) null else choices.forDeck(item.incoming.id)) {
+            null -> { decks += cleaned; addedDecks++ }
+            ConflictChoice.SKIP -> Unit
+            ConflictChoice.OVERWRITE -> {
+                val index = decks.indexOfFirst { it.id == cleaned.id }
+                if (index >= 0) decks[index] = cleaned else decks += cleaned
+                overwrittenDecks++
+            }
+            ConflictChoice.KEEP_BOTH -> {
+                val name = uniqueName(cleaned.name, takenDeckNames)
+                takenDeckNames += name
+                decks += cleaned.copy(id = newId(), name = name); addedDecks++
+            }
+        }
+    }
+
+    val addedMaster = plan.master.count { it.addedAs != null }
+    val summary = ImportSummary(
+        addedCards = added,
+        updatedCards = overwritten,
+        addedDecks = addedDecks,
+        addedMasterEntries = addedMaster,
+        keptBothCards = keptBoth,
+        skippedCards = skipped,
+        overwrittenDecks = overwrittenDecks
+    )
+    val unused = imagePaths.values.filterNot { it in usedImages }
+    val unchanged = added == 0 && overwritten == 0 && keptBoth == 0 && addedDecks == 0 && overwrittenDecks == 0 &&
+        addedMaster == 0
+    if (unchanged) return ImportMerge(library, summary, unused)
+    return ImportMerge(library.copy(master = master, cards = cards, decks = decks), summary, unused)
+}
+
+/** [base] と重ならない名前。「名前（2）」「名前（3）」… */
+internal fun uniqueName(base: String, taken: Set<String>): String {
+    var n = 2
+    var name = "$base（$n）"
+    while (name in taken) name = "$base（${++n}）"
+    return name
+}

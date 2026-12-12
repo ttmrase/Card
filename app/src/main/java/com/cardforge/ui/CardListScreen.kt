@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
+import com.cardforge.data.SaveMessages
+import kotlinx.coroutines.launch
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +48,7 @@ fun CardListScreen(
     var importPayload by remember { mutableStateOf<com.cardforge.data.CardExchange?>(null) }
     var importSelection by remember { mutableStateOf<ExchangeSelection?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // 書き出しは端末のファイルとして保存する。イラストも埋め込まれる。
     val exportLauncher = rememberLauncherForActivityResult(
@@ -57,10 +60,16 @@ fun CardListScreen(
         message = runCatching {
             val chosenCards = library.cards.filter { it.id in selection.cardIds }
             val chosenDecks = library.decks.filter { it.id in selection.deckIds }
+            // 効果で出すトークンなど、選んでいなくても遊ぶのに要るカードは自動で加わる（lib-20）。
+            val contents = repository.exportContents(chosenCards, chosenDecks)
             val text = repository.buildExport(chosenCards, chosenDecks)
-            context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-            "カード${chosenCards.size}枚とデッキ${chosenDecks.size}個を書き出しました。"
-        }.getOrElse { "書き出しに失敗しました。" }
+            // 書き出し先を開けなかったら（null）、何も書けていないので失敗として知らせる。
+            val output = context.contentResolver.openOutputStream(uri) ?: error("書き出し先を開けない")
+            output.use { it.write(text.toByteArray()) }
+            "カード${contents.cards.size}枚とデッキ${chosenDecks.size}個を書き出しました。" +
+                if (contents.added.isEmpty()) ""
+                else "（効果で出すトークンなど、必要なカード${contents.added.size}枚を自動で加えました）"
+        }.getOrElse { SaveMessages.EXPORT_FAILED }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -226,9 +235,13 @@ fun CardListScreen(
                 val summary = repository.importSelection(
                     payload, selection.cardIds, selection.deckIds
                 )
-                message = "取り込みました。新規カード${summary.addedCards}枚、" +
-                    "更新${summary.updatedCards}枚、デッキ${summary.addedDecks}個。"
                 importPayload = null
+                // 端末のファイルに書けたのを確かめてから知らせる。書けなかったのに「取り込みました」とだけ出さない。
+                scope.launch {
+                    message = if (repository.awaitSaved()) "取り込みました。新規カード${summary.addedCards}枚、" +
+                        "更新${summary.updatedCards}枚、デッキ${summary.addedDecks}個。"
+                    else summary.reportAfterSave(saved = false)
+                }
             }
         )
     }
