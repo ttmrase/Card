@@ -40,7 +40,13 @@ data class GameEvent(
      * 画面への合図を出さない出来事。誘発と「〜したターン」の記録には使う。発動を終えた魔法・罠が墓地へ行くこと
      * （[BoardSignalKind] の決まりで合図にしない）に使う。
      */
-    val quiet: Boolean = false
+    val quiet: Boolean = false,
+    /**
+     * 発動の出来事（[GameEventType.ACTIVATED]）で、発動した効果の番号（カードの発動なら [CARD_ACTIVATION]）。
+     * 効果は、自分自身の発動には誘発しない（「カードが発動した場合」の効果が、自分の発動に答えて
+     * 発動し続けることを止める）。ほかの出来事では null。
+     */
+    val clauseIndex: Int? = null
 )
 
 /**
@@ -193,6 +199,39 @@ class GameEngine(
     /** 効果が効果を呼ぶ連鎖の暴走を防ぐための深さ制限。 */
     private var triggerDepth = 0
     private val MAX_TRIGGER_DEPTH = 4
+
+    /**
+     * 1つの操作（カードの発動・召喚・攻撃・フェイズの移り変わりなど、外から始めた1つの処理）の中で、誘発して発動した
+     * 効果の数。深さの上限（[MAX_TRIGGER_DEPTH]）だけでは、同じ出来事に答える効果が N 枚あると、1つの操作で
+     * N + N² + N³ + N⁴ 回の発動になり、画面が止まったように見え、プレイヤーに何百回も問い合わせていた。
+     * 1つの操作の中では [MAX_TRIGGERS_PER_OPERATION] 回までにする。
+     */
+    private var triggersInOperation = 0
+    private val MAX_TRIGGERS_PER_OPERATION = 32
+
+    /** この操作で、誘発の数の上限で打ち切ったことを、もうログに書いたか。 */
+    private var triggerBudgetNoted = false
+
+    /**
+     * いちばん外側の処理が始まるなら（発動の入れ子も誘発の途中でもない）、ここから新しい操作として数え直す。
+     * 発動・召喚・攻撃（[activationDepth] を上げる入口）と、出来事を起こす入口（[emitEach]）で呼ぶ。
+     */
+    private fun startOperationIfOutermost() {
+        if (activationDepth == 0 && triggerDepth == 0) {
+            triggersInOperation = 0
+            triggerBudgetNoted = false
+        }
+    }
+
+    /** この操作で、まだ誘発の効果を発動できるか。できないなら、打ち切ったことを1度だけログに書く。 */
+    private fun triggerBudgetLeft(): Boolean {
+        if (triggersInOperation < MAX_TRIGGERS_PER_OPERATION) return true
+        if (!triggerBudgetNoted) {
+            triggerBudgetNoted = true
+            log("誘発した効果が多すぎるため、この処理の中では、これ以上の誘発効果は発動しない。", LogKind.RULE)
+        }
+        return false
+    }
 
     /** コストのカードの組み合わせを選び直してもらう回数の上限。 */
     private val MAX_COST_PICKS = 3
@@ -3701,6 +3740,7 @@ class GameEngine(
         controller: PlayerState,
         cancellable: Boolean
     ): Activation {
+        startOperationIfOutermost()
         activationDepth++
         val fresh = resolvingCards.add(inst.uid)
         // 発動を宣言すると（[declareActivation]）、終わるまでそのカードは両方に公開される。ここで外す。
@@ -3900,7 +3940,7 @@ class GameEngine(
         applyPlayLocks(effect.playLocks, controller, inst)
 
         val blocked = withoutResponses(effect.noResponseFrom, controller) {
-            emit(GameEvent(GameEventType.ACTIVATED, controller.index, inst))
+            emit(GameEvent(GameEventType.ACTIVATED, controller.index, inst, clauseIndex = CARD_ACTIVATION))
             offerResponse(controller, "「${inst.card.name}」の発動", inst)
         }
         if (blocked) {
@@ -4086,6 +4126,7 @@ class GameEngine(
          */
         lastKnown: Boolean = false
     ): Activation {
+        startOperationIfOutermost()
         activationDepth++
         val fresh = resolvingCards.add(inst.uid)
         // 発動を宣言すると（[declareActivation]）、終わるまでそのカードは両方に公開される。ここで外す。
@@ -4210,7 +4251,7 @@ class GameEngine(
 
         // 「この発動に対して効果を発動できない」は、発動を知らせる前から働く。
         val negated = withoutResponses(effect.noResponseFor(clauseIndex), controller) {
-            emit(GameEvent(GameEventType.ACTIVATED, controller.index, inst))
+            emit(GameEvent(GameEventType.ACTIVATED, controller.index, inst, clauseIndex = clauseIndex))
             offerResponse(controller, "「${inst.card.name}」の発動", inst)
         }
         if (negated) {
@@ -4766,6 +4807,7 @@ class GameEngine(
     }
 
     private suspend fun emitEach(events: List<GameEvent>) {
+        startOperationIfOutermost()
         // いちばん外側の出来事から数え直す（打ち切りのログは、1つの操作の中で1度だけ書く）。
         if (triggerDepth == 0) chainCutNoted = false
         // 「破壊された・墓地へ送られた・場を離れた」のように1枚の移動で重なる出来事は、
@@ -4917,6 +4959,8 @@ class GameEngine(
         // 誘発の処理の中でターンが進んだら、その出来事への残りの誘発は聞かない（前のターンの出来事の誘発を、
         // 次のプレイヤーのターンに起こさない）。
         val turn = state.turn
+        // 与えられた効果の下調べ（[GrantHint]）。発動で盤面が変わったら作り直す。
+        var grants: GrantHint? = null
         for (player in order) {
             // 「この発動に対して効果を発動できない」の間は、発動への誘発も止める。
             if (event.type == GameEventType.ACTIVATED && !canRespondNow(player)) continue
@@ -4933,12 +4977,19 @@ class GameEngine(
                 ).toList()
 
             for (inst in candidates) {
+                // 下調べ：書いてある中身だけで、この種類の出来事に誘発しようがないカードは調べない。1枚動くたびに
+                // 出来事が起きるので、デッキを墓地へ送るような大きな移動では、ここが重かった（カードごと・効果ごとに
+                // いま働く永続効果を求め直していた）。
+                val hint = grants ?: grantHint(event.type).also { grants = it }
+                if (!mayTriggerOn(inst, event.type, hint)) continue
                 val effect = effectOf(inst) ?: continue
                 for (index in effect.clauses.indices) {
                     if (state.finished || state.turn != turn) return
                     if (!isTriggeredBy(inst, index, player, event)) continue
 
                     val clause = effect.clauses[index]
+                    // この操作の中で誘発できる数を使い切った（[MAX_TRIGGERS_PER_OPERATION]）。聞きもしない。
+                    if (!triggerBudgetLeft()) return
                     if (clause.mode == ActivationMode.OPTIONAL) {
                         val label = "「${inst.card.name}」の" +
                             "${EffectNumbers.circled(index)}を発動しますか？"
@@ -4951,6 +5002,7 @@ class GameEngine(
                         )
                         if (!askConfirm(player.index, label, info)) continue
                     }
+                    triggersInOperation++
                     // 「〜できる」効果は、コストを選ぶところでやめてもよい。強制の効果はやめられない。
                     activateClause(
                         inst, index, player,
@@ -4958,8 +5010,58 @@ class GameEngine(
                         // 自分が場を離れたことへの誘発は、離れた先で処理する（手札へ戻った魔法を、置き直して発動しない）。
                         lastKnown = leftFrom(inst, effectiveLocations(effect, index), event)
                     )
+                    // 発動で盤面が変わった（効果を与えるカードが出た・消えた）かもしれない。下調べを作り直す。
+                    grants = null
                 }
             }
+        }
+    }
+
+    /**
+     * 効果を与える永続効果（[GrantEffectAction]）についての、盤面を見ない下調べ。どのカードかを問わず、
+     * 与える効果を書いたカードがどこかにあるか（[any]）、そのうち出来事 [type] に誘発する効果を与えるものがあるか（[forType]）。
+     * 条件が満たされているか・誰に与えるかは見ない（多めに見積もる）。
+     */
+    private class GrantHint(val any: Boolean, val forType: Boolean)
+
+    private fun grantHint(type: GameEventType): GrantHint {
+        var any = false
+        for (player in state.players) {
+            val cards = player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished
+            for (inst in cards) {
+                val effect = inst.card.effect ?: continue
+                for (clause in effect.clauses) {
+                    if (!clause.mode.isContinuous) continue
+                    for (action in clause.actions) {
+                        if (action !is GrantEffectAction) continue
+                        any = true
+                        val given = action.granted
+                        // 旧データの「タイミング」も出来事の条件として読む（[EffectText.conditionsFor]）。
+                        if (given.mode.isStandalone && flatten(EffectText(clauses = listOf(given)).conditionsFor(0)).any {
+                                it is EventCondition && it.window == EventWindow.IMMEDIATE && it.event == type
+                            }
+                        ) return GrantHint(any = true, forType = true)
+                    }
+                }
+            }
+        }
+        return GrantHint(any, forType = false)
+    }
+
+    /**
+     * [inst] が、出来事 [type] に誘発しうるか。書いてある中身（自前の効果）と、与えられうる効果（[hint]）だけで決める。
+     * false なら決して誘発しない（[isTriggeredByNow] は、効果の【条件】の出来事が当てはまることを求める）。
+     */
+    private fun mayTriggerOn(inst: CardInstance, type: GameEventType, hint: GrantHint): Boolean {
+        if (hint.forType) return true
+        val own = inst.card.effect ?: return hint.any
+        fun triggersOn(conditions: List<Condition>) = flatten(conditions).any {
+            it is EventCondition && it.window == EventWindow.IMMEDIATE && it.event == type
+        }
+        // カード全体の【条件】は、与えられた効果にも掛かる（[effectOfNow] は自前の効果に足すので）。
+        if (hint.any && triggersOn(own.conditions)) return true
+        return own.clauses.indices.any { i ->
+            own.clauses[i].mode.isStandalone && triggersOn(own.conditionsFor(i))
         }
     }
 
@@ -4990,6 +5092,13 @@ class GameEngine(
         if (!clause.hasWork) return false
         if (!clause.mode.isStandalone) return false
         if (!effect.isTriggered(index)) return false
+        // 誘発するのは、【条件】の出来事（「〜した場合」）のどれかが、いま起きた出来事に当てはまるときだけ。
+        // 「自分のライフが8000以下である、またはこのカードが除外された場合」のように、状態と出来事を「または」で
+        // つないだ条件は、状態が当てはまるだけでは誘発しない（そうしないと、状態が続く間は、召喚・ドロー・自分の発動の
+        // どの出来事にも答えて発動し続ける）。状態の側は、出来事が当てはまったときの「または」として働く。
+        if (effect.triggersFor(index).none { matchesEvent(it, event, inst, controller) }) return false
+        // 効果は、自分自身の発動には答えない（「カードが発動した場合」の効果が、その発動でまた誘発しない）。
+        if (event.type == GameEventType.ACTIVATED && event.card === inst && event.clauseIndex == index) return false
         if (!canActivateFrom(inst, effectiveLocations(effect, index)) &&
             !leftFrom(inst, effectiveLocations(effect, index), event)
         ) {
@@ -5497,6 +5606,7 @@ class GameEngine(
      * 発動の入れ子と同じ数え方を使う（0 に戻ったところで [flushPendingAdvance] が適用する）。
      */
     private suspend fun <R> withPhaseHeld(block: suspend () -> R): R {
+        startOperationIfOutermost()
         activationDepth++
         try {
             return block()
