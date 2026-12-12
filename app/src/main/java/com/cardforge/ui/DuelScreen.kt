@@ -184,6 +184,8 @@ fun DuelTable(
     var showLog by remember { mutableStateOf(false) }
     var zoneViewer by remember { mutableStateOf<Pair<String, List<CardInstance>>?>(null) }
     var showSurrender by remember { mutableStateOf(false) }
+    // 「ターン終了」の確認に出す文。攻撃できるモンスターが残っているときだけ入る（設定で切れる）。
+    var endTurnWarning by remember { mutableStateOf<String?>(null) }
 
     // カードの詳細を開く。見ている人が知ってはいけないカード（相手の裏側のカード・手札）は開かない（決定14）。
     val inspect: (CardInstance) -> Unit = { card ->
@@ -315,7 +317,12 @@ fun DuelTable(
                             if (current != null) controller.act { declareAttack(current, null) }
                         },
                         onNextPhase = { controller.act { advancePhase() } },
-                        onEndTurn = { controller.act { endTurnImmediately() } }
+                        onEndTurn = {
+                            // まだ攻撃できるモンスターがいるのにターンを終えようとしたら、一度確かめる。
+                            val warning = if (settings.confirmEndTurn) engine.endTurnCheck(bottom).sentence else null
+                            if (warning != null) endTurnWarning = warning
+                            else controller.act { endTurnImmediately() }
+                        }
                     )
 
                     ZoneRow(
@@ -455,6 +462,20 @@ fun DuelTable(
     // 演出が一段落してから出す。相手のカードの発動を見てから答えられるように。
     controller.pendingPrompt?.takeIf { settled }?.let { prompt ->
         PromptDialog(prompt = prompt, master = master, controller = controller)
+    }
+
+    endTurnWarning?.let { warning ->
+        ConfirmDialog(
+            title = "ターンを終了しますか？",
+            message = warning,
+            confirmLabel = "終了する",
+            danger = false,
+            onConfirm = {
+                endTurnWarning = null
+                controller.act { endTurnImmediately() }
+            },
+            onDismiss = { endTurnWarning = null }
+        )
     }
 
     if (showSurrender) {

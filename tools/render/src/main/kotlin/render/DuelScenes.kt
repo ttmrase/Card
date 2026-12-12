@@ -47,6 +47,7 @@ object DuelScenes {
             put("duel-options${size.suffix}") { optionPrompts("duel-options${size.suffix}", size) }
             put("duel-response${size.suffix}") { responsePrompts("duel-response${size.suffix}", size) }
             put("duel-hidden${size.suffix}") { hiddenCards("duel-hidden${size.suffix}", size) }
+            put("duel-endturn${size.suffix}") { endTurnConfirm("duel-endturn${size.suffix}", size) }
         }
         // 戻る（デスクトップでは Esc）の扱い。見た目ではなく振る舞いの確認なので、大きさは1つだけ。
         put("duel-back") { backPresses("duel-back", sizes.first()) }
@@ -717,7 +718,9 @@ object DuelScenes {
         val repo = freshRepository()
         val c = stagedDuel(repo, versusAi)
         val s = c.state
-        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+        // ここで見るのは2回押しの扱い。「ターン終了」の前の確認は切っておく（確認は duel-endturn で見る）。
+        val noConfirm = com.cardforge.data.AppSettings(confirmEndTurn = false)
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}, settings = noConfirm) }) {
             advance(300)
             val before = s.turn
             println("$name before: turn=${s.turn} player=${s.turnPlayerIndex} phase=${s.phase} busy=${c.busy}")
@@ -744,6 +747,54 @@ object DuelScenes {
                 check(s.turn == before + 1) { "あとからターンが進んだ" }
             }
         }
+    }
+
+    /**
+     * 「ターン終了」の前の確認（duel-ux-07）。まだ攻撃できるモンスターがいれば、共通の確認ダイアログで聞く。
+     * 「キャンセル」ならターンはそのまま、「終了する」でターンが終わる。攻撃できるモンスターがいなければ聞かずに終わる。
+     */
+    private fun endTurnConfirm(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val notes = mutableListOf<String>()
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(600)
+            val check = c.engine.endTurnCheck(s.players[0])
+            notes += "確認の文: ${check.sentence}（攻撃できる: ${check.attackers.map { it.card.name }}、通常召喚: ${check.canNormalSummon}）"
+            tap("ターン終了")
+            advance(400)
+            shot("1-confirm")
+            check(exists("ターンを終了しますか？")) { "確認が出ない" }
+            check(s.turn == 3) { "確認の前にターンが進んだ" }
+
+            tap("キャンセル")
+            advance(400)
+            check(!exists("ターンを終了しますか？") && s.turn == 3 && s.phase == Phase.MAIN1) { "キャンセルでターンが動いた" }
+            notes += "キャンセル: ターン${s.turn} ${s.phase.label}のまま"
+
+            tap("ターン終了")
+            advance(400)
+            tap("終了する")
+            advance(400)
+            check(s.turn == 4) { "「終了する」でターンが終わらない: ターン${s.turn}" }
+            notes += "終了する: ターン${s.turn}（${s.turnPlayer.name}のターン）"
+            waitForMyTurn(c)
+
+            // 攻撃できるモンスターがいなければ（バトルフェイズのあと）、聞かずに終わる。
+            s.phase = Phase.MAIN2
+            advance(400)
+            val turn = s.turn
+            val quiet = c.engine.endTurnCheck(s.players[0])
+            tap("ターン終了")
+            advance(200)
+            shot("2-no-confirm")
+            check(!exists("ターンを終了しますか？")) { "攻撃できるモンスターがいないのに確認が出た" }
+            check(s.turn == turn + 1) { "確認なしでターンが終わらない" }
+            notes += "メインフェイズ2: 確認なしでターン${turn}→${s.turn}（文: ${quiet.sentence}）"
+            println("$name ok")
+        }
+        note(name, notes)
     }
 
     /**

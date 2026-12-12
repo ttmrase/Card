@@ -5094,6 +5094,46 @@ class GameEngine(
         }
     }
 
+    /**
+     * [player] がいまターンを終えると逃すもの（[EndTurnCheck]）。盤面は変えない。
+     *
+     * 攻撃：バトルフェイズなら、いま攻撃を始められるモンスター（[canStartAttack]）。バトルフェイズの前
+     * （2ターン目以降のメインフェイズ1）なら、バトルフェイズに入ったとして同じ判定をしたもの。
+     * 通常召喚：この先にメインフェイズがあれば、そのフェイズで通常召喚かセットができる手札のモンスターがあるか
+     * （[canNormalSummon]）。どちらも「もしも」の盤面でフェイズだけを進めて、エンジンの判定をそのまま使う。
+     * ターンプレイヤーでない・決着がついているなら、何も逃さない。
+     */
+    fun endTurnCheck(player: PlayerState): EndTurnCheck {
+        if (state.finished || player !== state.turnPlayer) return EndTurnCheck()
+        val phase = state.phase
+        // この先にバトルフェイズがあるか（最初のターンには無い。advancePhase と同じ決まり）。
+        val battleAhead = phase == Phase.BATTLE ||
+            ((phase == Phase.DRAW || phase == Phase.MAIN1) && state.turn > 1)
+        val mainAhead: Phase? = when (phase) {
+            Phase.DRAW -> Phase.MAIN1
+            Phase.MAIN1, Phase.MAIN2 -> phase
+            Phase.BATTLE -> Phase.MAIN2
+            Phase.END -> null
+        }
+        fun attackers() = player.monsters.filter { canStartAttack(it) }
+        val attackers = when {
+            !battleAhead -> emptyList()
+            phase == Phase.BATTLE -> attackers()
+            else -> whatIf {
+                state.phase = Phase.BATTLE
+                attackers()
+            }
+        }
+        val summon = mainAhead != null && whatIf {
+            state.phase = mainAhead
+            player.hand.any {
+                it.card.kind == CardKind.MONSTER &&
+                    (canNormalSummon(it, player) || canNormalSummon(it, player, asSet = true))
+            }
+        }
+        return EndTurnCheck(attackers, summon)
+    }
+
     /** バトルフェイズを飛ばしてターンを終える。 */
     suspend fun endTurnImmediately() {
         if (state.finished) return
