@@ -559,7 +559,11 @@ private class CardChecker(
                 }
             }
 
-            is RestrictSummonAction -> action.filters.forEach { checkFilter(it, target) }
+            is RestrictSummonAction -> {
+                // 読み込むときに【制限】へ移すのは効果の直下だけ。場合分け・与える効果の中に残ったものは、エンジンが何もしない。
+                warning(target, LEGACY_SUMMON_LOCK_NOTE)
+                action.filters.forEach { checkFilter(it, target) }
+            }
             is RestrictAction -> action.filters.forEach { checkFilter(it, target) }
             is PermitAction -> action.filters.forEach { checkFilter(it, target) }
             is ExtraSummonAction, is AdvancePhaseAction, NegateAction -> Unit
