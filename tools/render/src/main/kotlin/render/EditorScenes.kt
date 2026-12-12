@@ -39,7 +39,10 @@ object EditorScenes {
         // 珍しい値も含めていくつもの形で本物のダイアログに入れて開き、
         // ①何も触らずに「決定」→ 元とまったく同じが返るか、②プレビューの文が元の値の文と同じか、
         // ③見えている欄を1つ変えて「決定」→ その欄だけが変わり、ダイアログが見せない値が残るか、を確かめる。
-        "editor-dialog-values" to { DialogValueScene.run() }
+        "editor-dialog-values" to { DialogValueScene.run() },
+        // 初期データの効果を全部「保存した効果」にし、本物のカード編集画面の「保存した効果」→「効果を追加」で
+        // 同じ種類のカードに足して保存する。保存したカードが validateCard に止められず、文に空の所が無いかを見る。
+        "editor-preset-append" to { editorPresetAppend() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -285,6 +288,68 @@ object EditorScenes {
         }
         out.println("editor-cost-roundtrip: $known KNOWN-FAIL (不具合として報告済み)")
         finish("editor-cost-roundtrip", items.size - known, failures)
+    }
+
+    // -----------------------------------------------------------------------
+
+    private fun editorPresetAppend() {
+        val repo = freshRepository()
+        val master = repo.library.master
+        val sources = repo.library.cards.filter { it.effect?.isEmpty == false }
+        val failures = mutableListOf<String>()
+        var currentId by mutableStateOf<String?>(null)
+        var generation by mutableStateOf(0)
+        var saves = 0
+        scene("editor-preset-append", {
+            currentId?.let { id -> key(id, generation) { CardEditScreen(repo, id, onBack = { saves++ }) } }
+        }) {
+            sources.forEachIndexed { i, source ->
+                // 同じ種類の、別のカードに足す（同じ種類が1枚だけなら、そのカード自身に）。
+                // （効果の欄は効果を持つカードにだけ出るので、効果を持つカードに足す。）
+                val sameKind = repo.library.cards.filter { it.kind == source.kind && !it.isToken && it.effect?.isEmpty == false }
+                val target = sameKind.firstOrNull { it.id != source.id } ?: source
+                val original = repo.library.card(target.id)!!
+                val label = "${i + 1} 「${source.name}」→「${target.name}」"
+                val problem = runCatching {
+                    // 保存した効果は1つだけにする（一覧は LazyColumn なので、画面の外の行はまだ作られていない）。
+                    repo.library.effectPresets.forEach { repo.deleteEffectPreset(it.id) }
+                    repo.saveEffectPreset("見本：" + source.name, source.effect!!)
+                    currentId = target.id
+                    generation++
+                    advance(300)
+                    tap("保存した効果"); advance(300)
+                    tapNow("効果を追加"); advance(300)
+                    val before = saves
+                    tapDesc("保存"); advance(300)
+                    val stored = repo.library.card(target.id)
+                    when {
+                        saves != before + 1 -> "保存されなかった"
+                        stored == null -> "保存後にカードが見つからない"
+                        stored.effect?.clauses?.size != (original.effect?.clauses?.size ?: 0) +
+                            source.effect!!.clauses.count { it.hasWork } -> "効果の数が合わない"
+                        else -> {
+                            val blocking = validateCard(stored, master, repo.library).filter { it.blocksSaving }
+                            val text = EffectTextRenderer.renderGenerated(stored, master)
+                            val empty = listOf("未設定", "－", "「」", "：。", "、、", "、。", "。。").filter { it in text } +
+                                Regex("【([^】]*)】(?=$| ／ | ⇒ |、|。)", RegexOption.MULTILINE).findAll(text)
+                                    .map { it.value }.filterNot { it in setOf("【任意】", "【強制】", "【誘発即時】") }
+                            when {
+                                blocking.isNotEmpty() -> "保存を止める問題: " + blocking.joinToString { it.text }
+                                empty.isNotEmpty() -> "文に空の所: $empty / $text"
+                                else -> null
+                            }
+                        }
+                    }
+                }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                report("editor-preset-append", label, problem, failures)
+                if (problem != null) shot("fail-${i + 1}")
+                // 次の見本のために、足す先のカードを元に戻す。
+                repo.upsertCard(original)
+            }
+            currentId = null
+            advance(100)
+        }
+        finish("editor-preset-append", sources.size, failures)
     }
 
     // -----------------------------------------------------------------------

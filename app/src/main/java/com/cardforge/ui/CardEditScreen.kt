@@ -600,10 +600,10 @@ fun CardEditScreen(
                 loadingPreset = false
             },
             onAppend = { preset ->
+                // 保存した効果の共通の【条件】【コスト】【制限】なども、足す効果に移して足す（model/PresetAppend.kt）。
+                // 以前は①②…だけをつなぎ、共通の指定を黙って捨てていた。
                 val current = card.effect ?: EffectText()
-                card = card.copy(
-                    effect = current.copy(clauses = current.clauses + preset.effect.clauses)
-                )
+                card = card.copy(effect = current.appendingPreset(preset.effect, card.kind))
                 loadingPreset = false
             },
             onDelete = { repository.deleteEffectPreset(it.id) },
