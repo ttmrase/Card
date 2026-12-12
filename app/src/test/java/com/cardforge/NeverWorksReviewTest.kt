@@ -202,4 +202,52 @@ class NeverWorksReviewTest {
         assertTrue(engine.activateCard(card, a))
         assertEquals("drew one card on activation", 1, a.hand.size)
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // F2: 与える効果の場合分けの中の処理は、場合分けの番号で呼ぶ。与える効果の中の「効果を与える」は「外して」と言う
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private val ownMonsters = CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL)
+
+    private fun giver(given: EffectClause) = monsterDef("授ける兵", effect(one(GrantEffectAction(ownMonsters, given), mode = ActivationMode.CONTINUOUS)))
+
+    @Test
+    fun `a problem in a branch of a given effect names the branch and the step`() {
+        val graveStat = ModifyStatAction(CardScope(zone = ZoneType.GRAVEYARD, count = 1), StatKind.ATK, 500)
+        val def = giver(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)),
+            branches = listOf(EffectBranch(), EffectBranch(actions = listOf(DrawAction(PlayerRef.SELF, 1), graveStat)))))
+        val note = coded(def, IssueCode.OFF_FIELD_TARGET).single()
+        assertTrue(note.inGrantedEffect)
+        assertEquals(IssueTarget.Clause(0, EffectPart.STEP, 0), note.target)
+        assertTrue(note.message, note.message.startsWith("与える効果の場合分けの2つ目の、2つ目の処理：「攻撃力・守備力を変化させる」"))
+        // 本文の処理は、これまでどおり「与える効果のi番目の処理」。
+        val main = giver(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1), graveStat)))
+        assertTrue(coded(main, IssueCode.OFF_FIELD_TARGET).single().message.startsWith("与える効果の2つ目の処理："))
+    }
+
+    @Test
+    fun `a grant inside a given effect is told to be removed, since moving it only leads to another warning`() = runBlocking {
+        val inner = GrantEffectAction(CardScope(selfOnly = true), EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1))))
+        val inBranch = giver(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)), branches = listOf(EffectBranch(actions = listOf(inner)))))
+        val note = coded(inBranch, IssueCode.GRANT_NOT_CONTINUOUS).single()
+        assertTrue(note.inGrantedEffect)
+        assertEquals("与える効果の場合分けの1つ目の、1つ目の処理：与える効果の中では「効果を与える」は使えません（何も与えません）。外してください。", note.message)
+
+        // 以前の「「永続」の効果に移してください」に従うと、別の「働かない」注意になる（堂々巡り）。
+        val madeContinuous = giver(EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(ModifyStatAction(CardScope(selfOnly = true), StatKind.ATK, 100)),
+            branches = listOf(EffectBranch(actions = listOf(inner)))))
+        assertEquals(1, coded(madeContinuous, IssueCode.CONTINUOUS_BRANCH).size)
+        val movedUp = giver(EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(inner)))
+        assertEquals(1, coded(movedUp, IssueCode.GRANT_INSIDE_GRANT).size)
+
+        // 場合分けに「効果を与える」がある与える効果そのものは与えられる（エンジンが外すのは本文にあるときだけ）が、
+        // その「効果を与える」は何も与えない。
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(3) { inst(monsterDef("山札$it")) }
+        a.monsterZones[0] = inst(inBranch)
+        val receiver = inst(monsterDef("受け取る兵"))
+        a.monsterZones[1] = receiver
+        assertEquals(1, engine.effectOf(receiver)?.clauses?.size)
+    }
 }

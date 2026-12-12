@@ -104,7 +104,7 @@ internal class EngineRuleChecker(
 
         val required = requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
         clause.actions.forEachIndexed { i, action ->
-            checkActivatedStep(action, at(EffectPart.STEP, i), required = i in required, ownClause = true, granted = null)
+            checkActivatedStep(action, at(EffectPart.STEP, i), required = i in required, ownClause = true, grantedAt = null)
         }
         clause.branches.forEachIndexed { b, branch ->
             branch.conditions.forEachIndexed { i, condition ->
@@ -116,7 +116,7 @@ internal class EngineRuleChecker(
             branch.actions.forEachIndexed { i, action ->
                 checkActivatedStep(
                     action, IssueTarget.Clause(index, EffectPart.STEP, i, b),
-                    required = false, ownClause = true, granted = null
+                    required = false, ownClause = true, grantedAt = null
                 )
             }
         }
@@ -155,22 +155,30 @@ internal class EngineRuleChecker(
      * そういう処理に当てはまるカードが決して無いなら、効果そのものが発動できない。
      * [ownClause] が false（与える効果の中）なら「このカード」が誰かは受け取ったカードで決まるので、
      * 「このカード自身」を指す処理は見ない。
+     * [grantedAt] は、与える効果の中の処理なら、その処理の呼び名（「与える効果の2つ目の処理：」）。[target] は与える処理なので、
+     * どの処理のことかは文の頭で言う。
      */
     private fun checkActivatedStep(
         action: Action,
         target: IssueTarget,
         required: Boolean,
         ownClause: Boolean,
-        granted: Int?
+        grantedAt: String?
     ) {
-        val inGranted = granted != null
-        val prefix = if (granted == null) "" else "与える効果の${granted + 1}つ目の処理："
+        val inGranted = grantedAt != null
+        val prefix = grantedAt.orEmpty()
         when (action) {
             // 効果の付与・処理の差し替えは、永続の効果からしか読まれない（発動した効果ではログに一言書くだけ）。
             is GrantEffectAction -> warn(
                 target, IssueCode.GRANT_NOT_CONTINUOUS,
-                prefix + "「効果を与える」は、発動タイプが「永続」の効果でだけ働きます。この効果では何も与えません。" +
-                    "「永続」の効果に移してください。",
+                if (inGranted) {
+                    // 与える効果の中では、どうしても働かない。「永続」に移すよう勧めると、与える効果の中の「効果を与える」
+                    // （GRANT_INSIDE_GRANT: 与える効果ごと与えられない）や永続の場合分け（CONTINUOUS_BRANCH）になり、堂々巡りになる。
+                    prefix + "与える効果の中では「効果を与える」は使えません（何も与えません）。外してください。"
+                } else {
+                    "「効果を与える」は、発動タイプが「永続」の効果でだけ働きます。この効果では何も与えません。" +
+                        "「永続」の効果に移してください。"
+                },
                 inGranted = inGranted
             )
 
@@ -361,11 +369,15 @@ internal class EngineRuleChecker(
         }
         val required = requiredSteps(given.actions, given.optionalSteps, given.linkedSteps)
         given.actions.forEachIndexed { i, step ->
-            checkActivatedStep(step, target, required = i in required, ownClause = false, granted = i)
+            checkActivatedStep(step, target, required = i in required, ownClause = false, grantedAt = "与える効果の${i + 1}つ目の処理：")
         }
-        given.branches.forEach { branch ->
+        // 場合分けの中の処理は、場合分けの番号も言う（以前は「与える効果のi番目の処理」と言い、本文の処理と取り違えた）。
+        given.branches.forEachIndexed { b, branch ->
             branch.actions.forEachIndexed { i, step ->
-                checkActivatedStep(step, target, required = false, ownClause = false, granted = i)
+                checkActivatedStep(
+                    step, target, required = false, ownClause = false,
+                    grantedAt = "与える効果の場合分けの${b + 1}つ目の、${i + 1}つ目の処理："
+                )
             }
         }
     }
