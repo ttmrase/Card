@@ -2116,7 +2116,9 @@ class GameEngine(
             n <= 0 -> emptyList()
             scope.selection == SelectionMode.RANDOM -> pool.shuffled(random).take(n)
             else -> {
-                val least = if (scope.upTo) 0 else n
+                // コストの「〜まで」は1枚以上を選ぶ（[pickCostCards] と同じ）。0枚を許すと、やめられる問い合わせで
+                // 「何も選ばない」と「やめる」の区別がつかない。
+                val least = if (scope.upTo) (if (forCost) 1 else 0) else n
                 val answer = askCards(
                     controller.index,
                     (if (forCost) "コスト：" else "") + "相手に見せるカードを" + (if (scope.upTo) "${n}枚まで" else "${n}枚") + "選択",

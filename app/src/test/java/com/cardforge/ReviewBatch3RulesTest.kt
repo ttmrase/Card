@@ -148,6 +148,22 @@ class ReviewBatch3RulesTest {
         assertTrue("nothing was shown: ${state.log}", state.log.none { it.contains("見せた") || it.contains("発動。") })
     }
 
+    @Test
+    fun `an up-to reveal cost asks for at least one card so that choosing nothing means cancel`() = runBlocking {
+        val ui = Scripted()
+        val (state, engine) = scriptedGame(ui)
+        val a = state.players[0]
+        a.deck += List(2) { monster("山札$it") }
+        a.hand += monster("竜A")
+        val card = spell("竜の証", DrawAction(PlayerRef.SELF, 1), costs = listOf(RevealCost(CardScope(who = PlayerRef.SELF,
+            zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.MONSTER)), count = 1, upTo = true))))
+        a.hand += card
+        assertTrue(engine.activateCard(card, a))
+        val q = ui.of(PromptPurpose.COST).single()
+        assertEquals("「〜まで」でも1枚以上（0枚ではやめると区別できない）", 1, q.min)
+        assertTrue(state.log.any { it.contains("「竜A」を相手に見せた") })
+    }
+
     // --- RG-6: 見せたのは「その領域にある限り」 ----------------------------------------------------
 
     @Test
