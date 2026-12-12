@@ -1,5 +1,6 @@
 package render
 
+import androidx.activity.compose.BackPresses
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -23,7 +24,10 @@ object LibraryScenes {
         "lib-master-names" to { masterNames() },
         // デッキ編集の下書き（DeckDraftSaver）: 画面を作り直しても（アプリが裏で終了されて戻ったときと同じ）、
         // 保存していない編集が残る。保存はしていないので、ライブラリは変わらない。
-        "lib-deck-draft" to { deckDraft() }
+        "lib-deck-draft" to { deckDraft() },
+        // デッキ編集の「戻る」（lib-04）: 変えていなければそのまま戻る。変えていれば確かめる
+        // （編集を続ける／保存せずに戻る／保存して戻る）。端末の「戻る」も左上の矢印も同じ。
+        "lib-deck-back" to { deckBack() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -67,6 +71,76 @@ object LibraryScenes {
             shot("2-after-recreate")
             out.println("CHECK lib-deck-draft before=$before edited=$edited restored=$restored kept: ${edited == restored && edited != before}")
             out.println("CHECK lib-deck-draft library unchanged (not saved): ${repo.library.decks.first() == deck}")
+        }
+    }
+
+    private fun deckBack() {
+        val sizes = listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))
+        for ((tag, size) in sizes) {
+            val (w, h, fs) = size
+            fun countText(s: Scene) = s.dumpTexts().firstOrNull { it.contains(" / 60枚") }
+
+            // 1) 何も変えていなければ、確かめずにそのまま戻る。端末の「戻る」はこの画面では受けず、
+            //    アプリの画面の重なり（AppRoot）がそのまま1つ戻す。矢印は onBack をすぐ呼ぶ。
+            run {
+                val repo = freshRepository()
+                val deck = repo.library.decks.first()
+                var backs = 0
+                sceneAt("lib-deck-back-$tag-a", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                    val taken = BackPresses.press(); advance(300)
+                    out.println("CHECK $tag unchanged: device Back is left to the app (not taken here), no question: ${!taken && !exists("保存していない変更があります")}")
+                    tapDesc("戻る"); advance(300)
+                    out.println("CHECK $tag unchanged: arrow leaves at once: ${backs == 1 && !exists("保存していない変更があります")}")
+                }
+            }
+
+            // 2) 2枚減らして端末の「戻る」→ 確かめる → 編集を続ける（そのまま）→ もう一度「戻る」→ 保存せずに戻る。
+            run {
+                val repo = freshRepository()
+                val deck = repo.library.decks.first()
+                var backs = 0
+                sceneAt("lib-deck-back-$tag-b", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                    tapDesc("1枚減らす", 0); advance(200)
+                    tapDesc("1枚減らす", 0); advance(200)
+                    val edited = countText(this)
+                    BackPresses.press(); advance(300)
+                    shot("1-asked")
+                    out.println("CHECK $tag edited ($edited): device Back asks: ${exists("保存していない変更があります") && backs == 0}")
+                    tapNow("編集を続ける"); advance(300)
+                    out.println("CHECK $tag keep editing: dialog closed, edits kept: ${!exists("保存していない変更があります") && countText(this) == edited && backs == 0}")
+                    BackPresses.press(); advance(300)
+                    tapNow("保存せずに戻る"); advance(300)
+                    out.println("CHECK $tag discard: left once, library unchanged: ${backs == 1 && repo.library.decks.first() == deck}")
+                }
+            }
+
+            // 3) 2枚減らして左上の矢印 → 確かめる → 保存して戻る（ライブラリが 58 枚になる）。
+            run {
+                val repo = freshRepository()
+                val deck = repo.library.decks.first()
+                var backs = 0
+                sceneAt("lib-deck-back-$tag-c", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                    tapDesc("1枚減らす", 0); advance(200)
+                    tapDesc("1枚減らす", 0); advance(200)
+                    tapDesc("戻る"); advance(300)
+                    out.println("CHECK $tag arrow asks too: ${exists("保存していない変更があります") && backs == 0}")
+                    tapNow("保存して戻る"); advance(300)
+                    val saved = repo.library.decks.first()
+                    out.println("CHECK $tag save and leave: left once, saved ${saved.size} cards: ${backs == 1 && saved.size == deck.size - 2}")
+                }
+            }
+
+            // 4) 新しいデッキ: 開いてすぐ戻るなら何も聞かず、何も保存しない。
+            run {
+                val repo = freshRepository()
+                var backs = 0
+                sceneAt("lib-deck-back-$tag-d", w, h, fs, content = { DeckEditScreen(repo, null) { backs++ } }) {
+                    val taken = BackPresses.press(); advance(300)
+                    tapDesc("戻る"); advance(300)
+                    out.println("CHECK $tag new deck untouched: no question, leaves at once, nothing saved: " +
+                        "${!taken && backs == 1 && !exists("保存していない変更があります") && repo.library.decks.size == 1}")
+                }
+            }
         }
     }
 

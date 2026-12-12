@@ -1,5 +1,6 @@
 package com.cardforge.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -148,10 +149,13 @@ fun DeckEditScreen(
     val master = library.master
     val original = remember(deckId) { deckId?.let { id -> library.decks.firstOrNull { it.id == id } } }
 
-    // 編集中のデッキは、ほかの画面へ行って戻ったときや、アプリが裏で終了されたときにも残す（DraftSavers.kt）。
-    var deck by rememberSaveable(deckId, stateSaver = DeckDraftSaver) {
-        mutableStateOf(original ?: Deck(id = newId(), name = "新しいデッキ"))
+    // 書き換えたかどうかを見るための、開いたときの中身。下書きと同じく保存状態に残す
+    // （新しいデッキの ID が作り直されて、何もしていないのに「保存していない変更があります」と聞かれないように）。
+    val initial = rememberSaveable(deckId, saver = DeckDraftSaver) {
+        original ?: Deck(id = newId(), name = "新しいデッキ")
     }
+    // 編集中のデッキは、ほかの画面へ行って戻ったときや、アプリが裏で終了されたときにも残す（DraftSavers.kt）。
+    var deck by rememberSaveable(deckId, stateSaver = DeckDraftSaver) { mutableStateOf(initial) }
     var query by remember { mutableStateOf("") }
     var kindFilter by remember { mutableStateOf<CardKind?>(null) }
     var categoryFilter by remember { mutableStateOf<String?>(null) }
@@ -182,14 +186,25 @@ fun DeckEditScreen(
         CardPreviewDialog(card = card, master = master, onDismiss = { preview = null })
     }
 
+    fun save() {
+        repository.upsertDeck(deck)
+        onBack()
+    }
+
+    // 保存していない書き換えがあるまま画面を離れようとしたら、一度確かめる（カード編集画面と同じ）。
+    // 以前は「戻る」で何も聞かずに編集を捨てていた（lib-04）。
+    val unsaved = deck != initial
+    var confirmingLeave by remember { mutableStateOf(false) }
+    fun leave() {
+        if (unsaved) confirmingLeave = true else onBack()
+    }
+    BackHandler(enabled = unsaved) { confirmingLeave = true }
+
     ScreenScaffold(
         title = "デッキ編集",
-        onBack = onBack,
+        onBack = ::leave,
         actions = {
-            IconButton(onClick = {
-                repository.upsertDeck(deck)
-                onBack()
-            }) {
+            IconButton(onClick = { save() }) {
                 Icon(Icons.Default.Check, contentDescription = "保存", tint = Gold)
             }
         }
@@ -269,6 +284,23 @@ fun DeckEditScreen(
                 }
             }
         }
+    }
+
+    if (confirmingLeave) {
+        UnsavedChangesDialog(
+            onSave = {
+                confirmingLeave = false
+                save()
+            },
+            onDiscard = {
+                confirmingLeave = false
+                onBack()
+            },
+            onKeepEditing = { confirmingLeave = false },
+            message = if (original == null) "このデッキはまだ保存されていません。" +
+                "このまま戻ると、入れたカードもデッキ名も残りません。"
+            else "戻ると、このデッキへの変更は保存されません。"
+        )
     }
 }
 
