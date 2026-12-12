@@ -20,7 +20,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.DuelNames
 import com.cardforge.data.LibraryRepository
+import com.cardforge.data.duelReadyDecks
+import com.cardforge.data.playablePart
+import com.cardforge.data.resolveSetup
+import com.cardforge.data.whyCannotAdd
 import com.cardforge.model.*
 import androidx.compose.ui.platform.LocalContext
 import com.cardforge.text.EffectTextRenderer
@@ -151,8 +156,10 @@ fun DeckEditScreen(
 
     // 書き換えたかどうかを見るための、開いたときの中身。下書きと同じく保存状態に残す
     // （新しいデッキの ID が作り直されて、何もしていないのに「保存していない変更があります」と聞かれないように）。
+    // もう無いカードとトークンは、ここで外しておく（どちらも下の一覧に出ず、ほかに外す手段が無い。
+    // 入ったままだとデュエルの設定で選べない。保存すると外れる。data/DeckCheck.kt）。
     val initial = rememberSaveable(deckId, saver = DeckDraftSaver) {
-        original ?: Deck(id = newId(), name = "新しいデッキ")
+        original?.let { library.playablePart(it) } ?: Deck(id = newId(), name = "新しいデッキ")
     }
     // 編集中のデッキは、ほかの画面へ行って戻ったときや、アプリが裏で終了されたときにも残す（DraftSavers.kt）。
     var deck by rememberSaveable(deckId, stateSaver = DeckDraftSaver) { mutableStateOf(initial) }
@@ -171,8 +178,8 @@ fun DeckEditScreen(
     }
 
     fun add(cardId: String) {
-        if ((counts[cardId] ?: 0) >= DeckRules.MAX_COPIES) return
-        if (deck.size >= DeckRules.MAX_SIZE) return
+        // 同じカードは3枚まで、デッキは60枚まで（入れられない理由は data/DeckCheck.kt の whyCannotAdd）。
+        if (library.whyCannotAdd(deck, cardId) != null) return
         deck = deck.copy(cardIds = deck.cardIds + cardId)
     }
 
@@ -361,13 +368,16 @@ fun DuelSetupScreen(
     onStart: (DuelConfig) -> Unit
 ) {
     val library = repository.library
-    val usable = library.decks.filter { it.size >= DeckRules.MIN_SIZE }
+    // デュエルに使えるデッキ（20〜60枚、同じカードは3枚まで、もう無いカードとトークンが入っていない）。
+    val usable = library.duelReadyDecks()
+    // 前回の設定から始める。消されたデッキや使えなくなったデッキは、使える最初のデッキにする（lib-09）。
+    val start = remember { library.resolveSetup(repository.settings.lastSetup) }
 
-    var deckA by remember { mutableStateOf(usable.firstOrNull()) }
-    var deckB by remember { mutableStateOf(usable.firstOrNull()) }
-    var versusAi by remember { mutableStateOf(true) }
+    var deckA by remember { mutableStateOf(start.deckA) }
+    var deckB by remember { mutableStateOf(start.deckB) }
+    var versusAi by remember { mutableStateOf(start.versusAi) }
     // 0 = プレイヤー1、1 = 相手、null = ランダム。
-    var firstPlayer by remember { mutableStateOf<Int?>(0) }
+    var firstPlayer by remember { mutableStateOf(start.firstPlayer) }
 
     ScreenScaffold(title = "デュエル準備", onBack = onBack) { padding ->
         Column(
@@ -445,12 +455,17 @@ fun DuelSetupScreen(
                 onClick = {
                     val a = deckA ?: return@Button
                     val b = deckB ?: return@Button
+                    val choice = start.copy(versusAi = versusAi, firstPlayer = firstPlayer, deckA = a, deckB = b)
+                    // 次に開いたときのために覚えておく。
+                    repository.updateSettings { it.copy(lastSetup = choice.toLastSetup()) }
+                    // 2人で交代するときは「1P」「2P」（デュエル画面で見分けられる短い名前。lib-21）。
+                    val (nameA, nameB) = DuelNames.resolve(versusAi, choice.nameA, choice.nameB)
                     onStart(
                         DuelConfig(
                             deckAId = a.id,
                             deckBId = b.id,
-                            playerAName = if (versusAi) "あなた" else "プレイヤー1",
-                            playerBName = if (versusAi) "AI" else "プレイヤー2",
+                            playerAName = nameA,
+                            playerBName = nameB,
                             versusAi = versusAi,
                             firstPlayer = firstPlayer
                         )

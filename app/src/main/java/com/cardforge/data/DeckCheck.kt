@@ -1,0 +1,275 @@
+package com.cardforge.data
+
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.model.Deck
+import com.cardforge.model.DeckRules
+import com.cardforge.model.Library
+
+// ---------------------------------------------------------------------------
+// デッキを調べる（lib-03 / lib-08 / lib-09 / lib-17）: 中身の内訳、デュエルに使えない理由、
+// 1枚足せない理由、一覧の1行、デュエルに使えるデッキ。
+//
+// 決まりは DeckRules（20〜60枚、同じカードは3枚まで）。デュエルを始める画面（DuelSetupScreen）は
+// [duelReadyDecks] に入るデッキだけを選ばせる。だから「[deckProblems] が空」＝「デュエルを始められる」
+// （DeckCheckTest が、デュエルの初期状態を作って確かめる）。
+//
+// 数え方:
+// - 枚数は「デュエルで使える枚数」＝ライブラリにあって、トークンでないカードの枚数。デュエルの山札
+//   （GameSetup.build）は、もう無いカードを黙って飛ばすので、デッキに書かれた ID の数とずれることがある。
+// - 「同じカード」は同じ ID のカード（デッキ編集画面と同じ数え方）。名前が同じでも別に作ったカードは別に数える。
+// - もう無いカード（消したカード、取り込まなかったカード）とトークンは、それだけでデュエルに使えない理由になる。
+//   どちらもデッキ編集画面の一覧には出ないので、編集画面は開いたときにそれを外す（[playablePart]）。
+// ---------------------------------------------------------------------------
+
+/** デュエルに使えない理由の種類。 */
+enum class DeckProblemKind {
+    /** 20枚に足りない。 */
+    TOO_FEW,
+
+    /** 60枚を超えている。 */
+    TOO_MANY,
+
+    /** 同じカードが4枚以上。カード1種類ごとに1つ。 */
+    TOO_MANY_COPIES,
+
+    /** もう無いカードが入っている。 */
+    MISSING_CARDS,
+
+    /** トークンが入っている。 */
+    TOKENS
+}
+
+/**
+ * デッキがデュエルに使えない理由の1つ。
+ * [message] は画面にそのまま出せる文（何がいけないか、どうすればよいか）。
+ * [short] はデッキの行などに添える短い形（「あと1枚」）。[cardIds] は関わるカード。
+ */
+data class DeckProblem(
+    val kind: DeckProblemKind,
+    val message: String,
+    val short: String,
+    val cardIds: List<String> = emptyList()
+)
+
+/** モンスターのレベルごとの枚数。 */
+data class LevelCount(val level: Int, val count: Int)
+
+/** モンスターの属性ごとの枚数。[attributeId] が null か消された属性なら、名前は「属性なし」。 */
+data class AttributeCount(val attributeId: String?, val name: String, val count: Int)
+
+/**
+ * デッキの中身の内訳。モンスター・魔法・罠とレベル・属性は、デュエルで使える分（[playable]）だけを数える。
+ */
+data class DeckComposition(
+    /** デッキに書かれている枚数（もう無いカード・トークンも含む）。 */
+    val listed: Int,
+    /** デュエルで使える枚数（ライブラリにあり、トークンでないカード）。 */
+    val playable: Int,
+    val monsters: Int,
+    val spells: Int,
+    val traps: Int,
+    /** 入っているトークンの枚数（デュエルには使えない）。 */
+    val tokens: Int,
+    /** もう無いカードの枚数。 */
+    val missing: Int,
+    /** モンスターのレベルごとの枚数（低い順。入っているレベルだけ）。 */
+    val levels: List<LevelCount>,
+    /** モンスターの属性ごとの枚数（属性の一覧の順。属性なしは最後）。 */
+    val attributes: List<AttributeCount>
+) {
+    /** ★4以下（リリース無しで召喚できる）。 */
+    val lowLevel: Int get() = levels.filter { it.level <= 4 }.sumOf { it.count }
+
+    /** ★5〜6（リリース1体）。 */
+    val midLevel: Int get() = levels.filter { it.level in 5..6 }.sumOf { it.count }
+
+    /** ★7以上（リリース2体）。 */
+    val highLevel: Int get() = levels.filter { it.level >= 7 }.sumOf { it.count }
+
+    /** レベル [level] のモンスターの枚数。 */
+    fun countAtLevel(level: Int): Int = levels.firstOrNull { it.level == level }?.count ?: 0
+
+    /** 「モンスター24・魔法12・罠6」。0枚の種類は書かない。何も無ければ空文字。 */
+    val kindLine: String
+        get() = listOfNotNull(
+            "モンスター$monsters".takeIf { monsters > 0 },
+            "魔法$spells".takeIf { spells > 0 },
+            "罠$traps".takeIf { traps > 0 }
+        ).joinToString("・")
+}
+
+/** デッキの行の1行目と状態。 */
+data class DeckSummary(
+    /** 「42枚（モンスター24・魔法12・罠6）」。 */
+    val line: String,
+    /** 「デュエルで使えます」「あと1枚でデュエルに使えます」「デュエルに使えません（トークン入り）」。 */
+    val status: String,
+    /** デュエルに使えるか（[deckProblems] が空）。 */
+    val ready: Boolean
+)
+
+/** カードを ID で引く表。デッキを何個も調べるときに、1回だけ作る。 */
+private fun Library.cardsById(): Map<String, CardDef> = cards.associateBy { it.id }
+
+/** デュエルで使えるカード（ライブラリにあり、トークンでない）。 */
+private fun CardDef?.isPlayable(): Boolean = this != null && !isToken
+
+/** [deck] の中身の内訳。 */
+fun Library.composition(deck: Deck): DeckComposition = composition(deck, cardsById())
+
+private fun Library.composition(deck: Deck, byId: Map<String, CardDef>): DeckComposition {
+    var monsters = 0
+    var spells = 0
+    var traps = 0
+    var tokens = 0
+    var missing = 0
+    val levels = sortedMapOf<Int, Int>()
+    val attributeCounts = linkedMapOf<String?, Int>()
+    for (id in deck.cardIds) {
+        val card = byId[id]
+        when {
+            card == null -> missing++
+            card.isToken -> tokens++
+            card.kind == CardKind.MONSTER -> {
+                monsters++
+                levels[card.level] = (levels[card.level] ?: 0) + 1
+                val attribute = card.attributeId?.takeIf { a -> master.attributes.any { it.id == a } }
+                attributeCounts[attribute] = (attributeCounts[attribute] ?: 0) + 1
+            }
+
+            card.kind == CardKind.SPELL -> spells++
+            else -> traps++
+        }
+    }
+    val attributes = master.attributes.mapNotNull { entry ->
+        attributeCounts[entry.id]?.let { AttributeCount(entry.id, entry.name, it) }
+    } + listOfNotNull(attributeCounts[null]?.let { AttributeCount(null, "属性なし", it) })
+    return DeckComposition(
+        listed = deck.cardIds.size,
+        playable = monsters + spells + traps,
+        monsters = monsters,
+        spells = spells,
+        traps = traps,
+        tokens = tokens,
+        missing = missing,
+        levels = levels.map { (level, count) -> LevelCount(level, count) },
+        attributes = attributes
+    )
+}
+
+/**
+ * [deck] をデュエルに使えない理由。空ならデュエルに使える（[canDuelWith]）。
+ * 並びは: 枚数が足りない／多すぎる → 同じカードが多すぎる（カードごと）→ もう無いカード → トークン。
+ */
+fun Library.deckProblems(deck: Deck): List<DeckProblem> = deckProblems(deck, cardsById())
+
+private fun Library.deckProblems(deck: Deck, byId: Map<String, CardDef>): List<DeckProblem> {
+    val problems = mutableListOf<DeckProblem>()
+    val playable = deck.cardIds.count { byId[it].isPlayable() }
+    if (playable < DeckRules.MIN_SIZE) {
+        val short = DeckRules.MIN_SIZE - playable
+        problems += DeckProblem(
+            DeckProblemKind.TOO_FEW,
+            "デュエルには${DeckRules.MIN_SIZE}枚以上必要です（いま${playable}枚。あと${short}枚入れてください）。",
+            "あと${short}枚"
+        )
+    }
+    if (playable > DeckRules.MAX_SIZE) {
+        val over = playable - DeckRules.MAX_SIZE
+        problems += DeckProblem(
+            DeckProblemKind.TOO_MANY,
+            "デッキは${DeckRules.MAX_SIZE}枚までです（いま${playable}枚。${over}枚減らしてください）。",
+            "${over}枚多い"
+        )
+    }
+    deck.cardIds.groupingBy { it }.eachCount().forEach { (id, count) ->
+        val card = byId[id]
+        if (card.isPlayable() && count > DeckRules.MAX_COPIES) {
+            problems += DeckProblem(
+                DeckProblemKind.TOO_MANY_COPIES,
+                "「${card!!.name}」が${count}枚入っています。同じカードは${DeckRules.MAX_COPIES}枚までです" +
+                    "（${count - DeckRules.MAX_COPIES}枚減らしてください）。",
+                "「${card.name}」が${count}枚",
+                listOf(id)
+            )
+        }
+    }
+    val missing = deck.cardIds.filter { byId[it] == null }
+    if (missing.isNotEmpty()) {
+        problems += DeckProblem(
+            DeckProblemKind.MISSING_CARDS,
+            "もう無いカードが${missing.size}枚入っています（消したカードか、取り込まなかったカードです）。" +
+                "デッキ編集で開いて保存すると外れます。",
+            "無いカード${missing.size}枚",
+            missing.distinct()
+        )
+    }
+    val tokens = deck.cardIds.distinct().mapNotNull { id -> byId[id]?.takeIf { it.isToken } }
+    if (tokens.isNotEmpty()) {
+        problems += DeckProblem(
+            DeckProblemKind.TOKENS,
+            "トークン${tokens.joinToString("") { "「${it.name}」" }}が入っています。" +
+                "トークンはデッキに入れられず、効果で出すものです。デッキ編集で開いて保存すると外れます。",
+            "トークン入り",
+            tokens.map { it.id }
+        )
+    }
+    return problems
+}
+
+/** [deck] でデュエルを始められるか（[deckProblems] が空）。 */
+fun Library.canDuelWith(deck: Deck): Boolean = deckProblems(deck).isEmpty()
+
+/** デュエルに使えるデッキ（ライブラリの並びのまま）。デュエルの設定画面は、この中からだけ選ばせる。 */
+fun Library.duelReadyDecks(): List<Deck> {
+    val byId = cardsById()
+    return decks.filter { deckProblems(it, byId).isEmpty() }
+}
+
+/**
+ * [deck] から、デュエルに使えないカード（もう無いカード・トークン）を外したもの。外すものが無ければ [deck] そのもの。
+ * デッキ編集画面は開いたときにこれを使う（どちらも編集画面の一覧には出ず、ほかに外す手段が無いため）。
+ */
+fun Library.playablePart(deck: Deck): Deck {
+    val byId = cardsById()
+    if (deck.cardIds.all { byId[it].isPlayable() }) return deck
+    return deck.copy(cardIds = deck.cardIds.filter { byId[it].isPlayable() })
+}
+
+/**
+ * [deck] に [cardId] をもう1枚入れられない理由。入れられるなら null。
+ * 理由の順: もう無いカード → トークン → デッキが60枚 → 同じカードが3枚。
+ */
+fun Library.whyCannotAdd(deck: Deck, cardId: String): String? {
+    val byId = cardsById()
+    val card = byId[cardId] ?: return "このカードは、もうありません。"
+    if (card.isToken) return "トークンはデッキに入れられません。効果で出して使います。"
+    if (deck.cardIds.count { byId[it].isPlayable() } >= DeckRules.MAX_SIZE) {
+        return "デッキは${DeckRules.MAX_SIZE}枚までです。"
+    }
+    if (deck.cardIds.count { it == cardId } >= DeckRules.MAX_COPIES) {
+        return "同じカードは${DeckRules.MAX_COPIES}枚までです。"
+    }
+    return null
+}
+
+/**
+ * デッキの一覧の行に出す1行目と状態。
+ * 例: line「42枚（モンスター24・魔法12・罠6）」、status「デュエルで使えます」／「あと1枚でデュエルに使えます」／
+ * 「デュエルに使えません（「X」が4枚・トークン入り）」。
+ */
+fun Library.deckSummary(deck: Deck): DeckSummary {
+    val byId = cardsById()
+    val composition = composition(deck, byId)
+    val problems = deckProblems(deck, byId)
+    val kinds = composition.kindLine
+    val line = "${composition.playable}枚" + if (kinds.isEmpty()) "" else "（$kinds）"
+    val status = when {
+        problems.isEmpty() -> "デュエルで使えます"
+        problems.size == 1 && problems[0].kind == DeckProblemKind.TOO_FEW ->
+            "${problems[0].short}でデュエルに使えます"
+        else -> "デュエルに使えません（${problems.joinToString("・") { it.short }}）"
+    }
+    return DeckSummary(line, status, problems.isEmpty())
+}

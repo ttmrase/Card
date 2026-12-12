@@ -8,9 +8,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
+import com.cardforge.data.DuelNames
+import com.cardforge.data.LastSetup
 import com.cardforge.data.MasterKind
+import com.cardforge.data.canDuelWith
 import com.cardforge.data.masterUsage
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.model.newId
 import com.cardforge.ui.DeckEditScreen
+import com.cardforge.ui.DuelConfig
+import com.cardforge.ui.DuelScreen
+import com.cardforge.ui.DuelSetupScreen
 import com.cardforge.ui.MasterDataScreen
 import java.io.FileDescriptor
 import java.io.FileOutputStream
@@ -27,7 +36,12 @@ object LibraryScenes {
         "lib-deck-draft" to { deckDraft() },
         // デッキ編集の「戻る」（lib-04）: 変えていなければそのまま戻る。変えていれば確かめる
         // （編集を続ける／保存せずに戻る／保存して戻る）。端末の「戻る」も左上の矢印も同じ。
-        "lib-deck-back" to { deckBack() }
+        "lib-deck-back" to { deckBack() },
+        // デュエルの設定（lib-09 / lib-21）: 前回の設定から始まり、始めると覚える。消されたデッキ・使えなくなった
+        // デッキは使える最初のデッキに戻る。2人で交代するときの名前は「1P」「2P」。
+        "lib-setup-last" to { setupLast() },
+        // デッキ編集を開くと、もう無いカードとトークン（一覧に出ず、ほかに外す手段が無い）を外す。保存すると直る。
+        "lib-deck-repair" to { deckRepair() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -141,6 +155,73 @@ object LibraryScenes {
                         "${!taken && backs == 1 && !exists("保存していない変更があります") && repo.library.decks.size == 1}")
                 }
             }
+        }
+    }
+
+    private fun setupLast() {
+        val sizes = listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))
+        for ((tag, size) in sizes) {
+            val (w, h, fs) = size
+            val repo = freshRepository()
+            val starter = repo.library.decks.first()
+            val second = starter.copy(id = newId(), name = "二つ目")
+            repo.upsertDeck(second)
+            // 前回: 2人で交代・先攻ランダム・プレイヤー1は「二つ目」、プレイヤー2はスターター。
+            repo.updateSettings {
+                it.copy(lastSetup = LastSetup(versusAi = false, firstPlayer = null, deckAId = second.id, deckBId = starter.id))
+            }
+            var started: DuelConfig? = null
+            sceneAt("lib-setup-last-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}) { started = it } }) {
+                shot("0-prefilled")
+                out.println("CHECK $tag prefilled decks: ${exists("二つ目（60枚）") && exists("スターターデッキ（60枚）")} hot-seat labels: ${exists("プレイヤー2")}")
+                if (tag == "400") {
+                    // 360x640・文字1.3倍では「デュエル開始」が押せない高さに潰れる（lib-01、UI の担当）。押すのは 400 だけ。
+                    tapNow("デュエル開始"); advance(300)
+                    val c = started
+                    out.println("CHECK $tag started: names=${c?.playerAName}/${c?.playerBName} decks ok=${c?.deckAId == second.id && c?.deckBId == starter.id} first=${c?.firstPlayer} versusAi=${c?.versusAi}")
+                    out.println("CHECK $tag remembered: ${repo.settings.lastSetup}")
+                }
+            }
+            // 2人で交代のデュエル画面: 名前の欄と頭文字の丸で、2人を見分けられるか（以前は2人とも「プレイヤー」「プ」）。
+            val (nameA, nameB) = DuelNames.resolve(versusAi = false)
+            val config = DuelConfig(starter.id, starter.id, nameA, nameB, versusAi = false, firstPlayer = 0)
+            sceneAt("lib-setup-last-$tag-duel", w, h, fs, content = { DuelScreen(repo, config) {} }) {
+                advance(1500)
+                shot("0")
+            }
+
+            // 前回のデッキが消された／使えなくなった（トークン入り）: 使える最初のデッキから始まる。
+            val repo2 = freshRepository()
+            val starter2 = repo2.library.decks.first()
+            val token = CardDef(id = newId(), name = "羊トークン", kind = CardKind.MONSTER, isToken = true)
+            repo2.upsertCard(token)
+            val broken = starter2.copy(id = newId(), name = "トークン入り", cardIds = starter2.cardIds.drop(1) + token.id)
+            repo2.upsertDeck(broken)
+            repo2.updateSettings { it.copy(lastSetup = LastSetup(deckAId = broken.id, deckBId = "deleted-deck")) }
+            sceneAt("lib-setup-last-$tag-fallback", w, h, fs, content = { DuelSetupScreen(repo2, {}) {} }) {
+                shot("0")
+                out.println("CHECK $tag fallback: starter chosen for both: ${dumpTexts().count { it == "スターターデッキ（60枚）" } == 2} broken deck not chosen: ${!exists("トークン入り（60枚）")}")
+            }
+        }
+    }
+
+    private fun deckRepair() {
+        val repo = freshRepository()
+        val starter = repo.library.decks.first()
+        val token = CardDef(id = newId(), name = "羊トークン", kind = CardKind.MONSTER, isToken = true)
+        repo.upsertCard(token)
+        val broken = starter.copy(cardIds = starter.cardIds.drop(2) + token.id + "deleted-card")
+        repo.upsertDeck(broken)
+        var backs = 0
+        scene("lib-deck-repair", { DeckEditScreen(repo, broken.id) { backs++ } }) {
+            shot("0")
+            val count = dumpTexts().firstOrNull { it.contains(" / 60枚") }
+            out.println("CHECK lib-deck-repair count shows the playable cards only: $count (listed ${broken.cardIds.size})")
+            val taken = BackPresses.press(); advance(300)
+            out.println("CHECK lib-deck-repair opening alone is not an unsaved change: ${!taken && !exists("保存していない変更があります")}")
+            tapDesc("保存"); advance(300)
+            val saved = repo.library.decks.first { it.id == broken.id }
+            out.println("CHECK lib-deck-repair saved: ${saved.cardIds == starter.cardIds.drop(2)} usable again: ${repo.library.canDuelWith(saved)} backs=$backs")
         }
     }
 
