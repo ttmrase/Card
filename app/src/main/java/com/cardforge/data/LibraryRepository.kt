@@ -251,10 +251,19 @@ class LibraryRepository internal constructor(
                 // 頼まれた時点の状態ではなく、いちばん新しい状態を書く。
                 // 続けて変えたとき、古い状態が後から書かれて残ることを防ぐ。
                 val latest = pendingLibrary ?: return@withLock
-                if (latest === writtenLibrary) return@withLock
+                if (latest === writtenLibrary) {
+                    // いまの状態は、もうファイルにある（書けなかった変更を「元に戻す」で取り消したときなど）。
+                    // 書き残しは無いので、「書けなかった」の知らせも下ろす。
+                    if (saveFailed) saveFailed = false
+                    deleteOrphanImages(latest)
+                    return@withLock
+                }
                 val written = runCatching { writeAtomically(file, json.encodeToString(latest)) }.isSuccess
                 // 書けなかったときは writtenLibrary を進めない。次の保存で、いちばん新しい状態をまた書く。
-                if (written) writtenLibrary = latest
+                if (written) {
+                    writtenLibrary = latest
+                    deleteOrphanImages(latest)
+                }
                 if (saveFailed == written) saveFailed = !written
                 // 読めなかったファイルの件は、承知のあと初めて書けたところで片付く。
                 // 書けなければ知らせを残し、元のファイルを再び守る（もう一度承知してもらうまで書かない）。
@@ -263,6 +272,74 @@ class LibraryRepository internal constructor(
                 }
             }
         }
+    }
+
+    // -- 元に戻す -------------------------------------------------------------
+    //
+    // 消す操作（カード・デッキ・属性など・保存した効果の削除、デッキを空にする、取り込み）は、直前の1回だけ元に戻せる。
+    // 戻し方は「操作の前のライブラリそのものに戻す」。一覧の並び・デッキの中の位置と枚数・ほかのカードからの参照・
+    // 属性などを外されたカードまで、操作の前とまったく同じになる。そのため、操作の後にライブラリを少しでも変えたら
+    // （別のカードを保存した、など）、もう戻せない（戻すと、その変更まで消えてしまうので）。
+    //
+    // イラスト: カードを消しても絵のファイルは消さない（以前から）。戻せる間は pruneUnusedImages も消さない。
+    // 取り込みで書いた絵は、取り込みを戻したあと、戻した状態がファイルに書けてから消す。
+    //
+    // 控えはメモリーにだけ置く。アプリを閉じると消え、次の起動では戻せない
+    // （ファイルに残すと、起動の間に何が変わったかを確かめられず、「まったく同じに戻す」を守れないため）。
+
+    /** 戻すための控え。[after] は操作の直後のライブラリ（いまのライブラリがこれでなければ、もう戻せない）。 */
+    private class UndoRecord(
+        val message: String,
+        val before: Library,
+        val after: Library,
+        /** 操作で新しく書いたイラスト（取り込み）。戻したら消す。 */
+        val createdImages: List<String>
+    )
+
+    private var undoRecord: UndoRecord? by mutableStateOf(null)
+
+    /** いまも戻せる控え。 */
+    private val liveUndo: UndoRecord? get() = undoRecord?.takeIf { it.after === library }
+
+    /**
+     * いま元に戻せる操作が何をしたかの短い文（「カード「X」を削除しました。」）。戻せるものが無ければ null。
+     * Compose の状態なので、画面はこれを見て「元に戻す」付きの知らせを出せる。
+     * 例: `repository.undoMessage?.let { text -> snackbar(text, "元に戻す") { repository.undo() } }`
+     */
+    val undoMessage: String? get() = liveUndo?.message
+
+    /**
+     * 直前の消す操作を元に戻し、保存する（library.json も操作の前の中身に戻る）。戻せなければ false。
+     * 戻した後の保存が書けなければ [saveFailed] が立つ（ほかの保存と同じ。[retrySave] で書き直せる）。
+     */
+    fun undo(): Boolean {
+        val record = liveUndo
+        undoRecord = null
+        if (record == null) return false
+        library = record.before
+        if (record.createdImages.isNotEmpty()) synchronized(orphanImages) { orphanImages += record.createdImages }
+        persist()
+        return true
+    }
+
+    /** 戻すための控えを捨てる（知らせを閉じたときなど）。 */
+    fun forgetUndo() {
+        undoRecord = null
+    }
+
+    /** いま済ませた操作を、[before] に戻せるように覚える。 */
+    private fun rememberUndo(message: String, before: Library, createdImages: List<String> = emptyList()) {
+        undoRecord = UndoRecord(message, before, library, createdImages)
+    }
+
+    /** 戻した取り込みで書いたイラスト。ファイルに書いた状態が使っていなければ消す。 */
+    private val orphanImages = mutableSetOf<String>()
+
+    private fun deleteOrphanImages(written: Library) {
+        val doomed = synchronized(orphanImages) { orphanImages.toList().also { orphanImages.clear() } }
+        if (doomed.isEmpty()) return
+        val used = written.cards.mapNotNull { it.imagePath }.toSet()
+        doomed.filterNot { it in used }.forEach { runCatching { File(it).delete() } }
     }
 
     private fun update(block: (Library) -> Library) {
@@ -278,14 +355,16 @@ class LibraryRepository internal constructor(
         else lib.copy(cards = lib.cards + card)
     }
 
-    fun deleteCard(cardId: String) = update { lib ->
-        // 消したカードはデッキからも取り除く。
-        lib.copy(
-            cards = lib.cards.filterNot { it.id == cardId },
-            decks = lib.decks.map { deck ->
-                deck.copy(cardIds = deck.cardIds.filterNot { it == cardId })
-            }
-        )
+    /**
+     * カードを消す。入っていたデッキからも外す。元に戻せる（[undo]）。
+     * 確かめの画面に出す影響は `repository.library.cardDeletionImpact(id)`。
+     */
+    fun deleteCard(cardId: String) {
+        val before = library
+        val impact = before.cardDeletionImpact(cardId) ?: return
+        library = before.withoutCard(cardId)
+        rememberUndo(UndoMessages.cardDeleted(impact), before)
+        persist()
     }
 
     fun duplicateCard(cardId: String): CardDef? {
@@ -303,8 +382,23 @@ class LibraryRepository internal constructor(
         else lib.copy(decks = lib.decks + deck)
     }
 
-    fun deleteDeck(deckId: String) = update { lib ->
-        lib.copy(decks = lib.decks.filterNot { it.id == deckId })
+    /** デッキを消す。元に戻せる（[undo]）。 */
+    fun deleteDeck(deckId: String) {
+        val before = library
+        val deck = before.decks.firstOrNull { it.id == deckId } ?: return
+        library = before.withoutDeck(deckId)
+        rememberUndo(UndoMessages.deckDeleted(deck), before)
+        persist()
+    }
+
+    /** デッキの中身を全部外す（デッキそのものは残る）。元に戻せる（[undo]）。 */
+    fun clearDeck(deckId: String) {
+        val before = library
+        val deck = before.decks.firstOrNull { it.id == deckId } ?: return
+        if (deck.cardIds.isEmpty()) return
+        library = before.withDeckCleared(deckId)
+        rememberUndo(UndoMessages.deckCleared(deck), before)
+        persist()
     }
 
     // -- マスターデータ -----------------------------------------------------
@@ -327,22 +421,34 @@ class LibraryRepository internal constructor(
         )
     }
 
-    fun deleteEffectPreset(id: String) = update { lib ->
-        lib.copy(effectPresets = lib.effectPresets.filterNot { it.id == id })
+    /** 保存した効果を消す。元に戻せる（[undo]）。 */
+    fun deleteEffectPreset(id: String) {
+        val before = library
+        val preset = before.effectPresets.firstOrNull { it.id == id } ?: return
+        library = before.copy(effectPresets = before.effectPresets.filterNot { it.id == id })
+        rememberUndo(UndoMessages.presetDeleted(preset.name), before)
+        persist()
     }
 
     /**
-     * マスター項目を削除し、それを参照しているカード側の参照も掃除する。
+     * マスター項目を削除し、それを参照しているカード側の参照も掃除する。元に戻せる（[undo]）。
      */
-    fun deleteMasterEntry(kind: MasterKind, entryId: String) = update { lib ->
-        val master = lib.master
+    fun deleteMasterEntry(kind: MasterKind, entryId: String) {
+        val before = library
+        val master = before.master
+        val entry = when (kind) {
+            MasterKind.ATTRIBUTE -> master.attributes
+            MasterKind.RACE -> master.races
+            MasterKind.CATEGORY -> master.categories
+            MasterKind.COUNTER -> master.counters
+        }.firstOrNull { it.id == entryId } ?: return
         val newMaster = when (kind) {
             MasterKind.ATTRIBUTE -> master.copy(attributes = master.attributes.filterNot { it.id == entryId })
             MasterKind.RACE -> master.copy(races = master.races.filterNot { it.id == entryId })
             MasterKind.CATEGORY -> master.copy(categories = master.categories.filterNot { it.id == entryId })
             MasterKind.COUNTER -> master.copy(counters = master.counters.filterNot { it.id == entryId })
         }
-        val newCards = lib.cards.map { card ->
+        val newCards = before.cards.map { card ->
             when (kind) {
                 MasterKind.ATTRIBUTE ->
                     if (card.attributeId == entryId) card.copy(attributeId = null) else card
@@ -359,7 +465,10 @@ class LibraryRepository internal constructor(
                 MasterKind.COUNTER -> card
             }
         }
-        lib.copy(master = newMaster, cards = newCards)
+        val changed = newCards.indices.count { newCards[it] !== before.cards[it] }
+        library = before.copy(master = newMaster, cards = newCards)
+        rememberUndo(UndoMessages.masterDeleted(kind, entry.name, changed), before)
+        persist()
     }
 
     // -- イラスト -----------------------------------------------------------
@@ -444,7 +553,8 @@ class LibraryRepository internal constructor(
         // 読めなかったデータの確認が済むまでは消さない。
         // いまの一覧は初期データなので、利用者の絵がすべて「使われていない」に見えてしまう。
         if (holdWrites) return
-        val used = library.cards.mapNotNull { it.imagePath }.toSet()
+        // 元に戻せる間は、消したカードの絵も「使っている」に数える（戻したときに絵が欠けないように）。
+        val used = (library.cards + liveUndo?.before?.cards.orEmpty()).mapNotNull { it.imagePath }.toSet()
         scope.launch {
             runCatching {
                 // 読めなかったファイルの写しが指している絵も残す。写しを後で読み直せたときに、絵が欠けないように。
@@ -518,10 +628,13 @@ class LibraryRepository internal constructor(
                 written[key] = target.absolutePath
             }
         }
-        val merged = mergeImport(library, current, choices, written)
+        val before = library
+        val merged = mergeImport(before, current, choices, written)
         merged.unusedImages.forEach { runCatching { File(it).delete() } }
-        if (merged.library !== library) {
+        if (merged.library !== before) {
             library = merged.library
+            // 取り込みも元に戻せる（上書きしたカードも、取り込む前のものに戻る）。
+            rememberUndo(merged.summary.message, before, written.values.filterNot { it in merged.unusedImages })
             persist()
         }
         return merged.summary
