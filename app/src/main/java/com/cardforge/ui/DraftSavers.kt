@@ -64,3 +64,26 @@ val DeckDraftSaver: Saver<Deck, String> = Saver(
     save = { encodeDeckDraft(it) },
     restore = { decodeDeckDraft(it) }
 )
+
+/**
+ * カード編集の1回で作ったイラストのファイル（取り込み・切り抜き）の一覧。下書きと同じく保存状態に残す
+ * （アプリが裏で終了されて戻ってきても、閉じるときに片付けられるように）。中身は改行でつないだ1つの文字列。
+ * 使い方: `var createdImages by rememberSaveable(cardId, stateSaver = ImagePathsSaver) { mutableStateOf(emptyList()) }`
+ */
+val ImagePathsSaver: Saver<List<String>, String> = Saver(
+    save = { it.joinToString("\n") },
+    restore = { text -> text.split('\n').filter { it.isNotEmpty() } }
+)
+
+/**
+ * カード編集を閉じるときに、片付けの候補として渡す絵（LibraryRepository.releaseImages に渡す）。
+ *
+ * [created] はこの編集で作った絵。[kept] は閉じた後にライブラリに残るカード
+ * （保存したなら保存したカード、破棄したなら開いたときのカード。新しいカードを破棄したなら null）。
+ * 残るカードが使う絵は渡さない。開いたときのカードが使っていた絵も、ここでは渡さない
+ * （保存して使わなくなったなら、保存したときにライブラリの側で候補になる。複製と同じ絵を使っていても、
+ * 片付けは使っているカードが無くなるまで待つ）。
+ * 例: `repository.releaseImages(editorImagesToRelease(createdImages, kept = saved))`
+ */
+fun editorImagesToRelease(created: List<String>, kept: CardDef?): List<String> =
+    created.distinct().filter { it != kept?.imagePath }

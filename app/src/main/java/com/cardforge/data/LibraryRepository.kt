@@ -35,7 +35,9 @@ class LibraryRepository internal constructor(
     private val filesDir: File,
     /** 端末の画像を読むのに使う。保存だけを試すテストでは null でよい。 */
     private val context: Context?,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    /** イラストの切り抜き。端末では BitmapFactory と Bitmap で行う。テストでは差し替える。 */
+    private val cropper: ImageCropper = BitmapImageCropper
 ) {
 
     constructor(context: Context) : this(
@@ -201,7 +203,10 @@ class LibraryRepository internal constructor(
 
         holdWrites = problem != null
         loadProblem = problem
-        library = loaded
+        synchronized(releasedImages) {
+            library = loaded
+            guardLibrary = loaded
+        }
         // 読めたものは、もうファイルにある。
         if (saved && problem == null) writtenLibrary = loaded
         // 初回起動時など、まだファイルが無ければ書き出しておく。
@@ -259,14 +264,15 @@ class LibraryRepository internal constructor(
                     // いまの状態は、もうファイルにある（書けなかった変更を「元に戻す」で取り消したときなど）。
                     // 書き残しは無いので、「書けなかった」の知らせも下ろす。
                     if (saveFailed) saveFailed = false
-                    deleteOrphanImages(latest)
+                    deleteReleasedImages(latest)
                     return@withLock
                 }
                 val written = runCatching { writeAtomically(file, json.encodeToString(latest)) }.isSuccess
                 // 書けなかったときは writtenLibrary を進めない。次の保存で、いちばん新しい状態をまた書く。
+                // 使わなくなった絵も、ファイルに書けるまでは消さない（ファイルの中のカードがまだ指している）。
                 if (written) {
                     writtenLibrary = latest
-                    deleteOrphanImages(latest)
+                    deleteReleasedImages(latest)
                 }
                 if (saveFailed == written) saveFailed = !written
                 // 読めなかったファイルの件は、承知のあと初めて書けたところで片付く。
@@ -285,8 +291,7 @@ class LibraryRepository internal constructor(
     // 属性などを外されたカードまで、操作の前とまったく同じになる。そのため、操作の後にライブラリを少しでも変えたら
     // （別のカードを保存した、など）、もう戻せない（戻すと、その変更まで消えてしまうので）。
     //
-    // イラスト: カードを消しても絵のファイルは消さない（以前から）。戻せる間は pruneUnusedImages も消さない。
-    // 取り込みで書いた絵は、取り込みを戻したあと、戻した状態がファイルに書けてから消す。
+    // イラスト: 消したカードの絵は、戻せる間は残す（戻したときに絵が欠けないように）。片付けは下の「イラストの片付け」。
     //
     // 控えはメモリーにだけ置く。アプリを閉じると消え、次の起動では戻せない
     // （ファイルに残すと、起動の間に何が変わったかを確かめられず、「まったく同じに戻す」を守れないため）。
@@ -295,9 +300,7 @@ class LibraryRepository internal constructor(
     private class UndoRecord(
         val message: String,
         val before: Library,
-        val after: Library,
-        /** 操作で新しく書いたイラスト（取り込み）。戻したら消す。 */
-        val createdImages: List<String>
+        val after: Library
     )
 
     private var undoRecord: UndoRecord? by mutableStateOf(null)
@@ -318,38 +321,114 @@ class LibraryRepository internal constructor(
      */
     fun undo(): Boolean {
         val record = liveUndo
-        undoRecord = null
-        if (record == null) return false
-        library = record.before
-        if (record.createdImages.isNotEmpty()) synchronized(orphanImages) { orphanImages += record.createdImages }
+        if (record == null) {
+            undoRecord = null
+            return false
+        }
+        // 取り込みで書いた絵など、戻した後のライブラリが使わない絵は、片付けの候補になる（commit の中で）。
+        commit(record.before, undo = null)
         persist()
         return true
     }
 
-    /** 戻すための控えを捨てる（知らせを閉じたときなど）。 */
+    /** 戻すための控えを捨てる（知らせを閉じたときなど）。控えだけが使っていた絵は、ここで片付けてよくなる。 */
     fun forgetUndo() {
-        undoRecord = null
+        synchronized(releasedImages) {
+            undoRecord = null
+            guardUndo = null
+        }
+        if (hasReleasedImages()) persist()
     }
 
-    /** いま済ませた操作を、[before] に戻せるように覚える。 */
-    private fun rememberUndo(message: String, before: Library, createdImages: List<String> = emptyList()) {
-        undoRecord = UndoRecord(message, before, library, createdImages)
-    }
-
-    /** 戻した取り込みで書いたイラスト。ファイルに書いた状態が使っていなければ消す。 */
-    private val orphanImages = mutableSetOf<String>()
-
-    private fun deleteOrphanImages(written: Library) {
-        val doomed = synchronized(orphanImages) { orphanImages.toList().also { orphanImages.clear() } }
-        if (doomed.isEmpty()) return
-        val used = written.cards.mapNotNull { it.imagePath }.toSet()
-        doomed.filterNot { it in used }.forEach { runCatching { File(it).delete() } }
+    /**
+     * ライブラリを [next] に替える。ライブラリを変えるときは、読み込み以外は必ずここを通す。
+     *
+     * [undo] が null でなければ、その文で「元に戻す」を覚える（[next] から、いまのライブラリに戻せる）。
+     * 替える前のライブラリにあって [next] に無いイラストは、片付けの候補にする（[releaseImages] と同じ扱い）。
+     * 片付けの確かめ（[deleteReleasedImages]、書く係のスレッド）と同じロックの中で、ライブラリと控えを一緒に替える。
+     * 別々に替えると、その間に確かめが入ったとき、消したカードの絵が「どこからも使われていない」に見えて消えてしまう。
+     */
+    private fun commit(next: Library, undo: String?) {
+        synchronized(releasedImages) {
+            val before = library
+            val dropped = imagePaths(before) - imagePaths(next)
+            library = next
+            guardLibrary = next
+            // ほかの変更は、それまでの「元に戻す」を終わらせる（戻すと、その変更まで消えてしまうので）。
+            val record = undo?.let { UndoRecord(it, before, next) }
+            undoRecord = record
+            guardUndo = record
+            dropped.filterTo(releasedImages, ::isOwnImage)
+        }
     }
 
     private fun update(block: (Library) -> Library) {
-        library = block(library)
+        commit(block(library), undo = null)
         persist()
     }
+
+    // -- イラストの片付け -------------------------------------------------------
+    //
+    // イラストのファイルは、どこからも使われなくなったときだけ消す（r-data-01）。
+    // 「使っている」に数えるもの: ファイルに書いたライブラリ・いまのライブラリ・まだ戻せる控え・読めなかったファイルの写し。
+    // 編集画面の下書きが指している絵は、ここからは見えない。そのため編集画面は、下書きを閉じるとき（保存・破棄）まで
+    // 自分で作った絵を渡さない（CardEditScreen。どの絵を渡すかは DraftSavers.kt の editorImagesToRelease）。
+    // 候補はメモリーにだけ置く（アプリを閉じると忘れ、そのファイルは残る。消し過ぎるより、残る方を選ぶ）。
+    // 消すのは、アプリのイラストのフォルダーの中のファイルだけ。
+
+    /** 片付けの候補。どこからも使われなくなるまで残し、使われなくなったら消す。 */
+    private val releasedImages = mutableSetOf<String>()
+
+    /** 片付けの確かめで読む、いまのライブラリと控え（[releasedImages] のロックの中で読み書きする）。 */
+    private var guardLibrary: Library = Library()
+    private var guardUndo: UndoRecord? = null
+
+    private fun hasReleasedImages(): Boolean = synchronized(releasedImages) { releasedImages.isNotEmpty() }
+
+    /**
+     * もう要らないかもしれないイラストのファイルを渡す。いまのライブラリも、ファイルに書いたライブラリも、
+     * まだ戻せる控えも、読めなかったファイルの写しも使っていなければ消す（使われている間は消さずに待つ）。
+     *
+     * カードの編集画面が、閉じるときに「この編集で作ったが、保存したカードが使わない絵」を渡す。
+     * 例: `repository.releaseImages(editorImagesToRelease(createdImages, kept = savedCard))`
+     * 保存したカードが前に使っていた絵は、ここに渡さなくても、カードを保存したときに候補になる。
+     */
+    fun releaseImages(paths: Collection<String>) {
+        val own = paths.filter(::isOwnImage)
+        if (own.isEmpty()) return
+        synchronized(releasedImages) { releasedImages += own }
+        // 書くものが無くても、書く係に確かめてもらう（書けていない変更があれば、ついでに書き直す）。
+        persist()
+    }
+
+    /**
+     * 片付けの候補のうち、どこからも使われていないものを消す。書く係が、ライブラリを書けた後に呼ぶ。
+     * [written] はファイルにあるライブラリ。
+     */
+    private fun deleteReleasedImages(written: Library) {
+        synchronized(releasedImages) {
+            if (releasedImages.isEmpty()) return
+            val undo = guardUndo?.takeIf { it.after === guardLibrary }
+            val used = imagePaths(written) + imagePaths(guardLibrary) + undo?.let { imagePaths(it.before) }.orEmpty()
+            val unused = releasedImages.filterNot { it in used }
+            if (unused.isEmpty()) return
+            // 読めなかったファイルの写しが指している絵も残す。写しを後で読み直せたときに、絵が欠けないように。
+            val keptByBackups = brokenBackups().joinToString("\n") { runCatching { it.readText() }.getOrDefault("") }
+            unused.forEach { path ->
+                val f = File(path)
+                if (f.name in keptByBackups) return@forEach
+                runCatching { f.delete() }
+                if (!f.exists()) releasedImages -= path
+            }
+        }
+    }
+
+    private fun imagePaths(library: Library): Set<String> = library.cards.mapNotNullTo(HashSet()) { it.imagePath }
+
+    /** アプリのイラストのフォルダーの中のファイルか。それ以外（端末の写真など）は、決して消さない。 */
+    private fun isOwnImage(path: String): Boolean = runCatching {
+        File(path).absoluteFile.parentFile?.canonicalPath == imageDir.canonicalPath
+    }.getOrDefault(false)
 
     // -- カード -------------------------------------------------------------
 
@@ -366,8 +445,7 @@ class LibraryRepository internal constructor(
     fun deleteCard(cardId: String) {
         val before = library
         val impact = before.cardDeletionImpact(cardId) ?: return
-        library = before.withoutCard(cardId)
-        rememberUndo(UndoMessages.cardDeleted(impact), before)
+        commit(before.withoutCard(cardId), UndoMessages.cardDeleted(impact))
         persist()
     }
 
@@ -378,7 +456,7 @@ class LibraryRepository internal constructor(
      */
     fun duplicateCard(cardId: String): CardDef? {
         val result = library.duplicateIn(cardId) ?: return null
-        library = result.library
+        commit(result.library, undo = null)
         persist()
         return result.copy
     }
@@ -395,8 +473,7 @@ class LibraryRepository internal constructor(
     fun deleteDeck(deckId: String) {
         val before = library
         val deck = before.decks.firstOrNull { it.id == deckId } ?: return
-        library = before.withoutDeck(deckId)
-        rememberUndo(UndoMessages.deckDeleted(deck), before)
+        commit(before.withoutDeck(deckId), UndoMessages.deckDeleted(deck))
         persist()
     }
 
@@ -405,8 +482,7 @@ class LibraryRepository internal constructor(
         val before = library
         val deck = before.decks.firstOrNull { it.id == deckId } ?: return
         if (deck.cardIds.isEmpty()) return
-        library = before.withDeckCleared(deckId)
-        rememberUndo(UndoMessages.deckCleared(deck), before)
+        commit(before.withDeckCleared(deckId), UndoMessages.deckCleared(deck))
         persist()
     }
 
@@ -434,8 +510,7 @@ class LibraryRepository internal constructor(
     fun deleteEffectPreset(id: String) {
         val before = library
         val preset = before.effectPresets.firstOrNull { it.id == id } ?: return
-        library = before.copy(effectPresets = before.effectPresets.filterNot { it.id == id })
-        rememberUndo(UndoMessages.presetDeleted(preset.name), before)
+        commit(before.copy(effectPresets = before.effectPresets.filterNot { it.id == id }), UndoMessages.presetDeleted(preset.name))
         persist()
     }
 
@@ -498,8 +573,7 @@ class LibraryRepository internal constructor(
             }
         }
         val changed = newCards.indices.count { newCards[it] !== before.cards[it] }
-        library = before.copy(master = newMaster, cards = newCards)
-        rememberUndo(UndoMessages.masterDeleted(kind, entry.name, changed), before)
+        commit(before.copy(master = newMaster, cards = newCards), UndoMessages.masterDeleted(kind, entry.name, changed))
         persist()
     }
 
@@ -518,31 +592,18 @@ class LibraryRepository internal constructor(
         } ?: return null
 
         val scaled = downscale(bitmap)
-        val path = writeBitmap(scaled)
+        val path = writeBitmap(scaled, imageDir)
         if (scaled !== bitmap) scaled.recycle()
         bitmap.recycle()
         path
     }.getOrNull()
 
     /**
-     * 内部ストレージへ保存する。
+     * [sourcePath] の画像を、正規化された矩形（0.0〜1.0）で切り抜いて新しいファイルに保存し、その場所を返す。
      *
-     * 透過のある画像を JPEG にすると透明部分が黒く潰れてしまうので、
-     * その場合は PNG で保存してアルファを残す。
-     */
-    private fun writeBitmap(bitmap: Bitmap): String {
-        val transparent = bitmap.hasAlpha()
-        val target = File(imageDir, "${newId()}." + if (transparent) "png" else "jpg")
-        target.outputStream().use { output ->
-            if (transparent) bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-            else bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)
-        }
-        return target.absolutePath
-    }
-
-    /**
-     * [sourcePath] の画像を、正規化された矩形（0.0〜1.0）で切り抜いて保存する。
-     * 元のファイルは残さない。
+     * 元のファイルは消さない。以前はここで消していたが、元の絵は保存してあるカード自身（編集を破棄して戻ると
+     * それを指したまま）や、複製・取り込みで同じファイルを指している別のカードが使っていることがあり、
+     * その絵が消えていた（r-data-01）。使わなくなった絵は [releaseImages] で片付ける。
      */
     fun cropImage(
         sourcePath: String,
@@ -550,37 +611,15 @@ class LibraryRepository internal constructor(
         top: Float,
         width: Float,
         height: Float
-    ): String? = runCatching {
-        val source = BitmapFactory.decodeFile(sourcePath) ?: return null
+    ): String? = runCatching { cropper.crop(sourcePath, left, top, width, height, imageDir) }.getOrNull()
 
-        val x = (left * source.width).toInt().coerceIn(0, source.width - 1)
-        val y = (top * source.height).toInt().coerceIn(0, source.height - 1)
-        val w = (width * source.width).toInt().coerceIn(1, source.width - x)
-        val h = (height * source.height).toInt().coerceIn(1, source.height - y)
-
-        val cropped = Bitmap.createBitmap(source, x, y, w, h)
-        val scaled = downscale(cropped)
-        val path = writeBitmap(scaled)
-        if (scaled !== cropped) scaled.recycle()
-        if (cropped !== source) cropped.recycle()
-        source.recycle()
-        runCatching { File(sourcePath).delete() }
-        path
-    }.getOrNull()
-
-    private fun downscale(source: Bitmap): Bitmap {
-        val longest = maxOf(source.width, source.height)
-        if (longest <= MAX_IMAGE_SIZE) return source
-        val ratio = MAX_IMAGE_SIZE.toFloat() / longest
-        return Bitmap.createScaledBitmap(
-            source,
-            (source.width * ratio).toInt().coerceAtLeast(1),
-            (source.height * ratio).toInt().coerceAtLeast(1),
-            true
-        )
-    }
-
-    /** どのカードからも参照されていないイラストを削除する。 */
+    /**
+     * どのカードからも参照されていないイラストを、フォルダーごと見て削除する。
+     *
+     * アプリからは自動では呼ばない。アプリが裏で終了されて戻ってきたカード編集の下書きは、まだどのカードも
+     * 使っていない絵（取り込んだばかりの絵）を指していることがあり、起動のときに呼ぶとそれを消してしまう。
+     * ふだんの片付けは [releaseImages]（使わなくなった絵だけを、使われなくなってから消す）。
+     */
     fun pruneUnusedImages() {
         // 読めなかったデータの確認が済むまでは消さない。
         // いまの一覧は初期データなので、利用者の絵がすべて「使われていない」に見えてしまう。
@@ -664,9 +703,9 @@ class LibraryRepository internal constructor(
         val merged = mergeImport(before, current, choices, written)
         merged.unusedImages.forEach { runCatching { File(it).delete() } }
         if (merged.library !== before) {
-            library = merged.library
             // 取り込みも元に戻せる（上書きしたカードも、取り込む前のものに戻る）。
-            rememberUndo(merged.summary.message, before, written.values.filterNot { it in merged.unusedImages })
+            // 上書きで使われなくなった手元の絵は、戻せなくなってから片付く（commit）。
+            commit(merged.library, merged.summary.message)
             persist()
         } else if (saveFailed) {
             // 何も変わらなくても、前に書けなかった変更（前の取り込みなど）があれば書き直す。
@@ -709,11 +748,69 @@ class LibraryRepository internal constructor(
     }
 
     private companion object {
-        const val MAX_IMAGE_SIZE = 1024
-
         /** 読めなかった library.json の写しの名前の頭。 */
         const val BROKEN_PREFIX = "library.broken-"
     }
+}
+
+/** 取り込んだイラストの長辺（px）。端末の写真をそのまま抱えると、容量も書き出しファイルも重くなる。 */
+private const val MAX_IMAGE_SIZE = 1024
+
+/** イラストの切り抜き。端末では [BitmapImageCropper]。テストでは、ファイルを写すだけのものに差し替える。 */
+internal fun interface ImageCropper {
+    /**
+     * [sourcePath] の画像の矩形（0.0〜1.0）を切り抜いて [dir] に新しいファイルとして書き、その場所を返す。
+     * 読めなければ null。元のファイルには触れない。
+     */
+    fun crop(sourcePath: String, left: Float, top: Float, width: Float, height: Float, dir: File): String?
+}
+
+/** 端末での切り抜き（BitmapFactory で読み、長辺 [MAX_IMAGE_SIZE]px に縮めて書く）。 */
+private object BitmapImageCropper : ImageCropper {
+    override fun crop(sourcePath: String, left: Float, top: Float, width: Float, height: Float, dir: File): String? {
+        val source = BitmapFactory.decodeFile(sourcePath) ?: return null
+
+        val x = (left * source.width).toInt().coerceIn(0, source.width - 1)
+        val y = (top * source.height).toInt().coerceIn(0, source.height - 1)
+        val w = (width * source.width).toInt().coerceIn(1, source.width - x)
+        val h = (height * source.height).toInt().coerceIn(1, source.height - y)
+
+        val cropped = Bitmap.createBitmap(source, x, y, w, h)
+        val scaled = downscale(cropped)
+        val path = writeBitmap(scaled, dir)
+        if (scaled !== cropped) scaled.recycle()
+        if (cropped !== source) cropped.recycle()
+        source.recycle()
+        return path
+    }
+}
+
+private fun downscale(source: Bitmap): Bitmap {
+    val longest = maxOf(source.width, source.height)
+    if (longest <= MAX_IMAGE_SIZE) return source
+    val ratio = MAX_IMAGE_SIZE.toFloat() / longest
+    return Bitmap.createScaledBitmap(
+        source,
+        (source.width * ratio).toInt().coerceAtLeast(1),
+        (source.height * ratio).toInt().coerceAtLeast(1),
+        true
+    )
+}
+
+/**
+ * [dir] に新しい名前で保存する。
+ *
+ * 透過のある画像を JPEG にすると透明部分が黒く潰れてしまうので、
+ * その場合は PNG で保存してアルファを残す。
+ */
+private fun writeBitmap(bitmap: Bitmap, dir: File): String {
+    val transparent = bitmap.hasAlpha()
+    val target = File(dir, "${newId()}." + if (transparent) "png" else "jpg")
+    target.outputStream().use { output ->
+        if (transparent) bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        else bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)
+    }
+    return target.absolutePath
 }
 
 /** 属性などの名前が付けられなかった。message は画面にそのまま出せる文。 */

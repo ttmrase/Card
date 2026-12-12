@@ -61,12 +61,17 @@ fun CardEditScreen(
     var savingPreset by remember { mutableStateOf(false) }
     var loadingPreset by remember { mutableStateOf(false) }
 
+    // この編集で作った絵のファイル（取り込み・切り抜き）。下書きが指しているかもしれないので、画面を閉じるまで消さない。
+    // 閉じるときに、残るカードが使わないものを片付けに回す（finish）。下書きと同じく保存状態に残す。
+    var createdImages by rememberSaveable(cardId, stateSaver = ImagePathsSaver) { mutableStateOf(emptyList<String>()) }
+
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             val path = repository.importImage(uri)
             if (path != null) {
+                createdImages = createdImages + path
                 card = card.copy(imagePath = path)
                 // 取り込んだ直後に切り抜き画面を出す。
                 cropTarget = path
@@ -76,22 +81,31 @@ fun CardEditScreen(
         }
     }
 
+    /** 画面を閉じる。[kept] は閉じた後にライブラリに残るこのカード（破棄した新しいカードなら null）。 */
+    fun finish(kept: CardDef?) {
+        repository.releaseImages(editorImagesToRelease(createdImages, kept))
+        createdImages = emptyList()
+        onBack()
+    }
+
     fun save() {
         if (card.name.isBlank()) {
             error = "カード名を入力してください。"
             return
         }
-        repository.upsertCard(card.copy(name = card.name.trim()))
-        onBack()
+        val saved = card.copy(name = card.name.trim())
+        repository.upsertCard(saved)
+        finish(saved)
     }
 
     // 保存していない書き換えがあるまま画面を離れようとしたら、一度確かめる。
     val unsaved = card != initial
     var confirmingLeave by remember { mutableStateOf(false) }
     fun leave() {
-        if (unsaved) confirmingLeave = true else onBack()
+        if (unsaved) confirmingLeave = true else finish(original)
     }
-    BackHandler(enabled = unsaved) { confirmingLeave = true }
+    // 変えていなくても、この編集で作った絵があれば「戻る」を受けて片付ける（取り込んだ絵を削除した、など）。
+    BackHandler(enabled = unsaved || createdImages.isNotEmpty()) { leave() }
 
     ScreenScaffold(
         title = if (original == null) "カードを作成" else "カードを編集",
@@ -550,11 +564,14 @@ fun CardEditScreen(
             imagePath = path,
             onDismiss = { cropTarget = null },
             onConfirm = { rect ->
+                // 切り抜きは新しいファイルに書く。元の絵は保存してあるカードや複製が使っていることがあるので消さない。
                 val cropped = repository.cropImage(
                     path, rect.left, rect.top, rect.width, rect.height
                 )
-                if (cropped != null) card = card.copy(imagePath = cropped)
-                else error = "切り抜きに失敗しました。"
+                if (cropped != null) {
+                    createdImages = createdImages + cropped
+                    card = card.copy(imagePath = cropped)
+                } else error = "切り抜きに失敗しました。"
                 cropTarget = null
             }
         )
@@ -691,7 +708,7 @@ fun CardEditScreen(
                     TextButton(onClick = { confirmingLeave = false }) { Text("編集を続ける") }
                     TextButton(onClick = {
                         confirmingLeave = false
-                        onBack()
+                        finish(original)
                     }) { Text("破棄して戻る", color = MaterialTheme.colorScheme.error) }
                 }
             }
