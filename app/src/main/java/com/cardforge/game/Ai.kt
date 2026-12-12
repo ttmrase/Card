@@ -36,13 +36,29 @@ class AiInteraction(
         candidates: List<CardInstance>,
         min: Int,
         max: Int
+    ): List<CardInstance> = chooseCards(playerIndex, prompt, candidates, min, max, PromptInfo())
+
+    /**
+     * 説明付きの選択。[PromptInfo.hiddenCandidates] のカード（AI からは中身が見えない、相手の裏側のカードや手札）は、
+     * 攻撃力・守備力を見ずに並べる（強さは0とみなし、並んでいる順のまま）。本当の値で選ぶと、相手の裏側のカードや
+     * 手札のうち、いちばん強いものだけをいつも狙えてしまう（人には見えないものを AI だけが見ている）。
+     */
+    override suspend fun chooseCards(
+        playerIndex: Int,
+        prompt: String,
+        candidates: List<CardInstance>,
+        min: Int,
+        max: Int,
+        info: PromptInfo
     ): List<CardInstance> {
         if (candidates.isEmpty()) return emptyList()
 
         val ranked = candidates.sortedWith(
             compareByDescending<CardInstance> { card ->
                 val ownedByAi = state.ownerIndexOf(card) == aiIndex
-                val power = maxOf(card.atkValue, card.defValue)
+                // 見えないカードの強さは分からない。見えているカードの値だけを使う。
+                val known = !info.hides(card) && state.mayKnow(card, aiIndex)
+                val power = if (known) maxOf(card.atkValue, card.defValue) else 0
                 // 相手のカードは強いものから、自分のカードは弱いものから選ぶ。
                 if (ownedByAi) -power else power + 100_000
             }

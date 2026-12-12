@@ -69,6 +69,14 @@ class CardInstance(
      */
     var revealedUntilTurn by mutableIntStateOf(-1)
 
+    /**
+     * 持ち主（デッキに入れたプレイヤー）の番号。場を離れたカードは、いま操っているプレイヤーではなく
+     * 持ち主の墓地・除外ゾーン・手札・デッキへ行く（相手の墓地から特殊召喚したモンスターも、破壊されれば相手の墓地へ）。
+     * -1 はまだ決まっていない（テストで直接置いたカード）。エンジンが最初に動かすときに、そのときの場所の
+     * プレイヤーを持ち主にする。デュエルの準備（[GameSetup]）ではデッキの持ち主を入れる。
+     */
+    var ownerIndex: Int = -1
+
     /** [turn] の時点で相手にも見えているか。 */
     fun isRevealed(turn: Int): Boolean =
         revealedUntilTurn == PERMANENT_REVEAL || revealedUntilTurn >= turn
@@ -752,7 +760,7 @@ object GameSetup {
 
     private fun fillDeck(player: PlayerState, library: Library, deck: Deck, random: kotlin.random.Random) {
         val instances = deck.cardIds.mapNotNull { id ->
-            library.card(id)?.let { CardInstance(newId(), it) }
+            library.card(id)?.let { CardInstance(newId(), it).also { inst -> inst.ownerIndex = player.index } }
         }
         player.deck.addAll(instances.shuffled(random))
     }
