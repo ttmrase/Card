@@ -131,4 +131,75 @@ class NeverWorksReviewTest {
             requirement = MaterialRequirement.COUNT))))
         assertTrue(coded(byCount, IssueCode.MATERIAL_HIDDEN_LEVELS).isEmpty())
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // F4: 直し方の文が、カードのすることを変えない
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `a cost returning the card itself to the hand or deck is not told to become a graveyard cost`() = runBlocking {
+        fun withCost(destination: MoveDestination) = monsterDef("自己回収の兵", effect(one(DrawAction(PlayerRef.SELF, 1),
+            costs = listOf(MoveCost(CardScope(selfOnly = true), destination)))))
+        val toHand = coded(withCost(MoveDestination.HAND), IssueCode.SELF_MOVE_COST).single()
+        assertTrue(toHand.effectNeverRuns)
+        assertFalse(toHand.message, toHand.message.contains("このカードを墓地へ送る"))
+        assertTrue(toHand.message, toHand.message.contains("コストでこのカード自身を手札に戻すことはできません"))
+        assertTrue(toHand.message, toHand.message.contains("【効果】の最後に「手札に加える」（「この効果を持つカード自身を対象にする」）を入れてください"))
+        for (deck in listOf(MoveDestination.DECK_TOP, MoveDestination.DECK_BOTTOM)) {
+            val message = coded(withCost(deck), IssueCode.SELF_MOVE_COST).single().message
+            assertFalse(message, message.contains("このカードを墓地へ送る"))
+            assertTrue(message, message.contains("【効果】の最後に「デッキに戻す」"))
+        }
+        // 墓地・除外は、同じことをするコストの種類があるので、これまでどおりそれを勧める。
+        for (same in listOf(MoveDestination.GRAVEYARD, MoveDestination.BANISHED)) {
+            val message = coded(withCost(same), IssueCode.SELF_MOVE_COST).single().message
+            assertTrue(message, message.contains("コストの種類を「このカードを墓地へ送る」か「このカードを除外する」にしてください"))
+        }
+        // 与える効果の【コスト】も同じ。
+        val giver = monsterDef("授ける兵", effect(one(GrantEffectAction(
+            CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL),
+            EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)), costs = listOf(MoveCost(CardScope(selfOnly = true), MoveDestination.HAND)))),
+            mode = ActivationMode.CONTINUOUS)))
+        val given = coded(giver, IssueCode.SELF_MOVE_COST).single().message
+        assertTrue(given, given.contains("「手札に加える」") && !given.contains("このカードを墓地へ送る"))
+
+        // 勧めた書き方（ドローしてから、このカードを手札に加える）は働き、カードは手札に戻る。
+        val suggested = monsterDef("戻る兵", effect(one(DrawAction(PlayerRef.SELF, 1), ToHandAction(CardScope(selfOnly = true)))))
+        assertTrue(issues(suggested).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(2) { inst(monsterDef("山札$it")) }
+        val card = inst(suggested)
+        a.monsterZones[0] = card
+        assertTrue(engine.activateCard(card, a))
+        assertTrue("the card went back to the hand", a.hand.any { it === card })
+        assertEquals(2, a.hand.size)
+    }
+
+    @Test
+    fun `a one-shot step in a spell's continuous effect is pointed to on-activation first, a monster's to optional or mandatory`() = runBlocking {
+        val spell = spellDef("永続の強欲", effect(one(DrawAction(PlayerRef.SELF, 1), mode = ActivationMode.CONTINUOUS)))
+        val spellNote = coded(spell, IssueCode.CONTINUOUS_ONE_SHOT).single().message
+        assertTrue(spellNote, spellNote.contains("発動タイプを「発動時」（カードを発動したときに処理する）か「任意」「強制」にしてください"))
+        val branched = spellDef("永続の場合分け", effect(EffectClause(mode = ActivationMode.CONTINUOUS,
+            actions = listOf(ModifyStatAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL), StatKind.ATK, 100)),
+            branches = listOf(EffectBranch(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))), kind = CardKind.TRAP)
+        val branchNote = coded(branched, IssueCode.CONTINUOUS_BRANCH).single().message
+        assertTrue(branchNote, branchNote.contains("「発動時」（カードを発動したときに処理する）か「任意」「強制」"))
+        val monster = monsterDef("永続の兵", effect(one(DrawAction(PlayerRef.SELF, 1), mode = ActivationMode.CONTINUOUS)))
+        val monsterNote = coded(monster, IssueCode.CONTINUOUS_ONE_SHOT).single().message
+        assertTrue(monsterNote, monsterNote.contains("発動タイプを「任意」か「強制」にしてください"))
+        assertFalse("monsters have no 発動時", monsterNote.contains("発動時"))
+
+        // 勧めた「発動時」は、魔法を発動したときに処理される（「任意」のように別に発動する効果にならない）。
+        val fixed = spell.copy(effect = effect(one(DrawAction(PlayerRef.SELF, 1), mode = ActivationMode.ON_ACTIVATION)))
+        assertTrue(issues(fixed).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(2) { inst(monsterDef("山札$it")) }
+        val card = inst(fixed)
+        a.hand += card
+        assertTrue(engine.activateCard(card, a))
+        assertEquals("drew one card on activation", 1, a.hand.size)
+    }
 }

@@ -46,7 +46,7 @@ internal class EngineRuleChecker(
             if (costUsed && isSelfMove(cost)) {
                 warn(
                     IssueTarget.Common(EffectPart.COST, i), IssueCode.SELF_MOVE_COST,
-                    SELF_MOVE_COST_TEXT + "この【コスト】が掛かる効果は、どれも発動できません。" + SELF_MOVE_COST_FIX,
+                    SELF_MOVE_COST_TEXT + "この【コスト】が掛かる効果は、どれも発動できません。" + selfMoveFix(cost),
                     effectNeverRuns = true
                 )
             }
@@ -71,7 +71,7 @@ internal class EngineRuleChecker(
                 if (isSelfMove(cost)) {
                     val tail = if (clause.mode.isOnActivation) "カードを発動しても、この効果は処理されません。"
                     else "この効果は発動できません。"
-                    warn(at(EffectPart.COST, i), IssueCode.SELF_MOVE_COST, SELF_MOVE_COST_TEXT + tail + SELF_MOVE_COST_FIX, effectNeverRuns = true)
+                    warn(at(EffectPart.COST, i), IssueCode.SELF_MOVE_COST, SELF_MOVE_COST_TEXT + tail + selfMoveFix(cost), effectNeverRuns = true)
                 }
             }
         }
@@ -96,7 +96,7 @@ internal class EngineRuleChecker(
                 warn(
                     IssueTarget.Clause(index, EffectPart.BRANCH, b), IssueCode.CONTINUOUS_BRANCH,
                     "永続の効果では、場合分けは使われません（中の処理は行われません）。" +
-                        "場合分けを使うなら、別の効果にして発動タイプを「任意」か「強制」にしてください。"
+                        "場合分けを使うなら、別の効果にして発動タイプを${activatedModes()}にしてください。"
                 )
             }
             return
@@ -138,7 +138,7 @@ internal class EngineRuleChecker(
             else -> {
                 val message = if (granted == null) {
                     "永続の効果では、この処理は行われません（$CONTINUOUS_KINDS）。" +
-                        "この処理をするなら、別の効果にして発動タイプを「任意」か「強制」にしてください。"
+                        "この処理をするなら、別の効果にして発動タイプを${activatedModes()}にしてください。"
                 } else {
                     "与える効果は永続なので、その${granted + 1}つ目の処理は行われません（$CONTINUOUS_KINDS）。" +
                         "与える効果の発動タイプを「任意」か「強制」にしてください。"
@@ -352,10 +352,10 @@ internal class EngineRuleChecker(
             }
             return
         }
-        if (given.costs.any { isSelfMove(it) }) {
+        given.costs.firstOrNull { isSelfMove(it) }?.let { cost ->
             warn(
                 target, IssueCode.SELF_MOVE_COST,
-                "与える効果の【コスト】：" + SELF_MOVE_COST_TEXT + "与える効果は発動できません。" + SELF_MOVE_COST_FIX,
+                "与える効果の【コスト】：" + SELF_MOVE_COST_TEXT + "与える効果は発動できません。" + selfMoveFix(cost),
                 effectNeverRuns = true, inGranted = true
             )
         }
@@ -456,6 +456,30 @@ internal class EngineRuleChecker(
     /** 【コスト】の「カードを動かす」で自身を指す。エンジンは払えないものとして扱う（GameEngine costStep）。 */
     private fun isSelfMove(cost: Cost): Boolean = cost is MoveCost && cost.scope.selfOnly
 
+    /**
+     * 自身を動かす【コスト】の直し方。墓地・除外なら、同じことをするコストの種類（「このカードを墓地へ送る」
+     * 「このカードを除外する」= DiscardSelfCost）がある。手札・デッキへ戻すコストの種類は無いので、それを勧めると
+     * 「手札に戻す」カードが黙って「墓地へ送る」カードになる。そのときは、発動したあとの処理として【効果】に移す道を言う。
+     */
+    private fun selfMoveFix(cost: Cost): String = when ((cost as? MoveCost)?.destination) {
+        MoveDestination.HAND -> selfReturnFix("手札に戻す", "手札に加える")
+        MoveDestination.DECK_TOP, MoveDestination.DECK_BOTTOM -> selfReturnFix("デッキに戻す", "デッキに戻す")
+        else -> SELF_MOVE_COST_FIX
+    }
+
+    /** [doing]: コストでしようとしたこと。[step]: 代わりに【効果】へ入れる処理の名前（編集画面の処理の種類）。 */
+    private fun selfReturnFix(doing: String, step: String): String =
+        "コストでこのカード自身を${doing}ことはできません（そういうコストの種類はありません）。" +
+            "効果を処理したあとで${doing}のでよければ、この【コスト】を外して、【効果】の最後に「$step」" +
+            "（「この効果を持つカード自身を対象にする」）を入れてください。"
+
+    /**
+     * 永続の効果で行われない処理を、発動する効果に移すときの発動タイプ。魔法・罠では、カードを発動したときに処理する
+     * 「発動時」がいちばん近い（「任意」にすると、カードの発動とは別に発動する効果になる）。モンスターには「発動時」が無い。
+     */
+    private fun activatedModes(): String =
+        if (card.kind == CardKind.MONSTER) "「任意」か「強制」" else "「発動時」（カードを発動したときに処理する）か「任意」「強制」"
+
     private fun scopeOfFieldOnly(action: Action): CardScope? = when (action) {
         is ModifyStatAction -> action.scope
         is ChangePositionAction -> action.scope
@@ -513,6 +537,7 @@ internal class EngineRuleChecker(
             "「この効果を持つカード自身」を「カードを動かす」【コスト】にすることはできません（払えません）。"
         const val SELF_MOVE_COST_FIX =
             "このカード自身をコストにするなら、コストの種類を「このカードを墓地へ送る」か「このカードを除外する」にしてください。"
+
     }
 }
 
