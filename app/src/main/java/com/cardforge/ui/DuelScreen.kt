@@ -151,8 +151,9 @@ fun DuelTable(
             withTimeoutOrNull(12_000) { snapshotFlow { fx.caughtUp }.first { it } }
         }
     }
-    // 相手の手番になったら AI に打たせる。
-    LaunchedEffect(state.turnPlayerIndex) {
+    // 相手の手番になったら AI に打たせる。ターンの番号も見る（1つの操作の中で手番が人を通り抜けて AI に戻ると、
+    // 手番の番号だけでは変わったことに気付けない）。操作の終わりにはコントローラも自分で確かめる（[DuelController.startAiTurn]）。
+    LaunchedEffect(state.turn, state.turnPlayerIndex) {
         if (config.versusAi && state.turnPlayerIndex == controller.aiIndex && !state.finished) {
             controller.startAiTurn()
         }
