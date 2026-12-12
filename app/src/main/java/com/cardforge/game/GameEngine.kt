@@ -2024,13 +2024,20 @@ class GameEngine(
                 for (target in targets) {
                     if (state.finished) break
                     // 手札やデッキからでも、一度ゾーンに置いてから発動する。
-                    if (!isOnField(target) && target.card.kind != CardKind.MONSTER) {
+                    val origin = locate(target)
+                    val placed = !isOnField(target) && target.card.kind != CardKind.MONSTER
+                    if (placed) {
                         if (!placeIntoSpellTrapZone(listOf(target), controller, faceDown = false)) {
                             break
                         }
                     }
                     // 効果の処理として発動させるので、途中でやめることはできない。
-                    tryActivate(target, controller, cancellable = false)
+                    val outcome = tryActivate(target, controller, cancellable = false)
+                    // 発動できなかったカードを、表のまま魔法・罠ゾーンに残さない（何もしないまま場を埋め続ける）。
+                    if (placed && outcome != Activation.DONE && origin != null && isOnField(target)) {
+                        putBack(target, origin)
+                        log("「${target.card.name}」は発動できなかったため、元の場所に戻した。")
+                    }
                 }
                 shuffleIfDeck(action.scope, controller)
             }
@@ -3589,6 +3596,21 @@ class GameEngine(
             placedAny = true
         }
         return placedAny
+    }
+
+    /** 置いたカードを、置く前の場所（[origin] の領域の同じ位置）へ戻す。 */
+    private fun putBack(inst: CardInstance, origin: CardLocation) {
+        removeFromCurrent(inst) ?: return
+        inst.faceDown = false
+        val list = when (origin.zone) {
+            ZoneType.HAND -> origin.player.hand
+            ZoneType.DECK -> origin.player.deck
+            ZoneType.GRAVEYARD -> origin.player.graveyard
+            ZoneType.BANISHED -> origin.player.banished
+            else -> null
+        }
+        if (list != null) list.add(origin.index.coerceIn(0, list.size), inst)
+        else origin.player.graveyard.add(inst)
     }
 
     /** 【発動後】の指定に従って、発動し終えたカードを片付ける。 */
