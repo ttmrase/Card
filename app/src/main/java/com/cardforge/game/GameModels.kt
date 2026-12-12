@@ -302,13 +302,15 @@ object GameSetup {
         nameA: String,
         deckB: Deck,
         nameB: String,
-        firstPlayer: Int = 0
+        firstPlayer: Int = 0,
+        /** デッキのシャッフルに使う乱数。テストで種を決めると、同じ並びを再現できる。 */
+        random: kotlin.random.Random = kotlin.random.Random.Default
     ): GameState {
         val p0 = PlayerState(0, nameA)
         val p1 = PlayerState(1, nameB)
 
-        fillDeck(p0, library, deckA)
-        fillDeck(p1, library, deckB)
+        fillDeck(p0, library, deckA, random)
+        fillDeck(p1, library, deckB, random)
 
         val state = GameState(listOf(p0, p1), library.master)
         state.tokenDefs = library.cards.filter { it.isToken }
@@ -331,11 +333,11 @@ object GameSetup {
         return state
     }
 
-    private fun fillDeck(player: PlayerState, library: Library, deck: Deck) {
+    private fun fillDeck(player: PlayerState, library: Library, deck: Deck, random: kotlin.random.Random) {
         val instances = deck.cardIds.mapNotNull { id ->
             library.card(id)?.let { CardInstance(newId(), it) }
         }
-        player.deck.addAll(instances.shuffled())
+        player.deck.addAll(instances.shuffled(random))
     }
 
     private fun drawInitial(player: PlayerState) {

@@ -438,8 +438,11 @@ class DuelController(
         ): List<CardInstance> {
             if (candidates.isEmpty()) return emptyList()
             val deferred = CompletableDeferred<List<CardInstance>>()
+            // 画面の「決定」は min 枚選ぶまで押せない。候補より多くを求める問い合わせは
+            // エンジンが出さないはずだが、出てしまっても先へ進めるよう、候補の枚数までに抑える。
+            val least = min.coerceIn(0, candidates.size)
             pendingPrompt = DuelPrompt.CardSelection(
-                playerIndex, prompt, candidates, min, max, deferred, info.subject, info
+                playerIndex, prompt, candidates, least, max.coerceAtLeast(least), deferred, info.subject, info
             )
             return deferred.await()
         }

@@ -33,7 +33,11 @@ data class GameEvent(
  */
 class GameEngine(
     val state: GameState,
-    private val interaction: Interaction
+    private val interaction: Interaction,
+    /**
+     * シャッフルやランダムな選択に使う乱数。テストで種を決めると、同じデュエルを何度でも再現できる。
+     */
+    private val random: kotlin.random.Random = kotlin.random.Random.Default
 ) {
 
     // -----------------------------------------------------------------------
@@ -147,6 +151,9 @@ class GameEngine(
     private var triggerDepth = 0
     private val MAX_TRIGGER_DEPTH = 4
 
+    /** コストのカードの組み合わせを選び直してもらう回数の上限。 */
+    private val MAX_COST_PICKS = 3
+
     /** 応答の発動をやめたときに、問い合わせへ戻る回数の上限。 */
     private val MAX_RESPONSE_REOFFERS = 3
     private var responseDepth = 0
@@ -175,11 +182,99 @@ class GameEngine(
     private enum class CostOutcome {
         PAID,
 
-        /** 払えなかった。途中まで払っていることがある。 */
+        /** 払えなかった。途中まで払った分は元に戻してあり、盤面は払う前のまま。 */
         FAILED,
+
+        /**
+         * 払えなかったが、途中で払った分を戻せなかった（カードを見せた、など、
+         * 出来事を起こしたあとで足りなくなった）。めったに起きない。
+         */
+        FAILED_AFTER_PAYING,
 
         /** 何も払わないうちに、プレイヤーがやめた。 */
         CANCELLED
+    }
+
+    /**
+     * 盤面の写し。コストを払っている途中で足りなくなったとき、払う前へ戻すのに使う。
+     * カードの置き場所とライフ、それにカードごとの状態（表裏・増減・カウンターなど）を覚える。
+     */
+    private class BoardSnapshot(private val state: GameState) {
+        private class Seat(
+            val life: Int,
+            val deck: List<CardInstance>,
+            val hand: List<CardInstance>,
+            val graveyard: List<CardInstance>,
+            val banished: List<CardInstance>,
+            val monsterZones: List<CardInstance?>,
+            val spellTrapZones: List<CardInstance?>
+        )
+
+        private class Look(card: CardInstance) {
+            val position = card.position
+            val faceDown = card.faceDown
+            val atkMod = card.atkMod
+            val defMod = card.defMod
+            val setOnTurn = card.setOnTurn
+            val summonedOnTurn = card.summonedOnTurn
+            val hasAttacked = card.hasAttacked
+            val positionChangedThisTurn = card.positionChangedThisTurn
+            val turnProtections = card.turnProtections.toList()
+            val counters = card.counters.toMap()
+            val attackLockedThisTurn = card.attackLockedThisTurn
+            val summonedByUid = card.summonedByUid
+            val revealedUntilTurn = card.revealedUntilTurn
+
+            fun putBack(card: CardInstance) {
+                card.position = position
+                card.faceDown = faceDown
+                card.atkMod = atkMod
+                card.defMod = defMod
+                card.setOnTurn = setOnTurn
+                card.summonedOnTurn = summonedOnTurn
+                card.hasAttacked = hasAttacked
+                card.positionChangedThisTurn = positionChangedThisTurn
+                card.turnProtections.clear()
+                card.turnProtections.addAll(turnProtections)
+                card.counters.clear()
+                card.counters.putAll(counters)
+                card.attackLockedThisTurn = attackLockedThisTurn
+                card.summonedByUid = summonedByUid
+                card.revealedUntilTurn = revealedUntilTurn
+            }
+        }
+
+        private val seats = state.players.map {
+            Seat(
+                it.life, it.deck.toList(), it.hand.toList(), it.graveyard.toList(), it.banished.toList(),
+                it.monsterZones.toList(), it.spellTrapZones.toList()
+            )
+        }
+
+        private val looks = java.util.IdentityHashMap<CardInstance, Look>().also { map ->
+            state.players.forEach { p ->
+                (p.deck + p.hand + p.graveyard + p.banished + p.monsters + p.spellsAndTraps)
+                    .forEach { map[it] = Look(it) }
+            }
+        }
+
+        fun restore() {
+            state.players.forEachIndexed { i, p ->
+                val seat = seats[i]
+                p.life = seat.life
+                fun MutableList<CardInstance>.refill(cards: List<CardInstance>) {
+                    clear()
+                    addAll(cards)
+                }
+                p.deck.refill(seat.deck)
+                p.hand.refill(seat.hand)
+                p.graveyard.refill(seat.graveyard)
+                p.banished.refill(seat.banished)
+                seat.monsterZones.forEachIndexed { zone, card -> p.monsterZones[zone] = card }
+                seat.spellTrapZones.forEachIndexed { zone, card -> p.spellTrapZones[zone] = card }
+            }
+            looks.forEach { (card, look) -> look.putBack(card) }
+        }
     }
 
     /** 発動を試みた結果。 */
@@ -747,7 +842,7 @@ class GameEngine(
         val want = effectiveCount(scope, controller, source)
         val chosen = when (scope.selection) {
             SelectionMode.ALL -> pool
-            SelectionMode.RANDOM -> pool.shuffled().take(want)
+            SelectionMode.RANDOM -> pool.shuffled(random).take(want)
             SelectionMode.CHOOSE -> {
                 val n = min(want, pool.size)
                 if (n <= 0) return emptyList()
@@ -773,7 +868,7 @@ class GameEngine(
     private fun shuffleIfDeck(scope: CardScope, controller: PlayerState) {
         if (ZoneType.DECK !in scope.zoneList) return
         playersFor(scope.who, controller).forEach { player ->
-            val shuffled = player.deck.toList().shuffled()
+            val shuffled = player.deck.toList().shuffled(random)
             player.deck.clear()
             player.deck.addAll(shuffled)
         }
@@ -869,6 +964,7 @@ class GameEngine(
             target = summonable.minByOrNull { levelOf(it) }
             lines += "候補でいちばん低いのは「${target!!.card.name}」（レベル${levelOf(target)}）"
         }
+        val previousContext = levelContext
         levelContext = target
         try {
             for (cost in costs) {
@@ -902,10 +998,30 @@ class GameEngine(
                     else -> Unit
                 }
             }
+            // 1つずつなら払えるのに、同じ手札や墓地を取り合って、合わせると足りない場合。
+            if (costs.all { canPayCostsPlain(listOf(it), controller, inst) } &&
+                !canPayCostsPlain(costs, controller, inst)
+            ) {
+                val short = costs.indices.first { !canPayCostsPlain(costs.take(it + 1), controller, inst) }
+                lines += "${costResourceName(costs[short])}が、ほかのコストと合わせると足りない"
+            }
         } finally {
-            levelContext = null
+            levelContext = previousContext
         }
         return if (lines.isEmpty()) "" else "（" + lines.joinToString("。") + "）"
+    }
+
+    /** そのコストで使うものの呼び名。足りない理由の文に使う。 */
+    private fun costResourceName(cost: Cost): String = when (cost) {
+        is PayLifeCost -> "ライフ"
+        is DiscardCost -> "捨てられる手札"
+        is TributeCost -> "リリースできるモンスター"
+        is BanishFromGraveCost -> "除外できる墓地のカード"
+        is MillCost -> "デッキのカード"
+        is DiscardSelfCost -> "このカード"
+        is MoveCost -> "コストにできるカード"
+        is RevealCost -> "見せるカード"
+        is CounterCost -> state.master.counterName(cost.counterId)
     }
 
     /** コストの量が釣り合う、特殊召喚できるモンスターの候補。 */
@@ -918,11 +1034,13 @@ class GameEngine(
         candidates(summonScope, controller, excluding)
             .filter { canBeSpecialSummoned(it, controller, excluding) }
             .filter { target ->
+                // 出すモンスターそのものは、コストには使えないものとして見積もる。
+                val previous = levelContext
                 levelContext = target
                 try {
                     canPayCostsPlain(costs, controller, excluding)
                 } finally {
-                    levelContext = null
+                    levelContext = previous
                 }
             }
 
@@ -1071,38 +1189,184 @@ class GameEngine(
         costs: List<Cost>,
         controller: PlayerState,
         excluding: CardInstance?
-    ): Boolean = costs.all { cost ->
+    ): Boolean {
+        val steps = costSteps(costs, controller, excluding) ?: return false
+        // 出すモンスターを仮に決めて見積もっているなら、それはコストに使えない。
+        return costsFeasible(steps, controller.life, reserved = listOfNotNull(levelContext))
+    }
+
+    // -----------------------------------------------------------------------
+    // コストの見積もり
+    // -----------------------------------------------------------------------
+    //
+    // コストは書いてある順に払い、前のコストで使ったカードは後のコストに使えない。
+    // 「手札を1枚捨て、さらに手札を2枚捨てる」を、手札1枚ずつではなく合わせて数える。
+    // 1つずつ別々に数えると、発動できる扱いなのに途中で払えなくなり、
+    // 取り消せない選択で足りない枚数を求めることになる（画面が先へ進めなくなる）。
+
+    /** コストを、盤面から何を取るかの手順に直したもの。 */
+    private sealed interface CostStep {
+        /**
+         * カードを取る。[need] 枚に満たなければ払えない。
+         * [all] なら候補を全部、[inOrder] なら並びの先頭から（デッキの上から）取る。
+         * [upTo]（「〜まで」）なら、選ぶものは1枚以上（候補が無ければ0枚）。
+         */
+        class Cards(
+            val pool: List<CardInstance>,
+            val need: Int,
+            val all: Boolean = false,
+            val inOrder: Boolean = false,
+            val upTo: Boolean = false,
+            val random: Boolean = false,
+            /** 「〜まで」の上限。 */
+            val count: Int = need
+        ) : CostStep
+
+        class Life(val amount: Int) : CostStep
+
+        class Counters(val cards: List<CardInstance>, val key: String, val amount: Int) : CostStep
+    }
+
+    /** いまの盤面で、[costs] を手順に直す。払えないことが決まっているなら null。 */
+    private fun costSteps(
+        costs: List<Cost>,
+        controller: PlayerState,
+        excluding: CardInstance?
+    ): List<CostStep>? = costs.map { costStep(it, controller, excluding) ?: return null }
+        .filter { it !== NO_STEP }
+
+    /** 何も取らないコスト（見せるだけ、など）。 */
+    private val NO_STEP: CostStep = CostStep.Life(0)
+
+    private fun costStep(cost: Cost, controller: PlayerState, excluding: CardInstance?): CostStep? =
         when (cost) {
-            is PayLifeCost -> controller.life > resolveValue(cost.amountSpec, controller, excluding)
-            is DiscardCost ->
-                controller.hand.count { it !== excluding && matchesAll(it, cost.filters) } >= cost.count
+            is PayLifeCost ->
+                CostStep.Life(resolveValue(cost.amountSpec, controller, excluding).coerceAtLeast(0))
 
-            is TributeCost ->
-                controller.monsters.count {
-                    it !== excluding &&
-                        matchesAll(it, cost.filters) &&
-                        allowed(controller, RestrictionKind.TRIBUTE, it)
-                } >= resolveValue(cost.countSpec, controller, excluding)
+            is DiscardCost -> CostStep.Cards(discardPool(cost, controller, excluding), cost.count)
 
-            is BanishFromGraveCost ->
-                controller.graveyard.count { matchesAll(it, cost.filters) } >= cost.count
+            is TributeCost -> CostStep.Cards(
+                tributePool(cost, controller, excluding),
+                resolveValue(cost.countSpec, controller, excluding).coerceAtLeast(0)
+            )
 
-            is MillCost -> controller.deck.size >= cost.count
+            is BanishFromGraveCost -> CostStep.Cards(banishPool(cost, controller), cost.count)
 
-            is DiscardSelfCost -> excluding != null
+            is MillCost -> CostStep.Cards(controller.deck.toList(), cost.count, inOrder = true)
 
-            is MoveCost ->
-                candidates(cost.scope, controller, excluding)
-                    .count { it !== excluding } >= requiredCount(cost.scope, controller, excluding)
+            is DiscardSelfCost -> if (excluding == null) null else CostStep.Cards(listOf(excluding), 1)
+
+            is MoveCost -> {
+                val needed = effectiveCount(cost.scope, controller, excluding)
+                val pool = movePool(cost, controller, excluding)
+                when {
+                    // 自身を指す指定は、コストでは選べない（これまでどおり払えない扱い）。
+                    cost.scope.selfOnly -> null
+                    needed <= 0 -> NO_STEP
+                    cost.scope.selection == SelectionMode.ALL ->
+                        CostStep.Cards(pool, if (cost.scope.upTo) 0 else 1, all = true)
+
+                    cost.scope.upTo -> CostStep.Cards(
+                        pool, 0, upTo = true,
+                        random = cost.scope.selection == SelectionMode.RANDOM, count = needed
+                    )
+
+                    else -> CostStep.Cards(
+                        pool, needed, random = cost.scope.selection == SelectionMode.RANDOM
+                    )
+                }
+            }
 
             // 見せるだけなので、いつでも払える。
-            is RevealCost -> true
+            is RevealCost -> NO_STEP
 
-            is CounterCost -> {
-                val key = cost.counterId ?: DEFAULT_COUNTER
-                candidates(cost.scope, controller, excluding, respectProtection = false)
-                    .sumOf { it.counterCount(key) } >= resolveValue(cost.amountSpec, controller, excluding)
+            is CounterCost -> CostStep.Counters(
+                candidates(cost.scope, controller, excluding, respectProtection = false),
+                cost.counterId ?: DEFAULT_COUNTER,
+                resolveValue(cost.amountSpec, controller, excluding)
+            )
+        }
+
+    private fun discardPool(cost: DiscardCost, controller: PlayerState, excluding: CardInstance?) =
+        controller.hand.filter { it !== excluding && matchesAll(it, cost.filters) }
+
+    private fun tributePool(cost: TributeCost, controller: PlayerState, excluding: CardInstance?) =
+        controller.monsters.filter {
+            it !== excluding && matchesAll(it, cost.filters) && allowed(controller, RestrictionKind.TRIBUTE, it)
+        }
+
+    private fun banishPool(cost: BanishFromGraveCost, controller: PlayerState) =
+        controller.graveyard.filter { matchesAll(it, cost.filters) }
+
+    private fun movePool(cost: MoveCost, controller: PlayerState, excluding: CardInstance?) =
+        candidates(cost.scope, controller, excluding).filter { it !== excluding }
+
+    /**
+     * [steps] を順に払えるか。前の手順で取ったカードは、後の手順では使えない。
+     *
+     * 自分で選ぶカードは「後の手順でも使えるカード」をなるべく残すように取って見積もる。
+     * [reserved] は最初から使えないカード（特殊召喚するために選んであるモンスター）、
+     * [life] はいまのライフ。
+     */
+    private fun costsFeasible(
+        steps: List<CostStep>,
+        life: Int,
+        reserved: Collection<CardInstance> = emptyList()
+    ): Boolean {
+        val used = java.util.IdentityHashMap<CardInstance, Boolean>()
+        reserved.forEach { used[it] = true }
+        val countersTaken = java.util.IdentityHashMap<CardInstance, MutableMap<String, Int>>()
+        fun countersLeft(card: CardInstance, key: String) =
+            card.counterCount(key) - (countersTaken[card]?.get(key) ?: 0)
+
+        var lifeLeft = life
+        for ((position, step) in steps.withIndex()) {
+            when (step) {
+                is CostStep.Life -> {
+                    if (step.amount == 0) continue
+                    if (lifeLeft <= step.amount) return false
+                    lifeLeft -= step.amount
+                }
+
+                is CostStep.Cards -> {
+                    val avail = step.pool.filter { !used.containsKey(it) }
+                    if (avail.size < step.need) return false
+                    val take = when {
+                        step.all -> avail.size
+                        step.upTo -> if (step.random) minOf(step.count, avail.size) else minOf(1, avail.size)
+                        else -> step.need
+                    }
+                    val later = steps.drop(position + 1)
+                    val picked = if (step.inOrder || step.all) avail.take(take)
+                    else avail.sortedBy { card -> demandOf(card, later) }.take(take)
+                    picked.forEach { used[it] = true }
+                }
+
+                is CostStep.Counters -> {
+                    var left = step.amount
+                    for (card in step.cards) {
+                        if (left <= 0) break
+                        if (used.containsKey(card)) continue
+                        val have = countersLeft(card, step.key)
+                        if (have <= 0) continue
+                        val take = minOf(have, left)
+                        val taken = countersTaken.getOrPut(card) { mutableMapOf() }
+                        taken[step.key] = (taken[step.key] ?: 0) + take
+                        left -= take
+                    }
+                    if (left > 0) return false
+                }
             }
+        }
+        return true
+    }
+
+    /** [card] を、後の手順のいくつが使いたがっているか。少ないものから先に取る。 */
+    private fun demandOf(card: CardInstance, later: List<CostStep>): Int = later.count { step ->
+        when (step) {
+            is CostStep.Cards -> step.pool.any { it === card }
+            is CostStep.Counters -> step.cards.any { it === card } && card.counterCount(step.key) > 0
+            is CostStep.Life -> false
         }
     }
 
@@ -1134,7 +1398,8 @@ class GameEngine(
      *
      * [cancellable] が true なら、まだ何も払っていない間の選択を、プレイヤーがやめられる。
      * やめたときは [CostOutcome.CANCELLED] を返し、盤面は呼ばれる前のままになっている。
-     * 1つでも払ったあとの選択はやめられない（払ったものを戻せないため）。
+     * 1つでも払ったあとの選択はやめられない。その代わり、払っている途中で足りなくなったら
+     * 払った分を元に戻して [CostOutcome.FAILED] を返す（[costsFeasible] で先に見積もるので、ふつうは起きない）。
      */
     private suspend fun payCosts(
         costs: List<Cost>,
@@ -1143,20 +1408,38 @@ class GameEngine(
         summonScope: CardScope? = null,
         cancellable: Boolean = false
     ): CostOutcome = withCause(EventCause.EFFECT, controller.index, excluding) {
+        val before = BoardSnapshot(state)
+        val eventsBefore = state.eventsThisTurn.size
         if (summonScope != null && needsSummonTarget(costs)) {
             // 払う量が出すモンスターで決まるので、先にそのモンスターを選ぶ。
             val pool = affordableSummons(costs, controller, excluding, summonScope)
+            if (pool.isEmpty()) return@withCause CostOutcome.FAILED
             val chosen = interaction.chooseCards(
                 controller.index, "特殊召喚するモンスターを選択", pool, 1, 1,
                 PromptInfo(PromptPurpose.SUMMON_TARGET, excluding, cancellable)
-            ).firstOrNull()
+            ).firstOrNull { picked -> pool.any { it === picked } }
                 ?: return@withCause if (cancellable) CostOutcome.CANCELLED else CostOutcome.FAILED
             summonReserve = chosen
             log("${controller.name}は特殊召喚するモンスターとして「${chosen.card.name}」を選んだ。")
         }
-        val outcome = payCostsInner(costs, controller, excluding, cancellable)
-        if (outcome != CostOutcome.PAID) summonReserve = null
-        outcome
+        when (val outcome = payCostsInner(costs, controller, excluding, cancellable)) {
+            CostOutcome.PAID -> outcome
+            CostOutcome.CANCELLED -> {
+                summonReserve = null
+                outcome
+            }
+
+            else -> {
+                summonReserve = null
+                // 払った分を戻す。カードを見せたあとなど、出来事を起こしていたら戻せない。
+                if (state.eventsThisTurn.size == eventsBefore) {
+                    before.restore()
+                    CostOutcome.FAILED
+                } else {
+                    CostOutcome.FAILED_AFTER_PAYING
+                }
+            }
+        }
     }
 
     private suspend fun payCostsInner(
@@ -1168,26 +1451,33 @@ class GameEngine(
         // まだ何も払っていない間だけ、選択をやめられる。
         var untouched = cancellable
         fun info() = PromptInfo(PromptPurpose.COST, excluding, untouched)
-        fun short() = if (untouched) CostOutcome.CANCELLED else CostOutcome.FAILED
+        // 特殊召喚するために選んでおいたモンスターは、コストに使わせない（コストで動かすと、出す場所から消える）。
+        val reserved = listOfNotNull(summonReserve)
 
-        for (cost in costs) {
+        for ((position, cost) in costs.withIndex()) {
+            val later = costs.drop(position + 1)
             when (cost) {
                 is PayLifeCost -> {
                     val amount = resolveValue(cost.amountSpec, controller, excluding).coerceAtLeast(0)
+                    // 前のコストで量が変わっていることがある。払うとライフが残らないなら払えない。
+                    if (amount > 0 && controller.life <= amount) return CostOutcome.FAILED
                     controller.life -= amount
                     log("${controller.name}はライフを${amount}払った。（残り${controller.life}）")
                     untouched = false
                 }
 
                 is DiscardCost -> {
-                    val pool = controller.hand.filter {
-                        it !== excluding && matchesAll(it, cost.filters)
+                    val chosen = when (
+                        val pick = pickCostCards(
+                            controller, "コスト：捨てる手札を${cost.count}枚選択",
+                            discardPool(cost, controller, excluding), cost.count, cost.count,
+                            later, excluding, reserved, info()
+                        )
+                    ) {
+                        is CostPick.Picked -> pick.cards
+                        CostPick.Cancelled -> return CostOutcome.CANCELLED
+                        CostPick.Short -> return CostOutcome.FAILED
                     }
-                    val chosen = interaction.chooseCards(
-                        controller.index, "コスト：捨てる手札を${cost.count}枚選択",
-                        pool, cost.count, cost.count, info()
-                    )
-                    if (chosen.size < cost.count) return short()
                     untouched = false
                     chosen.forEach { sendToGraveyard(it) }
                     log("${controller.name}は手札を${cost.count}枚捨てた。")
@@ -1196,16 +1486,17 @@ class GameEngine(
                 is TributeCost -> {
                     val need = resolveValue(cost.countSpec, controller, excluding).coerceAtLeast(0)
                     if (need > 0) {
-                        val pool = controller.monsters.filter {
-                            it !== excluding &&
-                                matchesAll(it, cost.filters) &&
-                                allowed(controller, RestrictionKind.TRIBUTE, it)
+                        val chosen = when (
+                            val pick = pickCostCards(
+                                controller, "コスト：リリースするモンスターを${need}体選択",
+                                tributePool(cost, controller, excluding), need, need,
+                                later, excluding, reserved, info()
+                            )
+                        ) {
+                            is CostPick.Picked -> pick.cards
+                            CostPick.Cancelled -> return CostOutcome.CANCELLED
+                            CostPick.Short -> return CostOutcome.FAILED
                         }
-                        val chosen = interaction.chooseCards(
-                            controller.index, "コスト：リリースするモンスターを${need}体選択",
-                            pool, need, need, info()
-                        )
-                        if (chosen.size < need) return short()
                         untouched = false
                         chosen.forEach { sendToGraveyard(it) }
                         log("${controller.name}はモンスター${need}体をリリースした。")
@@ -1213,20 +1504,26 @@ class GameEngine(
                 }
 
                 is BanishFromGraveCost -> {
-                    val pool = controller.graveyard.filter { matchesAll(it, cost.filters) }
-                    val chosen = interaction.chooseCards(
-                        controller.index, "コスト：墓地から除外するカードを${cost.count}枚選択",
-                        pool, cost.count, cost.count, info()
-                    )
-                    if (chosen.size < cost.count) return short()
+                    val chosen = when (
+                        val pick = pickCostCards(
+                            controller, "コスト：墓地から除外するカードを${cost.count}枚選択",
+                            banishPool(cost, controller), cost.count, cost.count,
+                            later, excluding, reserved, info()
+                        )
+                    ) {
+                        is CostPick.Picked -> pick.cards
+                        CostPick.Cancelled -> return CostOutcome.CANCELLED
+                        CostPick.Short -> return CostOutcome.FAILED
+                    }
                     untouched = false
                     chosen.forEach { banish(it) }
                     log("${controller.name}は墓地のカード${cost.count}枚を除外した。")
                 }
 
                 is MillCost -> {
+                    if (controller.deck.size < cost.count) return CostOutcome.FAILED
                     untouched = false
-                    repeat(min(cost.count, controller.deck.size)) {
+                    repeat(cost.count) {
                         sendToGraveyard(controller.deck.first())
                     }
                     log("${controller.name}はデッキの上から${cost.count}枚を墓地へ送った。")
@@ -1235,34 +1532,47 @@ class GameEngine(
                 is MoveCost -> {
                     val needed = effectiveCount(cost.scope, controller, excluding)
                     if (needed > 0) {
-                        val pool = candidates(cost.scope, controller, excluding)
-                            .filter { it !== excluding }
-                        if (pool.isEmpty()) return CostOutcome.FAILED
-                        // 自分で選ぶ場合だけ、やめられる（全部・ランダムは選ぶ場面が無い）。
-                        var picking = false
-                        val chosen = when {
-                            cost.scope.selection == SelectionMode.ALL -> pool
-                            cost.scope.selection == SelectionMode.RANDOM ->
-                                pool.shuffled().take(needed)
+                        val scope = cost.scope
+                        val pool = movePool(cost, controller, excluding).filter { c -> reserved.none { it === c } }
+                        val chosen: List<CardInstance> = when {
+                            scope.selection == SelectionMode.ALL -> {
+                                if (pool.isEmpty() && !scope.upTo) return CostOutcome.FAILED
+                                pool
+                            }
+
+                            scope.selection == SelectionMode.RANDOM -> {
+                                val want = if (scope.upTo) minOf(needed, pool.size) else needed
+                                randomCostCards(pool, want, later, controller, excluding, reserved)
+                                    ?: return CostOutcome.FAILED
+                            }
+
+                            // 「〜まで」で、コストにできるカードが1枚も無いなら、何も払わない。
+                            scope.upTo && pool.isEmpty() -> emptyList()
 
                             else -> {
-                                picking = true
-                                interaction.chooseCards(
-                                    controller.index,
-                                    "コスト：${cost.destination.label}カードを${needed}枚選択",
-                                    pool, needed, needed, info()
-                                )
+                                // 「〜まで」なら1枚以上を選ぶ。足りない枚数を求めることはしない。
+                                val least = if (scope.upTo) 1 else needed
+                                val many = if (scope.upTo) "${needed}枚まで" else "${needed}枚"
+                                when (
+                                    val pick = pickCostCards(
+                                        controller, "コスト：${cost.destination.label}カードを${many}選択",
+                                        pool, least, needed, later, excluding, reserved, info()
+                                    )
+                                ) {
+                                    is CostPick.Picked -> pick.cards
+                                    CostPick.Cancelled -> return CostOutcome.CANCELLED
+                                    CostPick.Short -> return CostOutcome.FAILED
+                                }
                             }
                         }
-                        if (chosen.size < needed) {
-                            return if (picking) short() else CostOutcome.FAILED
+                        if (chosen.isNotEmpty()) {
+                            untouched = false
+                            chosen.forEach { moveForCost(it, cost.destination) }
+                            log(
+                                "${controller.name}はコストとして" +
+                                    "${chosen.size}枚を${cost.destination.label}。"
+                            )
                         }
-                        untouched = false
-                        chosen.forEach { moveForCost(it, cost.destination) }
-                        log(
-                            "${controller.name}はコストとして" +
-                                "${chosen.size}枚を${cost.destination.label}。"
-                        )
                     }
                 }
 
@@ -1308,6 +1618,77 @@ class GameEngine(
             }
         }
         return CostOutcome.PAID
+    }
+
+    /** コストのカードを選ばせた結果。 */
+    private sealed interface CostPick {
+        class Picked(val cards: List<CardInstance>) : CostPick
+
+        /** プレイヤーがやめた（やめられる問い合わせで、何も選ばなかった）。 */
+        object Cancelled : CostPick
+
+        /** 払えるだけのカードが無い。 */
+        object Short : CostPick
+    }
+
+    /**
+     * コストとして取るカードを、[pool] から [min]〜[max] 枚選ばせる。
+     *
+     * 取ると後のコスト（[later]）が払えなくなるカードは、はじめから候補に出さない。
+     * 候補が [min] 枚に満たないなら、聞かずに [CostPick.Short] を返す。
+     * やめられない問い合わせで、選べる枚数より多くを求めることはしない（画面が先へ進めなくなる）。
+     * 1枚ずつなら払えても、選んだ組み合わせでは後のコストが足りないときは、選び直してもらう。
+     */
+    private suspend fun pickCostCards(
+        controller: PlayerState,
+        prompt: String,
+        pool: List<CardInstance>,
+        min: Int,
+        max: Int,
+        later: List<Cost>,
+        excluding: CardInstance?,
+        reserved: List<CardInstance>,
+        info: PromptInfo
+    ): CostPick {
+        val open = pool.filter { card -> reserved.none { it === card } }
+        val laterSteps = costSteps(later, controller, excluding) ?: return CostPick.Short
+        fun restFine(taken: List<CardInstance>, stillNeeded: Int): Boolean {
+            val rest = if (stillNeeded > 0) listOf<CostStep>(CostStep.Cards(open, stillNeeded)) + laterSteps
+            else laterSteps
+            return costsFeasible(rest, controller.life, reserved + taken)
+        }
+
+        val safe = open.filter { restFine(listOf(it), min - 1) }
+        if (safe.size < min) return CostPick.Short
+        val most = minOf(max, safe.size)
+        repeat(MAX_COST_PICKS) {
+            val answer = interaction.chooseCards(controller.index, prompt, safe, min, most, info)
+            if (answer.isEmpty() && info.cancellable) return CostPick.Cancelled
+            val chosen = answer.filter { a -> safe.any { it === a } }.distinct().take(most)
+            if (chosen.size < min) return CostPick.Short
+            if (restFine(chosen, 0)) return CostPick.Picked(chosen)
+            interaction.notify(controller.index, "その組み合わせでは、残りのコストを払えない。選び直してください。")
+        }
+        return CostPick.Short
+    }
+
+    /** ランダムに取るコストのカード。後のコストが払えなくなるカードは取らない。足りなければ null。 */
+    private fun randomCostCards(
+        pool: List<CardInstance>,
+        want: Int,
+        later: List<Cost>,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        reserved: List<CardInstance>
+    ): List<CardInstance>? {
+        val laterSteps = costSteps(later, controller, excluding) ?: return null
+        val picked = mutableListOf<CardInstance>()
+        for (card in pool.shuffled(random)) {
+            if (picked.size >= want) break
+            val rest = listOf<CostStep>(CostStep.Cards(pool, want - picked.size - 1)) + laterSteps
+            if (costsFeasible(rest, controller.life, reserved + picked + card)) picked += card
+        }
+        return picked.takeIf { it.size >= want }
     }
 
     /** カードを相手に見せる。指定した長さのあいだ公開したままにもできる。 */
@@ -1593,7 +1974,7 @@ class GameEngine(
                     val n = min(want, player.hand.size)
                     if (n == 0) continue
                     val discarded = if (action.random) {
-                        player.hand.toList().shuffled().take(n)
+                        player.hand.toList().shuffled(random).take(n)
                     } else {
                         interaction.chooseCards(
                             player.index, "捨てる手札を${n}枚選択", player.hand.toList(), n, n
@@ -2555,15 +2936,43 @@ class GameEngine(
         controller: PlayerState,
         start: ActivationStart
     ) {
-        if (start.handIndex >= 0) {
-            controller.spellTrapZones.indexOfFirst { it === inst }
-                .takeIf { it >= 0 }
-                ?.let { controller.spellTrapZones[it] = null }
-            controller.hand.add(start.handIndex.coerceAtMost(controller.hand.size), inst)
-        }
-        inst.faceDown = start.wasFaceDown
+        restoreActivationStart(inst, controller, start)
         rollbackLog(start.logMark)
         interaction.notify(controller.index, "発動をやめた。")
+    }
+
+    /**
+     * 宣言の前の場所へカードを戻す。手札から出していたなら手札の元の位置へ、伏せていたなら伏せたままに。
+     * コストで別の場所へ動いていたら（自身を墓地へ送るコストなど）、そのままにする。
+     */
+    private fun restoreActivationStart(inst: CardInstance, controller: PlayerState, start: ActivationStart) {
+        if (start.handIndex >= 0) {
+            val zone = controller.spellTrapZones.indexOfFirst { it === inst }
+            if (zone >= 0) {
+                controller.spellTrapZones[zone] = null
+                controller.hand.add(start.handIndex.coerceAtMost(controller.hand.size), inst)
+            }
+        }
+        if (isOnField(inst)) inst.faceDown = start.wasFaceDown
+    }
+
+    /**
+     * コストが払えなかったので、発動を取りやめる。カードは宣言の前の場所へ戻す。
+     *
+     * 払った分を戻せたなら（[CostOutcome.FAILED]）、「〇〇を発動。」からのログも取り下げ、
+     * 何も起きなかったことにする。伏せてあったカードや手札のカードの名前は、相手に残さない。
+     */
+    private suspend fun refuseForCost(
+        inst: CardInstance,
+        controller: PlayerState,
+        start: ActivationStart,
+        outcome: CostOutcome
+    ) {
+        restoreActivationStart(inst, controller, start)
+        if (outcome == CostOutcome.FAILED) rollbackLog(start.logMark)
+        val reason = "【コスト】を支払えなかった。"
+        logFailedActivation(inst, controller, reason)
+        interaction.notify(controller.index, "「${inst.card.name}」：$reason")
     }
 
     private suspend fun activateCardItselfInner(
@@ -2584,7 +2993,7 @@ class GameEngine(
 
         log("${controller.name}は「${inst.card.name}」を発動。")
 
-        when (payCosts(effect.costs, controller, inst, cardSummonScopeOf(effect), cancellable)) {
+        when (val paid = payCosts(effect.costs, controller, inst, cardSummonScopeOf(effect), cancellable)) {
             CostOutcome.PAID -> Unit
 
             CostOutcome.CANCELLED -> {
@@ -2592,14 +3001,8 @@ class GameEngine(
                 return Activation.CANCELLED
             }
 
-            CostOutcome.FAILED -> {
-                log("「${inst.card.name}」はコストを支払えなかったため発動を取り消した。")
-                if (placeOnField) {
-                    controller.spellTrapZones.indexOfFirst { it === inst }
-                        .takeIf { it >= 0 }
-                        ?.let { controller.spellTrapZones[it] = null }
-                    controller.hand.add(inst)
-                }
+            CostOutcome.FAILED, CostOutcome.FAILED_AFTER_PAYING -> {
+                refuseForCost(inst, controller, start, paid)
                 return Activation.REFUSED
             }
         }
@@ -2854,7 +3257,7 @@ class GameEngine(
 
         // コストは発動宣言時に支払う。払えなければ発動そのものを取り消す。
         when (
-            payCosts(
+            val paid = payCosts(
                 effect.costsFor(clauseIndex), controller, inst,
                 summonScopeOf(effect, clauseIndex), cancellable
             )
@@ -2866,15 +3269,9 @@ class GameEngine(
                 return Activation.CANCELLED
             }
 
-            CostOutcome.FAILED -> {
-                log("「${inst.card.name}」はコストを支払えなかったため発動を取り消した。")
-                if (placeOnField) {
-                    // 手札から出したところだったので手札に戻す。
-                    controller.spellTrapZones.indexOfFirst { it === inst }
-                        .takeIf { it >= 0 }
-                        ?.let { controller.spellTrapZones[it] = null }
-                    controller.hand.add(inst)
-                }
+            CostOutcome.FAILED, CostOutcome.FAILED_AFTER_PAYING -> {
+                // 伏せてあった罠は伏せたまま、手札から出した魔法は手札の元の位置へ戻す。
+                refuseForCost(inst, controller, start, paid)
                 return Activation.REFUSED
             }
         }
