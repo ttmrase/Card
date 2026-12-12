@@ -143,16 +143,18 @@ class AfterActivationReviewTest {
     }
 
     @Test
-    fun `RGX-8 a banished spell effect without an after-activation stays banished`() = runBlocking {
+    fun `RGX-8 a banished spell effect without an after-activation goes to the graveyard as the Help says`() = runBlocking {
         val ui = Scripted()
         val (state, engine) = scriptedGame(ui)
         val a = state.players[0]
         a.deck += listOf(monster("山札0"))
-        // 魔法の省略時は「墓地へ」だが、それは場から片付けるための決まり。除外ゾーンでは動かさない。
+        // 魔法の省略時は「墓地へ」（ヘルプ「書かなければ、魔法・罠は墓地へ」）。除外ゾーンで使ったときも同じ。
+        // レビュー b4 の R3-5 から：それまでは除外ゾーンに残り、【制限】が無ければ1ターンに何度でも使えた。
         val spell = graveDrawer(null, kind = CardKind.SPELL, where = ActivationLocation.BANISHED)
         a.banished += spell
         assertTrue(engine.activateCard(spell, a))
-        assertTrue(a.banished.any { it === spell })
+        assertTrue(a.graveyard.any { it === spell })
+        assertFalse("used once", engine.isActivatable(spell, a))
     }
 
     @Test

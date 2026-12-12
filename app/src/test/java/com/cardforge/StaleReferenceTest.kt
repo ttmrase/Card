@@ -188,6 +188,8 @@ class StaleReferenceTest {
             costs = listOf(RevealCost(), DiscardCost(1))
         )
         a.hand.add(spell)
+        // 引く1枚（デッキが空だと、ドローの効果は発動できない。レビュー b4 の R3-1 から）。
+        a.deck += testCard("山札", CardKind.MONSTER)
         val askedAfterEnd = mutableListOf<String>()
         script.cards = { asked ->
             if (state.finished) askedAfterEnd += asked.prompt

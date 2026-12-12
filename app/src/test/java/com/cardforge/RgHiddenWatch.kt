@@ -59,25 +59,42 @@ internal class RgHiddenWatch(val state: GameState) {
         knownBefore = knownCards()
     }
 
-    private fun recheck() {
+    /**
+     * まだ決めていない名前（[pending]・[pendingRefs]）のうち、いま見えるようになったものを許す。書いた行のあと、1歩の終わり
+     * までのどこかで一度でも見えるようになれば漏れではない（そのカードは公開になる途中だった）。1歩の終わりだけで
+     * 判定すると、裏側でリリースされて墓地で公開になったカードが、同じ1歩の中で相手の効果でデッキへ戻されると、
+     * リリースの行が漏れに数えられていた（レビュー b4 第4回の F4-W、コントローラの自己対戦の種 47300000）。
+     * 次のログ行・合図・問い合わせ・お知らせ・休みのたびに呼ぶ。
+     */
+    private fun settle() {
         if (pendingRefs.isNotEmpty()) {
             val known = knownCards()
-            pendingRefs.forEach { (what, card, viewer) ->
-                if ((System.identityHashCode(card) to viewer) !in known) leaks += "$what: shown but still hidden from them"
+            pendingRefs.removeAll { (_, card, viewer) -> (System.identityHashCode(card) to viewer) in known }
+        }
+        if (pending.isNotEmpty()) {
+            val forbidden = forbiddenNames(null)
+            val iter = pending.listIterator()
+            while (iter.hasNext()) {
+                val (what, names) = iter.next()
+                val still = names.filter { it in forbidden }
+                if (still.isEmpty()) iter.remove() else if (still.size < names.size) iter.set(what to still)
             }
-            pendingRefs.clear()
         }
-        if (pending.isEmpty()) return
-        val forbidden = forbiddenNames(null)
-        pending.forEach { (what, names) ->
-            val still = names.filter { it in forbidden }
-            if (still.isNotEmpty()) leaks += "$what $still"
-        }
+    }
+
+    private fun recheck() {
+        settle()
+        pendingRefs.forEach { (what, _, _) -> leaks += "$what: shown but still hidden from them" }
+        pendingRefs.clear()
+        pending.forEach { (what, names) -> leaks += "$what $names" }
         pending.clear()
     }
 
     private fun shared(what: String, text: String) {
-        recheck()
+        // 書いた名前が見えるようになったかは、次のログ行ではなく、その1歩の終わり（次の問い合わせ・お知らせ・休み）で
+        // 確かめる（[recheck]）。「伏せカードが破壊された」と書いてから、「墓地へ送られる代わりに除外する」と書き、
+        // そのあとで表向きに除外する、のように、名前を書いた行と、カードが公開になる移動の間に別の行が入ることがある
+        // （レビュー b4 の F3-W、種 1004000。エンジンは決まりどおりで、見張りが早すぎた）。
         // 名前を書いてよいのは、書く直前に公開されていたカードと、この1手の間に（動く前に）一度でも両方に見えていたカード。
         // まとめて動かしたあとで合図を出す（コストで場から手札へ戻した数枚の「手札へ」）と、2枚目からは直前には見えて
         // いないが、どれも動く前は場の表側にあった（エンジンの決まり：動く前に見えていたカードは名前を出してよい）。
@@ -91,6 +108,8 @@ internal class RgHiddenWatch(val state: GameState) {
     private val publicThisMove = HashSet<String>()
 
     fun logged(entry: LogEntry) {
+        // 前に書いた名前が、この行までに見えるようになったか（この行を書いたときの盤面で）。
+        settle()
         val before = knownBefore
         shared("log: ${entry.text}", entry.text)
         val seatOf = seats().associateBy { System.identityHashCode(it.card) }
@@ -109,7 +128,10 @@ internal class RgHiddenWatch(val state: GameState) {
         }
     }
 
-    fun signalled(signal: BoardSignal) = shared("signal ${signal.kind}: ${signal.text}", signal.text)
+    fun signalled(signal: BoardSignal) {
+        settle()
+        shared("signal ${signal.kind}: ${signal.text}", signal.text)
+    }
 
     private fun checkPrompt(kind: String, playerIndex: Int, prompt: String, info: PromptInfo, candidates: List<CardInstance>) {
         recheck()

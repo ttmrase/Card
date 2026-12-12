@@ -56,6 +56,79 @@ class GeneratedCardFuzzTest {
     }
 
     /**
+     * レビュー b4（r-engine-fuzz-3）の3回目の自己対戦（[f3Game]。広げたカード [F3Kit]、CPU、60枚・20枚のデッキ、隠れた情報を
+     * 1歩の終わりで判定）を、不具合を見つけた種で回す。どれも 4b5c6ed では決まりを破るか、止まったように長かった：
+     * 30174004・30174006（与えられた「カードが発動した場合」の嵐で 87,392 回の発動・90 秒。F3-6、F3-9）、30083000（「状態、または
+     * 除外された場合」がどの出来事にも誘発し、400 回を超える問い合わせ。F3-7）、30512003・20827004・20931004（攻撃モンスターが
+     * 自分の誘発で場を離れても応答を聞いた。F3-11）、39902000・39902004（墓地で使う魔法を「カードを発動する」が場へ動かした。
+     * F3-5）、20288002・20725003・20035002（見せるコストの後のコストが、見積もりと違うカードを読んだ。F3-8）、20525003（場を数える
+     * コストを、手札にあるまま見積もった。F3-13）、21999001・21999004（伏せた罠が表になると自分の永続効果でコストの候補が
+     * 消えた。F3-13 の続き）、21641003（一覧に出て断られた）、20538001・21110001（大きな移動が遅い。F3-12）。
+     * 加えて、基本の自己対戦の種 1004000（伏せた罠が「代わりに除外」で表になる。見張りが早すぎた F3-W）。
+     */
+    @Test
+    fun `third-pass self-play on the seeds that found review b4 bugs`() {
+        val seeds = listOf(
+            "wider" to 30174004L, "wider" to 30174006L, "wider" to 30083000L, "wider" to 30512003L,
+            "wider" to 39902000L, "wider" to 39902004L,
+            "regular" to 20288002L, "regular" to 20725003L, "regular" to 20035002L, "regular" to 20525003L,
+            "regular" to 21999001L, "regular" to 21999004L, "regular" to 21641003L, "regular" to 20538001L,
+            "regular" to 21110001L, "regular" to 20827004L, "regular" to 20931004L
+        )
+        // 記録だけの癖：表側で置いたカードが場に残る、1手のログが長い、選んだカードをその場で発動できず戻した、場を離れた
+        // カードに残った増減（次に場へ出るときに消える）、大きな攻撃力、決着のあとのお知らせ（出していない）。
+        val soft = tolerated + setOf("activate-card-put-back", "state-off-field", "stat-over-cap", "notice-after-finish")
+        val base = F3Kit.base()
+        val broken = seeds.flatMap { (kind, seed) ->
+            val set = seed / 1000
+            val (label, game) = f3Game(kind, set, (seed % 1000).toInt(), f3Pool(kind, set, base))
+            game.res.violations.filter { it.kind !in soft }.map { "$label seed=$seed: ${it.kind}: ${it.detail.take(400)}" }
+        } + runGeneratedCardFuzz(firstSet = 1004, sets = 1, games = 1).flatMap { (game, r) ->
+            r.violations.filter { it.kind !in tolerated }.map { "$game seed=${r.seed}: ${it.kind}: ${it.detail.take(400)}" }
+        }
+        assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
+    }
+
+    /**
+     * 同じ3回目の自己対戦（[f3Game]）を、レビュー b4 の4回目（r-engine-fuzz-4）が不具合を見つけた種で回す。どれも a447b3a では
+     * 決まりを破っていた：41206003（2つのコストで見せた同じカードが「直前に扱ったカード」に2度入り、選ぶ一覧に2枚並んだ。
+     * F4-11、prompt-duplicate）、50614004（「カードを発動する」で置いたカードの【発動時】が、デッキの上から3枚送るコストのあとに
+     * 2枚ドローしてデッキ切れ。F4-1）、50881004（②の発動がカードの発動になり、【発動時】の「相手は2枚ドローする」で相手が
+     * デッキ切れ。F4-10）。加えて、その修正の確かめで回した 41260003（「当てはまるものを全て適用」の場合分けの1つが
+     * 「相手は1枚ドローする」で、相手のデッキが空でも発動でき、相手がデッキ切れ。どれか1つの場合を処理できれば足りるとして
+     * いた）。この4つは見直したので、効果でのデッキ切れ（deck-out-by-effect）も決まり破りとして数える。
+     */
+    @Test
+    fun `fourth-pass self-play on the seeds that found review b4 fourth-pass bugs`() {
+        val seeds = listOf("regular" to 41206003L, "wider" to 50614004L, "wider" to 50881004L, "regular" to 41260003L)
+        val soft = tolerated + setOf("activate-card-put-back", "state-off-field", "stat-over-cap", "notice-after-finish")
+        val base = F3Kit.base()
+        val broken = seeds.flatMap { (kind, seed) ->
+            val set = seed / 1000
+            val (label, game) = f3Game(kind, set, (seed % 1000).toInt(), f3Pool(kind, set, base))
+            game.res.violations.filter { it.kind !in soft }.map { "$label seed=$seed: ${it.kind}: ${it.detail.take(400)}" }
+        }
+        assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
+    }
+
+    /**
+     * 画面の入口（DuelController）を通した自己対戦（[ctrlGame]）を、レビュー b4 の4回目が見つけた種で回す。
+     * 47300000（CPU 戦、見張りつき）：裏側でリリースされて墓地で公開になったカードが、同じ1歩の中で相手の効果のコストで
+     * デッキへ戻り、見張りがリリースの行を漏れに数えた（F4-W。見張りの誤り、エンジンは正しい）。
+     * 同じ組の残りの3戦（2人対戦・絞ったデッキも通る）も一緒に回す。
+     */
+    @Test
+    fun `controller self-play on the seeds that found review b4 fourth-pass bugs`() {
+        val base = RgCardGen.base()
+        val pool = RgDecks.pool(47300, base, 40)
+        val broken = (47300000L..47300003L).flatMap { seed ->
+            val (game, r) = ctrlGame(seed, base = base, pool = pool)
+            r.violations.map { "$game seed=${r.seed}: ${it.kind}: ${it.detail.take(400)}" }
+        }
+        assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
+    }
+
+    /**
      * もっと広い自己対戦を長く回す。環境変数 R2_SETS があるときだけ。報告は RG_OUT（既定 build/rg2-report.txt）。
      * 例：`R2_FIRST=5001 R2_SETS=300 R2_GAMES=5 ./gradlew :app:testDebugUnitTest --tests 'com.cardforge.GeneratedCardFuzzTest'`
      * （R2_TURNS・R2_LONG・R2_SCAN も読む）。

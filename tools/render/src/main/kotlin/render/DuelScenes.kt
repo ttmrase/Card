@@ -55,6 +55,63 @@ object DuelScenes {
         put("duel-signals") { engineSignals("duel-signals", sizes.first()) }
         // CPU の1ターンを、演出の速さ3段階で通す（止まらないこと・おおよその長さ）。振る舞いの確認なので1つだけ。
         put("duel-cpu-pace") { cpuPace("duel-cpu-pace") }
+        // 2つのコストで同じカードを見せたあと「直前に扱ったカード」から選ぶ（レビュー b4 第4回 F4-11：一覧に同じカードが
+        // 2度並び、画面が落ちていた）。振る舞いの確認なので1つだけ。
+        put("duel-reveal-twice") { revealTwiceSelect("duel-reveal-twice", sizes.first()) }
+    }
+
+    /**
+     * F4-11：「このカードを見せ、このカードを見せる」をコストに「直前に扱ったカードを手札に加える」効果を、実際の画面から
+     * 発動する。選ぶ一覧にはそのカードが1度だけ並び、画面は落ちない（前は同じカードが2度並び、一覧の行の鍵が重なって
+     * `IllegalArgumentException: Key ... was already used` で落ちた）。
+     */
+    private fun revealTwiceSelect(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val me = c.state.players[0]
+        val self = com.cardforge.model.CardScope(selfOnly = true)
+        val card = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "二度見せの札", kind = CardKind.MONSTER, level = 4, atk = 1000, def = 1000,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            costs = listOf(com.cardforge.model.RevealCost(self), com.cardforge.model.RevealCost(self)),
+                            actions = listOf(
+                                DamageAction(PlayerRef.OPPONENT, 100),
+                                com.cardforge.model.ToHandAction(
+                                    com.cardforge.model.CardScope(triggerCard = com.cardforge.model.TriggerCardRef.LAST_HANDLED)
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        ).also { it.ownerIndex = 0; it.summonedOnTurn = 1 }
+        me.monsterZones[0] = card
+        // 応答の問い合わせを挟まないように、両方の伏せカードを片付けておく。
+        c.state.players[1].spellTrapZones[2] = null
+        me.spellTrapZones[0] = null
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1500)
+            check(c.act { activateCard(card, me) }) { "$name: activation refused" }
+            var guard = 0
+            while (c.pendingPrompt !is DuelPrompt.CardSelection && guard++ < 60) advance(100)
+            val pick = c.pendingPrompt as? DuelPrompt.CardSelection
+                ?: error("$name: no selection prompt; log=${c.state.log.takeLast(6)}")
+            println("$name: candidates=${pick.candidates.map { it.card.name }}")
+            check(pick.candidates.size == 1) { "$name: the same card is listed ${pick.candidates.size} times" }
+            var shown = 0
+            while (!exists("手札に加える") && shown++ < 80) advance(100)
+            advance(300)
+            shot("0-select")
+            c.resolveSelection(pick.candidates, pick)
+            advance(1500)
+            check(me.hand.any { it === card }) { "$name: the card did not go to the hand; log=${c.state.log.takeLast(6)}" }
+            shot("1-done")
+        }
     }
 
     /**

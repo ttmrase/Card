@@ -4,6 +4,7 @@ import com.cardforge.game.*
 import com.cardforge.model.*
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -118,10 +119,33 @@ class ResponseNegationTest {
     }
 
     @Test
-    fun `a negation outside a response does nothing and says so`() = runBlocking {
+    fun `a negation outside a response cannot be activated and negates nothing`() = runBlocking {
         val (state, engine) = scriptedGame(script)
         val me = state.players[0]
         val spell = testSpell("空振りの打ち消し", NegateAction)
+        me.hand.add(spell)
+
+        // レビュー b4 の R3-1 から：無効にするものが無いときの「無効にする」は、最後まで処理できない効果なので発動できない
+        // （それまでは発動でき、「無効にするものが無かった。」と書いて、カードを使い切っていた）。
+        assertFalse(engine.isActivatable(spell, me))
+        engine.activateCard(spell, me)
+
+        assertTrue(state.log.none { it == "発動を無効にした。" })
+        assertTrue("not spent", me.hand.any { it === spell })
+    }
+
+    @Test
+    fun `a negation that is not the response does nothing and says so`() = runBlocking {
+        val (state, engine) = scriptedGame(script)
+        val me = state.players[0]
+        val foe = state.players[1]
+        me.deck.add(testCard("山札", CardKind.MONSTER))
+        foe.deck.add(testCard("相手の山札", CardKind.MONSTER))
+        // 「1枚ドローし、無効にすることができる」（任意の手順）。任意の手順は足りなくても発動できるので、応答の外でも発動でき、
+        // 「無効にする」まで進むと、無効にするものが無いことを書く。
+        val spell = testCard("二つの札", CardKind.SPELL, EffectText(clauses = listOf(
+            EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1), NegateAction), optionalSteps = listOf(1))
+        )))
         me.hand.add(spell)
 
         engine.activateCard(spell, me)
