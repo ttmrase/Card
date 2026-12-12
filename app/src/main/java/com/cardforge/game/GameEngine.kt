@@ -1445,6 +1445,8 @@ class GameEngine(
     ): Boolean {
         val used = java.util.IdentityHashMap<CardInstance, Boolean>()
         reserved.forEach { used[it] = true }
+        val reservedSet = java.util.IdentityHashMap<CardInstance, Boolean>()
+        reserved.forEach { reservedSet[it] = true }
         val countersTaken = java.util.IdentityHashMap<CardInstance, MutableMap<String, Int>>()
         fun countersLeft(card: CardInstance, key: String) =
             card.counterCount(key) - (countersTaken[card]?.get(key) ?: 0)
@@ -1459,6 +1461,15 @@ class GameEngine(
                 }
 
                 is CostStep.Cards -> {
+                    if (step.inOrder) {
+                        // デッキの上から、選ばずに取る。前の手順で取ったカードはもうデッキに無いので飛ばす。
+                        // 特殊召喚するために選んであるモンスターはデッキに残っているので、上から取る分に入っていれば
+                        // 一緒に墓地へ送ってしまう。それは払えないものとして見積もる（出すモンスターを選び直させる）。
+                        val top = step.pool.filter { !used.containsKey(it) || reservedSet.containsKey(it) }.take(step.need)
+                        if (top.size < step.need || top.any { reservedSet.containsKey(it) }) return false
+                        top.forEach { used[it] = true }
+                        continue
+                    }
                     val avail = step.pool.filter { !used.containsKey(it) }
                     if (avail.size < step.need) return false
                     val take = when {
@@ -1467,7 +1478,7 @@ class GameEngine(
                         else -> step.need
                     }
                     val later = steps.drop(position + 1)
-                    val picked = if (step.inOrder || step.all) avail.take(take)
+                    val picked = if (step.all) avail.take(take)
                     else avail.sortedBy { card -> demandOf(card, later) }.take(take)
                     picked.forEach { used[it] = true }
                 }
@@ -1657,6 +1668,9 @@ class GameEngine(
 
                 is MillCost -> {
                     if (controller.deck.size < cost.count) return CostOutcome.FAILED
+                    // 特殊召喚するために選んでおいたモンスターが上から取る分に入っていたら、払えない
+                    // （見積もり [costsFeasible] でそういうモンスターは選べないので、ふつうは起きない）。
+                    if (controller.deck.take(cost.count).any { c -> reserved.any { it === c } }) return CostOutcome.FAILED
                     untouched = false
                     repeat(cost.count) {
                         sendToGraveyard(controller.deck.first())
