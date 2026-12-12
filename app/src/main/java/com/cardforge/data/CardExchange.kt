@@ -34,11 +34,31 @@ internal fun decodeImage(text: String): ByteArray? =
 /** 取り込み結果の内訳。 */
 data class ImportSummary(
     val addedCards: Int,
+    /** 上書きしたカード（中身が同じで飛ばしたものは数えない）。 */
     val updatedCards: Int,
     val addedDecks: Int,
-    val addedMasterEntries: Int
+    val addedMasterEntries: Int,
+    /** 手元のものも残し、ファイルのものを別の名前で足したカード。 */
+    val keptBothCards: Int = 0,
+    /** 同じだった、または「飛ばす」を選んだカード。 */
+    val skippedCards: Int = 0,
+    val overwrittenDecks: Int = 0
 ) {
     val total: Int get() = addedCards + updatedCards + addedDecks
+
+    /** 結果の1文。例: 「取り込みました：新しいカード3枚・上書きしたカード2枚・新しいデッキ1個。」 */
+    val message: String
+        get() {
+            val parts = mutableListOf<String>()
+            if (addedCards > 0) parts += "新しいカード${addedCards}枚"
+            if (updatedCards > 0) parts += "上書きしたカード${updatedCards}枚"
+            if (keptBothCards > 0) parts += "別の名前で足したカード${keptBothCards}枚"
+            if (addedDecks > 0) parts += "新しいデッキ${addedDecks}個"
+            if (overwrittenDecks > 0) parts += "上書きしたデッキ${overwrittenDecks}個"
+            if (addedMasterEntries > 0) parts += "新しい属性・種族など${addedMasterEntries}個"
+            return if (parts.isEmpty()) "手元とまったく同じだったので、何も変わりませんでした。"
+            else "取り込みました：" + parts.joinToString("・") + "。"
+        }
 }
 
 /**

@@ -495,110 +495,68 @@ class LibraryRepository internal constructor(
     }
 
     /**
-     * 書き出しファイルを取り込む。
-     *
-     * 属性・種族・カテゴリは同じ名前のものがあれば使い回し、無ければ追加する。
-     * カードは ID が一致するものを上書きするので、同じファイルを2回取り込んでも
-     * 増えていかない。
+     * 書き出しファイルを読み、いまのライブラリに取り込むと何が起きるかを調べる（何も書かない）。
+     * 例: `repository.planImport(text).fold({ plan -> show(plan) }, { error -> show(error.message) })`
+     * 失敗の message は画面にそのまま出せる文（「ファイルが空です。」など）。
      */
-    /** 書き出しファイルを読むだけ。取り込む前に中身を見せるために使う。 */
-    fun parseExchange(text: String): Result<CardExchange> = runCatching {
-        json.decodeFromString(CardExchange.serializer(), text)
-    }
-
-    fun importExchange(text: String): Result<ImportSummary> =
-        parseExchange(text).mapCatching { importSelection(it, null, null) }
+    fun planImport(text: String): Result<ImportPlan> =
+        readImportFile(text).map { planImport(library, it, ::readLocalImage) }
 
     /**
-     * [payload] のうち、[cardIds] と [deckIds] に含まれるものだけを取り込む。
-     * null なら全て取り込む。
+     * 下見 [plan] を、扱い [choices] で取り込む。イラストは取り込むカードの分だけ書く。
+     * 下見の後にライブラリが変わっていたら、いまのライブラリで下見をやり直してから取り込む。
+     * 例: `val summary = repository.applyImport(plan, ImportChoices(cards = mapOf(id to ConflictChoice.KEEP_BOTH)))`
+     */
+    fun applyImport(plan: ImportPlan, choices: ImportChoices = ImportChoices()): ImportSummary {
+        val current = if (plan.base === library) plan else planImport(library, plan.file, ::readLocalImage)
+        val written = mutableMapOf<String, String>()
+        current.imageKeysToWrite(choices).forEach { key ->
+            val bytes = current.file.imageBytes(key) ?: return@forEach
+            runCatching {
+                val target = File(imageDir, newId() + if (isPng(bytes)) ".png" else ".jpg")
+                target.writeBytes(bytes)
+                written[key] = target.absolutePath
+            }
+        }
+        val merged = mergeImport(library, current, choices, written)
+        merged.unusedImages.forEach { runCatching { File(it).delete() } }
+        if (merged.library !== library) {
+            library = merged.library
+            persist()
+        }
+        return merged.summary
+    }
+
+    private fun readLocalImage(path: String): ByteArray? = runCatching { File(path).readBytes() }.getOrNull()
+
+    private fun isPng(bytes: ByteArray): Boolean =
+        bytes.size > 4 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
+
+    /**
+     * 書き出しファイルを読むだけ。取り込む前に中身を見せるために使う。
+     * この版で読めないカードは飛ばす（[readImportFile]）。
+     */
+    fun parseExchange(text: String): Result<CardExchange> = readImportFile(text).map { it.toExchange() }
+
+    /** 書き出しファイルを全部取り込む。上書きになるものは上書きする。 */
+    fun importExchange(text: String): Result<ImportSummary> =
+        planImport(text).map { applyImport(it) }
+
+    /**
+     * [source] のうち、[cardIds] と [deckIds] に含まれるものだけを取り込む（null なら全て）。
+     *
+     * カードとデッキは ID が同じものを上書きするので、同じファイルを2回取り込んでも増えない。
+     * まったく同じものは飛ばす（2回目はイラストのファイルも増えない）。
+     * 属性・種族・カテゴリは同じ名前のものがあれば使い回し、無ければ追加する。
      */
     fun importSelection(
         source: CardExchange,
         cardIds: Set<String>?,
         deckIds: Set<String>?
     ): ImportSummary {
-        val payload = source.copy(
-            cards = source.cards.filter { cardIds == null || it.id in cardIds },
-            decks = source.decks.filter { deckIds == null || it.id in deckIds }
-        )
-        val current = library
-        val master = current.master
-
-        // --- マスターデータを突き合わせる ---
-        val mapping = mutableMapOf<String, String>()
-        var addedMaster = 0
-
-        fun merge(
-            incoming: List<NamedEntry>,
-            existing: List<NamedEntry>
-        ): List<NamedEntry> {
-            val result = existing.toMutableList()
-            incoming.forEach { entry ->
-                val match = result.firstOrNull { it.name == entry.name }
-                if (match != null) {
-                    mapping[entry.id] = match.id
-                } else {
-                    result += entry
-                    addedMaster++
-                }
-            }
-            return result
-        }
-
-        val newMaster = MasterData(
-            attributes = merge(payload.master.attributes, master.attributes),
-            races = merge(payload.master.races, master.races),
-            categories = merge(payload.master.categories, master.categories),
-            counters = merge(payload.master.counters, master.counters)
-        )
-
-        // --- イラストを内部ストレージに戻す ---
-        val imagePaths = mutableMapOf<String, String>()
-        payload.images.forEach { (originalPath, encoded) ->
-            runCatching {
-                val bytes = decodeImage(encoded) ?: return@runCatching
-                val target = File(imageDir, "${newId()}.jpg")
-                target.writeBytes(bytes)
-                imagePaths[originalPath] = target.absolutePath
-            }
-        }
-
-        // --- カードとデッキ ---
-        var added = 0
-        var updated = 0
-        val cards = current.cards.toMutableList()
-        payload.cards.forEach { incoming ->
-            val remapped = IdRemapper.remapCard(incoming, mapping).copy(
-                imagePath = incoming.imagePath?.let { imagePaths[it] }
-            )
-            val index = cards.indexOfFirst { it.id == remapped.id }
-            if (index >= 0) {
-                cards[index] = remapped
-                updated++
-            } else {
-                cards += remapped
-                added++
-            }
-        }
-
-        var addedDecks = 0
-        val decks = current.decks.toMutableList()
-        payload.decks.forEach { incoming ->
-            // 取り込めなかったカードは取り除いておく。
-            val known = cards.map { it.id }.toSet()
-            val cleaned = incoming.copy(cardIds = incoming.cardIds.filter { it in known })
-            val index = decks.indexOfFirst { it.id == cleaned.id }
-            if (index >= 0) decks[index] = cleaned else {
-                decks += cleaned
-                addedDecks++
-            }
-        }
-
-        library = current.copy(master = newMaster, cards = cards, decks = decks)
-        persist()
-
-        return ImportSummary(added, updated, addedDecks, addedMaster)
+        val plan = planImport(library, ImportFile.of(source), ::readLocalImage)
+        return applyImport(plan, ImportChoices(selectedCards = cardIds, selectedDecks = deckIds))
     }
 
     private companion object {
