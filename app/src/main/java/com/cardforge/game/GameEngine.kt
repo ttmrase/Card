@@ -136,6 +136,16 @@ class GameEngine(
     private val resolvingCards = mutableSetOf<String>()
 
     /**
+     * 「カードを発動する」（[ActivateCardAction]）が、発動させるために手札・デッキから魔法・罠ゾーンへ表で置いたカード。
+     * 表で場にあるカードはふつう「もう発動を終えた」ものなので、カードの発動（[canActivateCardItself]）を断る。
+     * ここにあるカードはまだ発動していないので、断らない（伏せた次のターンから、の罠の決まりも、効果が発動させるので見ない）。
+     * 番号の効果を発動したときも、それがそのカードの発動になる（発動時の効果も処理する）。
+     */
+    private val placedToActivate = mutableListOf<CardInstance>()
+
+    private fun isPlacedToActivate(inst: CardInstance): Boolean = placedToActivate.any { it === inst }
+
+    /**
      * 「この効果の発動に対して〜はカードの効果を発動できない」が働いている間、
      * 割り込めなくなる側。
      */
@@ -2660,7 +2670,14 @@ class GameEngine(
                         }
                     }
                     // 効果の処理として発動させるので、途中でやめることはできない。
-                    val outcome = tryActivate(target, controller, cancellable = false)
+                    // 置いたカードは表になっているが、まだ発動していない。「カードの発動」（発動時・永続の効果だけの魔法・罠）も
+                    // できるものとして扱う（[placedToActivate]）。
+                    if (placed) placedToActivate += target
+                    val outcome = try {
+                        tryActivate(target, controller, cancellable = false)
+                    } finally {
+                        if (placed) placedToActivate.removeAll { it === target }
+                    }
                     // 発動できなかったカードを、表のまま魔法・罠ゾーンに残さない（何もしないまま場を埋め続ける）。
                     if (placed && outcome != Activation.DONE && origin != null && isOnField(target)) {
                         // 表で置いて見せたカードなので名前を書いてよい。戻す前（見えているうち）に書く。
@@ -3641,8 +3658,9 @@ class GameEngine(
         if (!activationAllowed(inst, controller)) return false
         val effect = inst.card.effect ?: return false
         if (!effect.supportsCardActivation()) return false
-        // 表側で場に出ているカードは、既に発動を終えている。
-        if (isOnField(inst) && !inst.faceDown) return false
+        // 表側で場に出ているカードは、既に発動を終えている。「カードを発動する」効果が置いたばかりのカードは別。
+        val placedByEffect = isPlacedToActivate(inst)
+        if (isOnField(inst) && !inst.faceDown && !placedByEffect) return false
 
         val locations = effect.locations.ifEmpty { listOf(ActivationLocation.FIELD) }
         if (!canActivateFrom(inst, locations)) return false
@@ -3659,8 +3677,8 @@ class GameEngine(
         when (inst.card.kind) {
             CardKind.SPELL -> if (!isOwnTurn || !phaseOk) return false
             CardKind.TRAP ->
-                // 罠は伏せた次のターン以降。
-                if (!inst.faceDown || inst.setOnTurn !in 0 until state.turn) return false
+                // 罠は伏せた次のターン以降。効果が発動させる罠は、伏せずに発動する。
+                if (!placedByEffect && (!inst.faceDown || inst.setOnTurn !in 0 until state.turn)) return false
 
             CardKind.MONSTER -> return false
         }
@@ -4149,7 +4167,7 @@ class GameEngine(
         // 魔法・罠は、番号の効果を発動することがそのまま「カードの発動」になる。
         // まだ表になっていなければ、これがそのカードの発動。
         val isCardActivation = !lastKnown && isSpellOrTrap && (placeOnField || inst.faceDown ||
-            locate(inst)?.zone == ZoneType.HAND)
+            locate(inst)?.zone == ZoneType.HAND || isPlacedToActivate(inst))
         val start = beginActivation(inst, controller, placeOnField)
         if (start == null) {
             tell(controller.index, "魔法・罠ゾーンに空きが無い。")
