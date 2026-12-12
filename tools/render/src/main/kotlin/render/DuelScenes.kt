@@ -502,6 +502,21 @@ object DuelScenes {
             shot("2-response-to-attack")
 
             check(c.declineResponsesThisTurn(onAttack)) { "「このターンは応答しない」を受け付けない" }
+            // 戦闘で破壊された「機械騎士アルマ」の効果や、それを受けた手札の「〜できる」効果の確認が
+            // 出ることがある（手札は毎回ちがう）。応答の問い合わせでなければ断って先へ進める。
+            var settle = 0
+            while (settle++ < 60) {
+                advance(200)
+                val p = c.pendingPrompt ?: if (c.busy) continue else break
+                check(p.info.purpose != PromptPurpose.RESPONSE) { "「このターンは応答しない」のあとに、また応答を聞かれた" }
+                notes += "  応答ではない問い合わせ: ${p.message}（${p.info.purpose}）"
+                when (p) {
+                    is DuelPrompt.Confirm -> c.resolveConfirm(false, p)
+                    is DuelPrompt.Options -> c.resolveOption(0, p)
+                    is DuelPrompt.CardSelection ->
+                        c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p)
+                }
+            }
             advance(3000)
             check(!c.busy && c.skipsResponses(1)) { "攻撃の処理が終わっていない" }
             val lifeAfterFirst = foe.life
