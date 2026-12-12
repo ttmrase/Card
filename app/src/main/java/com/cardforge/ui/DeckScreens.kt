@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -147,7 +148,8 @@ fun DeckEditScreen(
     val master = library.master
     val original = remember(deckId) { deckId?.let { id -> library.decks.firstOrNull { it.id == id } } }
 
-    var deck by remember {
+    // 編集中のデッキは、ほかの画面へ行って戻ったときや、アプリが裏で終了されたときにも残す（DraftSavers.kt）。
+    var deck by rememberSaveable(deckId, stateSaver = DeckDraftSaver) {
         mutableStateOf(original ?: Deck(id = newId(), name = "新しいデッキ"))
     }
     var query by remember { mutableStateOf("") }
