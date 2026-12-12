@@ -386,12 +386,14 @@ class DuelController(
         awaitIdle()
         if (state.finished || state.turnPlayerIndex != aiIndex) return
         val ticket = begin() ?: return
+        // このターンの分だけを打つ。効果で手番が移ったあとに、相手のターンを終わらせないため。
+        val turn = state.turn
         aiThinking = true
         try {
             val completed = guarded { ai.playTurn() }
             // 途中で打ち切られると、相手の番のまま進まなくなる。
             // ターンだけは終わらせて、デュエルを続けられるようにする。
-            if (!completed && !state.finished && state.turnPlayerIndex == aiIndex) {
+            if (!completed && !state.finished && state.turnPlayerIndex == aiIndex && state.turn == turn) {
                 guarded { endTurnImmediately() }
             }
         } finally {

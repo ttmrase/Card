@@ -4146,15 +4146,18 @@ class GameEngine(
         applyPosition(inst, Position.ATTACK)
         log("${controller.name}は「${inst.card.name}」を召喚した。")
 
-        if (offerResponse(controller, "「${inst.card.name}」の召喚", inst, PromptTriggerKind.SUMMON)) {
-            log("召喚は無効になった。")
-            destroy(inst)
-            return true
+        // 応答の効果がターンを終わらせることになっても、この召喚の出来事を知らせ終えてから進める。
+        withPhaseHeld {
+            if (offerResponse(controller, "「${inst.card.name}」の召喚", inst, PromptTriggerKind.SUMMON)) {
+                log("召喚は無効になった。")
+                destroy(inst)
+            } else {
+                emit(
+                    GameEvent(GameEventType.NORMAL_SUMMONED, controller.index, inst),
+                    GameEvent(GameEventType.SUMMONED, controller.index, inst)
+                )
+            }
         }
-        emit(
-            GameEvent(GameEventType.NORMAL_SUMMONED, controller.index, inst),
-            GameEvent(GameEventType.SUMMONED, controller.index, inst)
-        )
         return true
     }
 
@@ -4274,6 +4277,29 @@ class GameEngine(
 
     suspend fun declareAttack(attacker: CardInstance, target: CardInstance?) {
         if (!canAttack(attacker)) return
+        // 攻撃を処理しきるまで、効果による「ターンを終了する」などは待たせる。
+        // 途中でターンが移ると、終わったはずのターンの攻撃が、相手のターンにダメージを与えてしまう。
+        withPhaseHeld { declareAttackInner(attacker, target) }
+    }
+
+    /**
+     * [block] の間に効果がフェイズやターンを進めようとしても、[block] が終わるまで待たせる。
+     * 発動の入れ子と同じ数え方を使う（0 に戻ったところで [flushPendingAdvance] が適用する）。
+     */
+    private suspend fun <R> withPhaseHeld(block: suspend () -> R): R {
+        activationDepth++
+        try {
+            return block()
+        } finally {
+            activationDepth--
+            if (activationDepth == 0) flushPendingAdvance()
+        }
+    }
+
+    /** 効果がフェイズかターンを進めることになっていて、いまの攻撃や召喚の続きをしてはいけないか。 */
+    private val phaseEnding: Boolean get() = pendingAdvance != null
+
+    private suspend fun declareAttackInner(attacker: CardInstance, target: CardInstance?) {
         val attackingPlayer = state.turnPlayer
         val defendingPlayer = state.nonTurnPlayer
 
@@ -4300,6 +4326,10 @@ class GameEngine(
             )
         }
         if (state.finished) return
+        if (phaseEnding) {
+            log("攻撃は中断された。")
+            return
+        }
 
         if (offerResponse(
                 attackingPlayer, "「${attacker.card.name}」の攻撃", attacker,
@@ -4310,6 +4340,11 @@ class GameEngine(
             return
         }
         if (state.finished) return
+        // 応答の効果が、バトルフェイズやターンを終わらせることになった。
+        if (phaseEnding) {
+            log("攻撃は中断された。")
+            return
+        }
         // 応答で攻撃モンスターが場を離れた場合は攻撃が消える。
         if (locate(attacker)?.zone != ZoneType.MONSTER_ZONE) return
 
