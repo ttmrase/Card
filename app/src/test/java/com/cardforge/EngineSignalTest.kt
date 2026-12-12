@@ -369,12 +369,18 @@ class EngineSignalTest {
 
         engine.activateCard(spell, a)
 
-        assertEquals(listOf(BoardSignalKind.ACTIVATED, BoardSignalKind.ACTIVATED, BoardSignalKind.NEGATED), kinds(state))
-        val negated = state.signals.last()
+        // 「無効にし、そのカードを破壊する」：無効にした魔法も破壊する（レビュー b4 の R3-4 から。それまでは黙って墓地へ行き、
+        // 破壊の合図は無かった）。無効の合図は、その破壊より先。
+        assertEquals(
+            listOf(BoardSignalKind.ACTIVATED, BoardSignalKind.ACTIVATED, BoardSignalKind.NEGATED, BoardSignalKind.DESTROYED),
+            kinds(state)
+        )
+        val negated = state.signals[2]
         assertEquals(NegatedAction.ACTIVATION, negated.negated)
         assertSame(spell, negated.card)
         assertSame(trap, negated.by)
         assertEquals(0, negated.playerIndex)
+        assertSame(spell, state.signals[3].card)
     }
 
     @Test

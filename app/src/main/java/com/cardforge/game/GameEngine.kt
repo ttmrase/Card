@@ -741,6 +741,9 @@ class GameEngine(
     suspend fun destroy(inst: CardInstance, byBattle: Boolean = false) {
         val loc = locate(inst) ?: return
         if (byBattle && loc.zone != ZoneType.MONSTER_ZONE) return
+        // 墓地・除外ゾーンのカードは破壊できない（「破壊された」と書いたり、墓地の並びを変えたり、除外ゾーンから墓地へ
+        // 動かしたりしない）。破壊の効果もこれらを候補にしない（[canHandle]）。
+        if (loc.zone == ZoneType.GRAVEYARD || loc.zone == ZoneType.BANISHED) return
         val wasOnField = loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE
 
         if (wasOnField) {
@@ -767,7 +770,6 @@ class GameEngine(
         val cause = if (byBattle) EventCause.BATTLE else causeKind
         val by = if (byBattle) null else causePlayer
         val from = if (byBattle) null else causeSource
-        // 墓地のカードを「破壊」しても、どこへも動かないので何も起きない。
         if (!wasOnField && moved.isEmpty()) return
         val events = listOf(GameEvent(GameEventType.DESTROYED, loc.player.index, inst, cardHidden = hidden, from = loc.zone)) + moved
         emit(*events.map { it.copy(cause = cause, causePlayer = by, sourceCard = from) }.toTypedArray())
@@ -2449,7 +2451,9 @@ class GameEngine(
         if (state.finished) return
         when (action) {
             is DestroyAction -> {
-                val targets = resolveTargets(action.scope, controller, "破壊するカードを選択", source)
+                val targets = resolveTargets(action.scope, controller, "破壊するカードを選択", source) {
+                    canHandle(action, it, controller)
+                }
                 // 「破壊した数だけ」「同名カードを」に使うので、扱った分を覚えておく。
                 lastAffected = targets.cards
                 targets.forEachLive(controller) { destroy(it) }
@@ -3000,6 +3004,8 @@ class GameEngine(
             card.card.kind == CardKind.MONSTER && locate(card)?.zone == ZoneType.MONSTER_ZONE
         is AddCounterAction, is RemoveCounterAction, is GrantProtectionAction -> isOnField(card)
         is ActivateCardAction -> !isOthersCard(card, controller)
+        // 墓地・除外ゾーンのカードは破壊できない（[destroy]）。
+        is DestroyAction -> locate(card)?.zone.let { it != ZoneType.GRAVEYARD && it != ZoneType.BANISHED }
         else -> true
     }
 
@@ -3939,6 +3945,9 @@ class GameEngine(
         recordActivation(inst, CARD_ACTIVATION, controller)
         applyPlayLocks(effect.playLocks, controller, inst)
 
+        // 発動を宣言した時点で数える。ここから先（発動への誘発・相手の応答・効果そのもの）でカードが動いたら
+        // （手札に戻された・伏せ直した…）、動いた先から片付けない（[CardInstance.timesMoved]）。
+        val movesBefore = inst.timesMoved
         val blocked = withoutResponses(effect.noResponseFrom, controller) {
             emit(GameEvent(GameEventType.ACTIVATED, controller.index, inst, clauseIndex = CARD_ACTIVATION))
             offerResponse(controller, "「${inst.card.name}」の発動", inst)
@@ -3946,12 +3955,11 @@ class GameEngine(
         if (blocked) {
             log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst, shown = listOf(inst))
             signalNegated(inst, controller, NegatedAction.ACTIVATION)
-            disposeAfterActivation(inst, AfterActivation.TO_GRAVE)
+            disposeNegated(inst, movesBefore)
             return Activation.DONE
         }
 
         // 発動時の効果処理。カードの【コスト】で選んだモンスターは最初の効果で出す。
-        val movesBefore = inst.timesMoved
         summonReserve = reserved
         runOnActivationClauses(effect, controller, inst)
         summonReserve = null
@@ -4249,6 +4257,10 @@ class GameEngine(
         // 【制限】の召喚制限は、発動した時点で掛かる（無効にされても残る）。
         applyPlayLocks(effect.playLocksFor(clauseIndex), controller, inst)
 
+        // 発動を宣言した時点で数える。ここから先（発動への誘発・相手の応答・効果そのもの）でカードが動いたら
+        // （手札に戻された・伏せ直した…）、動いた先から片付けない（[CardInstance.timesMoved]）。応答の後で数えると、
+        // 応答が手札に戻した魔法を、手札から墓地へ送っていた。
+        val movesBefore = inst.timesMoved
         // 「この発動に対して効果を発動できない」は、発動を知らせる前から働く。
         val negated = withoutResponses(effect.noResponseFor(clauseIndex), controller) {
             emit(GameEvent(GameEventType.ACTIVATED, controller.index, inst, clauseIndex = clauseIndex))
@@ -4258,13 +4270,10 @@ class GameEngine(
             log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst, shown = listOf(inst))
             signalNegated(inst, controller, NegatedAction.ACTIVATION)
             // 場を離れたあとの誘発なら、カードはもう離れた先にある。片付けない。
-            if (!lastKnown) {
-                if (isSpellOrTrap) disposeAfterActivation(inst, AfterActivation.TO_GRAVE) else destroy(inst)
-            }
+            if (!lastKnown) disposeNegated(inst, movesBefore)
             return Activation.DONE
         }
 
-        val movesBefore = inst.timesMoved
         // 「このカードの発動時に」処理する効果は、番号の効果より先に処理する。
         if (isCardActivation) runOnActivationClauses(effect, controller, inst)
         summonReserve = reserved
@@ -4686,6 +4695,25 @@ class GameEngine(
                 if (zone == ZoneType.HAND && inst.card.kind != CardKind.MONSTER) {
                     relocateNow(inst, MoveDestination.GRAVEYARD, quiet = true)
                 }
+        }
+    }
+
+    /**
+     * 発動を無効にされたカードの片付け。「無効にし、そのカードを破壊する」（[NegateAction]）の「破壊する」。
+     *
+     * 場か手札にあるカードは、魔法・罠でもモンスターでも破壊する（「破壊された場合」が起き、「効果では破壊されない」が
+     * 働く）。墓地・除外ゾーンで使った効果のカードは、そこでは破壊できないので動かさない。発動を宣言してから
+     * （[movesBefore]）応答などがカードを動かしていたら（手札に戻した…）、動いた先では何もしない。
+     * 破壊されずに場に残った魔法・罠（破壊されない耐性）は、発動を終えたカードとしていつものように墓地へ送る。
+     */
+    private suspend fun disposeNegated(inst: CardInstance, movesBefore: Int) {
+        if (inst.timesMoved != movesBefore) return
+        when (locate(inst)?.zone) {
+            ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE, ZoneType.HAND -> destroy(inst)
+            else -> Unit
+        }
+        if (inst.card.kind != CardKind.MONSTER && inst.timesMoved == movesBefore) {
+            disposeAfterActivation(inst, AfterActivation.TO_GRAVE)
         }
     }
 
