@@ -139,7 +139,7 @@ fun FilterDialog(
                     ) { categoryId = it.id }
 
                     FilterType.LEVEL, FilterType.ATK, FilterType.DEF -> {
-                        NumberField("数値", value) { value = it }
+                        BoundedNumberField("数値", value) { value = it }
                         Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
                     }
 

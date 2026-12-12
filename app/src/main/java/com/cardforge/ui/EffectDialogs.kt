@@ -751,7 +751,7 @@ fun ActionDialog(
                     ActionType.EXTRA_SUMMON -> {
                         HorizontalDivider()
                         Dropdown("誰が", PlayerRef.all, who, { it.label }) { who = it }
-                        NumberField("増やす回数", extraSummons) { extraSummons = it }
+                        BoundedNumberField("増やす回数", extraSummons) { extraSummons = it }
                         Text(
                             "そのターンだけ、通常召喚・セットできる回数が増えます。",
                             style = MaterialTheme.typography.bodySmall,
@@ -1118,7 +1118,7 @@ fun ConditionDialog(
                             counterScope = it
                         }
                         CounterPicker(master, counterId) { counterId = it }
-                        NumberField("個数", counterValue) { counterValue = it.coerceAtLeast(0) }
+                        BoundedNumberField("個数", counterValue) { counterValue = it.coerceAtLeast(0) }
                         Dropdown("比較", Cmp.all, counterCmp, { it.label }) { counterCmp = it }
                     }
 
@@ -1219,7 +1219,7 @@ fun ConditionDialog(
                     ConditionType.EXISTS -> {
                         HorizontalDivider()
                         CardScopeEditor(scope, master) { scope = it }
-                        NumberField("必要な数", atLeast) { atLeast = it }
+                        BoundedNumberField("必要な数", atLeast) { atLeast = it }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = negate, onCheckedChange = { negate = it })
                             Text("逆に「存在しない」ことを条件にする")
@@ -1228,14 +1228,14 @@ fun ConditionDialog(
 
                     ConditionType.LIFE -> {
                         Dropdown("対象", PlayerRef.all, who, { it.label }) { who = it }
-                        NumberField("ライフ", value) { value = it }
+                        BoundedNumberField("ライフ", value) { value = it }
                         Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
                     }
 
                     ConditionType.ZONE_COUNT -> {
                         Dropdown("対象", PlayerRef.all, who, { it.label }) { who = it }
                         Dropdown("領域", ZoneType.all, zone, { it.label }) { zone = it }
-                        NumberField("枚数", value) { value = it }
+                        BoundedNumberField("枚数", value) { value = it }
                         Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
                     }
                 }
@@ -1484,7 +1484,7 @@ fun CostDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    else -> NumberField("枚数／体数", count) { count = it }
+                    else -> BoundedNumberField("枚数／体数", count) { count = it }
                 }
 
                 HorizontalDivider()
@@ -1571,7 +1571,7 @@ fun LimitDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Dropdown("数える単位", LimitScope.all, scope, { it.label }) { scope = it }
-                NumberField("1ターンに発動できる回数", times) { times = it }
+                BoundedNumberField("1ターンに発動できる回数", times) { times = it }
 
                 if (clauseCount > 0) {
                     HorizontalDivider()

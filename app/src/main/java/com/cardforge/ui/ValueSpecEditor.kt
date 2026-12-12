@@ -36,9 +36,10 @@ fun ValueSpecEditor(
         ) { kind -> onChange(kind.create(spec)) }
 
         when (spec) {
-            is FixedValue -> NumberField(
+            is FixedValue -> BoundedNumberField(
                 label = label + if (allowNegative) "（マイナスで下げる）" else "",
-                value = spec.value
+                value = spec.value,
+                allowNegative = allowNegative
             ) { onChange(FixedValue(it)) }
 
             is CountValue -> {
@@ -54,10 +55,10 @@ fun ValueSpecEditor(
                 ) { onChange(spec.copy(scope = it)) }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    NumberField("1枚あたり", spec.multiplier, Modifier.weight(1f)) {
+                    BoundedNumberField("1枚あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(multiplier = it))
                     }
-                    NumberField("固定で足す", spec.base, Modifier.weight(1f)) {
+                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(base = it))
                     }
                 }
@@ -71,10 +72,10 @@ fun ValueSpecEditor(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    NumberField("1枚あたり", spec.multiplier, Modifier.weight(1f)) {
+                    BoundedNumberField("1枚あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(multiplier = it))
                     }
-                    NumberField("固定で足す", spec.base, Modifier.weight(1f)) {
+                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(base = it))
                     }
                 }
@@ -103,10 +104,10 @@ fun ValueSpecEditor(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    NumberField("レベル1あたり", spec.multiplier, Modifier.weight(1f)) {
+                    BoundedNumberField("レベル1あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(multiplier = it))
                     }
-                    NumberField("固定で足す", spec.base, Modifier.weight(1f)) {
+                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(base = it))
                     }
                 }
@@ -125,10 +126,10 @@ fun ValueSpecEditor(
                 ) { onChange(spec.copy(scope = it)) }
                 CounterPicker(master, spec.counterId) { onChange(spec.copy(counterId = it)) }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    NumberField("1個あたり", spec.multiplier, Modifier.weight(1f)) {
+                    BoundedNumberField("1個あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(multiplier = it))
                     }
-                    NumberField("固定で足す", spec.base, Modifier.weight(1f)) {
+                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
                         onChange(spec.copy(base = it))
                     }
                 }
@@ -166,6 +167,23 @@ fun CountSpecEditor(
         allowFixed = false,
         onChange = onChange
     )
+}
+
+/**
+ * 効果の編集で使う数の欄。打てる範囲を [typedNumberRange]（上限 [MAX_TYPED_NUMBER]、マイナスは [allowNegative] の欄だけ）
+ * に収める。空の欄・全角の数字・貼り付けた長い数の扱いは [NumberField] のまま（空なら値は変わらず、全角は半角に、
+ * 長い数は上限に）。見た目は [NumberField] と同じ。
+ */
+@Composable
+internal fun BoundedNumberField(
+    label: String,
+    value: Int,
+    modifier: Modifier = Modifier,
+    allowNegative: Boolean = false,
+    onValueChange: (Int) -> Unit
+) {
+    val range = typedNumberRange(allowNegative)
+    NumberField(label, value, modifier, min = range.first, max = range.last, onValueChange = onValueChange)
 }
 
 /** 数値の決め方。 */

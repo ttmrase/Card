@@ -232,10 +232,10 @@ fun CardEditScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        NumberField("攻撃力", card.atk, Modifier.weight(1f)) {
+                        BoundedNumberField("攻撃力", card.atk, Modifier.weight(1f)) {
                             card = card.copy(atk = it.coerceAtLeast(0))
                         }
-                        NumberField("守備力", card.def, Modifier.weight(1f)) {
+                        BoundedNumberField("守備力", card.def, Modifier.weight(1f)) {
                             card = card.copy(def = it.coerceAtLeast(0))
                         }
                     }

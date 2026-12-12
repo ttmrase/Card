@@ -51,7 +51,10 @@ object EditorScenes {
         "editor-legacy-summon-lock" to { legacySummonLock() },
         // 「フィールド」と「モンスターゾーン」を一緒に指す古い対象指定（RG-13）。何も触らなければそのまま返り、
         // どこかを変えると「フィールド」1つにまとまり、「どこの」の選択肢はフィールドとゾーンを重ねて選ばせない。
-        "editor-zone-overlap" to { ValueBoundsScenes.zoneOverlap() }
+        "editor-zone-overlap" to { ValueBoundsScenes.zoneOverlap() },
+        // 数の欄に、空・「-」付き・全角の数字・貼り付けた長い数を打って「決定」し、返った値を見る（RG-14）。
+        // 上限は 999,999、マイナスは下げる量などの欄だけ。空のままなら元の値のまま。
+        "editor-number-bounds" to { ValueBoundsScenes.numberBounds() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1268,6 +1271,15 @@ private object DialogValueScene {
             advance(200)
         }
 
+        /** ラベル [label] の数の欄に、文字 [text] をそのまま入れる（空・「-」・全角・貼り付けた長い数を試す）。 */
+        fun setText(label: String, text: String, last: Boolean = false) {
+            val fields = test.onAllNodes(exact(label) and androidx.compose.ui.test.hasSetTextAction())
+            val count = fields.fetchSemanticsNodes().size
+            require(count > 0) { "数の欄「$label」が無い" }
+            fields[if (last) count - 1 else 0].performTextReplacement(text)
+            advance(200)
+        }
+
         fun shot(label: String) {
             runCatching {
                 val bitmap = test.captureToImage().asSkiaBitmap()
@@ -1327,6 +1339,86 @@ private object ValueBoundsScenes {
             verify(result)
         }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
         run.check(label, problem)
+    }
+
+    /** 数の欄1つ: どのダイアログを何で開くか、欄の名前、マイナスを使う欄か、返った値から数を読む方法、打った数の収め方。 */
+    private class NumberCase(
+        val label: String,
+        val initial: Any,
+        val field: String,
+        val negative: Boolean,
+        val read: (Any?) -> Int?,
+        val coerce: (Int) -> Int = { it },
+        val last: Boolean = false
+    )
+
+    private fun numberCases(): List<NumberCase> {
+        val self = CardScope(selfOnly = true)
+        val counted = CountValue(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, selection = SelectionMode.ALL), multiplier = 2)
+        return listOf(
+            NumberCase("ドロー", DrawAction(PlayerRef.SELF, 2), "枚数", false, { (it as? DrawAction)?.count }),
+            NumberCase("ダメージ", DamageAction(PlayerRef.OPPONENT, 500), "ポイント", false, { (it as? DamageAction)?.amount }),
+            NumberCase("攻撃力の変化", ModifyStatAction(self, StatKind.ATK, delta = 300), "変化量（マイナスで下げる）", true, { (it as? ModifyStatAction)?.delta }),
+            NumberCase("カウンターを乗せる", AddCounterAction(self, amount = 2), "個数", false, { (it as? AddCounterAction)?.amount }, { it.coerceAtLeast(1) }),
+            NumberCase("トークンの体数", CreateTokenAction("tok", count = 2), "体数", false, { (it as? CreateTokenAction)?.count }),
+            NumberCase("通常召喚の回数", ExtraSummonAction(PlayerRef.SELF, 1), "増やす回数", false, { (it as? ExtraSummonAction)?.count }, { it.coerceAtLeast(1) }),
+            NumberCase("カードの枚数×", DrawAction(PlayerRef.SELF, 1, countValue = counted), "1枚あたり", true,
+                { ((it as? DrawAction)?.countValue as? CountValue)?.multiplier }, last = true),
+            NumberCase("存在する数", CardExistsCondition(CardScope(), atLeast = 2), "必要な数", false, { (it as? CardExistsCondition)?.atLeast }, { it.coerceAtLeast(1) }),
+            NumberCase("ライフの条件", LifeCondition(PlayerRef.SELF, Cmp.LE, 4000), "ライフ", false, { (it as? LifeCondition)?.value }),
+            NumberCase("領域の枚数", ZoneCountCondition(PlayerRef.SELF, ZoneType.HAND, Cmp.GE, 3), "枚数", false, { (it as? ZoneCountCondition)?.value }),
+            NumberCase("カウンターの条件", CounterCondition(self, value = 1), "個数", false, { (it as? CounterCondition)?.value }),
+            NumberCase("デッキから墓地へ送るコスト", MillCost(1), "枚数／体数", false, { (it as? MillCost)?.count }, { it.coerceAtLeast(1) }),
+            NumberCase("ライフを払う", PayLifeCost(1000), "支払うライフ", false, { (it as? PayLifeCost)?.amount }),
+            NumberCase("リリースのコスト", TributeCost(1), "体数", false, { (it as? TributeCost)?.count }, { it.coerceAtLeast(1) }),
+            NumberCase("カウンターのコスト", CounterCost(self, amount = 1), "取り除く個数", false, { (it as? CounterCost)?.amount }, { it.coerceAtLeast(1) }),
+            NumberCase("発動回数の制限", UsageLimit(times = 1), "1ターンに発動できる回数", false, { (it as? UsageLimit)?.times }, { it.coerceAtLeast(1) })
+        )
+    }
+
+    fun numberBounds() {
+        val run = Run("editor-number-bounds")
+        // 打つ文字と、マイナスを使わない欄・使う欄で欄が受け取る数（null = 空なので値は変わらない）。
+        // 上限は MAX_TYPED_NUMBER と同じ数を書き写す（-PappRoot で以前のチェックアウトを試すときもコンパイルできるように）。
+        val cap = 999_999
+        val inputs = listOf(
+            Triple("空", "", null as Pair<Int?, Int?>?),
+            Triple("マイナス", "-5", 5 to -5),
+            Triple("全角", "１２", 12 to 12),
+            Triple("貼り付けた長い数", "12345678901234567890", cap to cap),
+            Triple("貼り付けた長いマイナス", "-98765432109876543210", cap to -cap)
+        )
+        numberCases().forEach { case ->
+            inputs.forEach { (what, text, expected) ->
+                var result: Any? = null
+                val problem = runCatching {
+                    DialogValueScene.probe(run.name, {
+                        val done: (Any) -> Unit = { result = it }
+                        when (val v = case.initial) {
+                            is Action -> ActionDialog(initial = v, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = done)
+                            is Condition -> ConditionDialog(master = master, initial = v, onDismiss = {}, onConfirm = done)
+                            is Cost -> CostDialog(master = master, initial = v, onDismiss = {}, onConfirm = done)
+                            is UsageLimit -> com.cardforge.ui.LimitDialog(master = master, initial = v, clauseCount = 0, onDismiss = {}, onConfirm = done)
+                        }
+                    }) {
+                        advance(300)
+                        setText(case.field, text, last = case.last)
+                        advance(200)
+                        click("決定")
+                    }
+                    val got = case.read(result)
+                    if (expected == null) {
+                        if (result == case.initial) null else "空にして決定したのに変わった: ${case.initial} → $result"
+                    } else {
+                        val typed = if (case.negative) expected.second!! else expected.first!!
+                        val want = case.coerce(typed)
+                        if (got == want) null else "期待 $want → 実際 $got（$result）"
+                    }
+                }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                run.check("${case.label}「${case.field}」に$what「$text」", problem)
+            }
+        }
+        run.finish()
     }
 
     fun zoneOverlap() {

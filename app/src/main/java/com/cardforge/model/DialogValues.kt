@@ -52,6 +52,19 @@ fun writeNumber(
 }
 
 /**
+ * 数の欄に打てるいちばん大きい数（RG-14）。エンジンはどの値も ±1,000,000（GameEngine.MAX_VALUE）に収めるので、
+ * その手前で止める。これより大きい数を打つ・貼り付けると、この数になる。
+ */
+const val MAX_TYPED_NUMBER = 999_999
+
+/**
+ * 数の欄に打てる範囲。マイナスに意味がある欄（攻撃力・守備力を下げる量、「固定で足す」など）だけ [allowNegative]。
+ * ほかの欄では「-」を打てない（「-2枚ドロー」のような、エンジンが何もしない値を作らない）。
+ */
+fun typedNumberRange(allowNegative: Boolean = false): IntRange =
+    (if (allowNegative) -MAX_TYPED_NUMBER else 0)..MAX_TYPED_NUMBER
+
+/**
  * 打てる数の欄が1つだけのもの（回数・必要な数・削る枚数など）。変えていなければ [before] のまま、
  * 変えたときだけ [coerce] で範囲に収める。
  */
