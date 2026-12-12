@@ -340,7 +340,8 @@ class DuelController(
      *
      * 入れている間、エンジンは相手の発動・召喚・攻撃への応答と、相手のターン中の
      * 「〇〇フェイズに発動できるカードがあります」を聞かずに進める。
-     * 強制の効果、「〜できる」誘発効果の確認、自分のターンの操作には影響しない。
+     * 強制の効果（フェイズの強制の効果も、聞かずに必ず起きる）、「〜できる」誘発効果の確認、
+     * 自分のターンの操作と、自分のターンの「〇〇フェイズに発動できる」には影響しない。
      */
     fun setSkipResponses(playerIndex: Int, skip: Boolean) {
         if (skip) skipResponsesTurn[playerIndex] = state.turn else skipResponsesTurn.remove(playerIndex)
@@ -348,17 +349,32 @@ class DuelController(
 
     /**
      * いま出ている応答の問い合わせに「発動しない」と答え、このターンの残りは聞かれないようにする。
-     * 応答の問い合わせ（[PromptPurpose.RESPONSE] か [PromptPurpose.PHASE_ACTIVATION]）で
-     * なければ何もせずに false を返す。
+     * [canDeclineResponsesThisTurn] が false の問い合わせなら、何もせずに false を返す。
      */
     fun declineResponsesThisTurn(of: DuelPrompt? = null): Boolean {
         val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return false
         if (of != null && of !== prompt) return false
-        val purpose = prompt.info.purpose
-        if (purpose != PromptPurpose.RESPONSE && purpose != PromptPurpose.PHASE_ACTIVATION) return false
+        if (!canDeclineResponsesThisTurn(prompt)) return false
         setSkipResponses(prompt.playerIndex, true)
         resolveSelection(emptyList(), prompt)
         return true
+    }
+
+    /**
+     * その問い合わせで「このターンは応答しない」を選べるか。画面はこれが true のときだけ、その操作を出す。
+     *
+     * 相手の行動への応答（[PromptPurpose.RESPONSE]）と、相手のターン中の
+     * 「〇〇フェイズに発動できる」（[PromptPurpose.PHASE_ACTIVATION]）だけ。
+     * 自分のターンのフェイズの問い合わせは、自分から使う場面なので、エンジンは止めずに聞き続ける。
+     * そこで選べるようにすると「このターンは聞かれない」と言いながら次のフェイズでまた聞くことになる。
+     */
+    fun canDeclineResponsesThisTurn(prompt: DuelPrompt?): Boolean {
+        val selection = prompt as? DuelPrompt.CardSelection ?: return false
+        return when (selection.info.purpose) {
+            PromptPurpose.RESPONSE -> true
+            PromptPurpose.PHASE_ACTIVATION -> selection.playerIndex != state.turnPlayerIndex
+            else -> false
+        }
     }
 
     /**
@@ -386,12 +402,14 @@ class DuelController(
         awaitIdle()
         if (state.finished || state.turnPlayerIndex != aiIndex) return
         val ticket = begin() ?: return
+        // このターンの分だけを打つ。効果で手番が移ったあとに、相手のターンを終わらせないため。
+        val turn = state.turn
         aiThinking = true
         try {
             val completed = guarded { ai.playTurn() }
             // 途中で打ち切られると、相手の番のまま進まなくなる。
             // ターンだけは終わらせて、デュエルを続けられるようにする。
-            if (!completed && !state.finished && state.turnPlayerIndex == aiIndex) {
+            if (!completed && !state.finished && state.turnPlayerIndex == aiIndex && state.turn == turn) {
                 guarded { endTurnImmediately() }
             }
         } finally {
@@ -438,8 +456,11 @@ class DuelController(
         ): List<CardInstance> {
             if (candidates.isEmpty()) return emptyList()
             val deferred = CompletableDeferred<List<CardInstance>>()
+            // 画面の「決定」は min 枚選ぶまで押せない。候補より多くを求める問い合わせは
+            // エンジンが出さないはずだが、出てしまっても先へ進めるよう、候補の枚数までに抑える。
+            val least = min.coerceIn(0, candidates.size)
             pendingPrompt = DuelPrompt.CardSelection(
-                playerIndex, prompt, candidates, min, max, deferred, info.subject, info
+                playerIndex, prompt, candidates, least, max.coerceAtLeast(least), deferred, info.subject, info
             )
             return deferred.await()
         }

@@ -40,6 +40,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -119,10 +120,24 @@ class NavStack internal constructor(
 
     private val entries = mutableStateListOf<NavEntry>().apply { addAll(initial) }
 
-    /** 復元のときに外した段の名前。状態の置き場に残った分を捨てるために、一度だけ渡す。 */
+    /**
+     * 外した段の名前（復元のときに外したものと、[pop] で外したもの）。状態の置き場に残った分を
+     * 捨てるために、一度だけ渡す（[NavStackHost]）。
+     *
+     * 外した段の状態は、その画面が消える動きを終えたときにも捨てているが、それだけでは
+     * 同じコマで2段外したとき（端末の「戻る」2回など）、間の段は二度と画面に出ないので捨てられず、
+     * 保存される状態に残り続けた。
+     */
     private val dropped = droppedKeys.toMutableList()
 
     internal fun takeDroppedKeys(): List<String> = dropped.toList().also { dropped.clear() }
+
+    /**
+     * これまでに段を積んだり外したりした回数。切り替えの動きで、来る画面を去る画面より手前に描くのに使う
+     * （[NavStackHost]）。来る画面ほど大きな値になる。
+     */
+    internal var moves: Int = 0
+        private set
 
     /** いま見えている画面の段。 */
     val top: NavEntry get() = entries.last()
@@ -143,6 +158,7 @@ class NavStack internal constructor(
     fun push(screen: Screen, from: NavEntry? = null): Boolean {
         if (from != null && !isTop(from)) return false
         entries.add(NavEntry("n${nextId++}", entries.size, screen))
+        moves++
         return true
     }
 
@@ -150,7 +166,8 @@ class NavStack internal constructor(
     fun pop(from: NavEntry? = null): Boolean {
         if (entries.size <= 1) return false
         if (from != null && !isTop(from)) return false
-        entries.removeAt(entries.lastIndex)
+        dropped += entries.removeAt(entries.lastIndex).key
+        moves++
         return true
     }
 
@@ -278,9 +295,11 @@ private val NavExit = CubicBezierEasing(0.3f, 0f, 1f, 1f)
  * - デュエルの出入り: 横には動かさず、いったん暗くしてから現れる。
  *   抜けるときの盤面は動かさずにすぐ片付ける（[AppRoot] を参照）。
  *
- * 動きの間も、新しい画面はすぐ操作できる。
+ * 動きの間も、新しい画面はすぐ操作できる。そのために、来る画面をいつも去る画面より手前に描く
+ * （[incomingZIndex]）。戻るときに去る画面を手前にすると、去る画面（全面で操作を受け付けない）が
+ * 消えきるまでの間、もう見えている戻った先の画面を押しても何も起きなかった。
  */
-private fun AnimatedContentTransitionScope<NavEntry>.navTransition(): ContentTransform {
+private fun AnimatedContentTransitionScope<NavEntry>.navTransition(incomingZIndex: Float): ContentTransform {
     val pop = targetState.depth < initialState.depth
     val transform = when {
         initialState.screen is Screen.Duel ->
@@ -297,10 +316,13 @@ private fun AnimatedContentTransitionScope<NavEntry>.navTransition(): ContentTra
             (fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.98f)) togetherWith
                 (slideOutHorizontally(tween(220, easing = NavExit)) { it / 6 } + fadeOut(tween(160)))
     }
-    // 上の段ほど手前に描く。進むときは新しい画面が、戻るときは去る画面が上になる。
-    transform.targetContentZIndex = targetState.depth.toFloat()
+    // 来る画面を手前に。戻るときは、去る画面が下で右へ抜けながら薄れ、戻った先の画面が上で現れる。
+    transform.targetContentZIndex = incomingZIndex
     return transform
 }
+
+/** 切り替えで来る画面を描く高さ。積むときも外すときも、それまでのどの画面よりも手前になる。 */
+internal fun NavStack.incomingZIndex(): Float = moves.toFloat()
 
 /**
  * [stack] のいちばん上の画面を、切り替えの動きを付けて表示する。
@@ -318,8 +340,9 @@ fun NavStackHost(
     content: @Composable (NavEntry) -> Unit
 ) {
     val holder = rememberSaveableStateHolder()
-    // 復元で外した段（デュエルなど）の分が置き場に残っていれば捨てる。
-    LaunchedEffect(stack) {
+    // 外した段（復元で外したデュエルなど、「戻る」で外した段）の分が置き場に残っていれば捨てる。
+    // まだ消える動きの途中で画面にある段は、置き場が「保存しない」印を付け、画面から外れたときに捨てる。
+    LaunchedEffect(stack, stack.top.key) {
         stack.takeDroppedKeys().forEach(holder::removeState)
     }
     AnimatedContent(
@@ -329,7 +352,7 @@ fun NavStackHost(
             .fillMaxSize()
             .background(Ink),
         // 画面はどれも全面なので、大きさの変化の動きは要らない。
-        transitionSpec = { navTransition() using null },
+        transitionSpec = { navTransition(stack.incomingZIndex()) using null },
         contentKey = { it.key },
         label = "画面の切り替え"
     ) { entry ->
@@ -391,6 +414,15 @@ interface AppNav {
 
 /** [AppRoot] の外（プレビューや、画面だけを置いた確認用の場面）では、呼んでも何も起きない。 */
 val LocalAppNav = staticCompositionLocalOf<AppNav> { NoAppNav }
+
+/**
+ * この画面が、上に重ねたもの（[AppNav.openHelp] で重ねた遊び方）に覆われていて、プレイヤーから見えていないか。
+ *
+ * 覆われている画面は、ダイアログ（別の窓なので、遊び方の上に出てしまう）を出さず、プレイヤーの代わりに
+ * 答えもしないで、覆いが外れるのを待つこと。デュエルの問い合わせは [DuelFx.settled] がこれを見て止めている。
+ * [AppRoot] の外では、いつも false。
+ */
+val LocalScreenCovered = compositionLocalOf { false }
 
 private object NoAppNav : AppNav {
     override fun openSettings() = Unit
@@ -489,7 +521,10 @@ internal fun AppShell(
                 // 箱はいつも置いておき、印だけを付け外しする。箱ごと出し入れすると下の画面が作り直されてしまう。
                 val covered = helpTopicOnTop != null && stack.isTop(entry)
                 Box(if (covered) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
-                    screen(entry, stack)
+                    // 覆われていることを画面にも知らせる。デュエルは、その間に来た問い合わせを遊び方の上に出さない。
+                    CompositionLocalProvider(LocalScreenCovered provides covered) {
+                        screen(entry, stack)
+                    }
                 }
             }
 

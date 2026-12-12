@@ -85,12 +85,40 @@ class LibraryRepository internal constructor(
      * 「読めなかったので初期データで始める」ことを、利用者が承知した。
      * ここで初めて、いまの状態（初期データと、その後の変更）を library.json に書く。
      * 読めなかった元のファイルの写し（library.broken-….json）は残る。
+     *
+     * [loadProblem] が消えるのは、書けたとき。書けなければ（端末の空きが無いなど）知らせは残り、
+     * 元のファイルにも再び触れなくなる。[saveFailed] が立つので、知らせの中でそれを伝え、もう一度押してもらう。
+     * （先に消してしまうと、何も書けていないのに知らせが消え、次の起動でまた同じ知らせが出る）
      */
     fun acknowledgeLoadProblem() {
         if (loadProblem == null) return
-        loadProblem = null
         holdWrites = false
         persist()
+    }
+
+    /**
+     * 最後に library.json へ書こうとして、書けなかったか（端末の空きが無い、など）。Compose の状態。
+     *
+     * true の間、画面に見えている変更はメモリーにしか無く、アプリを閉じると失われる。
+     * 次に何かを保存するとき（[retrySave] でも）まとめて書き直し、書けたら false に戻る。
+     * 保存の音や振動は、[awaitSaved] で書けたことを確かめてから出すこと。
+     */
+    var saveFailed: Boolean by mutableStateOf(false)
+        private set
+
+    /** 書けなかった変更を、もう一度書いてみる（「もう一度保存する」のボタンなど）。 */
+    fun retrySave() = persist()
+
+    /**
+     * 頼んである保存が全部終わるまで待ち、いま見えている状態が library.json に書けていれば true。
+     * 書く処理は裏で数ミリ秒で済むので、保存を押したあとに待ってから音を出しても遅れは感じない。
+     * 例: `scope.launch { if (repository.awaitSaved()) feedback.both(Sfx.SAVE, Haptic.CONFIRM) else … }`
+     *
+     * 読めなかったファイルの件（[loadProblem]）が片付く前は、書かないので false。
+     */
+    suspend fun awaitSaved(): Boolean {
+        awaitWrites()
+        return writtenLibrary === library
     }
 
     /** library.json への書き込みを止めているか（[loadProblem] が残っている間）。書く係のスレッドから読む。 */
@@ -99,17 +127,8 @@ class LibraryRepository internal constructor(
 
     // -- 設定 ---------------------------------------------------------------
 
-    /**
-     * 設定の読み書き。知らない項目は読み飛ばし、知らない値（後の版で増えた選択肢など）は
-     * 既定値に直す。1か所読めないだけで、設定が全部初期値に戻ることの無いようにする。
-     */
-    private val settingsJson = Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        coerceInputValues = true
-    }
-
+    // 設定の読み書きの形は AppSettings.kt（encodeSettings / decodeSettings）。
+    // 1か所読めないだけで、設定が全部初期値に戻ることの無いようにしてある。
     private val settingsFile: File get() = File(filesDir, "settings.json")
 
     /** 音・振動・演出の速さなどの好み。Compose の状態なので、変えると画面に反映される。 */
@@ -137,7 +156,7 @@ class LibraryRepository internal constructor(
                 val latest = pendingSettings ?: return@withLock
                 if (latest == writtenSettings) return@withLock
                 runCatching {
-                    writeAtomically(settingsFile, settingsJson.encodeToString(latest))
+                    writeAtomically(settingsFile, encodeSettings(latest))
                     writtenSettings = latest
                 }
             }
@@ -149,9 +168,9 @@ class LibraryRepository internal constructor(
         scope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() }
     }
 
+    /** 読めない項目だけを既定値にする（[decodeSettings]）。ファイルが無い・読めないなら全部既定値。 */
     private fun loadSettings(): AppSettings = runCatching {
-        if (settingsFile.exists()) settingsJson.decodeFromString<AppSettings>(settingsFile.readText()).sanitized()
-        else AppSettings()
+        if (settingsFile.exists()) decodeSettings(settingsFile.readText()) else AppSettings()
     }.getOrElse { AppSettings() }
 
     /** 途中まで書いたファイルが残らないよう、別名で書いてから置き換える。 */
@@ -234,9 +253,14 @@ class LibraryRepository internal constructor(
                 // 続けて変えたとき、古い状態が後から書かれて残ることを防ぐ。
                 val latest = pendingLibrary ?: return@withLock
                 if (latest === writtenLibrary) return@withLock
-                runCatching {
-                    writeAtomically(file, json.encodeToString(latest))
-                    writtenLibrary = latest
+                val written = runCatching { writeAtomically(file, json.encodeToString(latest)) }.isSuccess
+                // 書けなかったときは writtenLibrary を進めない。次の保存で、いちばん新しい状態をまた書く。
+                if (written) writtenLibrary = latest
+                if (saveFailed == written) saveFailed = !written
+                // 読めなかったファイルの件は、承知のあと初めて書けたところで片付く。
+                // 書けなければ知らせを残し、元のファイルを再び守る（もう一度承知してもらうまで書かない）。
+                if (loadProblem != null) {
+                    if (written) loadProblem = null else holdWrites = true
                 }
             }
         }

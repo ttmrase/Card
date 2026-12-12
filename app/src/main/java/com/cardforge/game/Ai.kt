@@ -85,9 +85,22 @@ class AiController(
     private val state get() = engine.state
     private val me get() = state.players[aiIndex]
 
+    /** いま打っているターンの番号。 */
+    private var myTurn = -1
+
+    /**
+     * まだ自分のターンの続きか。
+     *
+     * 「ターンを終了する」効果（自分の魔法や、攻撃に応じた相手の罠）で、打っている途中に
+     * 相手のターンへ移ることがある。そのあとも打ち続けると、相手のフェイズを進めたり、
+     * 最後の「ターン終了」で相手のターンまで終わらせたりしてしまう。エンジンを呼ぶたびに確かめる。
+     */
+    private fun stillMine(): Boolean =
+        !state.finished && state.turn == myTurn && state.turnPlayerIndex == aiIndex
+
     /** 相手の行動が見えるように、1手ごとに少し待つ。 */
     private suspend fun pause() {
-        if (state.finished) return
+        if (!stillMine()) return
         pacer()
         val wait = (pauseMillis / pauseScale().coerceAtLeast(0.1f)).toLong()
         if (wait > 0) delay(wait)
@@ -95,35 +108,38 @@ class AiController(
 
     suspend fun playTurn() {
         if (state.finished || state.turnPlayerIndex != aiIndex) return
+        myTurn = state.turn
 
         // メインフェイズ1。
         if (state.phase == Phase.DRAW) engine.advancePhase()
+        if (!stillMine()) return
         pause()
         playMainPhase()
-        if (state.finished) return
+        if (!stillMine()) return
 
         // バトルフェイズ。
         if (state.turn > 1) {
-            while (state.phase != Phase.BATTLE && !state.finished) {
+            while (state.phase != Phase.BATTLE && stillMine()) {
                 if (state.phase == Phase.MAIN2 || state.phase == Phase.END) break
                 engine.advancePhase()
                 pause()
             }
-            if (state.phase == Phase.BATTLE) playBattlePhase()
+            if (stillMine() && state.phase == Phase.BATTLE) playBattlePhase()
         }
-        if (state.finished) return
+        if (!stillMine()) return
 
         // 残りの伏せカードを置いてターンを終える。
         if (state.phase == Phase.BATTLE) engine.advancePhase()
+        if (!stillMine()) return
         setSpellsAndTraps()
         pause()
-        if (!state.finished) engine.endTurnImmediately()
+        if (stillMine()) engine.endTurnImmediately()
     }
 
     private suspend fun playMainPhase() {
         // 発動できる魔法・モンスター効果を順に使う（無限ループを避けるため回数を制限）。
         repeat(4) {
-            if (state.finished) return
+            if (!stillMine()) return
             val playable = engine.activatableCards(me)
                 .filter { it.card.kind != CardKind.TRAP }
                 .sortedByDescending { it.card.kind == CardKind.SPELL }
@@ -131,7 +147,7 @@ class AiController(
             engine.activateCard(next, me)
             pause()
         }
-        if (state.finished) return
+        if (!stillMine()) return
 
         summonBestMonster()
         pause()
@@ -160,9 +176,9 @@ class AiController(
     private suspend fun playBattlePhase() {
         // 攻撃力の高い順に攻撃させる。盤面は攻撃ごとに変わるので毎回取り直す。
         var guard = 0
-        while (!state.finished && guard++ < MAX_ATTACK_ITERATIONS) {
+        while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
             val attacker = me.monsters
-                .filter { engine.canAttack(it) }
+                .filter { engine.canStartAttack(it) }
                 .maxByOrNull { engine.atkOf(it) } ?: break
 
             val defenders = engine.attackTargets()

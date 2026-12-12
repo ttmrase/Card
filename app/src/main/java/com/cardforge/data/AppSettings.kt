@@ -1,6 +1,8 @@
 package com.cardforge.data
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 /**
  * 端末ごとの好み。カードやデッキとは別のファイル（settings.json）に保存する。
@@ -37,8 +39,71 @@ data class AppSettings(
     /** 手で書き換えられたファイルなどの、範囲の外の値を直す。 */
     fun sanitized(): AppSettings {
         val volume = if (soundVolume.isNaN()) 0.7f else soundVolume.coerceIn(0f, 1f)
-        return if (volume == soundVolume) this else copy(soundVolume = volume)
+        // 先攻は 0 か 1、決めないなら null。それ以外を残すと、人の並びを番号で引く画面が落ちる。
+        val setup = lastSetup?.let { s ->
+            val first = s.firstPlayer
+            if (first == null || first in 0..1) s else s.copy(firstPlayer = LastSetup().firstPlayer)
+        }
+        if (volume == soundVolume && setup === lastSetup) return this
+        return copy(soundVolume = volume, lastSetup = setup)
     }
+}
+
+/**
+ * settings.json の読み書きの形。知らない項目は読み飛ばし、知らない値（後の版で増えた選択肢など）と
+ * null は既定値に直す。
+ */
+private val SettingsFormat = Json {
+    prettyPrint = true
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    coerceInputValues = true
+}
+
+/** 設定を settings.json に書く形にする。 */
+internal fun encodeSettings(settings: AppSettings): String =
+    SettingsFormat.encodeToString(AppSettings.serializer(), settings)
+
+/**
+ * settings.json の中身を読む。
+ *
+ * 読めない項目（型の違う値など）があっても、その項目だけを既定値にして、ほかの項目は残す。
+ * 後の版で項目の型を変えたときに、音や振動を切っていた人の設定が全部初期値に戻ったり、
+ * 前回のデュエルの設定や、一度見せた案内の記録が消えたりしないようにする。
+ * 入れ子の項目（前回のデュエルの設定）も、読める中身だけを残す。
+ * JSON として読めない、または全体が { } でなければ、全部を既定値にする。
+ */
+internal fun decodeSettings(text: String): AppSettings {
+    val whole = runCatching { SettingsFormat.parseToJsonElement(text) }.getOrNull() as? JsonObject
+        ?: return AppSettings()
+    fun decodes(candidate: JsonObject): Boolean =
+        runCatching { SettingsFormat.decodeFromJsonElement(AppSettings.serializer(), candidate) }.isSuccess
+    val readable = if (decodes(whole)) whole else readableParts(whole, ::decodes)
+    return runCatching { SettingsFormat.decodeFromJsonElement(AppSettings.serializer(), readable) }
+        .getOrDefault(AppSettings())
+        .sanitized()
+}
+
+/**
+ * [source] の項目のうち、[fits] が受け付けるものだけを残す。1項目ずつ足して確かめる。
+ * 値が { } の項目は、丸ごと読めなければ、その中身を同じやり方で選り分ける。
+ */
+private fun readableParts(source: JsonObject, fits: (JsonObject) -> Boolean): JsonObject {
+    var kept = JsonObject(emptyMap())
+    for ((key, value) in source) {
+        val base = kept
+        val withValue = JsonObject(base + (key to value))
+        if (fits(withValue)) {
+            kept = withValue
+            continue
+        }
+        if (value is JsonObject) {
+            val inner = readableParts(value) { part -> fits(JsonObject(base + (key to part))) }
+            val withInner = JsonObject(base + (key to inner))
+            if (fits(withInner)) kept = withInner
+        }
+    }
+    return kept
 }
 
 /** 演出の速さ。[factor] は標準に対する倍率（大きいほど速い）。 */

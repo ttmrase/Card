@@ -1,17 +1,23 @@
 package com.cardforge
 
+import com.cardforge.game.BoardSignalKind
+import com.cardforge.game.GameState
+import com.cardforge.game.PlayerState
 import com.cardforge.ui.DuelConfig
+import com.cardforge.ui.DuelFx
 import com.cardforge.ui.HelpTopic
 import com.cardforge.ui.NavStack
 import com.cardforge.ui.Screen
 import com.cardforge.ui.decodeScreen
 import com.cardforge.ui.encodeScreen
 import com.cardforge.ui.holdsWorkInProgress
+import com.cardforge.ui.incomingZIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * 画面の重なり（[NavStack]）の決まりごと。
@@ -222,5 +228,86 @@ class NavStackTest {
         // 何も抱えていない画面。遊び方はふつうの画面として開く。
         listOf(Screen.Home, Screen.CardList, Screen.DeckList, Screen.MasterData, Screen.Help(HelpTopic.RULES))
             .forEach { assertFalse("$it", holdsWorkInProgress(it)) }
+    }
+
+    @Test
+    fun aDuelCoveredByTheGuideAsksNothingUntilTheGuideCloses() {
+        // デュエルの上に遊び方を重ねている間に来た問い合わせは、遊び方の上に窓を出さない。
+        // 以前は窓が遊び方の上に出て、遊び方を閉じようとした「戻る」で「いいえ」と答えてしまった。
+        val state = GameState(listOf(PlayerState(0, "A"), PlayerState(1, "B")))
+        val fx = DuelFx(state)
+        assertTrue("an idle board is settled", fx.settled)
+        fx.covered = true
+        assertFalse("a covered board must not be settled, so no question is shown over the guide", fx.settled)
+        assertTrue("covering does not hold the effects back", fx.idle)
+        fx.covered = false
+        assertTrue(fx.settled)
+        // 演出が残っていれば、覆いを外しても演出の区切りを待つのは前と同じ。
+        state.signal(BoardSignalKind.DRAW, "d", playerIndex = 0, amount = 1)
+        assertFalse(fx.settled)
+    }
+
+    @Test
+    fun noSettingChangeRecreatesTheActivityAndLosesTheDuel() {
+        // 作り直されると、デュエルは「デュエル準備」に戻る（盤面は保存していない）。端末の設定を変えて戻っただけで
+        // 対戦が消えないよう、Compose がその場で描き直せる変更は、すべてアプリ側で受ける。
+        // 以前は Android 12 からの「太字テキスト」（fontWeightAdjustment）が抜けていた。
+        val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml")).first { it.exists() }
+        val value = Regex("""android:configChanges="([^"]*)"""").find(manifest.readText())?.groupValues?.get(1)
+        val flags = value.orEmpty().split('|').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val needed = setOf(
+            "orientation", "screenSize", "smallestScreenSize", "screenLayout", "density", "fontScale",
+            "fontWeightAdjustment", "locale", "layoutDirection", "keyboard", "keyboardHidden", "navigation", "uiMode"
+        )
+        assertTrue("missing: ${needed - flags}", flags.containsAll(needed))
+        // 名前を1字でも違えると、ビルドが通らないか（aapt）、その変更でまた作り直される。
+        // android-34 の attrs_manifest.xml にある名前。
+        val known = setOf(
+            "mcc", "mnc", "locale", "touchscreen", "keyboard", "keyboardHidden", "navigation", "orientation",
+            "screenLayout", "uiMode", "screenSize", "smallestScreenSize", "density", "layoutDirection", "colorMode",
+            "grammaticalGender", "fontScale", "fontWeightAdjustment"
+        )
+        assertTrue("not a configChanges value: ${flags - known}", known.containsAll(flags))
+    }
+
+    @Test
+    fun theScreenAChangeLeadsToIsDrawnAboveTheScreenItLeaves() {
+        // 戻るときも、戻った先の画面を手前に描く。以前は去る画面（全面で操作を受け付けない）が手前に残り、
+        // 消える動きの間（約 220ms）、もう見えている一覧を押しても何も起きなかった。
+        val stack = NavStack()
+        val home = stack.incomingZIndex()
+        stack.push(Screen.CardList)
+        val list = stack.incomingZIndex()
+        stack.push(Screen.CardEdit("c1"))
+        val editor = stack.incomingZIndex()
+        assertTrue(list > home && editor > list)
+        stack.pop()
+        val backToList = stack.incomingZIndex()
+        assertTrue("the list returned to ($backToList) must be above the leaving editor ($editor)", backToList > editor)
+        stack.pop()
+        assertTrue(stack.incomingZIndex() > backToList)
+        // 何も動かなかったら、高さも変わらない。
+        val before = stack.incomingZIndex()
+        assertFalse(stack.pop())
+        assertEquals(before, stack.incomingZIndex(), 0f)
+    }
+
+    @Test
+    fun poppedEntriesAreHandedOverForCleanupEvenTwoInOneFrame() {
+        // 同じコマで2段外すと、間の段は二度と画面に出ないので、画面が消えたときの片付けでは捨てられない。
+        // 外した段の名前を渡し、土台がその状態を捨てる（以前は保存される状態に残り続けた）。
+        val stack = NavStack()
+        stack.push(Screen.CardList)
+        val list = stack.top.key
+        stack.push(Screen.CardEdit("c1"))
+        val editor = stack.top.key
+        assertTrue(stack.takeDroppedKeys().isEmpty())
+        stack.pop()
+        stack.pop()
+        assertEquals(listOf(editor, list), stack.takeDroppedKeys())
+        assertTrue("handed over once", stack.takeDroppedKeys().isEmpty())
+        // 外せなかった「戻る」は何も渡さない。
+        stack.pop()
+        assertTrue(stack.takeDroppedKeys().isEmpty())
     }
 }

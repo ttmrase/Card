@@ -187,12 +187,22 @@ class DuelFx(private val state: GameState) {
     val idle: Boolean get() = state.signals.isEmpty() && playing.isEmpty()
 
     /**
-     * 演出がひと区切りついたか。問い合わせのダイアログや操作はこれを待って出す。
+     * 盤面がほかのもの（デュエルの上に重ねて開いた遊び方）に覆われていて、プレイヤーから見えていないか。
+     * [DuelFxLayer] が、アプリの土台の知らせ（[LocalScreenCovered]）を写す。
+     */
+    var covered: Boolean by mutableStateOf(false)
+
+    /**
+     * 盤面が見えていて、演出がひと区切りついたか。問い合わせのダイアログや操作はこれを待って出す。
      * 最後まで待つと間延びするので、それぞれ山場を越えたところで区切りとする。
      * ターンの始まりの帯だけは、盤面を覆うので終わるまで待つ。
+     *
+     * 遊び方に覆われている間は区切りにしない。問い合わせの窓は別の窓なので、出すと遊び方の上に重なり、
+     * 盤面を見ないまま答えることになる（端末の「戻る」で遊び方を閉じたつもりが「いいえ」になる）。
+     * 問い合わせは、遊び方を閉じたところで出る。
      */
     val settled: Boolean
-        get() = state.signals.isEmpty() && playing.all {
+        get() = !covered && state.signals.isEmpty() && playing.all {
             it.signal.kind != BoardSignalKind.TURN_START && it.progress.value >= SETTLE_AT
         }
 
@@ -276,10 +286,10 @@ class DuelFx(private val state: GameState) {
             // 山場（攻撃が当たる瞬間など）を知らせる。音と振動をそこに合わせる。
             // これもコマで数えるので、絵とずれない。
             val cue = cueOf(next.kind)
-            if (cue > 0f) launch {
+            val cueJob = if (cue > 0f) launch {
                 awaitMillis((play.durationMs * cue).toLong())
                 onCue(next)
-            }
+            } else null
             // 溜まっているときは間を詰めて追いつく。
             val backlog = state.signals.size
             val catchUp = when {
@@ -288,6 +298,9 @@ class DuelFx(private val state: GameState) {
                 else -> 1f
             }
             awaitMillis((gapOf(next.kind) * catchUp / pace).toLong())
+            // ただし、山場より先に次の演出を始めない。詰めた間が山場より短いと、
+            // 攻撃が当たる前に、その戦闘のダメージの音・振動・LP の演出が出てしまう。
+            cueJob?.join()
         }
     }
 
@@ -422,6 +435,9 @@ fun DuelFxLayer(
     bottomIndex: Int,
     modifier: Modifier = Modifier
 ) {
+    // 遊び方に覆われている間は、問い合わせを出さない（[DuelFx.settled]）。
+    val covered = LocalScreenCovered.current
+    SideEffect { fx.covered = covered }
     Box(
         modifier
             .fillMaxSize()

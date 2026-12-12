@@ -173,6 +173,77 @@ class LibraryRepositoryTest {
         assertEquals(0L, libraryFile.length())
     }
 
+    // -- 書けなかったとき ---------------------------------------------------------
+
+    /** 次の書き込みで一時ファイルを作れなくする（端末の空きが無いときの代わり）。戻す関数を返す。 */
+    private fun blockWrites(dir: File = folder.root): () -> Unit {
+        val tmp = File(dir, "library.json.tmp")
+        tmp.mkdirs()
+        File(tmp, "x").writeText("x")
+        return { tmp.deleteRecursively() }
+    }
+
+    @Test
+    fun `a save that cannot be written is reported and written by the next save`() {
+        val repo = repository()
+        repo.flush()
+        val before = libraryFile.readText()
+        assertFalse(repo.saveFailed)
+
+        val unblock = blockWrites()
+        val deck = Deck(newId(), "書けなかったデッキ")
+        repo.upsertDeck(deck)
+        // 以前は失敗が黙って捨てられ、画面からは保存できたように見えた。
+        assertFalse("the save must not look done", runBlocking { repo.awaitSaved() })
+        assertTrue(repo.saveFailed)
+        assertEquals(before, libraryFile.readText())
+
+        // 書けるようになったら、次の保存（ここでは「もう一度」）で、そのデッキもまとめて書かれる。
+        unblock()
+        repo.retrySave()
+        assertTrue(runBlocking { repo.awaitSaved() })
+        assertFalse(repo.saveFailed)
+        assertTrue(onDisk().decks.any { it.id == deck.id })
+        assertTrue(repository().library.decks.any { it.id == deck.id })
+    }
+
+    @Test
+    fun `a save that worked is reported as saved`() {
+        val repo = repository()
+        repo.upsertDeck(Deck(newId(), "d"))
+        assertTrue(runBlocking { repo.awaitSaved() })
+        assertFalse(repo.saveFailed)
+    }
+
+    @Test
+    fun `agreeing keeps the message until the starter data is really written`() {
+        val broken = "これは JSON ではない"
+        libraryFile.writeText(broken)
+        val repo = repository()
+        assertNotNull(repo.loadProblem)
+
+        val unblock = blockWrites()
+        repo.acknowledgeLoadProblem()
+        repo.flush()
+        // 以前は、書けなくても知らせが消え、次の起動でまた同じ知らせが出た。
+        assertNotNull("the message must stay while nothing could be written", repo.loadProblem)
+        assertTrue(repo.saveFailed)
+        assertEquals(broken, libraryFile.readText())
+        // 承知が通らなかったので、元のファイルは再び守られる。
+        repo.upsertDeck(Deck(newId(), "x"))
+        unblock()
+        repo.flush()
+        assertEquals(broken, libraryFile.readText())
+
+        // もう一度押せば書かれ、知らせが消える。
+        repo.acknowledgeLoadProblem()
+        repo.flush()
+        assertNull(repo.loadProblem)
+        assertFalse(repo.saveFailed)
+        assertEquals(repo.library.cards.size, onDisk().cards.size)
+        assertNull(repository().loadProblem)
+    }
+
     @Test
     fun `agreeing twice or with no problem does nothing`() {
         val repo = repository()

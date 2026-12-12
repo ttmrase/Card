@@ -36,11 +36,24 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
+import com.cardforge.game.CardInstance
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.model.DrawAction
+import com.cardforge.model.EffectClause
+import com.cardforge.model.EffectText
+import com.cardforge.model.EventCondition
+import com.cardforge.model.GameEventType
+import com.cardforge.model.PlayerRef
+import com.cardforge.model.newId
 import com.cardforge.model.MasterData
 import com.cardforge.ui.AppNav
 import com.cardforge.ui.AppRoot
 import com.cardforge.ui.AppScreen
 import com.cardforge.ui.AppShell
+import com.cardforge.ui.DuelConfig
+import com.cardforge.ui.DuelController
+import com.cardforge.ui.DuelTable
 import com.cardforge.ui.HelpTopic
 import com.cardforge.ui.LocalAppNav
 import com.cardforge.ui.LocalMasterData
@@ -260,6 +273,39 @@ object ShellScenes {
         }
     }
 
+    /**
+     * [AppWithNav] と同じ土台に、作り済みの [duel] を置く（デュエルの段では、その盤面を出す）。
+     * 場面から重なり（[NavStack]）と窓口（[AppNav]）に触れるよう、[onReady] で渡す。
+     */
+    @Composable
+    private fun ShellWithDuel(repo: LibraryRepository, duel: DuelController?, onReady: (AppNav, NavStack) -> Unit) {
+        AppShell(repo, null) { entry, stack ->
+            val nav = LocalAppNav.current
+            SideEffect { onReady(nav, stack) }
+            if (duel != null && entry.screen is Screen.Duel) {
+                DuelTable(duel, repo.library.master, onExit = { stack.pop(entry) }, onRematch = {})
+            } else {
+                AppScreen(entry, stack, repo)
+            }
+        }
+    }
+
+    /** 相手がドローしたとき「1枚ドローする」かを聞かれる【任意】のモンスター（相手のドローフェイズに必ず聞かれる）。 */
+    private fun lookout(): CardInstance = CardInstance(
+        newId(),
+        CardDef(
+            id = newId(), name = "見張りの兵", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000,
+            effect = EffectText(
+                clauses = listOf(
+                    EffectClause(
+                        conditions = listOf(EventCondition(event = GameEventType.CARD_DRAWN, who = PlayerRef.OPPONENT)),
+                        actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                    )
+                )
+            )
+        )
+    )
+
     /** 保存される状態のうち、段ごとの置き場（SaveableStateHolder）が持っている段の名前。 */
     private fun heldKeys(registry: SaveableStateRegistry): List<String> =
         registry.performSave().values.flatten().filterIsInstance<Map<*, *>>()
@@ -331,6 +377,7 @@ object ShellScenes {
                     "${before.filterNot { "消える数" in it } == after.filterNot { "消える数" in it }}")
                 note("before: ${before.take(4)}")
                 note("after:  ${after.take(4)}")
+                note("only before: ${before.filterNot { "消える数" in it } - after.toSet()}, only after: ${after.filterNot { "消える数" in it } - before.toSet()}")
                 note("held after the pop finished: ${heldKeys(registry)}")
                 // 開き直した編集の画面は、前の続きではなく新しい段。
                 tap("次を開く"); advance(400)
@@ -630,6 +677,146 @@ object ShellScenes {
                 note("back handled by the duel: ${back()}"); advance(400)
                 shot("6-duel-asks")
                 note("exit question shown: ${exists("デュエルを中断して戻ります")}")
+                strip(scale = 0.3f)
+            }
+        },
+
+        // 相手のターンに遊び方を重ねていたら、自分への問い合わせは遊び方の上に出ず、閉じたところで出る。
+        // 以前は窓が遊び方の上に出て、遊び方の本文を押す（Android では端末の「戻る」も）だけで「いいえ」になった。
+        // （査読 r7 の場面 r7-help-over-confirm / r7-help-over-response を元にしたもの）
+        "shell-help-over-prompt" to {
+            for (kind in listOf("confirm", "response")) {
+                val repo = freshRepository()
+                val c = stagedDuel(repo, versusAi = true)
+                val me = c.state.players[0]
+                if (kind == "confirm") {
+                    me.monsterZones[0] = lookout()
+                } else {
+                    // 伏せた罠。相手の発動・召喚・攻撃に応答できる（選ぶ形の問い合わせ）。
+                    me.spellTrapZones[4] = CardInstance(
+                        newId(),
+                        CardDef(
+                            id = newId(), name = "待ち伏せ", kind = CardKind.TRAP,
+                            effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))
+                        )
+                    ).also { it.faceDown = true; it.setOnTurn = 1 }
+                }
+                val deck = repo.library.decks.first()
+                var nav: AppNav? = null
+                var stack: NavStack? = null
+                scene("shell-help-over-prompt-$kind", {
+                    SoundScenes.WithFeedback(repo) { ShellWithDuel(repo, c) { n, s -> nav = n; stack = s } }
+                }) {
+                    stack!!.push(Screen.DuelSetup); advance(400)
+                    stack!!.push(Screen.Duel(DuelConfig(deck.id, deck.id, "あなた", "CPU", true, 0))); advance(900)
+                    val handBefore = me.hand.size
+                    press("ターン終了"); advance(64)
+                    nav!!.openHelp(HelpTopic.RULES); advance(500)
+                    var guard = 0
+                    while (c.pendingPrompt == null && guard++ < 300) advance(100)
+                    val asked = c.pendingPrompt
+                    // 問い合わせが来てから十分に待っても、遊び方の上に窓は出ない。
+                    advance(3000)
+                    val buttons = listOf("はい", "いいえ", "発動しない", "決定").filter { exists(it) }
+                    note("$kind: question while the help is open: ${asked?.let { it::class.simpleName }} for player ${asked?.playerIndex}")
+                    note("$kind: 3 s later, buttons of the question over the help: $buttons (expected none), help on top: ${exists("お互いのライフ")}")
+                    shot("0-help-while-asked")
+                    // 遊び方の本文を押しても、問い合わせには答えない。
+                    tapAt(180f, 600f); advance(400)
+                    note("$kind: after a tap on the help text, the same question is still waiting: ${c.pendingPrompt === asked && asked != null}")
+                    // 端末の「戻る」は遊び方を閉じる。問い合わせはそこで出る。
+                    note("$kind: back handled: ${back()}"); advance(900)
+                    shot("1-help-closed")
+                    val shown = listOf("はい", "いいえ", "発動しない", "決定").filter { exists(it) }
+                    note("$kind: after closing the help the question is shown: $shown, still the same question: ${c.pendingPrompt === asked}")
+                    if (kind == "confirm") {
+                        press("はい"); advance(800)
+                        note("confirm: answered はい on the board: hand $handBefore -> ${me.hand.size} (expected +1 beyond the CPU's draws on my side: none)")
+                    }
+                    strip(scale = 0.3f)
+                }
+            }
+        },
+
+        // 戻る動きの途中（去る画面がまだ消えきっていない間）に、戻った先の一覧の行を押すと、すぐ開く。
+        // 以前は去る画面が手前に残り、その操作を全部止めていたので、約 220ms の間は押しても何も起きなかった。
+        // （査読 r7 の場面 r7-pop-tap を元にしたもの）
+        "shell-pop-tap" to {
+            val repo = freshRepository()
+            var stack: NavStack? = null
+            scene("shell-pop-tap", { ShellWithDuel(repo, null) { _, s -> stack = s } }) {
+                press("カードを作る"); advance(600)
+                for (wait in listOf(16L, 100L, 170L, 400L)) {
+                    press("アララギの巫女"); advance(600)
+                    val editor = stack!!.top.key
+                    // 見出しの「戻る」の矢印と同じ。戻る動きは 220ms、去る画面の薄れは 160ms。
+                    stack!!.pop(stack!!.top)
+                    advance(wait)
+                    shot("at-$wait")
+                    press("アララギの巫女")
+                    advance(600)
+                    val opened = stack!!.top.screen is Screen.CardEdit && stack!!.top.key != editor
+                    note("pop-tap: tapped a list row $wait ms into the pop: top=${stack!!.top.key}:${stack!!.top.screen::class.simpleName} opened=$opened (expected true)")
+                    if (stack!!.top.screen is Screen.CardEdit) { stack!!.pop(stack!!.top); advance(600) }
+                }
+                note("pop-tap: end: ${stack!!.snapshot.joinToString(" > ") { it.key + ":" + it.screen::class.simpleName }}")
+            }
+        },
+
+        // 同じコマで「戻る」を2回押しても、外した段の状態が保存される状態に残らない。
+        // 以前は、間の段（二度と画面に出ない）の状態が残り続け、アプリを裏で止められても持ち越されていた。
+        // （査読 r7 の場面 r7-nav-double-back を元にしたもの）
+        "shell-nav-double-back" to {
+            val repo = freshRepository()
+            val registry = SaveableStateRegistry(restoredValues = null, canBeSaved = { true })
+            var stack: NavStack? = null
+            scene("shell-nav-double-back", {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    ShellWithDuel(repo, null) { _, s -> stack = s }
+                }
+            }) {
+                fun open() {
+                    press("カードを作る"); advance(600)
+                    press("アララギの巫女"); advance(600)
+                }
+                open()
+                note("double-back: opened ${stack!!.snapshot.map { it.key }} held=${heldKeys(registry)}")
+                back(); advance(16); back(); advance(800)
+                note("double-back: two Backs one frame apart -> ${stack!!.snapshot.map { it.key }} held=${heldKeys(registry)}")
+                repeat(3) { round ->
+                    open()
+                    back(); back(); advance(800)
+                    note("double-back: round ${round + 1}, two Backs in the same frame -> ${stack!!.snapshot.map { it.key }} held=${heldKeys(registry)}")
+                }
+                val leaked = heldKeys(registry).filterNot { stack!!.contains(it) }
+                note("double-back: state still held for keys no longer in the stack: $leaked (expected none)")
+            }
+        },
+
+        // 項目の並び（横に送る札の列）は章ごとに位置を持つ。ある章で並びを送っても、別の章は最初の項目から見える。
+        // 以前は1つの位置を使い回していたので、別の章を開くと最初の札が左の外に隠れていた。
+        // （査読 r7 の場面 r7-help-chips を元にしたもの。360x640、文字 1.3 倍）
+        "shell-help-chips" to {
+            val repo = freshRepository()
+            var nav: AppNav? = null
+            sceneAt("shell-help-chips", 360, 640, 1.3f, content = { AppWithNav(repo) { nav = it } }) {
+                nav!!.openHelp(HelpTopic.RULES); advance(500)
+                fun x(text: String, index: Int = 0) = node(text, index).fetchSemanticsNode().positionInWindow.x / density
+                note("rules: first chip 勝ち負け at x=${x("勝ち負け")} dp")
+                val chip = node("準備").fetchSemanticsNode()
+                val yDp = (chip.positionInWindow.y + chip.size.height / 2f) / density
+                repeat(3) { dragAt(300f, yDp, -260f, 0f) }
+                val slid = x("勝ち負け")
+                note("rules after sliding the row: 勝ち負け at x=$slid dp (slid off to the left: ${slid < 0f})")
+                shot("0-rules-row-slid")
+                press("デュエル画面"); advance(500)
+                note("duel chapter just opened: first chip ならび at x=${x("ならび")} dp (expected on screen, >= 0): ${x("ならび") >= 0f}")
+                shot("1-duel-chapter-row")
+                press("効果の書き方"); advance(500)
+                note("effect chapter just opened: first chip 読みかた at x=${x("読みかた")} dp (expected on screen, >= 0): ${x("読みかた") >= 0f}")
+                shot("2-effect-chapter-row")
+                press("ルール"); advance(500)
+                note("back on the rules chapter, its row is where it was left: ${x("勝ち負け") == slid}")
                 strip(scale = 0.3f)
             }
         },

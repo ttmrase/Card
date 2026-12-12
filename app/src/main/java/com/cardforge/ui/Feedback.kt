@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicIntegerArray
+import java.util.concurrent.atomic.AtomicReference
 
 // ===========================================================================
 // 効果音と振動
@@ -47,8 +48,50 @@ interface SoundOutput {
      */
     fun play(sfx: Sfx, volume: Float, rate: Float, limited: Boolean): Boolean
 
+    /**
+     * 画面の操作への返事の音。いま鳴らせればすぐ鳴らす（間引きあり）。音の用意の途中で、まだその音を
+     * 読み込めていなければ、取っておいて読み込めたところで鳴らす（[HeldSound.WAIT_MS] まで。取っておくのは最後の1つ）。
+     * 音を入れた直後の確かめの音が、用意の途中だというだけで消えないようにするため。
+     * 鳴らしたか、取っておいたら true。
+     */
+    fun playWhenReady(sfx: Sfx, volume: Float, rate: Float): Boolean = play(sfx, volume, rate, limited = true)
+
     /** 音の用意が終わっていない間 true。 */
     val preparing: Boolean
+}
+
+/**
+ * 音の用意の途中に頼まれた操作の音を、1つだけ取っておく。読み込みが済んだら [take] で取り出して鳴らす。
+ * 用意の途中に盤面の音を取っておくことはしない（遅れて鳴ると、絵とずれるため）。
+ * 時計を外から渡すので、端末なしでテストできる。裏のスレッドと読み込み完了の知らせの両方から呼ばれる。
+ */
+internal class HeldSound(private val now: () -> Long) {
+    class Request(val sfx: Sfx, val volume: Float, val rate: Float, val until: Long)
+
+    private val held = AtomicReference<Request?>(null)
+
+    /** [sfx] を取っておく。前に取っておいたものは捨てる。 */
+    fun hold(sfx: Sfx, volume: Float, rate: Float) {
+        held.set(Request(sfx, volume, rate, now() + WAIT_MS))
+    }
+
+    /** 取っておいた音が [ready]（読み込み済み）なら取り出す。待つ時間を過ぎていたら捨てる。取り出すのは1回だけ。 */
+    fun take(ready: (Sfx) -> Boolean): Request? {
+        val request = held.get() ?: return null
+        if (now() > request.until) {
+            held.compareAndSet(request, null)
+            return null
+        }
+        if (!ready(request.sfx)) return null
+        return if (held.compareAndSet(request, null)) request else null
+    }
+
+    fun clear() = held.set(null)
+
+    companion object {
+        /** 取っておいた音を待つ長さ。これより遅れたら、押したことへの返事に聞こえないので鳴らさない。 */
+        const val WAIT_MS = 1500L
+    }
 }
 
 /**
@@ -56,8 +99,9 @@ interface SoundOutput {
  *
  * 音源ファイルは持たない。[SoundSynth] が計算で作った波形を、初回だけ
  * キャッシュフォルダーに WAV として書き出し、[SoundPool] に読ませて鳴らす。
- * 作るのも読むのも裏のスレッドで行い、用意ができる前の音は鳴らさずに捨てる
- * （遅れて鳴るより、鳴らない方がよい）。
+ * 作るのも読むのも裏のスレッドで行い、用意ができる前の盤面の音は鳴らさずに捨てる
+ * （遅れて鳴るより、鳴らない方がよい）。画面の操作の音だけは、最後の1つを少しの間取っておき、
+ * 読み込めたところで鳴らす（[playWhenReady]。音を入れた瞬間の確かめの音のため）。
  *
  * [prepare]・[play]・[pause]・[release] はメインスレッドから呼ぶ。
  */
@@ -66,6 +110,9 @@ class SoundEngine(context: Context) : SoundOutput {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val limiter = SoundLimiter { SystemClock.uptimeMillis() }
+
+    /** 用意の途中に頼まれた操作の音（[playWhenReady]）。 */
+    private val held = HeldSound { SystemClock.uptimeMillis() }
 
     /**
      * 用意した1組の音。[release] のあとで用意し直すと新しい組になるので、
@@ -124,6 +171,8 @@ class SoundEngine(context: Context) : SoundOutput {
             pool.setOnLoadCompleteListener { _, sampleId, status ->
                 if (status == 0) created.loaded.add(sampleId)
                 created.settleOne()
+                // 取っておいた操作の音が読み込めたら、ここで鳴らす。
+                playHeld(created)
             }
         }
         bank.value = created
@@ -157,7 +206,33 @@ class SoundEngine(context: Context) : SoundOutput {
                 target.pool.load(file.absolutePath, 1)
             }.getOrDefault(0)
             if (id != 0) target.ids.set(sfx.ordinal, id) else target.settleOne()
+            // 番号を覚える前に読み込み完了の知らせが来ることもある（その時点では、どの音か分からない）。
+            if (id != 0) playHeld(target)
         }
+    }
+
+    /** 読み込みが済んで鳴らせる [sfx] か。 */
+    private fun ready(target: Bank, sfx: Sfx): Boolean {
+        val id = target.ids.get(sfx.ordinal)
+        return id != 0 && id in target.loaded
+    }
+
+    override fun playWhenReady(sfx: Sfx, volume: Float, rate: Float): Boolean {
+        if (play(sfx, volume, rate, limited = true)) return true
+        val current = bank.value ?: return false
+        // 読み込みは済んでいる（間引かれた、音量が 0 など）か、もう全部の読み込みを終えた（この音は失敗した）なら待たない。
+        if (ready(current, sfx) || current.settled.intValue >= Sfx.entries.size) return false
+        held.hold(sfx, volume, rate)
+        // 取っておく間に読み込みが済んでいたら、すぐ鳴らす。
+        playHeld(current)
+        return true
+    }
+
+    /** 取っておいた操作の音が読み込めていれば鳴らす。待っていた1つだけの音なので、間引きは通さない。 */
+    private fun playHeld(target: Bank) {
+        if (bank.value !== target) return
+        val request = held.take { ready(target, it) } ?: return
+        start(target, target.ids.get(request.sfx.ordinal), request.sfx, request.volume, request.rate)
     }
 
     override fun play(sfx: Sfx, volume: Float, rate: Float, limited: Boolean): Boolean {
@@ -171,14 +246,22 @@ class SoundEngine(context: Context) : SoundOutput {
             v *= decision.volume
             r *= decision.rate
         }
-        v = v.coerceIn(0f, 1f)
+        return start(current, id, sfx, v, r)
+    }
+
+    /** 読み込み済みの [id] を鳴らす。 */
+    private fun start(current: Bank, id: Int, sfx: Sfx, volume: Float, rate: Float): Boolean {
+        val v = volume.coerceIn(0f, 1f)
         if (v <= 0f) return false
         val stream = runCatching {
-            current.pool.play(id, v, v, sfx.priority, 0, r.coerceIn(0.5f, 2f))
+            current.pool.play(id, v, v, sfx.priority, 0, rate.coerceIn(0.5f, 2f))
         }.getOrDefault(0)
         if (stream == 0) return false
-        recentStreams[streamCursor] = stream
-        streamCursor = (streamCursor + 1) % recentStreams.size
+        // 取っておいた音は裏のスレッドから鳴らすこともあるので、記録だけはまとめて行う。
+        synchronized(recentStreams) {
+            recentStreams[streamCursor] = stream
+            streamCursor = (streamCursor + 1) % recentStreams.size
+        }
         return true
     }
 
@@ -188,10 +271,14 @@ class SoundEngine(context: Context) : SoundOutput {
      */
     fun pause() {
         val pool = bank.value?.pool ?: return
-        for (i in recentStreams.indices) {
-            val stream = recentStreams[i]
-            if (stream != 0) runCatching { pool.stop(stream) }
-            recentStreams[i] = 0
+        // 裏に回るときに、待っていた操作の音が後から鳴らないようにする。
+        held.clear()
+        synchronized(recentStreams) {
+            for (i in recentStreams.indices) {
+                val stream = recentStreams[i]
+                if (stream != 0) runCatching { pool.stop(stream) }
+                recentStreams[i] = 0
+            }
         }
     }
 
@@ -199,8 +286,9 @@ class SoundEngine(context: Context) : SoundOutput {
     fun release() {
         val current = bank.value ?: return
         bank.value = null
+        held.clear()
         current.job?.cancel()
-        recentStreams.fill(0)
+        synchronized(recentStreams) { recentStreams.fill(0) }
         runCatching { current.pool.setOnLoadCompleteListener(null) }
         runCatching { current.pool.release() }
     }
@@ -321,7 +409,11 @@ class Feedback internal constructor(
         return runCatching {
             // 切っていた音を入れた直後など、まだ用意していなければここで始める。
             out.prepare()
-            out.play(sfx, s.soundVolume * volume, rate, limited)
+            // 画面の操作の音は、押したことへの返事。用意の途中なら、読み込めたところで鳴らす
+            // （音を入れた瞬間の確かめの音が、まだ読み込めていないだけで消えないように）。
+            // 盤面の音は、遅れて鳴ると絵とずれるので、用意の途中なら鳴らさない。
+            if (limited && sfx.group == Sfx.Group.UI) out.playWhenReady(sfx, s.soundVolume * volume, rate)
+            else out.play(sfx, s.soundVolume * volume, rate, limited)
         }.getOrDefault(false)
     }
 

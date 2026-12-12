@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.cardforge.audio.Sfx
 import com.cardforge.data.AppSettings
 import com.cardforge.data.LibraryRepository
@@ -480,7 +481,7 @@ private fun usableCards(controller: DuelController, player: PlayerState): Set<Ca
         result += player.hand.filter { it.card.kind == CardKind.MONSTER && engine.canNormalSummon(it, player) }
     }
     if (state.phase == Phase.BATTLE) {
-        result += player.monsters.filter { engine.canAttack(it) }
+        result += player.monsters.filter { engine.canStartAttack(it) }
     }
     return result
 }
@@ -832,7 +833,8 @@ private fun CardActionDialog(
                 }
 
                 if (engine.isOnField(inst) && inst.card.kind == CardKind.MONSTER) {
-                    ActionButton("攻撃する", enabled = engine.canAttack(inst)) {
+                    // 攻撃できる相手がいないときは押せない（押しても選べる相手がいないため）。
+                    ActionButton("攻撃する", enabled = engine.canStartAttack(inst)) {
                         onStartAttack()
                     }
                     ActionButton(
@@ -879,7 +881,10 @@ private fun PromptDialog(
 
     when (prompt) {
         is DuelPrompt.Confirm -> AlertDialog(
+            // 戻るは「いいえ」。外側をうっかり押しただけで「いいえ」と答えないよう、外側の押下は無視する
+            // （任意の誘発効果を、気づかないうちに断ってしまうため）。
             onDismissRequest = { controller.resolveConfirm(false, prompt) },
+            properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text(who) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -959,7 +964,15 @@ private fun CardSelectionDialog(
     val feedback = LocalFeedback.current
 
     AlertDialog(
-        onDismissRequest = {},
+        // 戻るは、出ているボタンと同じ答え：やめられるなら「やめる」、選ばなくてよいなら「発動しない」。
+        // どちらでもない（選ばないと先へ進めない）問い合わせでは何もしない。外側の押下は無視する。
+        onDismissRequest = {
+            when {
+                prompt.cancellable -> controller.cancelPrompt(prompt)
+                prompt.min == 0 -> controller.resolveSelection(emptyList(), prompt)
+            }
+        },
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("${who}：${prompt.message}") },
         text = {
             Column(

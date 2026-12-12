@@ -20,6 +20,10 @@ import com.cardforge.model.newId
 import com.cardforge.ui.DuelController
 import com.cardforge.ui.DuelPrompt
 import com.cardforge.ui.DuelTable
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import java.io.File
 
 /** デュエルの操作と演出の場面。書き方は Scenes.kt と README を参照。 */
@@ -43,6 +47,106 @@ object DuelScenes {
             put("duel-options${size.suffix}") { optionPrompts("duel-options${size.suffix}", size) }
             put("duel-response${size.suffix}") { responsePrompts("duel-response${size.suffix}", size) }
         }
+        // 戻る（デスクトップでは Esc）の扱い。見た目ではなく振る舞いの確認なので、大きさは1つだけ。
+        put("duel-back") { backPresses("duel-back", sizes.first()) }
+    }
+
+    /**
+     * 問い合わせのダイアログで「戻る」を押す（デスクトップの Esc）。外側を押しても何も答えない。
+     * やめられる選択は「やめる」、選ばなくてよい応答は「発動しない」、はい／いいえは「いいえ」になる。
+     */
+    @OptIn(ExperimentalTestApi::class)
+    private fun backPresses(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = false)
+        val s = c.state
+        val me = s.players[0]
+        val foe = s.players[1]
+        foe.hand.clear()
+        val trap = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "待ち伏せ", kind = CardKind.TRAP,
+                effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))
+            )
+        ).also { it.faceDown = true; it.setOnTurn = 1 }
+        foe.spellTrapZones[2] = trap
+        val spell = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "取り替えの術", kind = CardKind.SPELL,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(costs = listOf(DiscardCost(1)), actions = listOf(DrawAction(PlayerRef.SELF, 1)))
+                    )
+                )
+            )
+        )
+        val scout = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "引く斥候", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            conditions = listOf(EventCondition(event = GameEventType.SUMMONED, selfOnly = true)),
+                            actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                        )
+                    )
+                )
+            )
+        )
+        me.hand.add(0, scout)
+        me.hand.add(0, spell)
+        val notes = mutableListOf<String>()
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            fun back(onText: String) {
+                node(onText).performKeyInput { pressKey(Key.Escape) }
+                advance(300)
+            }
+            advance(300)
+
+            // --- やめられるコストの選択：戻る＝やめる ---
+            c.act { activateCard(spell, me) }
+            advance(300)
+            val cost = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(cost != null && cost.cancellable) { "コストの選択が出ていない" }
+            tapAt(20f, 120f)
+            check(c.pendingPrompt === cost) { "外側を押しただけで答えてしまった" }
+            back("やめる")
+            shot("0-cost-back")
+            notes += "コストの選択で戻る: 残った問い合わせ=${c.pendingPrompt?.message} お知らせ=${c.toasts.map { it.text }}"
+            check(c.pendingPrompt == null && me.hand.any { it === spell }) { "戻るで、やめにならなかった" }
+            advance(2600)
+
+            // --- 選ばなくてよい応答：戻る＝発動しない ---
+            c.act { normalSummon(scout, me, asSet = false) }
+            advance(900)
+            val response = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(response != null && response.info.purpose == PromptPurpose.RESPONSE) { "応答の問い合わせが出ていない" }
+            tapAt(20f, 120f)
+            check(c.pendingPrompt === response) { "外側を押しただけで答えてしまった" }
+            back("発動しない")
+            advance(600)
+            notes += "応答で戻る: 罠は伏せたまま=${trap.faceDown} 次の問い合わせ=${c.pendingPrompt?.message}"
+            check(trap.faceDown) { "戻るで応答してしまった" }
+
+            // --- はい／いいえ：外側では答えず、戻る＝いいえ ---
+            val confirm = c.pendingPrompt as? DuelPrompt.Confirm
+            check(confirm != null && confirm.info.purpose == PromptPurpose.OPTIONAL_TRIGGER) { "誘発効果の確認が出ていない" }
+            val handBefore = me.hand.size
+            tapAt(20f, 120f)
+            shot("1-confirm-after-outside-tap")
+            check(c.pendingPrompt === confirm) { "外側を押しただけで「いいえ」と答えてしまった" }
+            back("いいえ")
+            advance(600)
+            notes += "確認で戻る: 残った問い合わせ=${c.pendingPrompt?.message} 手札 $handBefore → ${me.hand.size}"
+            check(c.pendingPrompt == null && me.hand.size == handBefore) { "戻るで「いいえ」にならなかった" }
+            shot("2-done")
+            println("$name ok")
+        }
+        note(name, notes)
     }
 
     /**

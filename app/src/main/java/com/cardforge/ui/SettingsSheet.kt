@@ -418,6 +418,14 @@ fun LoadProblemDialog(repository: LibraryRepository, onQuit: (() -> Unit)? = nul
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // 「初期データで始める」を押したのに書けなかったとき（端末の空きが無いなど）。
+                // 知らせは閉じずに残し、元のファイルもそのまま守っている。押した直後に目に入るよう、いちばん上に出す。
+                if (repository.saveFailed) {
+                    Text(
+                        "初期データを保存できませんでした。端末の空き容量を確かめてから、もう一度押してください。",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Text(
                     "保存してあるカードとデッキを開けませんでした。" +
                         if (hasCopy) "元のファイルはそのまま残してあり、写しも取りました。"
