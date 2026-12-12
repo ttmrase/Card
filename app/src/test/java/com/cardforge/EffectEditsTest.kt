@@ -255,65 +255,9 @@ class EffectEditsTest {
     // 乱数で作った編集の並び
     // =======================================================================
 
-    /** 乱数で効果テキストを作る。同じ種なら同じものができる。 */
-    private class Gen(seed: Long) {
-        val r = Random(seed)
-        private var marker = 0
-
-        fun action(): Action = when (r.nextInt(4)) {
-            0 -> DrawAction(PlayerRef.SELF, ++marker)
-            1 -> DamageAction(PlayerRef.OPPONENT, 100 * ++marker)
-            2 -> DestroyAction(CardScope(count = ++marker))
-            else -> RecoverAction(PlayerRef.SELF, ++marker)
-        }
-
-        /** 0 until [n] から適当に選んだ番号を、適当な順に並べる。 */
-        fun indices(n: Int, from: Int = 0): List<Int> =
-            if (n <= from) emptyList() else (from until n).filter { r.nextInt(3) == 0 }.shuffled(r)
-
-        fun stepFlags(n: Int): Pair<List<Int>, List<Int>> {
-            // 「一体」は 1 番から。たまに意味の無い 0 番の印も混ぜる（以前の削除で残りうる）。
-            val linked = indices(n, 1) + if (n > 0 && r.nextInt(8) == 0) listOf(0) else emptyList()
-            return indices(n) to linked.shuffled(r)
-        }
-
-        fun branch(): EffectBranch {
-            val n = r.nextInt(4)
-            val (optional, linked) = stepFlags(n)
-            return EffectBranch(actions = List(n) { action() }, optionalSteps = optional, linkedSteps = linked)
-        }
-
-        fun clause(clauseCount: Int): EffectClause {
-            val n = r.nextInt(5)
-            val (optional, linked) = stepFlags(n)
-            val ownLimits = if (r.nextInt(4) == 0) listOf(UsageLimit(clauseIndices = indices(clauseCount))) else emptyList()
-            return EffectClause(
-                actions = List(n) { action() },
-                optionalSteps = optional,
-                linkedSteps = linked,
-                branches = List(if (r.nextInt(3) == 0) r.nextInt(1, 3) else 0) { branch() },
-                limits = ownLimits
-            )
-        }
-
-        fun effect(): EffectText {
-            val n = r.nextInt(0, 6)
-            return EffectText(
-                clauses = List(n) { clause(n) },
-                limits = List(r.nextInt(0, 4)) {
-                    UsageLimit(
-                        times = r.nextInt(1, 3),
-                        clauseIndices = indices(n),
-                        applies = LimitApplies.entries[r.nextInt(LimitApplies.entries.size)]
-                    )
-                }
-            )
-        }
-    }
-
     private val starters: List<EffectText> = DefaultData.seed().cards.mapNotNull { it.effect }
 
-    private fun samples(): List<EffectText> = starters + (1..120L).map { Gen(it).effect() }
+    private fun samples(): List<EffectText> = starters + (1..120L).map { EffectGen(it).effect() }
 
     /** 処理の並びを持つ場所の一覧。 */
     private fun owners(effect: EffectText): List<StepOwner> = effect.clauses.flatMapIndexed { c, clause ->
