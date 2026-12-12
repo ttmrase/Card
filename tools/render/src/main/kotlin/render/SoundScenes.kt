@@ -412,6 +412,55 @@ object SoundScenes {
             }
         },
 
+        // 起動したときに音を切っていた端末（MainActivity は SoundEngine を作るが、用意はしない）で、音を入れる。
+        // 確かめの音（UI_CONFIRM）は、音の用意が済んだところで1回鳴る。以前は用意の途中なので捨てられ、何も鳴らなかった。
+        // 設定のシートのスイッチと、デュエルの上の帯のボタンの両方。キャッシュに音のファイルがある場合と無い場合。
+        // （ハーネスの SoundPool は読み込みを load() の中で済ませる。本物は後で知らせが来る。どちらでも鳴る作りにしてある）
+        // （査読 r6 の場面 r6-sound-on-cold を元にしたもの）
+        "snd-sound-on-cold" to {
+            for (cache in listOf("warm", "cold")) {
+                for (where in listOf("sheet", "duel")) {
+                    val dir = File("cache-sound-on-$cache-$where-${System.nanoTime()}")
+                    System.setProperty("cardforge.cache", dir.absolutePath)
+                    if (cache == "warm") {
+                        // 前に音を入れていたことがある（音のファイルがキャッシュにある）。
+                        val earlier = SoundEngine(Context())
+                        earlier.prepare()
+                        while (earlier.preparing) Thread.sleep(20)
+                        earlier.release()
+                    }
+                    val repo = freshRepository()
+                    repo.updateSettings { it.copy(soundOn = false) }
+                    // MainActivity.onCreate と同じ: 作るが、音を切っているので用意はしない。
+                    val cold = SoundEngine(Context())
+                    val deck = repo.library.decks.first()
+                    val cfg = DuelConfig(deck.id, deck.id, "あなた", "CPU", true, firstPlayer = 0)
+                    sceneAt("snd-sound-on-$cache-$where", 400, 860, 1f, content = {
+                        val fb = remember { Feedback(cold, android.view.View()) { repo.settings } }
+                        val base = remember { SfxLog.now + 10_000 }
+                        LaunchedEffect(Unit) { while (true) withFrameMillis { SfxLog.now = base + it } }
+                        CompositionLocalProvider(LocalFeedback provides fb) {
+                            if (where == "sheet") SettingsSheet(repo) {} else DuelScreen(repo, cfg, {})
+                        }
+                    }) {
+                        advance(if (where == "sheet") 600 else 2500)
+                        SfxLog.reset()
+                        if (where == "sheet") tap("効果音") else tapDesc("効果音を出す")
+                        advance(100)
+                        val right = SfxLog.snapshot().filter { "UI_CONFIRM" in it }
+                        // 裏で用意が済むのを（本当の時間で）待ち、画面の時計も少し進める。鳴らし直しはしない。
+                        val start = System.currentTimeMillis()
+                        while (cold.preparing && System.currentTimeMillis() - start < 30_000) Thread.sleep(20)
+                        advance(100)
+                        val confirms = SfxLog.snapshot().filter { "UI_CONFIRM" in it }
+                        println("SFXLOG snd-sound-on $cache $where: soundOn=${repo.settings.soundOn} " +
+                            "confirmation right after the tap=${right.size}, after loading=${confirms.size} (expected 1): $confirms")
+                    }
+                    cold.release()
+                }
+            }
+        },
+
         // 「初期データで始める」を押しても書けなかったとき（端末の空きが無いなど）。
         // 知らせは閉じずに残り、書けなかったことを伝える。書けるようになってから押し直せば閉じる。
         "snd-loadproblem-savefail" to {
