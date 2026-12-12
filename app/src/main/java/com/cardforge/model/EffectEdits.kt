@@ -1,5 +1,13 @@
 package com.cardforge.model
 
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
 // ---------------------------------------------------------------------------
 // 効果の編集: 差し込み・削除・並べ替え・複製。
 //
@@ -450,3 +458,50 @@ fun EffectText.duplicateStep(owner: StepOwner, at: Int): EffectText =
 /** 効果を持つカードなら、その効果を [block] で書き換えたカードを返す。持たなければそのまま。 */
 fun CardDef.editEffect(block: (EffectText) -> EffectText): CardDef =
     effect?.let { copy(effect = block(it)) } ?: this
+
+// ===========================================================================
+// 同じ意味かどうか
+//
+// 数の書き方は2通りある: 固定の数を count に書くか、countValue = FixedValue(n) に書くか
+// （amount / amountValue、delta / deltaValue、CardScope の count / countSpec も同じ）。
+// エンジンも文も「countValue ?: FixedValue(count)」で読むので、どちらでも同じ意味になる。
+// 編集ダイアログは開いて何も変えずに「決定」しても後者の形で返すことがあり、そのままだと
+// カードが書き換わったことになってしまう（「保存していない変更があります」と聞かれる）。
+// ===========================================================================
+
+private val meaningJson = Json { encodeDefaults = true }
+
+/** 固定の数を、2通りの書き方のどちらで書いても同じになる組。 */
+private val FIXED_VALUE_PAIRS = listOf(
+    "count" to "countValue",
+    "count" to "countSpec",
+    "amount" to "amountValue",
+    "delta" to "deltaValue"
+)
+
+/** FixedValue で書かれた数を、もう一方の欄に移した形にそろえる。 */
+private fun JsonElement.canonicalValues(): JsonElement = when (this) {
+    is JsonObject -> {
+        val fields = mapValues { it.value.canonicalValues() }.toMutableMap()
+        for ((plain, spec) in FIXED_VALUE_PAIRS) {
+            val value = fields[spec] as? JsonObject ?: continue
+            if ((value["type"] as? JsonPrimitive)?.content == "fixedValue" && plain in fields) {
+                fields[plain] = value["value"] ?: JsonPrimitive(0)
+                fields[spec] = JsonNull
+            }
+        }
+        JsonObject(fields)
+    }
+
+    is JsonArray -> JsonArray(map { it.canonicalValues() })
+    else -> this
+}
+
+/** [a] と [b] が、数の書き方の違いを除いて同じか。 */
+fun <T> sameMeaning(serializer: KSerializer<T>, a: T, b: T): Boolean =
+    a == b || meaningJson.encodeToJsonElement(serializer, a).canonicalValues() ==
+        meaningJson.encodeToJsonElement(serializer, b).canonicalValues()
+
+fun Action.sameMeaningAs(other: Action): Boolean = sameMeaning(Action.serializer(), this, other)
+fun Condition.sameMeaningAs(other: Condition): Boolean = sameMeaning(Condition.serializer(), this, other)
+fun Cost.sameMeaningAs(other: Cost): Boolean = sameMeaning(Cost.serializer(), this, other)

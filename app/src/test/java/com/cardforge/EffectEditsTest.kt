@@ -610,4 +610,39 @@ class EffectEditsTest {
         assertTrue(all.any { e -> e.clauses.any { c -> c.branches.any { it.linkedSteps.isNotEmpty() } } })
         assertNotEquals(0, starters.size)
     }
+
+    // =======================================================================
+    // 同じ意味かどうか（ダイアログを開いて何も変えずに「決定」したときに、カードを書き換えないため）
+    // =======================================================================
+
+    @Test
+    fun `a fixed number written either way has the same meaning`() {
+        assertTrue(DrawAction(PlayerRef.SELF, 2).sameMeaningAs(DrawAction(PlayerRef.SELF, 1, FixedValue(2))))
+        assertTrue(ModifyStatAction(CardScope(), StatKind.ATK, 800).sameMeaningAs(ModifyStatAction(CardScope(), StatKind.ATK, 0, FixedValue(800))))
+        assertTrue(RecoverAction(PlayerRef.SELF, 500).sameMeaningAs(RecoverAction(PlayerRef.SELF, amountValue = FixedValue(500))))
+        assertTrue(PayLifeCost(500).sameMeaningAs(PayLifeCost(0, FixedValue(500))))
+        // 対象の枚数（CardScope の count / countSpec）も、入れ子の中でも同じ。
+        val inner = DestroyAction(CardScope(count = 2))
+        val innerSpec = DestroyAction(CardScope(count = 1, countSpec = FixedValue(2)))
+        assertTrue(inner.sameMeaningAs(innerSpec))
+        assertTrue(
+            GrantEffectAction(CardScope(), EffectClause(actions = listOf(inner)))
+                .sameMeaningAs(GrantEffectAction(CardScope(), EffectClause(actions = listOf(innerSpec))))
+        )
+        assertTrue(
+            CardExistsCondition(CardScope(count = 3)).sameMeaningAs(CardExistsCondition(CardScope(countSpec = FixedValue(3))))
+        )
+    }
+
+    @Test
+    fun `different numbers, kinds or value types are different meanings`() {
+        assertFalse(DrawAction(PlayerRef.SELF, 2).sameMeaningAs(DrawAction(PlayerRef.SELF, 3)))
+        assertFalse(DrawAction(PlayerRef.SELF, 2).sameMeaningAs(DrawAction(PlayerRef.SELF, 2, AffectedCountValue())))
+        assertFalse(DrawAction(PlayerRef.SELF, 2).sameMeaningAs(DrawAction(PlayerRef.OPPONENT, 2)))
+        // 手札を「捨てる」と「墓地へ送る」は文も扱いも違う。
+        assertFalse(
+            DiscardCost(1).sameMeaningAs(MoveCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, count = 1)))
+        )
+        assertFalse(CardExistsCondition(CardScope(count = 3)).sameMeaningAs(CardExistsCondition(CardScope(count = 3), negate = true)))
+    }
 }
