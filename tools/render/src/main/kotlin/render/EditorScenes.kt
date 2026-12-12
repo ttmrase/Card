@@ -977,7 +977,55 @@ private object DialogValueScene {
             }
             is PlayLock -> listOf(edit("以外", v.copy(except = !v.except)) { toggle("指定したカード「以外」を対象にする") })
             else -> emptyList()
+        } + repick(v)
+    }
+
+    /** 「決め方」の項目の名前（ValueSpecEditor の ValueKind.label と同じ。以前のチェックアウトでも動くように書き写す）。 */
+    private fun kindLabel(spec: ValueSpec): String = when (spec) {
+        is FixedValue -> "決まった数"
+        is CountValue -> "カードの枚数で決める"
+        is AffectedCountValue -> "直前の処理で扱った枚数で決める"
+        is CounterValue -> "カウンターの数で決める"
+        is LevelValue -> "モンスターのレベルで決める"
+    }
+
+    /**
+     * ダイアログで最初に出る「決め方」の値（無ければ null）。対象指定の「枚数を別のカードの枚数から決める」は
+     * 処理・コストの数の欄より上に出る（コストのカウンターの対象は枚数を出さない）。
+     */
+    private fun firstSpecShown(v: Any): ValueSpec? {
+        val scope = when (v) {
+            is Action -> scopeOf(v)
+            is MoveCost -> v.scope
+            is RevealCost -> v.scope
+            else -> null
         }
+        val scopeSpec = scope?.takeIf { !it.selfOnly && it.triggerCard == null && it.selection != SelectionMode.ALL }?.countSpec
+        return scopeSpec ?: when (v) {
+            is DrawAction -> v.countSpec
+            is MillAction -> v.countSpec
+            is DiscardAction -> v.countSpec
+            is DamageAction -> v.amountSpec
+            is RecoverAction -> v.amountSpec
+            is ModifyStatAction -> v.amountSpec
+            is AddCounterAction -> v.amountSpec
+            is RemoveCounterAction -> v.amountSpec
+            is CreateTokenAction -> v.countSpec
+            is PayLifeCost -> v.amountSpec
+            is TributeCost -> v.countSpec
+            is CounterCost -> v.amountSpec
+            else -> null
+        }
+    }
+
+    /**
+     * 「決め方」で、いま選ばれている決め方をもう一度選ぶ（メニューを閉じるつもりで同じ項目を押す）。
+     * 何も変わらないこと（r6b-01: 以前は数えるカード・係数・カウンターの種類などが既定に戻った）。
+     * 決まった数は以前から値を引き継いだので、組み立てる決め方だけを見る。
+     */
+    private fun repick(v: Any): List<Edit> {
+        val spec = firstSpecShown(v)?.takeIf { it !is FixedValue } ?: return emptyList()
+        return listOf(Edit("決め方「${kindLabel(spec)}」を選び直す", { pick("決め方", kindLabel(spec)) }, v))
     }
 
     // ---- ダイアログを開く ---------------------------------------------------
