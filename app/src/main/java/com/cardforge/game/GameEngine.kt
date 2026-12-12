@@ -508,7 +508,46 @@ class GameEngine(
         ZoneType.BANISHED -> player.banished.toList()
     }
 
-    fun locate(inst: CardInstance): CardLocation? = state.locationOf(inst)
+    fun locate(inst: CardInstance): CardLocation? {
+        val memo = locateMemo ?: return state.locationOf(inst)
+        if (memo.containsKey(inst)) return memo[inst]
+        return state.locationOf(inst).also { memo[inst] = it }
+    }
+
+    // -----------------------------------------------------------------------
+    // 読むだけの問い合わせの間の覚え書き
+    //
+    // 「いま働いている永続効果」（[activeContinuous]）を出すには、全てのカードの永続効果の【条件】を調べ直す。
+    // 発動できるカードの一覧のような問い合わせは、その中でこれを何百回も求めていた（カードごと・候補ごとに）。
+    // 盤面を変えない問い合わせ（[query]）の間は、盤面は変わらないので、1度求めた結果とカードの場所を覚えて使い回す。
+    // いちばん外側の問い合わせが終わると捨てる（次の問い合わせは、そのときの盤面で求め直す）。
+    // 「もしも」の盤面（[whatIf]）に入る・出るとき、その中で盤面を書き換えたときも捨てる（[forgetQueryMemo]）。
+    // -----------------------------------------------------------------------
+
+    private var queryDepth = 0
+    private var memoOwnContinuous: List<Triple<CardInstance, PlayerState, EffectClause>>? = null
+    private var memoActiveContinuous: List<Triple<CardInstance, PlayerState, EffectClause>>? = null
+    private var locateMemo: java.util.IdentityHashMap<CardInstance, CardLocation?>? = null
+
+    /** 盤面を変えない問い合わせとして [block] を動かす。中では永続効果とカードの場所を覚えて使い回す。 */
+    private inline fun <R> query(block: () -> R): R {
+        if (queryDepth++ == 0) locateMemo = java.util.IdentityHashMap()
+        try {
+            return block()
+        } finally {
+            if (--queryDepth == 0) {
+                forgetQueryMemo()
+                locateMemo = null
+            }
+        }
+    }
+
+    /** 覚えた永続効果とカードの場所を捨てる。問い合わせの途中で盤面を（「もしも」で）書き換えたときに呼ぶ。 */
+    private fun forgetQueryMemo() {
+        memoOwnContinuous = null
+        memoActiveContinuous = null
+        locateMemo?.clear()
+    }
 
     fun isOnField(inst: CardInstance): Boolean {
         val zone = locate(inst)?.zone ?: return false
@@ -736,9 +775,24 @@ class GameEngine(
      * 与えられた効果はさらに効果を与えられないので、2段で打ち止めになる。
      */
     private fun activeContinuous(): List<Triple<CardInstance, PlayerState, EffectClause>> {
-        val own = continuousFrom { it.card.effect }
-        val granted = continuousFrom { inst -> grantsFor(own, inst) }
-        return own + granted
+        val memo = queryDepth > 0 && resolvingContinuous
+        if (memo) memoActiveContinuous?.let { return it }
+        val own = ownContinuous()
+        // 効果を与える永続効果が1つも働いていなければ、与えられた効果を探すまでもない。
+        val granted = if (own.none { (_, _, clause) -> clause.actions.any { it is GrantEffectAction } }) emptyList()
+        else continuousFrom { inst -> grantsFor(own, inst) }
+        val result = own + granted
+        if (memo) memoActiveContinuous = result
+        return result
+    }
+
+    /** カード自身に書かれた永続効果のうち、いま働いているもの（与えられた効果は含まない）。 */
+    private fun ownContinuous(): List<Triple<CardInstance, PlayerState, EffectClause>> {
+        val memo = queryDepth > 0 && resolvingContinuous
+        if (memo) memoOwnContinuous?.let { return it }
+        val result = continuousFrom { it.card.effect }
+        if (memo) memoOwnContinuous = result
+        return result
     }
 
     private fun continuousFrom(
@@ -794,7 +848,9 @@ class GameEngine(
      * 与えられた効果は自前の効果の後ろに並ぶので、自前の効果の番号はずれない。
      * 「効果を与える効果」を与えることはできない（無限に増えるのを避けるため）。
      */
-    fun effectOf(target: CardInstance): EffectText? {
+    fun effectOf(target: CardInstance): EffectText? = query { effectOfNow(target) }
+
+    private fun effectOfNow(target: CardInstance): EffectText? {
         val own = target.card.effect
         val granted = grantedClauses(target)
         if (granted.isEmpty()) return own
@@ -805,7 +861,7 @@ class GameEngine(
     /** [target] が今与えられている効果。 */
     private fun grantedClauses(target: CardInstance): List<EffectClause> =
         withoutRecursion(emptyList()) {
-            grantsFor(continuousFrom { it.card.effect }, target)?.clauses.orEmpty()
+            grantsFor(ownContinuous(), target)?.clauses.orEmpty()
         }
 
     /** 永続の効果の [scope] に [target] が入っているか。 */
@@ -848,12 +904,14 @@ class GameEngine(
         }
 
     /** 永続の効果込みの攻撃力。表示や戦闘の計算はこちらを使う。 */
-    fun atkOf(inst: CardInstance): Int =
+    fun atkOf(inst: CardInstance): Int = query {
         (inst.atkValue + statBonus(inst, StatKind.ATK)).coerceAtLeast(0)
+    }
 
     /** 永続の効果込みの守備力。 */
-    fun defOf(inst: CardInstance): Int =
+    fun defOf(inst: CardInstance): Int = query {
         (inst.defValue + statBonus(inst, StatKind.DEF)).coerceAtLeast(0)
+    }
 
     /** [target] が [kind] の耐性を持っているか。そのターンだけの耐性も含む。 */
     /**
@@ -866,7 +924,9 @@ class GameEngine(
         target: CardInstance,
         kind: ProtectionKind,
         against: PlayerState? = null
-    ): Boolean {
+    ): Boolean = query { hasProtectionNow(target, kind, against) }
+
+    private fun hasProtectionNow(target: CardInstance, kind: ProtectionKind, against: PlayerState?): Boolean {
         if (kind in target.turnProtections) return true
         val owner = locate(target)?.player
         return withoutRecursion(false) {
@@ -898,7 +958,9 @@ class GameEngine(
     }
 
     /** 攻撃を封じられているか。 */
-    fun isAttackLocked(target: CardInstance): Boolean {
+    fun isAttackLocked(target: CardInstance): Boolean = query { isAttackLockedNow(target) }
+
+    private fun isAttackLockedNow(target: CardInstance): Boolean {
         if (target.attackLockedThisTurn) return true
         return withoutRecursion(false) {
             activeContinuous().any { (source, owner, clause) ->
@@ -1016,7 +1078,9 @@ class GameEngine(
         controller: PlayerState,
         source: CardInstance? = null,
         respectProtection: Boolean = true
-    ): List<CardInstance> {
+    ): List<CardInstance> = query { candidatesNow(scope, controller, source, respectProtection) }
+
+    private fun candidatesNow(scope: CardScope, controller: PlayerState, source: CardInstance?, respectProtection: Boolean): List<CardInstance> {
         // 「このカード自身」を指しているときは、他の指定を見ない。
         if (scope.selfOnly) return listOfNotNull(source)
 
@@ -1343,6 +1407,13 @@ class GameEngine(
         controller: PlayerState,
         holder: CardInstance? = null,
         event: GameEvent? = null
+    ): Boolean = query { conditionsMetNow(conditions, controller, holder, event) }
+
+    private fun conditionsMetNow(
+        conditions: List<Condition>,
+        controller: PlayerState,
+        holder: CardInstance?,
+        event: GameEvent?
     ): Boolean =
         conditions.all { condition ->
             when (condition) {
@@ -1458,12 +1529,13 @@ class GameEngine(
         excluding: CardInstance? = null,
         /** この効果で特殊召喚する対象指定。レベルで量が決まるコストに使う。 */
         summonScope: CardScope? = null
-    ): Boolean =
+    ): Boolean = query {
         if (summonScope != null && needsSummonTarget(costs)) {
             affordableSummons(costs, controller, excluding, summonScope).isNotEmpty()
         } else {
             canPayCostsPlain(costs, controller, excluding)
         }
+    }
 
     private fun canPayCostsPlain(
         costs: List<Cost>,
@@ -2771,7 +2843,9 @@ class GameEngine(
      * いま発動できる効果番号の一覧。
      * 【場所】【条件】【コスト】は共通指定と番号ごとの指定を合成して判定する。
      */
-    fun activatableClauses(inst: CardInstance, controller: PlayerState): List<Int> {
+    fun activatableClauses(inst: CardInstance, controller: PlayerState): List<Int> = query { activatableClausesNow(inst, controller) }
+
+    private fun activatableClausesNow(inst: CardInstance, controller: PlayerState): List<Int> {
         val effect = effectOf(inst) ?: return emptyList()
         // 発動の処理中のカードは、その解決が終わるまで発動し直せない。
         if (inst.uid in resolvingCards) return emptyList()
@@ -2990,7 +3064,9 @@ class GameEngine(
         clause: EffectClause,
         controller: PlayerState,
         source: CardInstance?
-    ): Boolean {
+    ): Boolean = query { canResolveActionsNow(clause, controller, source) }
+
+    private fun canResolveActionsNow(clause: EffectClause, controller: PlayerState, source: CardInstance?): Boolean {
         val consumed = mutableListOf<CardInstance>()
         if (!canResolveActionList(
                 clause.actions, controller, source, consumed,
@@ -3262,10 +3338,12 @@ class GameEngine(
      * 発動できない理由を日本語で返す。発動できるなら null。
      * 画面や不具合報告で「なぜ出来ないのか」が分かるようにするためのもの。
      */
-    fun whyCannotActivate(inst: CardInstance, controller: PlayerState): String? {
+    fun whyCannotActivate(inst: CardInstance, controller: PlayerState): String? = query { whyCannotActivateNow(inst, controller) }
+
+    private fun whyCannotActivateNow(inst: CardInstance, controller: PlayerState): String? {
         // null になるのは、発動できる一覧に入っているときだけ（[activationRefusal] と同じ）。
         // 文はこれまでどおり、誤りではない場合も含めて「できない理由」で書く。
-        if (activatableCards(controller).any { it === inst }) return null
+        if (isActivatable(inst, controller)) return null
         return activationProblem(inst, controller)?.text ?: "今はこのカードを発動できない。"
     }
 
@@ -3344,8 +3422,10 @@ class GameEngine(
      * 誘発効果（条件を満たすと聞かれる）は [RefusalKind.NOT_NEEDED] になる。
      * 画面はこれを赤い警告ではなく、ふつうの説明として出せる。
      */
-    fun activationRefusal(inst: CardInstance, controller: PlayerState): ActionRefusal? {
-        if (activatableCards(controller).any { it === inst }) return null
+    fun activationRefusal(inst: CardInstance, controller: PlayerState): ActionRefusal? = query { activationRefusalNow(inst, controller) }
+
+    private fun activationRefusalNow(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+        if (isActivatable(inst, controller)) return null
         val problem = activationProblem(inst, controller)
         val effect = effectOf(inst)
         if (effect == null || effect.isEmpty) return problem
@@ -3385,8 +3465,80 @@ class GameEngine(
         return problem ?: notNow("今はこのカードを発動できない。")
     }
 
+    /**
+     * [controller] の手札・フィールド・墓地・除外ゾーンのカードごとの、発動できない理由（[activationRefusal]）。
+     * 発動できるカードは null。全てのカードの理由を1度の問い合わせで出すので、カードごとに [activationRefusal] を
+     * 呼ぶより速い（永続効果を1度だけ調べる）。画面が押せないボタンに理由を添えるときに使う。
+     */
+    fun activationRefusals(controller: PlayerState): Map<CardInstance, ActionRefusal?> = query {
+        val cards = controller.hand + controller.monsters + controller.spellsAndTraps +
+            controller.graveyard + controller.banished
+        val result = java.util.IdentityHashMap<CardInstance, ActionRefusal?>()
+        cards.forEach { result[it] = activationRefusalNow(it, controller) }
+        result
+    }
+
+    /**
+     * [player] がいま使えるカード：発動できるもの（[activatableCards]）、メインフェイズなら通常召喚できる手札の
+     * モンスター（[canNormalSummon]）、バトルフェイズなら攻撃を始められるモンスター（[canStartAttack]）。
+     * 1度の問い合わせで出すので、カードごとに聞くより速い。画面が「使えるカード」を光らせるのに使う。
+     */
+    fun actionableCards(player: PlayerState): Set<CardInstance> = query {
+        val result = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
+        result += activatableCards(player)
+        if (state.phase.isMain) {
+            result += player.hand.filter { it.card.kind == CardKind.MONSTER && canNormalSummon(it, player) }
+        }
+        if (state.phase == Phase.BATTLE) {
+            result += player.monsters.filter { canStartAttack(it) }
+        }
+        result
+    }
+
+    /**
+     * [inst] がいま [controller] の発動できるカードか（[activatableCards] に入るか）。1枚だけを調べるので、
+     * カードごとに聞いても一覧を毎回作り直さない。決まりは [activatableCards] と同じ（テストで突き合わせている）。
+     */
+    fun isActivatable(inst: CardInstance, controller: PlayerState): Boolean = query {
+        isActivatableNow(inst, controller)
+    }
+
+    private fun isActivatableNow(inst: CardInstance, controller: PlayerState): Boolean {
+        val loc = locate(inst) ?: return false
+        if (loc.player !== controller) return false
+        val own = state.turnPlayer === controller
+        fun clauses() = activatableClauses(inst, controller).isNotEmpty()
+        // 相手のターンには、誘発即時効果だけ。
+        fun quick(): Boolean {
+            val effect = effectOf(inst) ?: return false
+            return activatableClauses(inst, controller).any { isQuickEffect(inst, effect, it) }
+        }
+        fun itself() = canActivateCardItself(inst, controller)
+        return when (loc.zone) {
+            ZoneType.HAND -> when (inst.card.kind) {
+                CardKind.SPELL -> if (own) clauses() || itself() else quick()
+                CardKind.MONSTER -> if (own) clauses() else quick()
+                // 【場所】に『手札』と書いた罠は、どちらのターンでも手札から発動できる。
+                CardKind.TRAP -> clauses() || (own && itself())
+            }
+
+            ZoneType.SPELL_TRAP_ZONE -> when (inst.card.kind) {
+                CardKind.SPELL -> if (own) clauses() || itself() else quick()
+                // 罠は伏せた次のターンから、どちらのターンでも。表側で残っている罠の効果も同じ。
+                CardKind.TRAP -> canActivateTrap(inst, controller) || (!inst.faceDown && clauses()) || itself()
+                CardKind.MONSTER -> !own && quick()
+            }
+
+            ZoneType.MONSTER_ZONE -> !inst.faceDown && (if (own) clauses() else quick())
+            ZoneType.GRAVEYARD, ZoneType.BANISHED -> if (own) clauses() else quick()
+            else -> false
+        }
+    }
+
     /** いまこのプレイヤーが発動できるカードを、手札・フィールド・墓地から集める。 */
-    fun activatableCards(controller: PlayerState): List<CardInstance> {
+    fun activatableCards(controller: PlayerState): List<CardInstance> = query { activatableCardsNow(controller) }
+
+    private fun activatableCardsNow(controller: PlayerState): List<CardInstance> {
         val result = mutableListOf<CardInstance>()
         val isOwnTurn = state.turnPlayer === controller
 
@@ -3457,7 +3609,9 @@ class GameEngine(
      * 永続魔法のように、発動時処理か永続の効果しか持たない魔法・罠を
      * フィールドに出すための操作。
      */
-    fun canActivateCardItself(inst: CardInstance, controller: PlayerState): Boolean {
+    fun canActivateCardItself(inst: CardInstance, controller: PlayerState): Boolean = query { canActivateCardItselfNow(inst, controller) }
+
+    private fun canActivateCardItselfNow(inst: CardInstance, controller: PlayerState): Boolean {
         if (inst.card.kind == CardKind.MONSTER) return false
         if (inst.uid in resolvingCards) return false
         if (isOthersCard(inst, controller)) return false
@@ -3743,7 +3897,7 @@ class GameEngine(
     suspend fun activateCard(inst: CardInstance, controller: PlayerState): Boolean {
         // 画面や AI から発動できるのは、発動できる一覧（[activatableCards]）に入っているカードだけ。
         // 理由の説明（[activationRefusal]）と、エンジンが実際に行うことを食い違わせない。
-        if (activatableCards(controller).none { it === inst }) {
+        if (!isActivatable(inst, controller)) {
             val reason = activationRefusal(inst, controller)?.text ?: "今は発動できない。"
             logFailedActivation(inst, controller, reason)
             tell(controller.index, "${state.nameFor(inst, controller.index)}：$reason")
@@ -3825,7 +3979,9 @@ class GameEngine(
      * 与えられた効果も含めた、いま実際に働く中身から組み立てる。
      * 画面が「①の効果」という選択肢に中身を添えたり、盤面で説明を出したりするのに使う。
      */
-    fun clauseTexts(inst: CardInstance): Map<Int, String> {
+    fun clauseTexts(inst: CardInstance): Map<Int, String> = query { clauseTextsNow(inst) }
+
+    private fun clauseTextsNow(inst: CardInstance): Map<Int, String> {
         val effect = effectOf(inst) ?: return emptyMap()
         val full = EffectTextRenderer.renderGenerated(
             inst.card.copy(effect = effect, textOverride = null), state.master
@@ -4099,7 +4255,9 @@ class GameEngine(
         action: MaterialSummonAction,
         controller: PlayerState,
         source: CardInstance?
-    ): Boolean {
+    ): Boolean = query { canMaterialSummonNow(action, controller, source) }
+
+    private fun canMaterialSummonNow(action: MaterialSummonAction, controller: PlayerState, source: CardInstance?): Boolean {
         if (controller.freeMonsterZones().isEmpty()) return false
         val targets = candidates(action.summon, controller, source)
             .filter { it.card.kind == CardKind.MONSTER }
@@ -4451,7 +4609,9 @@ class GameEngine(
      * セットしてある罠と、【場所】にフィールド以外を書いた効果
      * （手札誘発や、墓地・除外ゾーンから発動する効果）が対象になる。
      */
-    fun respondableCards(responder: PlayerState): List<CardInstance> {
+    fun respondableCards(responder: PlayerState): List<CardInstance> = query { respondableCardsNow(responder) }
+
+    private fun respondableCardsNow(responder: PlayerState): List<CardInstance> {
         val pool = responder.spellsAndTraps + responder.hand +
             responder.monsters + responder.graveyard + responder.banished
 
@@ -4701,7 +4861,9 @@ class GameEngine(
         index: Int,
         controller: PlayerState,
         event: GameEvent
-    ): Boolean {
+    ): Boolean = query { isTriggeredByNow(inst, index, controller, event) }
+
+    private fun isTriggeredByNow(inst: CardInstance, index: Int, controller: PlayerState, event: GameEvent): Boolean {
         val effect = effectOf(inst) ?: return false
         val clause = effect.clauses.getOrNull(index) ?: return false
         if (!clause.hasWork) return false
@@ -4783,7 +4945,9 @@ class GameEngine(
          * そうしないと、攻撃できる相手の一覧から、裏側のモンスターの中身が分かってしまう（決定14）。
          */
         hideFaceDown: Boolean = false
-    ): Boolean {
+    ): Boolean = query { allowedNow(player, kind, card, hideFaceDown) }
+
+    private fun allowedNow(player: PlayerState, kind: RestrictionKind, card: CardInstance?, hideFaceDown: Boolean): Boolean {
         val unseen = hideFaceDown && card != null && card.faceDown
         fun blocks(
             restrictionKind: RestrictionKind,
@@ -4821,7 +4985,9 @@ class GameEngine(
         card: CardInstance?,
         /** [allowed] と同じ。伏せてあるカードを、中身を見ずに判定する。 */
         hideFaceDown: Boolean = false
-    ): Boolean {
+    ): Boolean = query { permittedNow(player, kind, card, hideFaceDown) }
+
+    private fun permittedNow(player: PlayerState, kind: PermissionKind, card: CardInstance?, hideFaceDown: Boolean): Boolean {
         val unseen = hideFaceDown && card != null && card.faceDown
         if (card != null && !unseen && kind in card.card.selfPermissions) return true
 
@@ -4942,7 +5108,9 @@ class GameEngine(
         controller: PlayerState,
         /** 裏側守備でのセットか。セットなら「1枚しか存在できない」は掛からない。 */
         asSet: Boolean = false
-    ): Boolean {
+    ): Boolean = query { canNormalSummonNow(inst, controller, asSet) }
+
+    private fun canNormalSummonNow(inst: CardInstance, controller: PlayerState, asSet: Boolean): Boolean {
         if (inst.card.kind != CardKind.MONSTER) return false
         if (!asSet && uniqueBlocks(inst, controller)) return false
         // トークンと「通常召喚できない」カードは通常召喚できない。
@@ -5121,7 +5289,9 @@ class GameEngine(
      * [inst] 自身が攻撃宣言できる状態か（相手のことは見ない）。
      * 攻撃できる相手がいるかまで見るなら [canStartAttack]。
      */
-    fun canAttack(inst: CardInstance): Boolean {
+    fun canAttack(inst: CardInstance): Boolean = query { canAttackNow(inst) }
+
+    private fun canAttackNow(inst: CardInstance): Boolean {
         if (state.phase != Phase.BATTLE || state.finished) return false
         val loc = locate(inst) ?: return false
         if (loc.zone != ZoneType.MONSTER_ZONE) return false
@@ -5138,7 +5308,9 @@ class GameEngine(
      * 「攻撃対象にできない」カードは外し、
      * 「相手はこのカードしか攻撃できない」カードがいればそれだけに絞る。
      */
-    fun attackTargets(): List<CardInstance> {
+    fun attackTargets(): List<CardInstance> = query { attackTargetsNow() }
+
+    private fun attackTargetsNow(): List<CardInstance> {
         val defender = state.nonTurnPlayer
         // 裏側のモンスターは、中身を見ずに判定する（攻撃できる相手の一覧から、中身が分からないように）。
         val open = defender.monsters.filter {
@@ -5471,10 +5643,13 @@ class GameEngine(
     private fun <R> whatIf(block: () -> R): R {
         if (Snapshot.current.readOnly) return Snapshot.global { whatIf(block) }
         val sandbox = Snapshot.takeMutableSnapshot()
+        // 「もしも」の盤面は、外で覚えた永続効果と同じとは限らない。入るときも出るときも覚え直す。
+        forgetQueryMemo()
         try {
             return sandbox.enter(block)
         } finally {
             sandbox.dispose()
+            forgetQueryMemo()
         }
     }
 
@@ -5491,7 +5666,9 @@ class GameEngine(
      * 中身から決まる値は何も出さない（決定14）。null なら隠さずに全て計算する（AI やテスト向け）。
      * 文の中のカードの呼び名も、[viewer] に見せてよい名前にする。
      */
-    fun previewAttack(attacker: CardInstance, target: CardInstance?, viewer: Int? = null): AttackPreview {
+    fun previewAttack(attacker: CardInstance, target: CardInstance?, viewer: Int? = null): AttackPreview = query { previewAttackNow(attacker, target, viewer) }
+
+    private fun previewAttackNow(attacker: CardInstance, target: CardInstance?, viewer: Int?): AttackPreview {
         // 理由は見る人に合わせる（相手の手札で働く効果の名前は出さない）。
         whyCannotAttack(attacker, viewer?.let { state.players[it] })?.let { return AttackPreview.CannotAttack(attacker, target, it) }
         if (target != null && viewer != null && !state.mayKnow(target, viewer)) {
@@ -5548,6 +5725,8 @@ class GameEngine(
         if (target.faceDown) {
             target.faceDown = false
             target.position = Position.DEFENSE
+            // 表になると、そのモンスターの永続効果が働き出す。覚えた永続効果を捨てて求め直す。
+            forgetQueryMemo()
         }
         return battlePreview(battleResult(attacker, target, attackingPlayer, defendingPlayer), nameOf)
     }
@@ -5766,7 +5945,9 @@ class GameEngine(
      * 何も逃さないことにする（攻撃なら確認を出さない）。その効果は「もしも」の盤面では起こせず、攻撃を封じたり
      * フェイズを飛ばしたりすることがあるため。
      */
-    fun endTurnCheck(player: PlayerState): EndTurnCheck {
+    fun endTurnCheck(player: PlayerState): EndTurnCheck = query { endTurnCheckNow(player) }
+
+    private fun endTurnCheckNow(player: PlayerState): EndTurnCheck {
         if (state.finished || player !== state.turnPlayer) return EndTurnCheck()
         val phase = state.phase
         // この先にバトルフェイズがあるか（最初のターンには無い。advancePhase と同じ決まり）。
@@ -5960,7 +6141,9 @@ class GameEngine(
         inst: CardInstance,
         controller: PlayerState,
         asSet: Boolean = false
-    ): ActionRefusal? {
+    ): ActionRefusal? = query { whyCannotNormalSummonNow(inst, controller, asSet) }
+
+    private fun whyCannotNormalSummonNow(inst: CardInstance, controller: PlayerState, asSet: Boolean): ActionRefusal? {
         if (canNormalSummon(inst, controller, asSet)) return null
         if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         val verb = if (asSet) "セット" else "通常召喚"
@@ -5998,7 +6181,9 @@ class GameEngine(
     }
 
     /** 魔法・罠をセットできない理由。できるなら null。 */
-    fun whyCannotSetSpellTrap(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+    fun whyCannotSetSpellTrap(inst: CardInstance, controller: PlayerState): ActionRefusal? = query { whyCannotSetSpellTrapNow(inst, controller) }
+
+    private fun whyCannotSetSpellTrapNow(inst: CardInstance, controller: PlayerState): ActionRefusal? {
         if (canSetSpellTrap(inst, controller)) return null
         if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         if (inst.card.kind == CardKind.MONSTER) return notAllowed("魔法・罠カードではない。")
@@ -6015,7 +6200,9 @@ class GameEngine(
      * 表示形式を変更できない理由。できるなら null。
      * 裏側のモンスターを表にする（反転召喚）場合も、これで分かる。
      */
-    fun whyCannotChangePosition(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+    fun whyCannotChangePosition(inst: CardInstance, controller: PlayerState): ActionRefusal? = query { whyCannotChangePositionNow(inst, controller) }
+
+    private fun whyCannotChangePositionNow(inst: CardInstance, controller: PlayerState): ActionRefusal? {
         if (canChangePosition(inst, controller)) return null
         if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         if (locate(inst)?.zone != ZoneType.MONSTER_ZONE) {
@@ -6043,7 +6230,9 @@ class GameEngine(
     }
 
     /** 裏側守備表示のモンスターを表にする（反転召喚）ができない理由。できるなら null。 */
-    fun whyCannotFlipSummon(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+    fun whyCannotFlipSummon(inst: CardInstance, controller: PlayerState): ActionRefusal? = query { whyCannotFlipSummonNow(inst, controller) }
+
+    private fun whyCannotFlipSummonNow(inst: CardInstance, controller: PlayerState): ActionRefusal? {
         if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         if (!inst.faceDown || locate(inst)?.zone != ZoneType.MONSTER_ZONE) {
             return notAllowed("裏側守備表示のモンスターではない。")
@@ -6056,7 +6245,9 @@ class GameEngine(
      * 「最初のターンは攻撃できない」「このターンは、もう攻撃した」など。
      * 理由を読むのは [viewer]（省くとそのモンスターを持つプレイヤー）。その人に見えないカードの名前は出さない。
      */
-    fun whyCannotAttack(inst: CardInstance, viewer: PlayerState? = null): ActionRefusal? {
+    fun whyCannotAttack(inst: CardInstance, viewer: PlayerState? = null): ActionRefusal? = query { whyCannotAttackNow(inst, viewer) }
+
+    private fun whyCannotAttackNow(inst: CardInstance, viewer: PlayerState?): ActionRefusal? {
         if (canAttack(inst)) return null
         if (state.finished) return notNow("デュエルは終わっている。")
         val loc = locate(inst)
@@ -6089,7 +6280,9 @@ class GameEngine(
      * 直接攻撃できない理由。できるなら null。
      * そもそも攻撃できないなら、[whyCannotAttack] の理由を返す。
      */
-    fun whyCannotAttackDirectly(inst: CardInstance): ActionRefusal? {
+    fun whyCannotAttackDirectly(inst: CardInstance): ActionRefusal? = query { whyCannotAttackDirectlyNow(inst) }
+
+    private fun whyCannotAttackDirectlyNow(inst: CardInstance): ActionRefusal? {
         whyCannotAttack(inst)?.let { return it }
         if (canAttackDirectlyWith(inst)) return null
         val player = locate(inst)?.player ?: state.turnPlayer
@@ -6109,7 +6302,9 @@ class GameEngine(
         canAttack(inst) && (attackTargets().isNotEmpty() || canAttackDirectlyWith(inst))
 
     /** [canStartAttack] が false の理由。始められるなら null。 */
-    fun whyCannotStartAttack(inst: CardInstance): ActionRefusal? {
+    fun whyCannotStartAttack(inst: CardInstance): ActionRefusal? = query { whyCannotStartAttackNow(inst) }
+
+    private fun whyCannotStartAttackNow(inst: CardInstance): ActionRefusal? {
         if (canStartAttack(inst)) return null
         whyCannotAttack(inst)?.let { return it }
         // 自分は攻撃できるが、どのモンスターも攻撃対象にできず、直接攻撃もできない。
@@ -6191,7 +6386,9 @@ class GameEngine(
      * 中身を知らなければ分からないもの（カード自身の決まり、属性や名前で絞った効果）を出さない。
      * 出どころが見えないカードのときは、出どころも伏せる。null なら全て出す。
      */
-    fun statusOf(inst: CardInstance, viewer: PlayerState? = null): List<StatusLine> {
+    fun statusOf(inst: CardInstance, viewer: PlayerState? = null): List<StatusLine> = query { statusOfNow(inst, viewer) }
+
+    private fun statusOfNow(inst: CardInstance, viewer: PlayerState?): List<StatusLine> {
         val loc = locate(inst) ?: return emptyList()
         val controller = loc.player
         val opponent = state.opponentOf(controller)
@@ -6430,7 +6627,9 @@ class GameEngine(
      * モンスターでなければ null。[viewer] を渡すと、その人に中身が見えないカード（相手の裏側のモンスターなど）では
      * null（元々の値から中身が分かってしまうため）。出どころがその人に見えないカードなら、出どころは伏せる（null）。
      */
-    fun statBreakdown(inst: CardInstance, stat: StatKind, viewer: PlayerState? = null): StatBreakdown? {
+    fun statBreakdown(inst: CardInstance, stat: StatKind, viewer: PlayerState? = null): StatBreakdown? = query { statBreakdownNow(inst, stat, viewer) }
+
+    private fun statBreakdownNow(inst: CardInstance, stat: StatKind, viewer: PlayerState?): StatBreakdown? {
         if (inst.card.kind != CardKind.MONSTER) return null
         if (viewer != null && !shownTo(viewer, inst)) return null
         val base = if (stat == StatKind.ATK) inst.card.atk else inst.card.def
@@ -6469,7 +6668,9 @@ class GameEngine(
      * 発動した効果で掛けたものは、どのカードの効果かが残っていないので出どころは null。
      * [viewer] を渡すと、その人に見えないカードが出どころのときは出どころを伏せる。
      */
-    fun playerStatus(player: PlayerState, viewer: PlayerState? = null): List<StatusLine> {
+    fun playerStatus(player: PlayerState, viewer: PlayerState? = null): List<StatusLine> = query { playerStatusNow(player, viewer) }
+
+    private fun playerStatusNow(player: PlayerState, viewer: PlayerState?): List<StatusLine> {
         val lines = mutableListOf<StatusLine>()
         val continuous = withoutRecursion(emptyList()) { activeContinuous() }
 

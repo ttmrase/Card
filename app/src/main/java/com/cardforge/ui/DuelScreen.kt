@@ -505,19 +505,12 @@ private val quietKinds = setOf(
     BoardSignalKind.ADDED_TO_HAND
 )
 
-/** 操作できるときに光らせるカード。発動できるもの、召喚できるもの、攻撃できるもの。 */
-private fun usableCards(controller: DuelController, player: PlayerState): Set<CardInstance> {
-    val engine = controller.engine
-    val state = controller.state
-    val result = engine.activatableCards(player).toMutableSet()
-    if (state.phase.isMain) {
-        result += player.hand.filter { it.card.kind == CardKind.MONSTER && engine.canNormalSummon(it, player) }
-    }
-    if (state.phase == Phase.BATTLE) {
-        result += player.monsters.filter { engine.canStartAttack(it) }
-    }
-    return result
-}
+/**
+ * 操作できるときに光らせるカード。発動できるもの、召喚できるもの、攻撃できるもの。
+ * エンジンが1度の問い合わせで出す（カードごとに聞くと、永続効果を何度も調べ直して重い）。
+ */
+private fun usableCards(controller: DuelController, player: PlayerState): Set<CardInstance> =
+    controller.engine.actionableCards(player)
 
 // ===========================================================================
 // 画面の上の帯・字幕・お知らせ
@@ -786,7 +779,8 @@ private fun CardActionDialog(
     // 画面本体の置き場で動く（ダイアログの中の置き場だと、閉じた瞬間に打ち切られる）。
     val engine = controller.engine
     val inHand = player.hand.any { it === inst }
-    val canActivate = engine.activatableCards(player).any { it === inst }
+    // このカードだけを調べる（一覧を作り直さない）。
+    val canActivate = engine.isActivatable(inst, player)
     val refusal = if (canActivate) null else engine.whyCannotActivate(inst, player)
     // 【制限】の残り回数。発動できる効果のうち、いちばん余裕のあるものを見せる。
     val remaining = inst.card.effect?.clauses?.indices
