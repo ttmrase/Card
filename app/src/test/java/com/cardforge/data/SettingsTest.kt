@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -116,6 +117,55 @@ class SettingsTest {
         assertEquals("太郎", s.lastSetup?.nameA)
         assertEquals(false, s.lastSetup?.versusAi)
         assertEquals(setOf("a"), s.seenHints)
+    }
+
+    @Test
+    fun oneValueOfTheWrongTypeKeepsTheOtherSettings() {
+        // 後の版で型を変えた項目など。以前は1つでも型が違うと、全部が初期値に戻った
+        // （音と振動を切っていた人の端末で、また鳴り、震えるようになった）。
+        settingsFile.writeText(
+            """{"soundOn": false, "soundVolume": "loud", "hapticsOn": false, "fxSpeed": 2,
+               "seenHints": {"long-press": true}, "cardGrid": true, "cardSort": "ATK",
+               "lastSetup": {"versusAi": false, "firstPlayer": "first", "nameA": "太郎", "deckAId": "d1"}}"""
+        )
+        val s = repository().settings
+        assertFalse(s.soundOn)
+        assertFalse(s.hapticsOn)
+        assertTrue(s.cardGrid)
+        assertEquals(CardSort.ATK, s.cardSort)
+        // 読めなかった項目だけが既定値。
+        assertEquals(0.7f, s.soundVolume, 0f)
+        assertEquals(FxSpeed.NORMAL, s.fxSpeed)
+        assertTrue(s.seenHints.isEmpty())
+        // 入れ子（前回のデュエルの設定）も、読める中身は残る。
+        assertEquals(false, s.lastSetup?.versusAi)
+        assertEquals("太郎", s.lastSetup?.nameA)
+        assertEquals("d1", s.lastSetup?.deckAId)
+        assertEquals(0, s.lastSetup?.firstPlayer)
+    }
+
+    @Test
+    fun aFirstPlayerOutsideTheTwoPlayersFallsBackToTheDefault() {
+        settingsFile.writeText("""{"lastSetup": {"firstPlayer": 7, "nameB": "花子"}}""")
+        val repo = repository()
+        assertEquals(0, repo.settings.lastSetup?.firstPlayer)
+        assertEquals("花子", repo.settings.lastSetup?.nameB)
+        repo.updateSettings { it.copy(lastSetup = LastSetup(firstPlayer = -1)) }
+        assertEquals(0, repo.settings.lastSetup?.firstPlayer)
+        // 1 と null（毎回ランダム）はそのまま。
+        repo.updateSettings { it.copy(lastSetup = LastSetup(firstPlayer = 1)) }
+        assertEquals(1, repo.settings.lastSetup?.firstPlayer)
+        repo.updateSettings { it.copy(lastSetup = LastSetup(firstPlayer = null)) }
+        assertNotNull(repo.settings.lastSetup)
+        assertNull(repo.settings.lastSetup?.firstPlayer)
+    }
+
+    @Test
+    fun aDocumentThatIsNotAnObjectGivesTheDefaults() {
+        for (text in listOf("", "null", "[]", "3", "\"x\"")) {
+            settingsFile.writeText(text)
+            assertEquals("for '$text'", AppSettings(), repository().settings)
+        }
     }
 
     @Test

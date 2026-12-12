@@ -127,17 +127,8 @@ class LibraryRepository internal constructor(
 
     // -- 設定 ---------------------------------------------------------------
 
-    /**
-     * 設定の読み書き。知らない項目は読み飛ばし、知らない値（後の版で増えた選択肢など）は
-     * 既定値に直す。1か所読めないだけで、設定が全部初期値に戻ることの無いようにする。
-     */
-    private val settingsJson = Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        coerceInputValues = true
-    }
-
+    // 設定の読み書きの形は AppSettings.kt（encodeSettings / decodeSettings）。
+    // 1か所読めないだけで、設定が全部初期値に戻ることの無いようにしてある。
     private val settingsFile: File get() = File(filesDir, "settings.json")
 
     /** 音・振動・演出の速さなどの好み。Compose の状態なので、変えると画面に反映される。 */
@@ -165,7 +156,7 @@ class LibraryRepository internal constructor(
                 val latest = pendingSettings ?: return@withLock
                 if (latest == writtenSettings) return@withLock
                 runCatching {
-                    writeAtomically(settingsFile, settingsJson.encodeToString(latest))
+                    writeAtomically(settingsFile, encodeSettings(latest))
                     writtenSettings = latest
                 }
             }
@@ -177,9 +168,9 @@ class LibraryRepository internal constructor(
         scope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() }
     }
 
+    /** 読めない項目だけを既定値にする（[decodeSettings]）。ファイルが無い・読めないなら全部既定値。 */
     private fun loadSettings(): AppSettings = runCatching {
-        if (settingsFile.exists()) settingsJson.decodeFromString<AppSettings>(settingsFile.readText()).sanitized()
-        else AppSettings()
+        if (settingsFile.exists()) decodeSettings(settingsFile.readText()) else AppSettings()
     }.getOrElse { AppSettings() }
 
     /** 途中まで書いたファイルが残らないよう、別名で書いてから置き換える。 */
