@@ -65,6 +65,22 @@ fun typedNumberRange(allowNegative: Boolean = false): IntRange =
     (if (allowNegative) -MAX_TYPED_NUMBER else 0)..MAX_TYPED_NUMBER
 
 /**
+ * 数の欄が何の数か。「決め方」を「カードの枚数で決める」に切り替えたときの「1枚あたり」の始まりを決める。
+ *
+ * 以前はどの欄でも ×100 から始まったので、「モンスターの数だけドローする」が黙って「1体につき100枚」になっていた。
+ */
+enum class ValueMeaning(
+    /** 「カードの枚数で決める」に切り替えたときの「1枚あたり」。 */
+    val startMultiplier: Int
+) {
+    /** カード・トークン・カウンターの数、回数。1枚あたり 1 から。 */
+    COUNT(1),
+
+    /** 攻撃力・守備力・ライフ・ダメージのポイント。1枚あたり 100 から。 */
+    POINTS(100)
+}
+
+/**
  * 打てる数の欄が1つだけのもの（回数・必要な数・削る枚数など）。変えていなければ [before] のまま、
  * 変えたときだけ [coerce] で範囲に収める。
  */

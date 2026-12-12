@@ -54,7 +54,10 @@ object EditorScenes {
         "editor-zone-overlap" to { ValueBoundsScenes.zoneOverlap() },
         // 数の欄に、空・「-」付き・全角の数字・貼り付けた長い数を打って「決定」し、返った値を見る（RG-14）。
         // 上限は 999,999、マイナスは下げる量などの欄だけ。空のままなら元の値のまま。
-        "editor-number-bounds" to { ValueBoundsScenes.numberBounds() }
+        "editor-number-bounds" to { ValueBoundsScenes.numberBounds() },
+        // 数の欄ごとに「決め方」を「カードの枚数で決める」に切り替えて「決定」し、「1枚あたり」の始まりを見る。
+        // 枚数・個数・体数は ×1、ポイント（攻撃力・守備力・ライフ・ダメージ）は ×100。
+        "editor-count-start" to { ValueBoundsScenes.countStart() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1417,6 +1420,51 @@ private object ValueBoundsScenes {
                 }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
                 run.check("${case.label}「${case.field}」に$what「$text」", problem)
             }
+        }
+        run.finish()
+    }
+
+    fun countStart() {
+        val run = Run("editor-count-start")
+        val self = CardScope(selfOnly = true)
+        fun mult(spec: ValueSpec?) = (spec as? CountValue)?.multiplier
+        // (名前, 開く値, 返った値から CountValue の係数を読む, 期待する係数)
+        val cases: List<Triple<String, Any, Pair<(Any?) -> Int?, Int>>> = listOf(
+            Triple("ドローの枚数", DrawAction(PlayerRef.SELF, 1), Pair({ v: Any? -> mult((v as? DrawAction)?.countValue) }, 1)),
+            Triple("デッキから墓地へ送る枚数", MillAction(PlayerRef.OPPONENT, 1), Pair({ v: Any? -> mult((v as? MillAction)?.countValue) }, 1)),
+            Triple("捨てさせる枚数", DiscardAction(PlayerRef.OPPONENT, 1), Pair({ v: Any? -> mult((v as? DiscardAction)?.countValue) }, 1)),
+            Triple("ダメージ", DamageAction(PlayerRef.OPPONENT, 500), Pair({ v: Any? -> mult((v as? DamageAction)?.amountValue) }, 100)),
+            Triple("回復", RecoverAction(PlayerRef.SELF, 500), Pair({ v: Any? -> mult((v as? RecoverAction)?.amountValue) }, 100)),
+            Triple("攻撃力の変化量", ModifyStatAction(self, StatKind.ATK, delta = 300), Pair({ v: Any? -> mult((v as? ModifyStatAction)?.deltaValue) }, 100)),
+            Triple("乗せるカウンターの個数", AddCounterAction(self, amount = 1), Pair({ v: Any? -> mult((v as? AddCounterAction)?.amountValue) }, 1)),
+            Triple("取り除くカウンターの個数", RemoveCounterAction(self, amount = 1), Pair({ v: Any? -> mult((v as? RemoveCounterAction)?.amountValue) }, 1)),
+            Triple("トークンの体数", CreateTokenAction("tok", count = 1), Pair({ v: Any? -> mult((v as? CreateTokenAction)?.countValue) }, 1)),
+            Triple("素材の枚数", MaterialSummonAction(requirement = MaterialRequirement.COUNT, count = 2), Pair({ v: Any? -> mult((v as? MaterialSummonAction)?.countValue) }, 1)),
+            Triple("対象の枚数（〜の数だけ）", DestroyAction(CardScope(countSpec = AffectedCountValue())), Pair({ v: Any? -> mult((v as? DestroyAction)?.scope?.countSpec) }, 1)),
+            Triple("ライフを払う", PayLifeCost(1000), Pair({ v: Any? -> mult((v as? PayLifeCost)?.amountValue) }, 100)),
+            Triple("リリースの体数", TributeCost(1), Pair({ v: Any? -> mult((v as? TributeCost)?.countValue) }, 1)),
+            Triple("コストで取り除くカウンターの個数", CounterCost(self, amount = 1), Pair({ v: Any? -> mult((v as? CounterCost)?.amountValue) }, 1))
+        )
+        cases.forEach { (label, initial, expectation) ->
+            val (read, want) = expectation
+            var result: Any? = null
+            val problem = runCatching {
+                DialogValueScene.probe(run.name, {
+                    val done: (Any) -> Unit = { result = it }
+                    when (initial) {
+                        is Action -> ActionDialog(initial = initial, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = done)
+                        is Cost -> CostDialog(master = master, initial = initial, onDismiss = {}, onConfirm = done)
+                    }
+                }) {
+                    advance(300)
+                    pick("決め方", "カードの枚数で決める")
+                    advance(200)
+                    click("決定")
+                }
+                val got = read(result)
+                if (got == want) null else "1枚あたり 期待 ×$want → 実際 ×$got（$result）"
+            }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+            run.check(label, problem)
         }
         run.finish()
     }

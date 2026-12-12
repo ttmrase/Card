@@ -25,6 +25,8 @@ fun ValueSpecEditor(
     allowNegative: Boolean = false,
     /** 「決まった数」を選べるか。枚数の指定では別の欄で入れるので不要。 */
     allowFixed: Boolean = true,
+    /** 何の数か。「カードの枚数で決める」の「1枚あたり」の始まり（枚数・個数は1、ポイントは100）を決める。 */
+    meaning: ValueMeaning = ValueMeaning.COUNT,
     onChange: (ValueSpec) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -33,7 +35,7 @@ fun ValueSpecEditor(
             items = if (allowFixed) ValueKind.all else ValueKind.all - ValueKind.FIXED,
             selected = ValueKind.of(spec),
             itemLabel = { it.label }
-        ) { kind -> onChange(kind.create(spec)) }
+        ) { kind -> onChange(kind.create(spec, meaning)) }
 
         when (spec) {
             is FixedValue -> BoundedNumberField(
@@ -165,6 +167,7 @@ fun CountSpecEditor(
         spec = spec,
         master = master,
         allowFixed = false,
+        meaning = ValueMeaning.COUNT,
         onChange = onChange
     )
 }
@@ -198,10 +201,11 @@ internal enum class ValueKind(val label: String) {
      * この決め方を選んだときの値。いま選ばれている決め方をもう一度選んだ（メニューを閉じるつもりで同じ項目を
      * 押した）ときは [current] をそのまま返す。作り直すと、数えるカード・係数・カウンターの種類などが
      * 表示の変わらないまま既定に戻ってしまう。別の決め方に切り替えたときは、その決め方の既定から始める。
+     * 「カードの枚数で決める」の「1枚あたり」は、欄が何の数か（[meaning]）で決める：枚数・個数なら 1、ポイントなら 100。
      */
-    fun create(current: ValueSpec): ValueSpec = if (of(current) == this) current else when (this) {
+    fun create(current: ValueSpec, meaning: ValueMeaning = ValueMeaning.POINTS): ValueSpec = if (of(current) == this) current else when (this) {
         FIXED -> FixedValue((current as? FixedValue)?.value ?: 0)
-        CARD_COUNT -> CountValue()
+        CARD_COUNT -> CountValue(multiplier = meaning.startMultiplier)
         AFFECTED -> AffectedCountValue()
         COUNTER -> CounterValue()
         LEVEL -> LevelValue()
