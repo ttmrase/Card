@@ -276,10 +276,10 @@ class DuelFx(private val state: GameState) {
             // 山場（攻撃が当たる瞬間など）を知らせる。音と振動をそこに合わせる。
             // これもコマで数えるので、絵とずれない。
             val cue = cueOf(next.kind)
-            if (cue > 0f) launch {
+            val cueJob = if (cue > 0f) launch {
                 awaitMillis((play.durationMs * cue).toLong())
                 onCue(next)
-            }
+            } else null
             // 溜まっているときは間を詰めて追いつく。
             val backlog = state.signals.size
             val catchUp = when {
@@ -288,6 +288,9 @@ class DuelFx(private val state: GameState) {
                 else -> 1f
             }
             awaitMillis((gapOf(next.kind) * catchUp / pace).toLong())
+            // ただし、山場より先に次の演出を始めない。詰めた間が山場より短いと、
+            // 攻撃が当たる前に、その戦闘のダメージの音・振動・LP の演出が出てしまう。
+            cueJob?.join()
         }
     }
 
