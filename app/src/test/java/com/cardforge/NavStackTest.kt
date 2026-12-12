@@ -16,6 +16,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * 画面の重なり（[NavStack]）の決まりごと。
@@ -243,5 +244,28 @@ class NavStackTest {
         // 演出が残っていれば、覆いを外しても演出の区切りを待つのは前と同じ。
         state.signal(BoardSignalKind.DRAW, "d", playerIndex = 0, amount = 1)
         assertFalse(fx.settled)
+    }
+
+    @Test
+    fun noSettingChangeRecreatesTheActivityAndLosesTheDuel() {
+        // 作り直されると、デュエルは「デュエル準備」に戻る（盤面は保存していない）。端末の設定を変えて戻っただけで
+        // 対戦が消えないよう、Compose がその場で描き直せる変更は、すべてアプリ側で受ける。
+        // 以前は Android 12 からの「太字テキスト」（fontWeightAdjustment）が抜けていた。
+        val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml")).first { it.exists() }
+        val value = Regex("""android:configChanges="([^"]*)"""").find(manifest.readText())?.groupValues?.get(1)
+        val flags = value.orEmpty().split('|').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val needed = setOf(
+            "orientation", "screenSize", "smallestScreenSize", "screenLayout", "density", "fontScale",
+            "fontWeightAdjustment", "locale", "layoutDirection", "keyboard", "keyboardHidden", "navigation", "uiMode"
+        )
+        assertTrue("missing: ${needed - flags}", flags.containsAll(needed))
+        // 名前を1字でも違えると、ビルドが通らないか（aapt）、その変更でまた作り直される。
+        // android-34 の attrs_manifest.xml にある名前。
+        val known = setOf(
+            "mcc", "mnc", "locale", "touchscreen", "keyboard", "keyboardHidden", "navigation", "orientation",
+            "screenLayout", "uiMode", "screenSize", "smallestScreenSize", "density", "layoutDirection", "colorMode",
+            "grammaticalGender", "fontScale", "fontWeightAdjustment"
+        )
+        assertTrue("not a configChanges value: ${flags - known}", known.containsAll(flags))
     }
 }
