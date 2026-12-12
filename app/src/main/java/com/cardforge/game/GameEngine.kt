@@ -4921,8 +4921,15 @@ class GameEngine(
             // 「この発動に対して効果を発動できない」の間は、発動への誘発も止める。
             if (event.type == GameEventType.ACTIVATED && !canRespondNow(player)) continue
             // 除外ゾーンのカードも見る（「除外された場合」や、【場所】に除外ゾーンを書いた誘発効果）。
+            // 場を離れてどこにも無くなったカード（ゲームから取り除かれたトークン）は、その出来事のときに操っていた
+            // プレイヤーのカードとして、自分自身が離れたことへの誘発だけを見る（「このカードがフィールドを離れた場合」）。
+            // 離れる前の場所で判定するのは、ほかのカードと同じ（[leftFrom]）。
+            val vanished = event.card?.takeIf {
+                event.type in LEAVING_EVENTS && event.playerIndex == player.index && locate(it) == null
+            }
             val candidates = (
-                player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished
+                player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished +
+                    listOfNotNull(vanished)
                 ).toList()
 
             for (inst in candidates) {
