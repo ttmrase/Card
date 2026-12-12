@@ -283,7 +283,7 @@ object ShellScenes {
             val nav = LocalAppNav.current
             SideEffect { onReady(nav, stack) }
             if (duel != null && entry.screen is Screen.Duel) {
-                DuelTable(duel, repo.library.master, onExit = { stack.pop(entry) }, onRematch = {})
+                DuelTable(duel, repo.library.master, onExit = { stack.pop(entry) }, onRematch = {}, settings = repo.settings)
             } else {
                 AppScreen(entry, stack, repo)
             }
@@ -687,6 +687,8 @@ object ShellScenes {
         "shell-help-over-prompt" to {
             for (kind in listOf("confirm", "response")) {
                 val repo = freshRepository()
+                // この場面は相手のターンの問い合わせを見る。攻撃できるモンスターがいるので、ターン終了の確認は切っておく。
+                repo.updateSettings { it.copy(confirmEndTurn = false) }
                 val c = stagedDuel(repo, versusAi = true)
                 val me = c.state.players[0]
                 if (kind == "confirm") {

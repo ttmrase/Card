@@ -226,7 +226,9 @@ object SoundScenes {
             val repo = freshRepository()
             val c = stagedDuel(repo)
             val s = c.state
-            scene("snd-prompt", { WithFeedback(repo) { DuelTable(c, repo.library.master, {}, {}) } }) {
+            // 手札を捨てる問い合わせまで進めたいので、ターン終了の確認は切っておく。
+            val noConfirm = com.cardforge.data.AppSettings(confirmEndTurn = false)
+            scene("snd-prompt", { WithFeedback(repo) { DuelTable(c, repo.library.master, {}, {}, settings = noConfirm) } }) {
                 advance(100)
                 val me = s.players[0]
                 repeat(4) { me.hand.add(me.deck.removeAt(0)) }
