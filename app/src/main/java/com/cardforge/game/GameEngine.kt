@@ -598,9 +598,13 @@ class GameEngine(
         if (toBottom) loc.player.deck.add(inst) else loc.player.deck.add(0, inst)
     }
 
-    /** [byBattle] が true なら戦闘破壊。永続効果の破壊耐性はここで見る。 */
+    /**
+     * [byBattle] が true なら戦闘破壊。永続効果の破壊耐性はここで見る。
+     * 戦闘で破壊されるのはモンスターゾーンにいるモンスターだけ。ほかの場所へ動いたカードは何もしない。
+     */
     suspend fun destroy(inst: CardInstance, byBattle: Boolean = false) {
         val loc = locate(inst) ?: return
+        if (byBattle && loc.zone != ZoneType.MONSTER_ZONE) return
         val wasOnField = loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE
 
         if (wasOnField) {
@@ -4765,6 +4769,17 @@ class GameEngine(
 
         // 当たった瞬間。結果は下の処理と同じ判定で先に計算して添える（盤面は変えない）。
         signalStrike(battleResult(attacker, target, attackingPlayer, defendingPlayer))
+
+        // 戦闘ダメージや先の破壊で起きた効果が、もう一方のモンスターを場から動かしたり（「ダメージを受けた場合、
+        // このカードを手札に戻す」）、決着をつけたりしたら、そのモンスターはもう戦闘では破壊しない。
+        // 確かめずに破壊すると、手札に戻ったカードを手札から墓地へ送ってしまう。
+        suspend fun destroyByBattle(loser: CardInstance, owner: PlayerState) {
+            if (state.finished) return
+            val loc = locate(loser) ?: return
+            if (loc.zone != ZoneType.MONSTER_ZONE || loc.player !== owner) return
+            destroy(loser, byBattle = true)
+        }
+
         val attack = atkOf(attacker)
         if (target.position == Position.ATTACK) {
             val defenderAttack = atkOf(target)
@@ -4773,25 +4788,25 @@ class GameEngine(
                     dealBattleDamage(
                         attacker, attackingPlayer, defendingPlayer, attack - defenderAttack
                     )
-                    destroy(target, byBattle = true)
+                    destroyByBattle(target, defendingPlayer)
                 }
 
                 attack < defenderAttack -> {
                     dealBattleDamage(
                         target, defendingPlayer, attackingPlayer, defenderAttack - attack
                     )
-                    destroy(attacker, byBattle = true)
+                    destroyByBattle(attacker, attackingPlayer)
                 }
 
                 else -> {
-                    destroy(target, byBattle = true)
-                    destroy(attacker, byBattle = true)
+                    destroyByBattle(target, defendingPlayer)
+                    destroyByBattle(attacker, attackingPlayer)
                 }
             }
         } else {
             val defense = defOf(target)
             when {
-                attack > defense -> destroy(target, byBattle = true)
+                attack > defense -> destroyByBattle(target, defendingPlayer)
                 attack < defense ->
                     dealBattleDamage(target, defendingPlayer, attackingPlayer, defense - attack)
                 else -> log("戦闘は相殺された。", LogKind.BATTLE, attackingPlayer, attacker, target)
