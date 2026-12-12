@@ -242,6 +242,8 @@ class DuelController(
         val scope = scope ?: return false
         val shown = shownRevision
         if (shown != null && shown != revision) return false
+        // 2人対戦で端末を渡している途中なら、持っている人はまだ操作する人ではない。
+        if (waitingFor != null) return false
         val ticket = begin() ?: return false
         // 画面を離れて、動き出す前に止められた場合でも、必ず後片付けをする。
         val job = scope.launch { guarded(block) }
@@ -309,6 +311,7 @@ class DuelController(
     fun resolveSelection(selected: List<CardInstance>, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return
         if (of != null && of !== prompt) return
+        if (waitingFor != null) return
         pendingPrompt = null
         prompt.deferred.complete(selected)
     }
@@ -316,6 +319,7 @@ class DuelController(
     fun resolveConfirm(answer: Boolean, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.Confirm ?: return
         if (of != null && of !== prompt) return
+        if (waitingFor != null) return
         pendingPrompt = null
         prompt.deferred.complete(answer)
     }
@@ -323,6 +327,7 @@ class DuelController(
     fun resolveOption(index: Int, of: DuelPrompt? = null) {
         val prompt = pendingPrompt as? DuelPrompt.Options ?: return
         if (of != null && of !== prompt) return
+        if (waitingFor != null) return
         pendingPrompt = null
         prompt.deferred.complete(index)
     }
@@ -336,6 +341,7 @@ class DuelController(
     fun cancelPrompt(of: DuelPrompt? = null): Boolean {
         val prompt = pendingPrompt ?: return false
         if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         if (!prompt.cancellable) return false
         when (prompt) {
             is DuelPrompt.CardSelection -> {
@@ -387,6 +393,7 @@ class DuelController(
     fun declineResponsesThisTurn(of: DuelPrompt? = null): Boolean {
         val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return false
         if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         if (!canDeclineResponsesThisTurn(prompt)) return false
         setSkipResponses(prompt.playerIndex, true)
         resolveSelection(emptyList(), prompt)
@@ -454,6 +461,70 @@ class DuelController(
             aiThinking = false
             end(ticket)
         }
+    }
+
+    // -- 2人対戦の端末の受け渡し ---------------------------------------------------
+    //
+    // 2人で1台を使うとき、画面を見てよいのは「いま答える人」だけ。手番が替わったときと、
+    // 手番の途中で相手に問い合わせ（応答など）が出たときは、端末を渡してもらってから見せる。
+    // ここでは「誰が見ているべきか」と「誰を待っているか」だけを決める。覆いを描くのは画面。
+
+    /**
+     * 端末の受け渡しを使うか。画面が設定（hotseatHandover）から入れる。AI 戦では入れても働かない。
+     * 既定は使わない（この値を入れない画面やテストでは、これまでどおり）。
+     */
+    var handoverEnabled by mutableStateOf(false)
+
+    /** 受け渡しが働いているか。2人対戦で、[handoverEnabled] のとき。 */
+    val handoverActive: Boolean get() = handoverEnabled && !config.versusAi
+
+    /**
+     * いま端末を持っている（画面を見ている）と確かめたプレイヤー。デュエルの始めは誰とも確かめていないので null。
+     * 受け渡しが働いているとき、画面はこの人を下側に描く（この人の手札だけを表で見せる）。
+     */
+    var holder by mutableStateOf<Int?>(null)
+        private set
+
+    /**
+     * いま画面を見ているべきプレイヤー。答えを待っている問い合わせがあればその宛先。
+     * 無ければ、操作の途中（効果の処理中）は今の持ち主のまま（途中で行ったり来たりさせない）、
+     * 操作が終わっていればターンプレイヤー。
+     */
+    val expectedViewer: Int
+        get() = pendingPrompt?.playerIndex ?: holder?.takeIf { busy } ?: state.turnPlayerIndex
+
+    /**
+     * 端末を渡してもらうのを待っている相手。待っていなければ null。
+     * 受け渡しが働いていて、決着がついておらず、見ているべき人がまだ持っていないとき。
+     * 画面はこれが入っている間、盤面と手札を覆って「〇〇に渡してください」と出し、[confirmHandover] を待つ。
+     * その間は問い合わせを出さず（[shownPrompt] は null）、操作も答えも受け付けない。
+     */
+    val waitingFor: Int?
+        get() {
+            if (!handoverActive || state.finished) return null
+            return expectedViewer.takeIf { it != holder }
+        }
+
+    /** 画面に出してよい問い合わせ。端末を渡してもらうのを待っている間は null（宛先の人がまだ見ていない）。 */
+    val shownPrompt: DuelPrompt?
+        get() = if (waitingFor != null) null else pendingPrompt
+
+    /**
+     * 画面に出してよいお知らせ。受け渡しが働いているときは、宛先のあるお知らせ（[DuelToast.playerIndex]）は
+     * その人が端末を持つまで残しておく（消さずに待たせる）。両方へのお知らせはいつでも出す。
+     */
+    val shownToasts: List<DuelToast>
+        get() = if (!handoverActive) toasts.toList()
+        else toasts.filter { it.playerIndex == null || it.playerIndex == holder }
+
+    /**
+     * [waitingFor] の人が端末を持ったことを知らせる（覆いの「タップして続ける」）。
+     * 待っていなければ何もせずに false。
+     */
+    fun confirmHandover(): Boolean {
+        val next = waitingFor ?: return false
+        holder = next
+        return true
     }
 
     // -- 降参 -----------------------------------------------------------------
