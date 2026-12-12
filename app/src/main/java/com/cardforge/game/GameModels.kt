@@ -69,6 +69,23 @@ class CardInstance(
      */
     var revealedUntilTurn by mutableIntStateOf(-1)
 
+    /**
+     * このカードがいた場所を離れた回数（エンジンが数える。セットし直す・同じ領域の別の場所へ動くのも1回）。
+     * 効果の処理の前後で比べて、効果がこのカード自身を動かしたかを知るのに使う（【発動後】の片付け）。
+     * 領域の種類だけを比べると、「このカードをセットする」で魔法・罠ゾーンに伏せ直したカードを、動かなかったものとして
+     * 墓地へ送ってしまう。「もしも」の盤面で数えた分は、ほかの状態と一緒に捨てられる。
+     */
+    var timesMoved by mutableIntStateOf(0)
+        internal set
+
+    /**
+     * 持ち主（デッキに入れたプレイヤー）の番号。場を離れたカードは、いま操っているプレイヤーではなく
+     * 持ち主の墓地・除外ゾーン・手札・デッキへ行く（相手の墓地から特殊召喚したモンスターも、破壊されれば相手の墓地へ）。
+     * -1 はまだ決まっていない（テストで直接置いたカード）。エンジンが最初に動かすときに、そのときの場所の
+     * プレイヤーを持ち主にする。デュエルの準備（[GameSetup]）ではデッキの持ち主を入れる。
+     */
+    var ownerIndex: Int = -1
+
     /** [turn] の時点で相手にも見えているか。 */
     fun isRevealed(turn: Int): Boolean =
         revealedUntilTurn == PERMANENT_REVEAL || revealedUntilTurn >= turn
@@ -752,7 +769,7 @@ object GameSetup {
 
     private fun fillDeck(player: PlayerState, library: Library, deck: Deck, random: kotlin.random.Random) {
         val instances = deck.cardIds.mapNotNull { id ->
-            library.card(id)?.let { CardInstance(newId(), it) }
+            library.card(id)?.let { CardInstance(newId(), it).also { inst -> inst.ownerIndex = player.index } }
         }
         player.deck.addAll(instances.shuffled(random))
     }
