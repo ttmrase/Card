@@ -480,7 +480,7 @@ private fun usableCards(controller: DuelController, player: PlayerState): Set<Ca
         result += player.hand.filter { it.card.kind == CardKind.MONSTER && engine.canNormalSummon(it, player) }
     }
     if (state.phase == Phase.BATTLE) {
-        result += player.monsters.filter { engine.canAttack(it) }
+        result += player.monsters.filter { engine.canStartAttack(it) }
     }
     return result
 }
@@ -832,7 +832,8 @@ private fun CardActionDialog(
                 }
 
                 if (engine.isOnField(inst) && inst.card.kind == CardKind.MONSTER) {
-                    ActionButton("攻撃する", enabled = engine.canAttack(inst)) {
+                    // 攻撃できる相手がいないときは押せない（押しても選べる相手がいないため）。
+                    ActionButton("攻撃する", enabled = engine.canStartAttack(inst)) {
                         onStartAttack()
                     }
                     ActionButton(

@@ -2283,6 +2283,14 @@ class GameEngine(
         val effect = effectOf(inst) ?: return emptyList()
         // 発動の処理中のカードは、その解決が終わるまで発動し直せない。
         if (inst.uid in resolvingCards) return emptyList()
+        // 相手のカードは発動できない。
+        if (isOthersCard(inst, controller)) return emptyList()
+        // 伏せてあるカードの決まり（誘発効果と同じ）：裏側のモンスターの効果は発動できず、
+        // 伏せた罠は次のターンから。
+        if (isOnField(inst) && inst.faceDown) {
+            if (inst.card.kind == CardKind.MONSTER) return emptyList()
+            if (inst.card.kind == CardKind.TRAP && inst.setOnTurn !in 0 until state.turn) return emptyList()
+        }
         // 「魔法カードを発動できない」のような制限。
         if (!activationAllowed(inst, controller)) return emptyList()
 
@@ -2736,11 +2744,16 @@ class GameEngine(
      * 発動できない理由を日本語で返す。発動できるなら null。
      * 画面や不具合報告で「なぜ出来ないのか」が分かるようにするためのもの。
      */
-    fun whyCannotActivate(inst: CardInstance, controller: PlayerState): String? =
-        activationProblem(inst, controller)?.text
+    fun whyCannotActivate(inst: CardInstance, controller: PlayerState): String? {
+        // null になるのは、発動できる一覧に入っているときだけ（[activationRefusal] と同じ）。
+        // 文はこれまでどおり、誤りではない場合も含めて「できない理由」で書く。
+        if (activatableCards(controller).any { it === inst }) return null
+        return activationProblem(inst, controller)?.text ?: "今はこのカードを発動できない。"
+    }
 
     /** [whyCannotActivate] の中身。理由の文に、その種類を付けて返す。 */
     private fun activationProblem(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+        if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         val effect = effectOf(inst)
         if (effect == null || effect.isEmpty) {
             return ActionRefusal("このカードは効果を持っていない。", RefusalKind.NOT_NEEDED)
@@ -2765,10 +2778,11 @@ class GameEngine(
             return notNow("メインフェイズにしか発動できない。")
         }
         if (inst.card.kind == CardKind.TRAP && locate(inst)?.zone == ZoneType.SPELL_TRAP_ZONE &&
-            inst.setOnTurn >= state.turn
+            inst.faceDown && inst.setOnTurn >= state.turn
         ) {
             return notNow("伏せたターンには発動できない。")
         }
+        if (isFaceDownMonster(inst)) return notNow(FACE_DOWN_MONSTER)
 
         val reasons = effect.clauses.indices.mapNotNull { index ->
             when {
@@ -2819,6 +2833,8 @@ class GameEngine(
         if (effect == null || effect.isEmpty) return problem
         // 決まりで止められているなら、それがいちばん大事な理由。
         if (problem?.kind == RefusalKind.NOT_ALLOWED) return problem
+        // 裏側のモンスターは、誘発効果も永続効果も働かない。表にすれば使える。
+        if (isFaceDownMonster(inst)) return notNow(FACE_DOWN_MONSTER)
 
         val working = effect.clauses.indices.filter { effect.clauses[it].hasWork }
         val zone = locate(inst)?.zone
@@ -2893,6 +2909,11 @@ class GameEngine(
 
         // 罠は伏せた次のターン以降なら、どちらのターンでも発動できる。
         result += controller.spellsAndTraps.filter { canActivateTrap(it, controller) }
+        // 表側で場に残っている罠（【発動後】が「場に残す」もの、効果で表側で置かれたもの）の効果も、
+        // 罠の効果なので、どちらのターンでも発動できる（応答の一覧 [respondableCards] と同じ）。
+        result += controller.spellsAndTraps.filter {
+            it.card.kind == CardKind.TRAP && !it.faceDown && activatableClauses(it, controller).isNotEmpty()
+        }
         result += controller.spellsAndTraps.filter {
             it.card.kind == CardKind.TRAP && canActivateCardItself(it, controller)
         }
@@ -2921,6 +2942,7 @@ class GameEngine(
     fun canActivateCardItself(inst: CardInstance, controller: PlayerState): Boolean {
         if (inst.card.kind == CardKind.MONSTER) return false
         if (inst.uid in resolvingCards) return false
+        if (isOthersCard(inst, controller)) return false
         if (!activationAllowed(inst, controller)) return false
         val effect = inst.card.effect ?: return false
         if (!effect.supportsCardActivation()) return false
@@ -3156,8 +3178,17 @@ class GameEngine(
     /**
      * カードを発動する。効果が複数ある場合はどの番号を使うか選ばせる。
      */
-    suspend fun activateCard(inst: CardInstance, controller: PlayerState): Boolean =
-        tryActivate(inst, controller, cancellable = true) == Activation.DONE
+    suspend fun activateCard(inst: CardInstance, controller: PlayerState): Boolean {
+        // 画面や AI から発動できるのは、発動できる一覧（[activatableCards]）に入っているカードだけ。
+        // 理由の説明（[activationRefusal]）と、エンジンが実際に行うことを食い違わせない。
+        if (activatableCards(controller).none { it === inst }) {
+            val reason = activationRefusal(inst, controller)?.text ?: "今は発動できない。"
+            logFailedActivation(inst, controller, reason)
+            interaction.notify(controller.index, "「${inst.card.name}」：$reason")
+            return false
+        }
+        return tryActivate(inst, controller, cancellable = true) == Activation.DONE
+    }
 
     /**
      * [activateCard] の中身。
@@ -3176,7 +3207,7 @@ class GameEngine(
         val cardActivation = canActivateCardItself(inst, controller) && clauses.isEmpty()
 
         if (clauses.isEmpty() && !cardActivation) {
-            val reason = whyCannotActivate(inst, controller) ?: "今は発動できない。"
+            val reason = activationProblem(inst, controller)?.text ?: "今は発動できない。"
             logFailedActivation(inst, controller, reason)
             interaction.notify(controller.index, "「${inst.card.name}」：$reason")
             return Activation.REFUSED
@@ -4163,6 +4194,7 @@ class GameEngine(
         if (state.phase != Phase.MAIN1 && state.phase != Phase.MAIN2) return false
         if (controller.normalSummonUsed) return false
         if (locate(inst)?.zone != ZoneType.HAND) return false
+        if (isOthersCard(inst, controller)) return false
 
         val need = inst.card.tributesRequired
         if (controller.monsters.count { allowed(controller, RestrictionKind.TRIBUTE, it) } < need) {
@@ -4253,6 +4285,7 @@ class GameEngine(
             state.turnPlayer === controller &&
             (state.phase == Phase.MAIN1 || state.phase == Phase.MAIN2) &&
             locate(inst)?.zone == ZoneType.HAND &&
+            !isOthersCard(inst, controller) &&
             controller.freeSpellTrapZones().isNotEmpty()
 
     fun setSpellTrap(inst: CardInstance, controller: PlayerState): Boolean {
@@ -4274,6 +4307,7 @@ class GameEngine(
             state.turnPlayer === controller &&
             (state.phase == Phase.MAIN1 || state.phase == Phase.MAIN2) &&
             locate(inst)?.zone == ZoneType.MONSTER_ZONE &&
+            !isOthersCard(inst, controller) &&
             !inst.positionChangedThisTurn &&
             !inst.hasAttacked &&
             inst.summonedOnTurn != state.turn
@@ -4294,6 +4328,10 @@ class GameEngine(
     // バトル
     // =======================================================================
 
+    /**
+     * [inst] 自身が攻撃宣言できる状態か（相手のことは見ない）。
+     * 攻撃できる相手がいるかまで見るなら [canStartAttack]。
+     */
     fun canAttack(inst: CardInstance): Boolean {
         if (state.phase != Phase.BATTLE || state.finished) return false
         val loc = locate(inst) ?: return false
@@ -4677,6 +4715,17 @@ class GameEngine(
     // 決まりで止められている理由を先に、「今はできない」だけの理由を後に見る。
     // 制限が掛かっているのに「バトルフェイズになればできる」と読める文を出さないため。
 
+    /** [inst] が、[controller] ではないプレイヤーの場所にあるか。どこにも無いカードは誰のものでもない。 */
+    private fun isOthersCard(inst: CardInstance, controller: PlayerState): Boolean =
+        locate(inst)?.let { it.player !== controller } == true
+
+    /** 場の裏側のモンスターか。効果を発動できない。 */
+    private fun isFaceDownMonster(inst: CardInstance): Boolean =
+        inst.card.kind == CardKind.MONSTER && inst.faceDown && locate(inst)?.zone == ZoneType.MONSTER_ZONE
+
+    private val OTHERS_CARD = "相手のカードは操作できない。"
+    private val FACE_DOWN_MONSTER = "裏側表示のモンスターの効果は発動できない。表にすると使える。"
+
     private fun notNow(text: String) = ActionRefusal(text, RefusalKind.NOT_NOW)
     private fun notAllowed(text: String) = ActionRefusal(text, RefusalKind.NOT_ALLOWED)
     private fun notNeeded(text: String) = ActionRefusal(text, RefusalKind.NOT_NEEDED)
@@ -4767,6 +4816,7 @@ class GameEngine(
         asSet: Boolean = false
     ): ActionRefusal? {
         if (canNormalSummon(inst, controller, asSet)) return null
+        if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         val verb = if (asSet) "セット" else "通常召喚"
 
         if (inst.card.kind != CardKind.MONSTER) return notAllowed("モンスターカードではない。")
@@ -4804,6 +4854,7 @@ class GameEngine(
     /** 魔法・罠をセットできない理由。できるなら null。 */
     fun whyCannotSetSpellTrap(inst: CardInstance, controller: PlayerState): ActionRefusal? {
         if (canSetSpellTrap(inst, controller)) return null
+        if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         if (inst.card.kind == CardKind.MONSTER) return notAllowed("魔法・罠カードではない。")
         if (locate(inst)?.zone != ZoneType.HAND) {
             return notAllowed("セットできるのは、手札のカードだけ。")
@@ -4820,6 +4871,7 @@ class GameEngine(
      */
     fun whyCannotChangePosition(inst: CardInstance, controller: PlayerState): ActionRefusal? {
         if (canChangePosition(inst, controller)) return null
+        if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         if (locate(inst)?.zone != ZoneType.MONSTER_ZONE) {
             return notAllowed("表示形式を変更できるのは、フィールドのモンスターだけ。")
         }
@@ -4846,6 +4898,7 @@ class GameEngine(
 
     /** 裏側守備表示のモンスターを表にする（反転召喚）ができない理由。できるなら null。 */
     fun whyCannotFlipSummon(inst: CardInstance, controller: PlayerState): ActionRefusal? {
+        if (isOthersCard(inst, controller)) return notAllowed(OTHERS_CARD)
         if (!inst.faceDown || locate(inst)?.zone != ZoneType.MONSTER_ZONE) {
             return notAllowed("裏側守備表示のモンスターではない。")
         }
@@ -4895,6 +4948,24 @@ class GameEngine(
         blockingRestriction(player, RestrictionKind.DIRECT_ATTACK, inst)
             ?.let { return notAllowed(it.sentence + "。") }
         return notNow("相手フィールドにモンスターがいる間は、直接攻撃できない。")
+    }
+
+    /**
+     * 「攻撃する」を始められるか。[inst] が攻撃宣言でき（[canAttack]）、しかも攻撃できる相手
+     * （攻撃対象にできるモンスターか、直接攻撃）がいる。
+     *
+     * 相手のモンスターがどれも攻撃対象にできず、直接攻撃もできないときは false。
+     * 画面の「攻撃する」はこれで押せるかを決める（押しても選べる相手がいない、を避ける）。
+     */
+    fun canStartAttack(inst: CardInstance): Boolean =
+        canAttack(inst) && (attackTargets().isNotEmpty() || canAttackDirectlyWith(inst))
+
+    /** [canStartAttack] が false の理由。始められるなら null。 */
+    fun whyCannotStartAttack(inst: CardInstance): ActionRefusal? {
+        if (canStartAttack(inst)) return null
+        whyCannotAttack(inst)?.let { return it }
+        // 自分は攻撃できるが、どのモンスターも攻撃対象にできず、直接攻撃もできない。
+        return notNow("攻撃できる相手がいない。")
     }
 
     // =======================================================================

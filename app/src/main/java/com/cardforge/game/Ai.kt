@@ -178,7 +178,7 @@ class AiController(
         var guard = 0
         while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
             val attacker = me.monsters
-                .filter { engine.canAttack(it) }
+                .filter { engine.canStartAttack(it) }
                 .maxByOrNull { engine.atkOf(it) } ?: break
 
             val defenders = engine.attackTargets()
