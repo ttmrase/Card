@@ -5487,11 +5487,20 @@ class GameEngine(
 
     private suspend fun dispatch(event: GameEvent) {
         val previousTrigger = currentTrigger
+        // 誘発した効果は、自分の「直前の処理で扱ったカード」を数え直す（[runClauseInner]）。誘発が終わったら、外側の分に
+        // 戻す（それは「1つの効果の中だけで見る」もの）。戻さないと、「破壊し、破壊した数だけ〜」の途中で破壊されたカードの
+        // 誘発が起きると、後の手順がその誘発の扱ったカードを数え、コストの「見せた場合」の誘発が起きると、後のコストが
+        // 見積もりと違うカードを数えて断られていた（F4-8）。払っている最中なら、効果をまたいで残る方（[lastHandled]）も、
+        // 見積もりと同じに保つ（払い終えたら、見せたカードになる：[payCostsShown]）。
+        val outerAffected = affected
+        val outerHandled = if (costShown != null) lastHandled else null
         currentTrigger = event
         try {
             dispatchInner(event)
         } finally {
             currentTrigger = previousTrigger
+            affected = outerAffected
+            if (outerHandled != null) lastHandled = outerHandled
         }
     }
 
@@ -5714,8 +5723,12 @@ class GameEngine(
             if (inst.card.kind != CardKind.TRAP) return false
             if (inst.setOnTurn !in 0 until state.turn) return false
         }
+        // 効果で表側で置かれた罠も、伏せた罠と同じく置いた次のターンから（起動する効果と同じ：[trapPlacedThisTurn]）。
+        if (trapPlacedThisTurn(inst)) return false
 
         if (!limitsAllow(inst, index, controller)) return false
+        // 「このカードを発動するターン、〜できない」は、このターンもうしたことにも当たる（起動する効果と同じ：[brokenPlayLock]）。
+        if (brokenPlayLock(effect.playLocksFor(index), controller) != null) return false
         if (!conditionsMet(effect.conditionsFor(index), controller, inst, event)) return false
         // 手札の魔法が「フィールドで」誘発するなら、場に出してから払い・処理する（[asIfPlaced]）。
         val locations = effectiveLocations(effect, index)
@@ -6272,6 +6285,12 @@ class GameEngine(
         }
     }
 
+    /** [card] が、いま [player] のモンスターゾーンにあるか。 */
+    private fun inMonsterZoneOf(card: CardInstance, player: PlayerState): Boolean {
+        val at = locate(card) ?: return false
+        return at.zone == ZoneType.MONSTER_ZONE && at.player === player
+    }
+
     /** 効果がフェイズかターンを進めることになっていて、いまの攻撃や召喚の続きをしてはいけないか。 */
     private val phaseEnding: Boolean get() = pendingAdvance != null
 
@@ -6314,6 +6333,12 @@ class GameEngine(
         if (declaredAt?.zone != ZoneType.MONSTER_ZONE || declaredAt.player !== attackingPlayer ||
             attacker.faceDown || attacker.position != Position.ATTACK
         ) {
+            log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
+            return
+        }
+        // 攻撃対象も同じ。対象自身の「攻撃対象に選択された場合、このカードを手札に戻す」などで、対象が相手のモンスターゾーンに
+        // もういないなら、攻撃はここで終わる。聞くと、相手は無駄に罠を使い、そのあと攻撃は何も言わずに消えていた。
+        if (target != null && !inMonsterZoneOf(target, defendingPlayer)) {
             log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }
@@ -6360,7 +6385,11 @@ class GameEngine(
             return
         }
 
-        if (locate(target)?.zone != ZoneType.MONSTER_ZONE) return
+        // 応答で攻撃対象が場を離れた（相手のものでなくなった）なら、攻撃は終わる。黙って消さずに、そう書く。
+        if (!inMonsterZoneOf(target, defendingPlayer)) {
+            log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
+            return
+        }
         if (attackTargets().none { it === target }) {
             log("${logName(target)}は攻撃対象にできない。", LogKind.ATTACK, attackingPlayer, attacker, target)
             return
