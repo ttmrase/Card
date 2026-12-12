@@ -37,9 +37,11 @@ class HeldSoundTest {
             return true
         }
 
-        override fun playWhenReady(sfx: Sfx, volume: Float, rate: Float): Boolean {
+        override fun playWhenReady(sfx: Sfx, volume: Float, rate: Float): Boolean = playWhenReady(sfx, volume, rate) { true }
+
+        override fun playWhenReady(sfx: Sfx, volume: Float, rate: Float, stillWanted: () -> Boolean): Boolean {
             if (play(sfx, volume, rate, limited = true)) return true
-            held.hold(sfx, volume, rate)
+            held.hold(sfx, volume, rate, stillWanted)
             return true
         }
 
@@ -121,6 +123,35 @@ class HeldSoundTest {
         assertNull(held.take { true })
         held.hold(Sfx.UI_TAP, 1f, 1f)
         held.clear()
+        assertNull(held.take { true })
+    }
+
+    // レビュー b2（r5-05）：取っておいた音は、鳴らす直前にもう一度設定を見る。
+
+    @Test
+    fun switchingSoundOffBeforeTheHeldSoundIsLoadedKeepsItSilent() {
+        var settings = AppSettings(soundOn = false)
+        val out = LoadingOutput()
+        val feedback = Feedback(out, null, { settings }, { 0L })
+        // デュエルの上の帯の「効果音」を入れて（確かめの音を頼む）、読み込みが済む前にまた切る。
+        settings = settings.copy(soundOn = true)
+        feedback.sound(Sfx.UI_CONFIRM)
+        settings = settings.copy(soundOn = false)
+        out.clock = 300
+        out.loaded(Sfx.UI_CONFIRM)
+        assertTrue("played after the sound was switched off: ${out.played}", out.played.isEmpty())
+    }
+
+    @Test
+    fun aHeldSoundNoLongerWantedIsDropped() {
+        var wanted = true
+        val held = HeldSound { 0L }
+        held.hold(Sfx.UI_CONFIRM, 1f, 1f) { wanted }
+        assertNull("not loaded yet", held.take { false })
+        wanted = false
+        assertNull(held.take { true })
+        // 捨てたものは、また欲しくなっても鳴らない。
+        wanted = true
         assertNull(held.take { true })
     }
 }
