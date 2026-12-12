@@ -26,7 +26,7 @@ class ActivateByEffectTest {
     )
 
     @Test
-    fun `a spell that cannot be activated goes back to the deck instead of staying face-up`() = runBlocking {
+    fun `a spell that cannot be activated is not a candidate and nothing is moved`() = runBlocking {
         val (state, engine) = scriptedGame(script)
         val me = state.players[0]
         // 【コスト】自分のモンスター1体をリリース。自分の場にモンスターはいない。
@@ -36,12 +36,39 @@ class ActivateByEffectTest {
         me.deck.add(needsTribute)
         state.players[1].monsterZones[0] = testCard("相手", CardKind.MONSTER)
 
+        // レビュー b4 の F3-4 から：発動できない候補しか無ければ、「カードを発動する」効果も発動できない
+        // （それまでは発動でき、選んだ魔法を場に置いて断られ、元の場所へ戻すだけで、この魔法を使い切っていた）。
+        assertFalse(engine.isActivatable(copier, me))
         engine.activateCard(copier, me)
 
         val left = me.spellTrapZones.filterNotNull().map { "${it.card.name}(faceDown=${it.faceDown})" }
         assertTrue("表のまま場に残っている: $left ログ=${state.log.takeLast(4)}", me.spellTrapZones.none { it === needsTribute })
-        assertTrue("デッキへ戻る", me.deck.any { it === needsTribute })
-        assertTrue(state.log.any { it.contains("元の場所に戻した") })
+        assertTrue("デッキのまま", me.deck.any { it === needsTribute })
+        assertTrue("使い切っていない", me.hand.any { it === copier })
+    }
+
+    @Test
+    fun `a spell that can no longer be activated when its turn comes goes back to the deck instead of staying face-up`() = runBlocking {
+        val (state, engine) = scriptedGame(script)
+        val me = state.players[0]
+        // デッキの魔法を全て発動する。2枚とも【コスト】手札を1枚捨てる。手札は1枚だけなので、1枚目が捨てると、2枚目は
+        // 選んだ時には発動できたのに、順番が来たときには払えない。
+        val copier = testSpell(
+            "写しの書・全", ActivateCardAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, selection = SelectionMode.ALL,
+                filters = listOf(KindFilter(CardKind.SPELL))))
+        )
+        val first = testSpell("捨て撃ち一", DamageAction(PlayerRef.OPPONENT, 100), costs = listOf(DiscardCost(1)))
+        val second = testSpell("捨て撃ち二", DamageAction(PlayerRef.OPPONENT, 100), costs = listOf(DiscardCost(1)))
+        me.hand.addAll(listOf(copier, testCard("手札", CardKind.MONSTER)))
+        me.deck.addAll(listOf(first, second))
+
+        assertTrue(engine.activateCard(copier, me))
+
+        assertEquals("only the first resolved", 7900, state.players[1].life)
+        val left = me.spellTrapZones.filterNotNull().map { "${it.card.name}(faceDown=${it.faceDown})" }
+        assertTrue("表のまま場に残っている: $left ログ=${state.log.takeLast(4)}", me.spellTrapZones.none { it === second })
+        assertTrue("デッキへ戻る", me.deck.any { it === second })
+        assertTrue(state.log.any { it.contains("「捨て撃ち二」は発動できなかったため、元の場所に戻した") })
     }
 
     @Test

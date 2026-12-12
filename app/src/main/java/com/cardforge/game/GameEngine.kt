@@ -2704,9 +2704,13 @@ class GameEngine(
                     if (state.finished) break
                     // 選んだあとに動いたカードは、動いた先からは発動しない。
                     if (!targets.stillThere(i)) continue
-                    // 手札やデッキからでも、一度ゾーンに置いてから発動する。
+                    // その場で発動できないカード（デッキの魔法・罠、伏せずに発動させる罠、【場所】が合わない墓地の魔法）は、
+                    // 一度ゾーンに表で置いてから発動する。その場で発動できるカード（【場所】に墓地・除外ゾーン・手札と
+                    // 書いた効果、手札の魔法）は置かない。墓地で使う魔法を場へ動かすと、「この場所からは発動できない」に
+                    // なって戻すだけだった。手札の魔法は、発動すれば自分で場に出る。
                     val origin = locate(target)
-                    val placed = !isOnField(target) && target.card.kind != CardKind.MONSTER
+                    val placed = !isOnField(target) && target.card.kind != CardKind.MONSTER &&
+                        !activatableInPlace(target, controller)
                     if (placed) {
                         if (!placeIntoSpellTrapZone(listOf(target), controller, faceDown = false)) {
                             break
@@ -2943,7 +2947,7 @@ class GameEngine(
         // 「魔法カードを発動できない」のような制限。
         if (!activationAllowed(inst, controller)) return emptyList()
 
-        return effect.clauses.indices.filter { index ->
+        val passed = effect.clauses.indices.filter { index ->
             val clause = effect.clauses[index]
             if (!clause.hasWork) return@filter false
 
@@ -2966,9 +2970,35 @@ class GameEngine(
                 return@filter false
             }
 
-            conditionsMet(effect.conditionsFor(index), controller, inst) &&
-                canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
-                canResolveActions(clause, controller, inst)
+            conditionsMet(effect.conditionsFor(index), controller, inst)
+        }
+        // コストと処理は、発動を宣言したあとの盤面で払い・行う。手札の魔法を「フィールドで発動」するなら、そのときもう
+        // 魔法・罠ゾーンに出ている（[beginActivation]）。見積もりも、出した盤面で行う（[asIfPlaced]）。
+        fun payable(index: Int) =
+            canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
+                canResolveActions(effect.clauses[index], controller, inst)
+        val (placed, inPlace) = passed.partition { needsFieldPlacement(inst, effectiveLocations(effect, it)) }
+        val ok = inPlace.filter { payable(it) } + asIfPlaced(inst, controller, placed.isNotEmpty()) { placed.filter { payable(it) } }
+        return passed.filter { it in ok }
+    }
+
+    /**
+     * 手札の魔法を魔法・罠ゾーンに出した「もしも」の盤面（[whatIf]）で [block] を動かす。[place] が false か、手札に無いか、
+     * 空きが無ければ、いまの盤面のまま。発動を宣言すると、カードは払う前に場へ出る（[beginActivation]）。コストや処理が
+     * 場のカードを数える（「フィールドのカードの数だけ」）と、手札にあるままの見積もりでは1枚少なく数え、発動できる一覧に
+     * 出たのに払えずに断られていた。セットする・置く効果の空きも、出たカードの分だけ減る。
+     */
+    private fun <R> asIfPlaced(inst: CardInstance, controller: PlayerState, place: Boolean, block: () -> R): R {
+        if (!place) return block()
+        val loc = locate(inst)?.takeIf { it.zone == ZoneType.HAND } ?: return block()
+        val zone = controller.freeSpellTrapZones().firstOrNull() ?: return block()
+        return whatIf {
+            loc.player.hand.remove(inst)
+            controller.spellTrapZones[zone] = inst
+            inst.faceDown = false
+            // 盤面を書き換えたので、覚えたカードの場所と永続効果を捨てる。
+            forgetQueryMemo()
+            block()
         }
     }
 
@@ -3003,11 +3033,58 @@ class GameEngine(
         is ChangePositionAction ->
             card.card.kind == CardKind.MONSTER && locate(card)?.zone == ZoneType.MONSTER_ZONE
         is AddCounterAction, is RemoveCounterAction, is GrantProtectionAction -> isOnField(card)
-        is ActivateCardAction -> !isOthersCard(card, controller)
+        is ActivateCardAction -> activatableByEffect(card, controller)
         // 墓地・除外ゾーンのカードは破壊できない（[destroy]）。
         is DestroyAction -> locate(card)?.zone.let { it != ZoneType.GRAVEYARD && it != ZoneType.BANISHED }
         else -> true
     }
+
+    /**
+     * 「カードを発動する」（[ActivateCardAction]）で、[card] を発動できるか。発動できないカードは候補に出さず、発動できる
+     * 候補が無ければ、その効果も発動できない。それまでは、相手のターンの手札の魔法やコストを払えない魔法も候補に並び、
+     * 選ぶと場に置いて断られ、元の場所へ戻すだけで効果を使い切っていた（CPU は攻撃力で並べるので、魔法どうしなら
+     * 発動できない方を選ぶこともあった）。
+     *
+     * その場で発動できるならそれでよい（[activatableInPlace]。手札の魔法は、発動すれば自分で場に出る）。そうでなければ、
+     * 効果が魔法・罠ゾーンに表で置いた「もしも」の盤面（[whatIf]）で確かめる（デッキ・墓地の魔法、伏せずに発動させる罠）。
+     * 相手のカードは発動できない。候補がまた「カードを発動する」を持っていても、同じカードを確かめ直して回り続けないよう、
+     * 確かめている最中のカードは発動できないものとして扱う。
+     */
+    private fun activatableByEffect(card: CardInstance, controller: PlayerState): Boolean {
+        if (isOthersCard(card, controller)) return false
+        if (activateByEffectChecks.any { it === card } || activateByEffectChecks.size >= MAX_ACTIVATE_BY_EFFECT_NESTING) return false
+        activateByEffectChecks += card
+        try {
+            if (activatableInPlace(card, controller)) return true
+            if (card.card.kind == CardKind.MONSTER || isOnField(card)) return false
+            val zone = controller.freeSpellTrapZones().firstOrNull() ?: return false
+            return whatIf {
+                // [placeIntoSpellTrapZone] と同じく置く（ログ・合図は出さない）。
+                removeFromCurrent(card)
+                resetInstance(card)
+                controller.spellTrapZones[zone] = card
+                placedToActivate += card
+                forgetQueryMemo()
+                try {
+                    activatableInPlace(card, controller)
+                } finally {
+                    placedToActivate.removeAll { it === card }
+                }
+            }
+        } finally {
+            activateByEffectChecks.removeAll { it === card }
+        }
+    }
+
+    /** [activatableByEffect] で確かめている最中のカード。 */
+    private val activateByEffectChecks = mutableListOf<CardInstance>()
+
+    /** 「カードを発動する」の候補が、また「カードを発動する」を持っているときに、確かめる深さの上限。 */
+    private val MAX_ACTIVATE_BY_EFFECT_NESTING = 3
+
+    /** [card] を、置き直さずにいまの場所のまま発動できるか（[tryActivate] が選ぶのと同じ：番号の効果か、カードの発動）。 */
+    private fun activatableInPlace(card: CardInstance, controller: PlayerState): Boolean =
+        activatableClauses(card, controller).isNotEmpty() || canActivateCardItself(card, controller)
 
     /**
      * その指定が「直前の処理で扱ったカード」を見ているか。
@@ -3481,18 +3558,23 @@ class GameEngine(
                 !conditionsMet(effect.conditionsFor(index), controller, inst) ->
                     "【条件】を満たしていない。"
 
-                !canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) ->
-                    COST_UNPAYABLE +
-                        costShortfall(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))
-
-                !canResolveActions(effect.clauses[index], controller, inst) ->
-                    "効果を最後まで処理できる対象がそろっていない。"
-
                 needsFieldPlacement(inst, effectiveLocations(effect, index)) &&
                     controller.freeSpellTrapZones().isEmpty() ->
                     "魔法・罠ゾーンに空きが無い。"
 
-                else -> null
+                // コストと処理は、発動できる一覧と同じく、場に出した盤面で見る（[asIfPlaced]）。
+                else -> asIfPlaced(inst, controller, needsFieldPlacement(inst, effectiveLocations(effect, index))) {
+                    when {
+                        !canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) ->
+                            COST_UNPAYABLE +
+                                costShortfall(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))
+
+                        !canResolveActions(effect.clauses[index], controller, inst) ->
+                            "効果を最後まで処理できる対象がそろっていない。"
+
+                        else -> null
+                    }
+                }
             }
         }
         // 場所・回数・条件・コスト・対象・空きは、どれも「今は」できないだけ。
@@ -3730,10 +3812,13 @@ class GameEngine(
 
         if (!limitsAllow(inst, CARD_ACTIVATION, controller)) return false
         if (!conditionsMet(effect.conditions, controller, inst)) return false
-        if (!canPayCosts(effect.costs, controller, inst, cardSummonScopeOf(effect))) return false
-        // 発動時処理があるなら、それを最後まで通せることを確かめる。
-        return effect.onActivationClauses().all { index ->
-            canResolveActions(effect.clauses[index], controller, inst)
+        // コストと発動時処理は、手札から場に出した盤面で見積もる（[asIfPlaced]。払うのも処理するのも出したあと）。
+        return asIfPlaced(inst, controller, needsFieldPlacement(inst, locations)) {
+            canPayCosts(effect.costs, controller, inst, cardSummonScopeOf(effect)) &&
+                // 発動時処理があるなら、それを最後まで通せることを確かめる。
+                effect.onActivationClauses().all { index ->
+                    canResolveActions(effect.clauses[index], controller, inst)
+                }
         }
     }
 
@@ -5142,8 +5227,15 @@ class GameEngine(
 
         if (!limitsAllow(inst, index, controller)) return false
         if (!conditionsMet(effect.conditionsFor(index), controller, inst, event)) return false
-        if (!canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))) return false
-        return canResolveActions(clause, controller, inst)
+        // 手札の魔法が「フィールドで」誘発するなら、場に出してから払い・処理する（[asIfPlaced]）。
+        val locations = effectiveLocations(effect, index)
+        val place = needsFieldPlacement(inst, locations) && !leftFrom(inst, locations, event)
+        // 出す空きが無ければ発動できない（発動しようとして「魔法・罠ゾーンに空きが無い」で断られるだけ）。
+        if (place && controller.freeSpellTrapZones().isEmpty()) return false
+        return asIfPlaced(inst, controller, place) {
+            canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
+                canResolveActions(clause, controller, inst)
+        }
     }
 
     // =======================================================================
