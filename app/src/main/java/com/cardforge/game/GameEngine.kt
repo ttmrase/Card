@@ -22,7 +22,12 @@ data class GameEvent(
     /** その出来事を起こしたカード。「罠カードの対象に取られた」などの判定に使う。 */
     val sourceCard: CardInstance? = null,
     /** ダメージ・回復の量やドローした枚数。演出で数字を見せるのに使う。 */
-    val amount: Int = 0
+    val amount: Int = 0,
+    /**
+     * [card] が、この出来事で動く前に相手から見えていなかったか（手札・デッキ・裏側）。
+     * 見えないまま別の見えない場所へ動いた（伏せカードが手札へ戻った、など）なら、字幕に名前を出さない。
+     */
+    val cardHidden: Boolean = false
 )
 
 /**
@@ -359,6 +364,39 @@ class GameEngine(
         else log("「${inst.card.name}」は発動できなかった：$reason")
     }
 
+    /**
+     * ログに書く、いまの場所のままのカードの呼び名。
+     * 相手から見えていないカードなら名前を書かず、「Bの裏側のカード」「Bの手札のカード」のように書く。
+     * ログはどちらのプレイヤーも読むため（決定14）。
+     */
+    private fun logName(inst: CardInstance): String =
+        if (isHidden(inst)) hiddenName(inst) else "「${inst.card.name}」"
+
+    /** 名前を伏せるときの呼び名。どこにある、誰のカードかだけを書く。 */
+    private fun hiddenName(inst: CardInstance): String {
+        val loc = locate(inst) ?: return "カード"
+        val where = when (loc.zone) {
+            ZoneType.HAND -> "手札のカード"
+            ZoneType.DECK -> "デッキのカード"
+            else -> "裏側のカード"
+        }
+        return "${loc.player.name}の$where"
+    }
+
+    /** 墓地へ送ると、見えない場所（手札・デッキ）へ差し替えられるか。 */
+    private fun staysHiddenWhenSentToGrave(inst: CardInstance): Boolean =
+        when (replacedDestination(inst)) {
+            MoveDestination.HAND, MoveDestination.DECK_TOP, MoveDestination.DECK_BOTTOM -> true
+            else -> false
+        }
+
+    /**
+     * 墓地へ送るカードの呼び名。見えないカードが、差し替えで見えない場所へ行くなら名前を伏せる。
+     * 墓地や除外ゾーンへ行くなら、表向きになるので名前を書いてよい。
+     */
+    private fun graveboundName(inst: CardInstance): String =
+        if (isHidden(inst) && staysHiddenWhenSentToGrave(inst)) hiddenName(inst) else "「${inst.card.name}」"
+
     // =======================================================================
     // 位置の特定と移動
     // =======================================================================
@@ -460,7 +498,7 @@ class GameEngine(
     fun sendToGraveyard(inst: CardInstance) {
         val replacement = replacedDestination(inst)
         if (replacement != null) {
-            log("「${inst.card.name}」は墓地へ送られる代わりに${replacement.label}。")
+            log("${graveboundName(inst)}は墓地へ送られる代わりに${replacement.label}。")
             moveForCost(inst, replacement)
             return
         }
@@ -526,21 +564,26 @@ class GameEngine(
                 if (byBattle) ProtectionKind.BATTLE_DESTRUCTION
                 else ProtectionKind.EFFECT_DESTRUCTION
             if (hasProtection(inst, kind)) {
-                log("「${inst.card.name}」は${kind.label}。")
+                // 場に残ったままなので、裏側のカードなら名前は伏せる。
+                log("${logName(inst)}は${kind.label}。")
                 return
             }
         }
 
-        log("${loc.player.name}の「${inst.card.name}」は破壊された。")
+        val hidden = isHidden(inst)
+        log(
+            if (hidden && staysHiddenWhenSentToGrave(inst)) "${hiddenName(inst)}は破壊された。"
+            else "${loc.player.name}の「${inst.card.name}」は破壊された。"
+        )
         sendToGraveyard(inst)
         if (wasOnField) {
             val cause = if (byBattle) EventCause.BATTLE else causeKind
             val by = if (byBattle) null else causePlayer
             val from = if (byBattle) null else causeSource
             emit(
-                GameEvent(GameEventType.DESTROYED, loc.player.index, inst, cause, by, from),
-                GameEvent(GameEventType.SENT_TO_GRAVEYARD, loc.player.index, inst, cause, by, from),
-                GameEvent(GameEventType.LEFT_FIELD, loc.player.index, inst, cause, by, from)
+                GameEvent(GameEventType.DESTROYED, loc.player.index, inst, cause, by, from, cardHidden = hidden),
+                GameEvent(GameEventType.SENT_TO_GRAVEYARD, loc.player.index, inst, cause, by, from, cardHidden = hidden),
+                GameEvent(GameEventType.LEFT_FIELD, loc.player.index, inst, cause, by, from, cardHidden = hidden)
             )
         }
     }
@@ -1838,9 +1881,12 @@ class GameEngine(
                 targets.forEach {
                     val owner = locate(it)?.player?.index ?: controller.index
                     val leftField = isOnField(it)
-                    log("「${it.card.name}」を手札に加えた。")
+                    // 手札は相手から見えない。見えていなかったカード（デッキ・裏側）は、名前を伏せたまま加える。
+                    // デッキから手札に加えたカードも公開しない（エンジンは公開扱いにしていない）。
+                    val hidden = isHidden(it)
+                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}を手札に加えた。")
                     returnToHand(it)
-                    if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it))
+                    if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it, cardHidden = hidden))
                 }
                 shuffleIfDeck(action.scope, controller)
             }
@@ -1851,12 +1897,13 @@ class GameEngine(
                 targets.forEach {
                     val owner = locate(it)?.player?.index ?: controller.index
                     val leftField = isOnField(it)
-                    log("「${it.card.name}」を墓地へ送った。")
+                    val hidden = isHidden(it)
+                    log("${graveboundName(it)}を墓地へ送った。")
                     sendToGraveyard(it)
                     emit(
                         *listOfNotNull(
-                            GameEvent(GameEventType.SENT_TO_GRAVEYARD, owner, it),
-                            GameEvent(GameEventType.LEFT_FIELD, owner, it).takeIf { leftField }
+                            GameEvent(GameEventType.SENT_TO_GRAVEYARD, owner, it, cardHidden = hidden),
+                            GameEvent(GameEventType.LEFT_FIELD, owner, it, cardHidden = hidden).takeIf { leftField }
                         ).toTypedArray()
                     )
                 }
@@ -1869,10 +1916,12 @@ class GameEngine(
                 targets.forEach {
                     val owner = locate(it)?.player?.index ?: controller.index
                     val leftField = isOnField(it)
-                    log("「${it.card.name}」をデッキに戻した。")
+                    // デッキは見えないので、見えていなかったカードは名前を伏せたまま戻す。
+                    val hidden = isHidden(it)
+                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}をデッキに戻した。")
                     returnToDeck(it, action.toBottom)
                     // 手札に戻す場合と同じく、場から離れたことを知らせる。
-                    if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it))
+                    if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it, cardHidden = hidden))
                 }
                 shuffleIfDeck(action.scope, controller)
             }
@@ -1900,11 +1949,11 @@ class GameEngine(
                 val summoned = mutableListOf<CardInstance>()
                 for (target in targets) {
                     if (!summonAllowed(target, destination, SummonKind.SPECIAL)) {
-                        log("召喚の制限により「${target.card.name}」は特殊召喚できない。")
+                        log("召喚の制限により${logName(target)}は特殊召喚できない。")
                         continue
                     }
                     if (!specialSummonSourceAllowed(target, source)) {
-                        log("「${target.card.name}」はこの効果では特殊召喚できない。")
+                        log("${logName(target)}はこの効果では特殊召喚できない。")
                         continue
                     }
                     val zone = destination.freeMonsterZones().firstOrNull()
@@ -1954,15 +2003,17 @@ class GameEngine(
                         StatKind.ATK -> target.atkMod += delta
                         StatKind.DEF -> target.defMod += delta
                     }
-                    log("「${target.card.name}」の${action.stat.label}が${delta}変化した。")
+                    log("${logName(target)}の${action.stat.label}が${delta}変化した。")
                 }
             }
 
             is ChangePositionAction -> {
                 val targets = resolveTargets(action.scope, controller, "表示形式を変えるカードを選択", source)
                 targets.filter { it.card.kind == CardKind.MONSTER }.forEach {
+                    val hidden = isHidden(it)
                     applyPosition(it, action.position)
-                    log("「${it.card.name}」を${action.position.label}にした。")
+                    // 裏側のまま向きだけ変えたのなら、名前は伏せたまま。
+                    log("${if (hidden && isHidden(it)) hiddenName(it) else "「${it.card.name}」"}を${action.position.label}にした。")
                 }
             }
 
@@ -2047,7 +2098,7 @@ class GameEngine(
                 val targets = resolveTargets(action.scope, controller, "耐性を与える対象を選択", source)
                 targets.forEach {
                     if (action.kind !in it.turnProtections) it.turnProtections.add(action.kind)
-                    log("「${it.card.name}」はこのターン${action.kind.label}。")
+                    log("${logName(it)}はこのターン${action.kind.label}。")
                 }
             }
 
@@ -2055,7 +2106,7 @@ class GameEngine(
                 val targets = resolveTargets(action.scope, controller, "攻撃を封じる対象を選択", source)
                 targets.forEach {
                     it.attackLockedThisTurn = true
-                    log("「${it.card.name}」はこのターン攻撃できない。")
+                    log("${logName(it)}はこのターン攻撃できない。")
                 }
             }
 
@@ -2110,7 +2161,7 @@ class GameEngine(
                 targets.forEach { target ->
                     val key = action.counterId ?: DEFAULT_COUNTER
                     if (amount > 0) target.counters[key] = target.counterCount(key) + amount
-                    log("「${target.card.name}」に${name}を${amount}個乗せた。")
+                    log("${logName(target)}に${name}を${amount}個乗せた。")
                 }
                 lastAffected = targets
             }
@@ -2125,7 +2176,7 @@ class GameEngine(
                     val key = action.counterId ?: DEFAULT_COUNTER
                     val left = (target.counterCount(key) - amount).coerceAtLeast(0)
                     if (left == 0) target.counters.remove(key) else target.counters[key] = left
-                    log("「${target.card.name}」から${name}を取り除いた。")
+                    log("${logName(target)}から${name}を取り除いた。")
                 }
                 lastAffected = targets
             }
@@ -3792,8 +3843,14 @@ class GameEngine(
         }
         val who = state.players.getOrNull(event.playerIndex)?.name.orEmpty()
         // 字幕に出る文なので、伏せてあるカードの名前は入れない（裏側で特殊召喚したときなど）。
+        // 見えないまま見えない場所へ動いたカード（伏せカードが手札・デッキへ戻った）や、
+        // 手札・デッキで対象になったカードも同じ。発動したカードは発動を見せているので名前を出す。
         val what = card?.let {
-            if (isOnField(it) && it.faceDown) "裏側のカード" else "「${it.card.name}」"
+            val masked = event.type != GameEventType.ACTIVATED && (
+                (isOnField(it) && it.faceDown) ||
+                    (isHidden(it) && (event.cardHidden || kind == BoardSignalKind.TARGETED))
+                )
+            if (masked) "裏側のカード" else "「${it.card.name}」"
         } ?: who
         // 攻撃宣言では、攻撃された側のモンスターを添える（直接攻撃なら無し）。
         val target = if (event.type == GameEventType.ATTACK_DECLARED) {
@@ -4388,7 +4445,7 @@ class GameEngine(
 
         if (locate(target)?.zone != ZoneType.MONSTER_ZONE) return
         if (attackTargets().none { it === target }) {
-            log("「${target.card.name}」は攻撃対象にできない。")
+            log("${logName(target)}は攻撃対象にできない。")
             return
         }
 
