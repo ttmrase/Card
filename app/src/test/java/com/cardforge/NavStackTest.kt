@@ -11,6 +11,7 @@ import com.cardforge.ui.Screen
 import com.cardforge.ui.decodeScreen
 import com.cardforge.ui.encodeScreen
 import com.cardforge.ui.holdsWorkInProgress
+import com.cardforge.ui.incomingZIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -267,5 +268,46 @@ class NavStackTest {
             "grammaticalGender", "fontScale", "fontWeightAdjustment"
         )
         assertTrue("not a configChanges value: ${flags - known}", known.containsAll(flags))
+    }
+
+    @Test
+    fun theScreenAChangeLeadsToIsDrawnAboveTheScreenItLeaves() {
+        // 戻るときも、戻った先の画面を手前に描く。以前は去る画面（全面で操作を受け付けない）が手前に残り、
+        // 消える動きの間（約 220ms）、もう見えている一覧を押しても何も起きなかった。
+        val stack = NavStack()
+        val home = stack.incomingZIndex()
+        stack.push(Screen.CardList)
+        val list = stack.incomingZIndex()
+        stack.push(Screen.CardEdit("c1"))
+        val editor = stack.incomingZIndex()
+        assertTrue(list > home && editor > list)
+        stack.pop()
+        val backToList = stack.incomingZIndex()
+        assertTrue("the list returned to ($backToList) must be above the leaving editor ($editor)", backToList > editor)
+        stack.pop()
+        assertTrue(stack.incomingZIndex() > backToList)
+        // 何も動かなかったら、高さも変わらない。
+        val before = stack.incomingZIndex()
+        assertFalse(stack.pop())
+        assertEquals(before, stack.incomingZIndex(), 0f)
+    }
+
+    @Test
+    fun poppedEntriesAreHandedOverForCleanupEvenTwoInOneFrame() {
+        // 同じコマで2段外すと、間の段は二度と画面に出ないので、画面が消えたときの片付けでは捨てられない。
+        // 外した段の名前を渡し、土台がその状態を捨てる（以前は保存される状態に残り続けた）。
+        val stack = NavStack()
+        stack.push(Screen.CardList)
+        val list = stack.top.key
+        stack.push(Screen.CardEdit("c1"))
+        val editor = stack.top.key
+        assertTrue(stack.takeDroppedKeys().isEmpty())
+        stack.pop()
+        stack.pop()
+        assertEquals(listOf(editor, list), stack.takeDroppedKeys())
+        assertTrue("handed over once", stack.takeDroppedKeys().isEmpty())
+        // 外せなかった「戻る」は何も渡さない。
+        stack.pop()
+        assertTrue(stack.takeDroppedKeys().isEmpty())
     }
 }

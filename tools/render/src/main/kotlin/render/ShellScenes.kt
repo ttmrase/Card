@@ -377,6 +377,7 @@ object ShellScenes {
                     "${before.filterNot { "消える数" in it } == after.filterNot { "消える数" in it }}")
                 note("before: ${before.take(4)}")
                 note("after:  ${after.take(4)}")
+                note("only before: ${before.filterNot { "消える数" in it } - after.toSet()}, only after: ${after.filterNot { "消える数" in it } - before.toSet()}")
                 note("held after the pop finished: ${heldKeys(registry)}")
                 // 開き直した編集の画面は、前の続きではなく新しい段。
                 tap("次を開く"); advance(400)
@@ -734,6 +735,61 @@ object ShellScenes {
                     }
                     strip(scale = 0.3f)
                 }
+            }
+        },
+
+        // 戻る動きの途中（去る画面がまだ消えきっていない間）に、戻った先の一覧の行を押すと、すぐ開く。
+        // 以前は去る画面が手前に残り、その操作を全部止めていたので、約 220ms の間は押しても何も起きなかった。
+        // （査読 r7 の場面 r7-pop-tap を元にしたもの）
+        "shell-pop-tap" to {
+            val repo = freshRepository()
+            var stack: NavStack? = null
+            scene("shell-pop-tap", { ShellWithDuel(repo, null) { _, s -> stack = s } }) {
+                press("カードを作る"); advance(600)
+                for (wait in listOf(16L, 100L, 170L, 400L)) {
+                    press("アララギの巫女"); advance(600)
+                    val editor = stack!!.top.key
+                    // 見出しの「戻る」の矢印と同じ。戻る動きは 220ms、去る画面の薄れは 160ms。
+                    stack!!.pop(stack!!.top)
+                    advance(wait)
+                    shot("at-$wait")
+                    press("アララギの巫女")
+                    advance(600)
+                    val opened = stack!!.top.screen is Screen.CardEdit && stack!!.top.key != editor
+                    note("pop-tap: tapped a list row $wait ms into the pop: top=${stack!!.top.key}:${stack!!.top.screen::class.simpleName} opened=$opened (expected true)")
+                    if (stack!!.top.screen is Screen.CardEdit) { stack!!.pop(stack!!.top); advance(600) }
+                }
+                note("pop-tap: end: ${stack!!.snapshot.joinToString(" > ") { it.key + ":" + it.screen::class.simpleName }}")
+            }
+        },
+
+        // 同じコマで「戻る」を2回押しても、外した段の状態が保存される状態に残らない。
+        // 以前は、間の段（二度と画面に出ない）の状態が残り続け、アプリを裏で止められても持ち越されていた。
+        // （査読 r7 の場面 r7-nav-double-back を元にしたもの）
+        "shell-nav-double-back" to {
+            val repo = freshRepository()
+            val registry = SaveableStateRegistry(restoredValues = null, canBeSaved = { true })
+            var stack: NavStack? = null
+            scene("shell-nav-double-back", {
+                CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                    ShellWithDuel(repo, null) { _, s -> stack = s }
+                }
+            }) {
+                fun open() {
+                    press("カードを作る"); advance(600)
+                    press("アララギの巫女"); advance(600)
+                }
+                open()
+                note("double-back: opened ${stack!!.snapshot.map { it.key }} held=${heldKeys(registry)}")
+                back(); advance(16); back(); advance(800)
+                note("double-back: two Backs one frame apart -> ${stack!!.snapshot.map { it.key }} held=${heldKeys(registry)}")
+                repeat(3) { round ->
+                    open()
+                    back(); back(); advance(800)
+                    note("double-back: round ${round + 1}, two Backs in the same frame -> ${stack!!.snapshot.map { it.key }} held=${heldKeys(registry)}")
+                }
+                val leaked = heldKeys(registry).filterNot { stack!!.contains(it) }
+                note("double-back: state still held for keys no longer in the stack: $leaked (expected none)")
             }
         },
 
