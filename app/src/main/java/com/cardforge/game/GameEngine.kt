@@ -1882,13 +1882,20 @@ class GameEngine(
                 // コストを払うときに選んでおいたモンスターがいれば、それを出す。
                 val reserved = summonReserve
                 summonReserve = null
-                val targets = if (reserved != null && locate(reserved) != null) {
-                    listOf(reserved)
-                } else {
+                val targets = when {
                     // 出せないモンスターは、そもそも候補に出さない。
-                    resolveTargets(
+                    reserved == null -> resolveTargets(
                         action.scope, controller, "特殊召喚するモンスターを選択", source
                     ) { canBeSpecialSummoned(it, destination, source) }
+
+                    // 選んだ時と同じく、この効果が出せる場所にまだいるときだけ出す。
+                    // 応答などで別の場所へ動いていたら、そこからは出さない（払ったのは、そのモンスターの分）。
+                    candidates(action.scope, controller, source).any { it === reserved } -> listOf(reserved)
+
+                    else -> {
+                        log("選んでおいたモンスターが、特殊召喚できる場所にいないため、特殊召喚できない。")
+                        emptyList()
+                    }
                 }
                 val summoned = mutableListOf<CardInstance>()
                 for (target in targets) {
@@ -2896,13 +2903,27 @@ class GameEngine(
     ): Activation {
         activationDepth++
         val fresh = resolvingCards.add(inst.uid)
+        val outerReserve = holdOuterReserve()
         try {
             return activateCardItselfInner(inst, controller, cancellable)
         } finally {
+            summonReserve = outerReserve
             if (fresh) resolvingCards.remove(inst.uid)
             activationDepth--
             if (activationDepth == 0) flushPendingAdvance()
         }
+    }
+
+    /**
+     * 外側の発動が特殊召喚するために選んでおいたモンスターを預かる。発動が終わったら戻す。
+     *
+     * 効果の処理の途中（ドローなど）で別の効果が誘発して発動しても、その発動がコストをやめたり
+     * 払ったりしたことで、外側の選択が消えたり、横取りされたりしないようにする。
+     */
+    private fun holdOuterReserve(): CardInstance? {
+        val outer = summonReserve
+        summonReserve = null
+        return outer
     }
 
     /**
@@ -3196,9 +3217,11 @@ class GameEngine(
     ): Activation {
         activationDepth++
         val fresh = resolvingCards.add(inst.uid)
+        val outerReserve = holdOuterReserve()
         try {
             return activateClauseInner(inst, clauseIndex, controller, cancellable)
         } finally {
+            summonReserve = outerReserve
             if (fresh) resolvingCards.remove(inst.uid)
             activationDepth--
             if (activationDepth == 0) flushPendingAdvance()
