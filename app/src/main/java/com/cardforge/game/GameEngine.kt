@@ -158,6 +158,12 @@ class GameEngine(
     private val MAX_RESPONSE_REOFFERS = 3
     private var responseDepth = 0
 
+    /** いま応答として発動しているカード。この効果の「無効にする」だけが、相手の行動を無効にする。 */
+    private var respondingWith: CardInstance? = null
+
+    /** 応答として発動したカードの「無効にする」が、実際に処理されたか。 */
+    private var negationRequested = false
+
     /** これまでにログへ書いた行数。やめた発動の行を取り下げるために数える。 */
     private var logCount = 0L
 
@@ -2126,8 +2132,15 @@ class GameEngine(
             is RevealAction -> reveal(action.scope, action.duration, controller, source)
 
             NegateAction -> {
-                // 実際の無効化は発動宣言時の応答処理で行うため、ここでは何もしない。
-                log("発動を無効にした。")
+                // 実際の無効化は、応答を聞いた側（offerResponse）が行う。ここでは、応答として発動した
+                // カードの効果が、無効にする処理まで本当に進んだことを知らせる。
+                // 別の効果（「②：ドローする」など）を選んだ場合や、途中で止まった場合は無効にしない。
+                if (source != null && source === respondingWith) {
+                    negationRequested = true
+                    log("発動を無効にした。")
+                } else {
+                    log("無効にするものが無かった。")
+                }
             }
         }
     }
@@ -3619,18 +3632,22 @@ class GameEngine(
             )
             val card = chosen.firstOrNull() ?: return false
 
-            val negates = card.card.effect?.clauses.orEmpty()
-                .any { clause -> clause.actions.any { it is NegateAction } }
-
+            // 無効にするかどうかは、カードに書いてあるかではなく、選ばれた効果が
+            // 「無効にする」を実際に処理したかで決める（[NegateAction] の処理が知らせる）。
             responseDepth++
+            respondingWith = card
+            negationRequested = false
             val outcome = try {
                 tryActivate(card, responder, cancellable = true)
             } finally {
                 responseDepth--
+                respondingWith = null
             }
+            val negated = negationRequested
+            negationRequested = false
             if (outcome == Activation.CANCELLED && reoffers++ < MAX_RESPONSE_REOFFERS) continue
             // 発動しなかったのなら、相手の行動は無効にならない。
-            return negates && outcome == Activation.DONE
+            return outcome == Activation.DONE && negated
         }
     }
 
