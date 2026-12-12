@@ -166,6 +166,59 @@ fun readImportFile(text: String): Result<ImportFile> {
     return Result.success(ImportFile(version, master, cards, decks, images, notes))
 }
 
+// ===========================================================================
+// 種類ごとの ID の貼り替え
+// ===========================================================================
+
+/** マスターの種類が、カードの中のどの参照の種類か。 */
+private val MasterKind.refKind: RefKind
+    get() = when (this) {
+        MasterKind.ATTRIBUTE -> RefKind.ATTRIBUTE
+        MasterKind.RACE -> RefKind.RACE
+        MasterKind.CATEGORY -> RefKind.CATEGORY
+        MasterKind.COUNTER -> RefKind.COUNTER
+    }
+
+/**
+ * 参照の欄の名前 → 指す先の種類。CardReferences と同じ名前（同じであることは ImportRobustnessTest が確かめる）。
+ * CardReferences.remap は全ての種類を1つの表で貼り替えるので、取り込みではこちらを使う。
+ */
+internal val REF_FIELDS: Map<String, RefKind> = mapOf(
+    "attributeId" to RefKind.ATTRIBUTE,
+    "raceId" to RefKind.RACE,
+    "categoryId" to RefKind.CATEGORY,
+    "categoryIds" to RefKind.CATEGORY,
+    "counterId" to RefKind.COUNTER,
+    "tokenCardId" to RefKind.CARD
+)
+
+private val refJson = Json { encodeDefaults = true }
+
+/**
+ * [card] の中の参照を、種類ごとの表 [mapping] で貼り替える（属性の欄は属性の表だけ、トークンの欄はカードの表だけ）。
+ * 何も当てはまらなければ同じカードを返す。
+ */
+internal fun remapByKind(card: CardDef, mapping: Map<RefKind, Map<String, String>>): CardDef {
+    if (mapping.values.all { it.isEmpty() }) return card
+    var changed = false
+    fun swap(value: JsonElement, table: Map<String, String>): JsonElement = when (value) {
+        is JsonPrimitive ->
+            if (value.isString) table[value.content]?.let { changed = true; JsonPrimitive(it) } ?: value else value
+        is JsonArray -> JsonArray(value.map { swap(it, table) })
+        else -> value
+    }
+    fun walk(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(element.mapValues { (key, value) ->
+            val kind = REF_FIELDS[key]
+            if (kind != null) swap(value, mapping[kind].orEmpty()) else walk(value)
+        })
+        is JsonArray -> JsonArray(element.map { walk(it) })
+        else -> element
+    }
+    val result = walk(refJson.encodeToJsonElement(CardDef.serializer(), card))
+    return if (!changed) card else refJson.decodeFromJsonElement(CardDef.serializer(), result)
+}
+
 /** ファイル全体の入れ子の深さの上限（カードの深さの上限に、ファイルの外側の数段と余裕を足したもの）。 */
 private const val MAX_FILE_DEPTH = 512
 
@@ -365,22 +418,29 @@ fun planImport(
 ): ImportPlan {
     // --- 属性・種族・カテゴリ・カウンター ---
     val mapping = mutableMapOf<String, String>()
+    // 貼り替えは種類ごとに持つ。ファイルの中で属性と種族が同じ ID だったり、属性の ID がトークンのカードの ID と
+    // 同じだったりしても、取り違えないように（以前は1つの表で、後の種類が前の種類を上書きしていた）。
+    val byKind = RefKind.entries.associateWith { mutableMapOf<String, String>() }
     val masterPlans = mutableListOf<MasterImport>()
     val usedIds = (library.master.attributes + library.master.races + library.master.categories + library.master.counters)
         .map { it.id }.toMutableSet()
     fun plan(kind: MasterKind, incoming: List<NamedEntry>, local: List<NamedEntry>) {
         val added = mutableListOf<NamedEntry>()
+        val kindMapping = byKind.getValue(kind.refKind)
         incoming.forEach { entry ->
             val match = local.firstOrNull { it.name == entry.name }
                 ?: local.firstOrNull { sameMasterName(it.name, entry.name) }
                 ?: added.firstOrNull { sameMasterName(it.name, entry.name) }
             if (match != null) {
-                if (match.id != entry.id) mapping[entry.id] = match.id
+                if (match.id != entry.id) {
+                    mapping[entry.id] = match.id
+                    kindMapping[entry.id] = match.id
+                }
                 // ファイルの中で同じ名前が重なっていたもの（2つ目以降）は、表には出さない。
                 if (added.none { it === match }) masterPlans += MasterImport(kind, entry, match)
             } else {
                 // 手元の別の項目と ID が重なると、カードがどちらを指すのか分からなくなるので、新しい ID にする。
-                val id = if (entry.id in usedIds) newId().also { mapping[entry.id] = it } else entry.id
+                val id = if (entry.id in usedIds) newId().also { mapping[entry.id] = it; kindMapping[entry.id] = it } else entry.id
                 usedIds += id
                 val addedAs = entry.copy(id = id)
                 added += addedAs
@@ -408,7 +468,7 @@ fun planImport(
     val localByName = HashMap<String, CardDef>()
     library.cards.forEach { localById.putIfAbsent(it.id, it); localByName.putIfAbsent(it.name, it) }
     val cardPlans = file.cards.map { raw ->
-        val incoming = CardReferences.remap(raw, mapping)
+        val incoming = remapByKind(raw, byKind)
         val existing = localById[incoming.id]
         if (existing == null) {
             val sameName = localByName[incoming.name]
@@ -642,7 +702,9 @@ fun mergeImport(
     // 両方残したカードを指しているもの（取り込んだカードの「トークンを出す」）は、取り込んだ方の写しを指すようにする。
     if (renamedIds.isNotEmpty()) {
         val importedSet = imported.toSet()
-        cards.replaceAll { if (it.id in importedSet) CardReferences.remap(it, renamedIds) else it }
+        // 貼り替えるのはトークンの欄だけ（属性などの ID がたまたまカードの ID と同じでも、そちらは触らない）。
+        val cardMapping = mapOf(RefKind.CARD to renamedIds)
+        cards.replaceAll { if (it.id in importedSet) remapByKind(it, cardMapping) else it }
     }
 
     // --- デッキ ---

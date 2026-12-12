@@ -519,4 +519,60 @@ class ImportRobustnessTest {
         }
         assertTrue("取り込めたファイルが少なすぎる: $applied", applied > 20)
     }
+
+    @Test
+    fun `ids shared across kinds or with a card are remapped kind by kind`() {
+        // 属性と種族が同じ ID「x」、属性の ID がトークンの ID「t」と同じ（手で書き換えたファイルなど）。
+        val file = CardExchange(
+            master = MasterData(attributes = listOf(NamedEntry("x", "闇"), NamedEntry("t", "光")), races = listOf(NamedEntry("x", "機械族"))),
+            cards = listOf(
+                CardDef(id = "t", name = "トークン", kind = CardKind.MONSTER, isToken = true),
+                CardDef(id = "c", name = "C", kind = CardKind.MONSTER, attributeId = "x", raceId = "x"),
+                CardDef(id = "m", name = "M", kind = CardKind.SPELL, effect = EffectText(clauses = listOf(EffectClause(actions = listOf(CreateTokenAction("t"))))))
+            )
+        )
+        val local = Library(master = MasterData(
+            attributes = listOf(NamedEntry("a1", "闇"), NamedEntry("a2", "光")), races = listOf(NamedEntry("r1", "機械族"))
+        ))
+        val plan = planImport(local, readImportFile(fileJson.encodeToString(CardExchange.serializer(), file)).getOrThrow())
+        val merged = mergeImport(local, plan, ImportChoices(cards = mapOf()), emptyMap()).library
+        val card = merged.card("c")!!
+        assertEquals("a1", card.attributeId)
+        assertEquals("r1", card.raceId)
+        assertEquals("t", (merged.card("m")!!.effect!!.clauses[0].actions[0] as CreateTokenAction).tokenCardId)
+        // 両方残すでトークンを写したら、写したトークンを指す（属性の欄は触らない）。
+        val again = mergeImport(merged, planImport(merged, readImportFile(fileJson.encodeToString(CardExchange.serializer(),
+            file.copy(cards = file.cards.map { if (it.id == "t") it.copy(level = 3) else if (it.id == "m") it.copy(flavor = "2") else it }))).getOrThrow()),
+            ImportChoices(conflictDefault = ConflictChoice.KEEP_BOTH)).library
+        val copyOfToken = again.cards.single { it.name == "トークン（2）" }
+        val copyOfMaker = again.cards.single { it.name == "M（2）" }
+        assertEquals(copyOfToken.id, (copyOfMaker.effect!!.clauses[0].actions[0] as CreateTokenAction).tokenCardId)
+    }
+
+    @Test
+    fun `the import remapper knows every reference field the reference finder knows`() {
+        // CardReferences.of が見つける参照と、REF_FIELDS で見つける参照が、全ての種類で同じ。
+        val card = CardDef(
+            id = "c", name = "C", kind = CardKind.MONSTER, attributeId = "A", raceId = "R", categoryIds = listOf("K"),
+            specialSummonOnlyBy = listOf(CategoryFilter("K2")),
+            effect = EffectText(clauses = listOf(EffectClause(
+                conditions = listOf(CounterCondition(counterId = "N")),
+                actions = listOf(
+                    CreateTokenAction("T"), AddCounterAction(CardScope(filters = listOf(AttributeFilter("A2"), RaceFilter("R2"))), counterId = "N2"),
+                    GrantEffectAction(CardScope(), EffectClause(actions = listOf(DestroyAction(CardScope(countSpec = CounterValue(counterId = "N3"))))))
+                ),
+                limits = listOf(UsageLimit(LimitScope.CATEGORY, categoryId = "K3"))
+            )))
+        )
+        val refs = CardReferences.of(card)
+        val all = (refs.masterIds + refs.cards).associateWith { "new-$it" }
+        RefKind.entries.forEach { kind ->
+            val moved = remapByKind(card, mapOf(kind to all))
+            val before = CardReferences.of(card).ids(kind)
+            assertEquals(kind.name, before.map { "new-$it" }.toSet(), CardReferences.of(moved).ids(kind))
+            RefKind.entries.filter { it != kind }.forEach { other ->
+                assertEquals("$kind が $other を変えた", CardReferences.of(card).ids(other), CardReferences.of(moved).ids(other))
+            }
+        }
+    }
 }
