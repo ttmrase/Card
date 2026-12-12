@@ -28,6 +28,7 @@ import com.cardforge.data.hasUnsavedChangesFrom
 import com.cardforge.data.playablePart
 import com.cardforge.data.resolveSetup
 import com.cardforge.data.whyCannotAdd
+import com.cardforge.data.withinCopyLimit
 import com.cardforge.data.withOneLess
 import com.cardforge.data.withOneMore
 import com.cardforge.model.*
@@ -164,8 +165,10 @@ fun DeckEditScreen(
     // （新しいデッキの ID が作り直されて、何もしていないのに「保存していない変更があります」と聞かれないように）。
     // もう無いカードとトークンは、ここで外しておく（どちらも下の一覧に出ず、ほかに外す手段が無い。
     // 入ったままだとデュエルの設定で選べない。保存すると外れる。data/DeckCheck.kt）。
+    // 同名カードが4枚以上入っているデッキ（ID で数えていた頃に、同じ名前のカードを2種類入れたもの）も、ここで
+    // 3枚までにする（後から入れた分が外れる）。そのままではデュエルの設定で選べない（data/DeckCheck.kt withinCopyLimit）。
     val initial = rememberSaveable(deckId, saver = DeckDraftSaver) {
-        original?.let { library.playablePart(it) } ?: Deck(id = newId(), name = "新しいデッキ")
+        original?.let { library.withinCopyLimit(library.playablePart(it)) } ?: Deck(id = newId(), name = "新しいデッキ")
     }
     // 編集中のデッキは、ほかの画面へ行って戻ったときや、アプリが裏で終了されたときにも残す（DraftSavers.kt）。
     var deck by rememberSaveable(deckId, stateSaver = DeckDraftSaver) { mutableStateOf(initial) }
@@ -175,6 +178,11 @@ fun DeckEditScreen(
     var preview by remember { mutableStateOf<CardDef?>(null) }
 
     val counts = deck.cardIds.groupingBy { it }.eachCount()
+    // 名前ごとの枚数（同名カードは3枚まで。別に作った同じ名前のカードも合わせて数える）。
+    val namedCounts = remember(deck, library.cards) {
+        val names = library.cards.associate { it.id to it.name }
+        deck.cardIds.mapNotNull { names[it] }.groupingBy { it }.eachCount()
+    }
     // トークンはデッキに入れられない。
     val visible = library.cards.filter { card ->
         !card.isToken &&
@@ -286,6 +294,7 @@ fun DeckEditScreen(
                         DeckCardRow(
                             card = card,
                             count = counts[card.id] ?: 0,
+                            canAdd = (namedCounts[card.name] ?: 0) < DeckRules.MAX_COPIES,
                             summary = EffectTextRenderer.summary(card, master),
                             onAdd = { add(card.id) },
                             onRemove = { remove(card.id) },
@@ -319,6 +328,8 @@ fun DeckEditScreen(
 private fun DeckCardRow(
     card: CardDef,
     count: Int,
+    /** ＋ を押せるか（同名カードを合わせて3枚まで）。 */
+    canAdd: Boolean = count < DeckRules.MAX_COPIES,
     summary: String,
     onAdd: () -> Unit,
     onRemove: () -> Unit,
@@ -358,7 +369,7 @@ private fun DeckCardRow(
                 fontWeight = FontWeight.Bold,
                 color = if (count > 0) Gold else MaterialTheme.colorScheme.onSurfaceVariant
             )
-            IconButton(onClick = onAdd, enabled = count < DeckRules.MAX_COPIES) {
+            IconButton(onClick = onAdd, enabled = canAdd) {
                 Icon(Icons.Default.Add, contentDescription = "1枚増やす")
             }
         }

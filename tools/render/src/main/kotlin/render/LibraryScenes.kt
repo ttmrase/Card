@@ -15,6 +15,7 @@ import com.cardforge.data.canDuelWith
 import com.cardforge.data.masterUsage
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
+import com.cardforge.model.Deck
 import com.cardforge.model.newId
 import com.cardforge.ui.DeckEditScreen
 import com.cardforge.ui.DuelConfig
@@ -44,7 +45,10 @@ object LibraryScenes {
         "lib-deck-repair" to { deckRepair() },
         // デッキ編集で1枚減らして同じカードを1枚増やしただけ（中身は元どおり、並びだけが変わる）なら、
         // 「戻る」で確かめずにそのまま戻る（r-data-05）。ほかのカードを増やしたら確かめる（対照）。
-        "lib-deck-noop" to { deckNoop() }
+        "lib-deck-noop" to { deckNoop() },
+        // 同じ名前のカードを2種類作り、合わせて4枚入れたデッキ（ID で数えていた頃は使えた）をデッキ編集で開く。
+        // 3枚までに直って開き（開いただけでは保存しない）、保存するとデュエルに使える。＋ は同名カードを合わせて数える。
+        "lib-deck-same-name" to { deckSameName() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -263,6 +267,29 @@ object LibraryScenes {
             tapDesc("保存"); advance(300)
             val saved = repo.library.decks.first { it.id == broken.id }
             out.println("CHECK lib-deck-repair saved: ${saved.cardIds == starter.cardIds.drop(2)} usable again: ${repo.library.canDuelWith(saved)} backs=$backs")
+        }
+    }
+
+    private fun deckSameName() {
+        val repo = freshRepository()
+        val scroll = repo.library.cards.first { it.name == "知識の巻物" }
+        val twin = scroll.copy(id = newId())
+        repo.upsertCard(twin)
+        val others = repo.library.cards.filter { it.name != "知識の巻物" && !it.isToken }.map { it.id }
+        val deck = Deck(id = newId(), name = "双子", cardIds = others + listOf(scroll.id, twin.id, scroll.id, twin.id))
+        repo.upsertDeck(deck)
+        out.println("CHECK lib-deck-same-name usable before opening: ${repo.library.canDuelWith(deck)} (expect false)")
+        var backs = 0
+        scene("lib-deck-same-name", { DeckEditScreen(repo, deck.id) { backs++ } }) {
+            shot("0")
+            val count = dumpTexts().firstOrNull { it.contains(" / 60枚") }
+            out.println("CHECK lib-deck-same-name opens with three of the name: $count (listed ${deck.cardIds.size})")
+            val taken = BackPresses.press(); advance(300)
+            out.println("CHECK lib-deck-same-name opening alone is not an unsaved change: ${!taken && !exists("保存していない変更があります")}")
+            tapDesc("保存"); advance(300)
+            val saved = repo.library.decks.first { it.id == deck.id }
+            val named = saved.cardIds.count { it == scroll.id || it == twin.id }
+            out.println("CHECK lib-deck-same-name saved with 3 of the name: ${named == 3} usable now: ${repo.library.canDuelWith(saved)} backs=$backs")
         }
     }
 
