@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.DuelNames
 import com.cardforge.data.LibraryRepository
+import com.cardforge.data.SaveMessages
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.data.playablePart
 import com.cardforge.data.resolveSetup
@@ -55,9 +56,11 @@ fun DeckListScreen(
         if (uri == null || deck == null) return@rememberLauncherForActivityResult
         message = runCatching {
             val text = repository.exportDeck(deck)
-            context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+            // 書き出し先を開けなかったら（null）、何も書けていないので失敗として知らせる。
+            val output = context.contentResolver.openOutputStream(uri) ?: error("書き出し先を開けない")
+            output.use { it.write(text.toByteArray()) }
             "「${deck.name}」を書き出しました。"
-        }.getOrElse { "書き出しに失敗しました。" }
+        }.getOrElse { SaveMessages.EXPORT_FAILED }
     }
 
     ScreenScaffold(

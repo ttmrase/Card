@@ -59,6 +59,34 @@ data class ImportSummary(
             return if (parts.isEmpty()) "手元とまったく同じだったので、何も変わりませんでした。"
             else "取り込みました：" + parts.joinToString("・") + "。"
         }
+
+    /** 取り込みでライブラリが変わったか（変わらなければ、ファイルにも書かない）。 */
+    val changedLibrary: Boolean
+        get() = addedCards + updatedCards + keptBothCards + addedDecks + overwrittenDecks + addedMasterEntries > 0
+
+    /**
+     * 取り込んだ後の知らせ。[saved] は `repository.awaitSaved()` の答え（端末のファイルに書けたか）。
+     * 書けていれば [message]。書けていなければ、取り込んだ分がまだ保存されていないことを伝える
+     * （「取り込みました」とだけ言って、アプリを閉じたら消えていた、ということが無いように）。
+     */
+    fun reportAfterSave(saved: Boolean): String = when {
+        saved -> message
+        changedLibrary -> "取り込みましたが、" + SaveMessages.NOT_SAVED + SaveMessages.IMPORT_AGAIN
+        else -> "手元とまったく同じでしたが、前の変更が" + SaveMessages.NOT_SAVED + SaveMessages.IMPORT_AGAIN
+    }
+}
+
+/** 保存できなかったときの知らせの文（画面にそのまま出せる）。 */
+object SaveMessages {
+    /** library.json に書けなかった（端末の空きが無いなど）。「〜が」「〜ましたが、」の後に続けられる形。 */
+    const val NOT_SAVED =
+        "端末に保存できませんでした（空き容量が足りないなど）。このままアプリを閉じると、保存できていない分は消えます。"
+
+    /** 取り込みのやり直しを頼む文。同じファイルをもう一度取り込むと、変わらなくても書き直す（LibraryRepository.applyImport）。 */
+    const val IMPORT_AGAIN = "空き容量を空けてから、もう一度取り込んでください。"
+
+    /** 書き出しのファイルを書けなかった。 */
+    const val EXPORT_FAILED = "書き出しに失敗しました。"
 }
 
 /**

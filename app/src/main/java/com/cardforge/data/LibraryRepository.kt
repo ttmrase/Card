@@ -668,6 +668,10 @@ class LibraryRepository internal constructor(
             // 取り込みも元に戻せる（上書きしたカードも、取り込む前のものに戻る）。
             rememberUndo(merged.summary.message, before, written.values.filterNot { it in merged.unusedImages })
             persist()
+        } else if (saveFailed) {
+            // 何も変わらなくても、前に書けなかった変更（前の取り込みなど）があれば書き直す。
+            // 「もう一度取り込んでください」（ImportSummary.reportAfterSave）で、本当に保存し直せるように。
+            persist()
         }
         return merged.summary
     }
