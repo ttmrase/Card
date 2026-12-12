@@ -245,6 +245,9 @@ class GameEngine(
             val attackLockedThisTurn = card.attackLockedThisTurn
             val summonedByUid = card.summonedByUid
             val revealedUntilTurn = card.revealedUntilTurn
+            val statChanges = card.statChanges.toList()
+            val turnProtectionOrigins = card.turnProtectionOrigins.toMap()
+            val attackLockOrigin = card.attackLockOrigin
 
             fun putBack(card: CardInstance) {
                 card.position = position
@@ -262,6 +265,11 @@ class GameEngine(
                 card.attackLockedThisTurn = attackLockedThisTurn
                 card.summonedByUid = summonedByUid
                 card.revealedUntilTurn = revealedUntilTurn
+                card.statChanges.clear()
+                card.statChanges.addAll(statChanges)
+                card.turnProtectionOrigins.clear()
+                card.turnProtectionOrigins.putAll(turnProtectionOrigins)
+                card.attackLockOrigin = attackLockOrigin
             }
         }
 
@@ -478,6 +486,9 @@ class GameEngine(
         inst.revealedUntilTurn = -1
         inst.summonedByUid = null
         inst.counters.clear()
+        inst.statChanges.clear()
+        inst.turnProtectionOrigins.clear()
+        inst.attackLockOrigin = null
     }
 
     fun applyPosition(inst: CardInstance, position: Position) {
@@ -702,12 +713,19 @@ class GameEngine(
 
     /** 永続の効果による攻撃力・守備力の増減。 */
     private fun statBonus(target: CardInstance, stat: StatKind): Int =
-        withoutRecursion(0) {
-            activeContinuous().sumOf { (source, owner, clause) ->
+        continuousStatParts(target, stat).sumOf { it.second }
+
+    /**
+     * 永続の効果による攻撃力・守備力の増減を、出どころのカードごとに（効いている順に）。
+     * [statBonus] はこの合計なので、内訳（[statBreakdown]）と盤面の値が食い違うことは無い。
+     */
+    private fun continuousStatParts(target: CardInstance, stat: StatKind): List<Pair<CardInstance, Int>> =
+        withoutRecursion(emptyList()) {
+            activeContinuous().flatMap { (source, owner, clause) ->
                 clause.actions
                     .filterIsInstance<ModifyStatAction>()
                     .filter { it.stat == stat && affects(it.scope, source, owner, target) }
-                    .sumOf { resolveValue(it.amountSpec, owner, source) }
+                    .map { source to resolveValue(it.amountSpec, owner, source) }
             }
         }
 
@@ -2063,11 +2081,14 @@ class GameEngine(
             is ModifyStatAction -> {
                 val targets = resolveTargets(action.scope, controller, "効果の対象を選択", source)
                 val delta = resolveValue(action.amountSpec, controller, source)
+                val origin = originOf(source, controller)
                 targets.forEach { target ->
                     when (action.stat) {
                         StatKind.ATK -> target.atkMod += delta
                         StatKind.DEF -> target.defMod += delta
                     }
+                    // どの効果でいくつ変わったかを残す（「いま何が効いているか」の出どころ）。
+                    target.statChanges += StatChange(action.stat, delta, origin)
                     log("${logName(target)}の${action.stat.label}が${delta}変化した。", LogKind.STAT, controller, target)
                 }
             }
@@ -2168,15 +2189,21 @@ class GameEngine(
             is GrantProtectionAction -> {
                 // 発動して与えた耐性は、そのターンの間だけ続く。
                 val targets = resolveTargets(action.scope, controller, "耐性を与える対象を選択", source)
+                val origin = originOf(source, controller)
                 targets.forEach {
-                    if (action.kind !in it.turnProtections) it.turnProtections.add(action.kind)
+                    if (action.kind !in it.turnProtections) {
+                        it.turnProtections.add(action.kind)
+                        origin?.let { o -> it.turnProtectionOrigins[action.kind] = o }
+                    }
                     log("${logName(it)}はこのターン${action.kind.label}。", LogKind.RULE, controller, it)
                 }
             }
 
             is PreventAttackAction -> {
                 val targets = resolveTargets(action.scope, controller, "攻撃を封じる対象を選択", source)
+                val origin = originOf(source, controller)
                 targets.forEach {
+                    if (!it.attackLockedThisTurn) it.attackLockOrigin = origin
                     it.attackLockedThisTurn = true
                     log("${logName(it)}はこのターン攻撃できない。", LogKind.RULE, controller, it)
                 }
@@ -2195,7 +2222,7 @@ class GameEngine(
                     RestrictionDuration.NEXT_TURN -> state.turn + 1
                 }
                 playersFor(action.who, controller).forEach { player ->
-                    addRestriction(player, action.kind, action.filters, action.except, until)
+                    addRestriction(player, action.kind, action.filters, action.except, until, originOf(source, controller))
                 }
             }
 
@@ -2206,7 +2233,7 @@ class GameEngine(
                 }
                 playersFor(action.who, controller).forEach { player ->
                     player.permissions.add(
-                        PlayPermission(action.kind, action.filters, action.except, until)
+                        PlayPermission(action.kind, action.filters, action.except, until, originOf(source, controller))
                     )
                     log(
                         EffectTextRenderer.permissionSentence(
@@ -2220,6 +2247,7 @@ class GameEngine(
             is ExtraSummonAction -> {
                 playersFor(action.who, controller).forEach { player ->
                     player.normalSummonLimit += action.count.coerceAtLeast(1)
+                    originOf(source, controller)?.let { player.extraSummonOrigins += it }
                     log("${player.name}はこのターン、通常召喚をもう${action.count}回できる。", LogKind.RULE, player)
                 }
             }
@@ -3217,7 +3245,7 @@ class GameEngine(
         val reserved = summonReserve
         summonReserve = null
         recordActivation(inst, CARD_ACTIVATION, controller)
-        applyPlayLocks(effect.playLocks, controller)
+        applyPlayLocks(effect.playLocks, controller, inst)
 
         val blocked = withoutResponses(effect.noResponseFrom, controller) {
             emit(GameEvent(GameEventType.ACTIVATED, controller.index, inst))
@@ -3505,7 +3533,7 @@ class GameEngine(
 
         recordActivation(inst, clauseIndex, controller)
         // 【制限】の召喚制限は、発動した時点で掛かる（無効にされても残る）。
-        applyPlayLocks(effect.playLocksFor(clauseIndex), controller)
+        applyPlayLocks(effect.playLocksFor(clauseIndex), controller, inst)
 
         // 「この発動に対して効果を発動できない」は、発動を知らせる前から働く。
         val negated = withoutResponses(effect.noResponseFor(clauseIndex), controller) {
@@ -4126,22 +4154,30 @@ class GameEngine(
      *
      * 効果ではなく発動そのものに付く制限なので、効果を無効にされても掛かったまま。
      */
-    private fun applyPlayLocks(locks: List<PlayLock>, controller: PlayerState) {
+    private fun applyPlayLocks(locks: List<PlayLock>, controller: PlayerState, inst: CardInstance) {
         for (lock in locks) {
             playersFor(lock.who, controller).forEach { player ->
-                addRestriction(player, lock.kind, lock.filters, lock.except, state.turn)
+                addRestriction(player, lock.kind, lock.filters, lock.except, state.turn, originOf(inst, controller))
             }
         }
     }
+
+    /**
+     * [source] の効果が盤面に残すものの出どころ。効果の処理中は、その発動は両方に公開されている
+     * （発動の宣言で名前を出している）ので、名前をそのまま残す。
+     */
+    private fun originOf(source: CardInstance?, controller: PlayerState): EffectOrigin? =
+        source?.let { EffectOrigin(it, it.card.name, state.turn, controller.index) }
 
     private fun addRestriction(
         player: PlayerState,
         kind: RestrictionKind,
         filters: List<CardFilter>,
         except: Boolean,
-        untilTurn: Int
+        untilTurn: Int,
+        origin: EffectOrigin? = null
     ) {
-        val restriction = PlayRestriction(kind, filters, except, untilTurn)
+        val restriction = PlayRestriction(kind, filters, except, untilTurn, origin)
         player.restrictions.add(restriction)
         log(
             EffectTextRenderer.restrictionSentence(
@@ -5034,6 +5070,7 @@ class GameEngine(
         state.players.forEach { player ->
             player.normalSummonsUsed = 0
             player.normalSummonLimit = 1
+            player.extraSummonOrigins.clear()
             player.activationsThisTurn.clear()
             player.restrictions.removeAll { it.untilTurn < state.turn }
             player.permissions.removeAll { it.untilTurn < state.turn }
@@ -5128,6 +5165,8 @@ class GameEngine(
                     EffectTextRenderer.restrictionSentence(
                         player.name, it.kind, it.filters, it.except, state.master
                     ),
+                    // 理由は制限を受けている本人が読む。その人に見えないカードなら名前を出さない。
+                    source = originSource(player, it.origin),
                     duration = durationUntil(it.untilTurn)
                 )
             }
@@ -5154,7 +5193,12 @@ class GameEngine(
     /** [inst] の攻撃を封じているものを言葉にして返す。封じられていなければ null。 */
     private fun attackLockLine(inst: CardInstance): StatusLine? {
         if (inst.attackLockedThisTurn) {
-            return StatusLine(StatusKind.ATTACK_LOCK, "攻撃できない", duration = StatusDuration.THIS_TURN)
+            // 理由はそのモンスターを持つプレイヤーが読む。その人に見えないカードなら名前を出さない。
+            return StatusLine(
+                StatusKind.ATTACK_LOCK, "攻撃できない",
+                source = originSource(locate(inst)?.player, inst.attackLockOrigin),
+                duration = StatusDuration.THIS_TURN
+            )
         }
         return withoutRecursion<StatusLine?>(null) {
             activeContinuous().firstNotNullOfOrNull { (source, owner, clause) ->
@@ -5350,6 +5394,14 @@ class GameEngine(
         if (viewer == null || shownTo(viewer, source)) source else null
 
     /**
+     * 発動した効果が残したものの出どころを、[viewer] に見せる形で。記録が無い・見せられないなら null。
+     * 出どころのカードは、効果を発動した時には公開されていたが、そのあと手札に戻ったり裏側になったりしていれば、
+     * いまの決まり（Visibility.kt）に従って伏せる。
+     */
+    private fun originSource(viewer: PlayerState?, origin: EffectOrigin?): CardInstance? =
+        origin?.let { sourceFor(viewer, it.card) }
+
+    /**
      * [kind] の制限が、[inst] の今の場所で意味を持つか。
      *
      * [hidden]（見ている人に中身が見えない）なら、モンスターゾーンのカードについての制限だけを通す。
@@ -5430,7 +5482,10 @@ class GameEngine(
 
         // ---- 耐性 ----
         inst.turnProtections.forEach {
-            lines += StatusLine(StatusKind.PROTECTION, it.label, duration = StatusDuration.THIS_TURN)
+            lines += StatusLine(
+                StatusKind.PROTECTION, it.label,
+                source = originSource(viewer, inst.turnProtectionOrigins[it]), duration = StatusDuration.THIS_TURN
+            )
         }
         withoutRecursion(Unit) {
             continuous.forEach { (source, owner, clause) ->
@@ -5444,7 +5499,10 @@ class GameEngine(
 
         // ---- 攻撃の封じ ----
         if (inst.attackLockedThisTurn) {
-            lines += StatusLine(StatusKind.ATTACK_LOCK, "攻撃できない", duration = StatusDuration.THIS_TURN)
+            lines += StatusLine(
+                StatusKind.ATTACK_LOCK, "攻撃できない",
+                source = originSource(viewer, inst.attackLockOrigin), duration = StatusDuration.THIS_TURN
+            )
         }
         withoutRecursion(Unit) {
             continuous.forEach { (source, owner, clause) ->
@@ -5456,15 +5514,14 @@ class GameEngine(
 
         // ---- 攻撃力・守備力 ----
         if (inst.card.kind == CardKind.MONSTER) {
-            // 発動した効果による増減。フィールドを離れると消える。どのカードの効果かは残っていない。
-            listOf(StatKind.ATK to inst.atkMod, StatKind.DEF to inst.defMod)
-                .filter { it.second != 0 }
-                .forEach { (stat, amount) ->
-                    lines += StatusLine(
-                        StatusKind.STAT, statText(stat, amount),
-                        duration = StatusDuration.WHILE_ON_FIELD, amount = amount
-                    )
-                }
+            // 発動した効果による増減。フィールドを離れると消える。1回ずつ、出どころ付きで並べる。
+            // 増減を直接書き換えた分（記録の無い分）は、出どころ無しの1行にまとめる。
+            effectStatChanges(inst, viewer).forEach { part ->
+                lines += StatusLine(
+                    StatusKind.STAT, statText(part.stat, part.amount),
+                    source = part.source, duration = StatusDuration.WHILE_ON_FIELD, amount = part.amount
+                )
+            }
             withoutRecursion(Unit) {
                 continuous.forEach { (source, owner, clause) ->
                     clause.actions.filterIsInstance<ModifyStatAction>()
@@ -5506,6 +5563,7 @@ class GameEngine(
                         EffectTextRenderer.restrictionSentence(
                             player.name, it.kind, it.filters, it.except, state.master
                         ),
+                        source = originSource(viewer, it.origin),
                         duration = durationUntil(it.untilTurn)
                     )
                 }
@@ -5548,6 +5606,7 @@ class GameEngine(
                         EffectTextRenderer.permissionSentence(
                             controller.name, it.kind, it.filters, it.except, state.master
                         ),
+                        source = originSource(viewer, it.origin),
                         duration = durationUntil(it.untilTurn)
                     )
                 }
@@ -5603,6 +5662,57 @@ class GameEngine(
         return lines
     }
 
+    /**
+     * 発動した効果による増減（[CardInstance.statChanges]）を、[viewer] に見せる形で並べる。攻撃力、守備力の順。
+     * 記録の無い分（増減を直接書き換えた分）は、種類ごとに出どころ無しの1つにまとめる。量が0のものは出さない。
+     */
+    private fun effectStatChanges(inst: CardInstance, viewer: PlayerState?): List<StatPart> =
+        StatKind.entries.flatMap { stat ->
+            val total = if (stat == StatKind.ATK) inst.atkMod else inst.defMod
+            val recorded = inst.statChanges.filter { it.stat == stat && it.amount != 0 }
+            val rest = total - recorded.sumOf { it.amount }
+            recorded.map {
+                StatPart(
+                    StatPartKind.EFFECT, stat, it.amount, originSource(viewer, it.origin),
+                    StatusDuration.WHILE_ON_FIELD
+                )
+            } + listOfNotNull(
+                StatPart(StatPartKind.EFFECT, stat, rest, duration = StatusDuration.WHILE_ON_FIELD).takeIf { rest != 0 }
+            )
+        }
+
+    /**
+     * [inst] の攻撃力か守備力（[stat]）の内訳。元々の値と、いま効いている増減を1つずつ、出どころと期間付きで並べる
+     * （発動した効果による増減、永続の効果による増減、0 未満にならないよう切り上げた分）。
+     * 元々の値に増減を全部足すと、必ずいまの値（[atkOf]・[defOf]、盤面に出る値）になる。計算は [atkOf] と同じ順：
+     * 元々の値＋発動した効果の増減を 0 で止め、そこへ永続の効果の増減を足して、もう一度 0 で止める。
+     *
+     * モンスターでなければ null。[viewer] を渡すと、その人に中身が見えないカード（相手の裏側のモンスターなど）では
+     * null（元々の値から中身が分かってしまうため）。出どころがその人に見えないカードなら、出どころは伏せる（null）。
+     */
+    fun statBreakdown(inst: CardInstance, stat: StatKind, viewer: PlayerState? = null): StatBreakdown? {
+        if (inst.card.kind != CardKind.MONSTER) return null
+        if (viewer != null && !shownTo(viewer, inst)) return null
+        val base = if (stat == StatKind.ATK) inst.card.atk else inst.card.def
+        val parts = effectStatChanges(inst, viewer).filter { it.stat == stat }.toMutableList()
+        val printed = base + parts.sumOf { it.amount }
+        if (printed < 0) parts += StatPart(StatPartKind.FLOOR, stat, -printed)
+        val continuous = continuousStatParts(inst, stat).filter { it.second != 0 }
+        continuous.forEach { (source, amount) ->
+            val own = source === inst
+            parts += StatPart(
+                StatPartKind.CONTINUOUS, stat, amount,
+                source = if (own) inst else sourceFor(viewer, source),
+                duration = if (own) StatusDuration.PERMANENT else StatusDuration.WHILE_SOURCE,
+                intrinsic = own
+            )
+        }
+        val withBonus = printed.coerceAtLeast(0) + continuous.sumOf { it.second }
+        if (withBonus < 0) parts += StatPart(StatPartKind.FLOOR, stat, -withBonus)
+        val value = if (stat == StatKind.ATK) atkOf(inst) else defOf(inst)
+        return StatBreakdown(stat, base, parts, value)
+    }
+
     /** 差し替えた行き先に着いたことを表す言い方。「除外される」「手札に戻る」など。 */
     private fun arrivalLabel(to: MoveDestination): String = when (to) {
         MoveDestination.GRAVEYARD -> "墓地へ送られる"
@@ -5628,6 +5738,7 @@ class GameEngine(
             lines += StatusLine(
                 StatusKind.RESTRICTION,
                 EffectTextRenderer.restrictionSentence(player.name, it.kind, it.filters, it.except, state.master),
+                source = originSource(viewer, it.origin),
                 duration = durationUntil(it.untilTurn)
             )
         }
@@ -5651,9 +5762,12 @@ class GameEngine(
         // 追加の通常召喚。ターンの終わりに1回へ戻る。
         if (player.normalSummonLimit > 1) {
             val left = (player.normalSummonLimit - player.normalSummonsUsed).coerceAtLeast(0)
+            // 増やした効果が1枚のカードだけなら、それを出どころにする（何枚もあれば1行にまとめて出どころは書かない）。
+            val from = player.extraSummonOrigins.map { it.card }.distinct().singleOrNull()
             lines += StatusLine(
                 StatusKind.PERMISSION,
                 "${player.name}は通常召喚（セット）を${player.normalSummonLimit}回まで行える（あと${left}回）",
+                source = from?.let { sourceFor(viewer, it) },
                 duration = StatusDuration.THIS_TURN, amount = left
             )
         }
@@ -5661,6 +5775,7 @@ class GameEngine(
             lines += StatusLine(
                 StatusKind.PERMISSION,
                 EffectTextRenderer.permissionSentence(player.name, it.kind, it.filters, it.except, state.master),
+                source = originSource(viewer, it.origin),
                 duration = durationUntil(it.untilTurn)
             )
         }

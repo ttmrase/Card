@@ -45,6 +45,19 @@ class CardInstance(
     var attackLockedThisTurn by mutableStateOf(false)
 
     /**
+     * 発動した効果による攻撃力・守備力の増減を、1回ずつ出どころと一緒に残したもの。
+     * 合計は [atkMod]・[defMod] に入っている（増減を直接書き換えた分は、ここには残らない）。
+     * フィールドを離れると [atkMod]・[defMod] と一緒に消える。
+     */
+    val statChanges: SnapshotStateList<StatChange> = mutableStateListOf()
+
+    /** そのターンだけの耐性（[turnProtections]）を与えた効果の出どころ。種類ごとに、最初に与えたもの。 */
+    val turnProtectionOrigins: SnapshotStateMap<ProtectionKind, EffectOrigin> = mutableStateMapOf()
+
+    /** そのターンの攻撃の封じ（[attackLockedThisTurn]）を掛けた効果の出どころ。最初に掛けたもの。 */
+    var attackLockOrigin by mutableStateOf<EffectOrigin?>(null)
+
+    /**
      * このカードを特殊召喚した効果を持つカードの uid。
      * 「このカードの効果によって特殊召喚されたモンスター」の判定に使う。
      */
@@ -74,7 +87,9 @@ class CardInstance(
         hasAttacked = false
         positionChangedThisTurn = false
         turnProtections.clear()
+        turnProtectionOrigins.clear()
         attackLockedThisTurn = false
+        attackLockOrigin = null
     }
 
     override fun toString(): String = "${card.name}#${uid.take(4)}"
@@ -287,24 +302,51 @@ data class BoardSignal(
 }
 
 /**
- * 「このターン、〜以外を特殊召喚できない」のような制限。
+ * 発動した効果が盤面に残したもの（攻守の増減・そのターンの耐性・攻撃の封じ・制限・許可・追加の通常召喚）の出どころ。
+ * 「いま何が効いているか」を、どのカードのせいかと一緒に言えるようにするために残す。
  *
- * [untilTurn] のターンが終わると消える。
+ * [card] は効果を発動したカード、[name] はその名前、[turn] は掛けたターン、[playerIndex] は発動したプレイヤー。
+ * カードはそのあと別の場所へ動くことがあるので、見る人に名前を出してよいかは、出すときに決める
+ * （[GameEngine.statusOf] など。裏側や手札に戻って見えなくなったカードは名前を出さない）。
  */
+data class EffectOrigin(
+    val card: CardInstance,
+    val name: String,
+    val turn: Int,
+    val playerIndex: Int
+)
+
+/** 発動した効果による攻撃力・守備力の増減1回分（[CardInstance.statChanges]）。 */
+data class StatChange(
+    val stat: StatKind,
+    val amount: Int,
+    /** 増減させた効果の出どころ。分からなければ null。 */
+    val origin: EffectOrigin? = null
+)
+
 /** 「このターン、〜は直接攻撃できる」のような許可。 */
 data class PlayPermission(
     val kind: PermissionKind,
     val filters: List<CardFilter>,
     val except: Boolean,
-    val untilTurn: Int
+    val untilTurn: Int,
+    /** 許可を与えた効果の出どころ。分からなければ null。 */
+    val origin: EffectOrigin? = null
 )
 
+/**
+ * 「このターン、〜以外を特殊召喚できない」のような制限。
+ *
+ * [untilTurn] のターンが終わると消える。
+ */
 data class PlayRestriction(
     val kind: RestrictionKind,
     val filters: List<CardFilter>,
     /** true なら [filters] に当てはまるもの「以外」を禁止する。 */
     val except: Boolean,
-    val untilTurn: Int
+    val untilTurn: Int,
+    /** 制限を掛けた効果（【制限】ならその発動）の出どころ。分からなければ null。 */
+    val origin: EffectOrigin? = null
 )
 
 /**
@@ -344,6 +386,9 @@ class PlayerState(
 
     /** そのターンに通常召喚できる回数。効果で増やせる。 */
     var normalSummonLimit by mutableIntStateOf(1)
+
+    /** そのターンの通常召喚の回数を増やした効果の出どころ（増やした順）。ターンが変わると消える。 */
+    val extraSummonOrigins: SnapshotStateList<EffectOrigin> = mutableStateListOf()
 
     /** 通常召喚をもう使い切ったか。 */
     var normalSummonUsed: Boolean

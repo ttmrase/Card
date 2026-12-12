@@ -546,13 +546,17 @@ class StatusOfTest {
 
         assertTrue(engine.activateCard(shield, me))
 
+        // 発動した効果が残したものも、どのカードの効果かを言う（b5: 効果を処理したときに出どころを残す）。
         assertEquals(
-            listOf("戦闘では破壊されない（このターンの間）", "守備力 +700（フィールドにある間）"),
+            listOf(
+                "「盾の号令」の効果：戦闘では破壊されない（このターンの間）",
+                "「盾の号令」の効果：守備力 +700（フィールドにある間）"
+            ),
             engine.statusOf(scout).map { it.sentence }
         )
-        assertEquals(listOf("攻撃できない（このターンの間）"), engine.statusOf(enemy).map { it.sentence })
+        assertEquals(listOf("「盾の号令」の効果：攻撃できない（このターンの間）"), engine.statusOf(enemy).map { it.sentence })
         assertEquals(
-            listOf("Bはモンスターを特殊召喚できない（このターンの間）"),
+            listOf("「盾の号令」の効果：Bはモンスターを特殊召喚できない（このターンの間）"),
             engine.playerStatus(foe).map { it.sentence }
         )
     }
