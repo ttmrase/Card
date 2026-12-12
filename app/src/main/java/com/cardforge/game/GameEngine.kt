@@ -821,13 +821,31 @@ class GameEngine(
     /**
      * カードの中身を見ないと判定できないフィルタが含まれているか。
      * 「効果モンスター」かどうかや、前の処理で扱ったカードと同じ名前かどうかも、中身を見る判定。
+     *
+     * [kindHidden] が true なら、カードの種類（[KindFilter]：モンスター・魔法・罠）も中身として扱う。
+     * 魔法・罠ゾーンの裏側のカードが魔法か罠かは、持ち主にしか分からない。モンスターゾーンのカードは
+     * どれもモンスターなので、種類を見ても何も分からない（false のまま）。
      */
-    private fun needsCardInfo(filters: List<CardFilter>): Boolean = filters.any {
+    private fun needsCardInfo(filters: List<CardFilter>, kindHidden: Boolean = false): Boolean = filters.any {
         it is AttributeFilter || it is RaceFilter || it is CategoryFilter ||
             it is LevelFilter || it is AtkFilter || it is DefFilter || it is NameFilter ||
             it is HasEffectFilter || it is AffectedNameFilter ||
-            (it is AnyFilter && needsCardInfo(it.filters)) ||
-            (it is NotFilter && needsCardInfo(listOf(it.filter)))
+            (kindHidden && it is KindFilter) ||
+            (it is AnyFilter && needsCardInfo(it.filters, kindHidden)) ||
+            (it is NotFilter && needsCardInfo(listOf(it.filter), kindHidden))
+    }
+
+    /**
+     * [filters] で [inst] を判定すると、伏せてあるカードの中身が分かってしまうか（決定14）。
+     * そうなら、そのカードはどのフィルタにも当てはまらないものとして扱う（選べない・数えない・誘発しない）。
+     * 誰が判定するかは問わない。選んだ・誘発したことは両方に見えるので、持ち主の効果でも同じ。
+     *
+     * 伏せてあるのは、場の裏側のカードと、[cardHidden]（見えないまま動いた出来事のカード）で今も
+     * 公開されていないもの。種類は、モンスターゾーン以外にあるときだけ中身になる（[needsCardInfo]）。
+     */
+    private fun filtersWouldReveal(inst: CardInstance, filters: List<CardFilter>, cardHidden: Boolean = false): Boolean {
+        if (!inst.faceDown && !(cardHidden && isHidden(inst))) return false
+        return needsCardInfo(filters, kindHidden = locate(inst)?.zone != ZoneType.MONSTER_ZONE)
     }
 
     fun matches(inst: CardInstance, filter: CardFilter): Boolean = when (filter) {
@@ -901,13 +919,12 @@ class GameEngine(
                 // どこかに残っているカードだけを指す。
                 TriggerCardRef.LAST_HANDLED -> lastHandled.filter { locate(it) != null }
             }
-            return picked.filter { matchesAll(it, scope.filters, source) }
+            return picked.filter { !filtersWouldReveal(it, scope.filters) && matchesAll(it, scope.filters, source) }
         }
 
-        val hidesInfo = needsCardInfo(scope.filters)
         return playersFor(scope.who, controller)
             .flatMap { player -> scope.zoneList.flatMap { zoneCards(player, it) } }
-            .filter { !(hidesInfo && it.faceDown) }
+            .filter { !filtersWouldReveal(it, scope.filters) }
             // 「このカードを除く」。
             .filter { !(scope.excludeSelf && it === source) }
             .filter { !(respectProtection && isUntouchableBy(it, controller)) }
@@ -1225,6 +1242,7 @@ class GameEngine(
         // 「罠カードの対象に取られた」のように、出来事を起こしたカードを限定する。
         if (condition.sourceFilters.isNotEmpty()) {
             val from = event.sourceCard ?: return false
+            if (filtersWouldReveal(from, condition.sourceFilters)) return false
             if (!matchesAll(from, condition.sourceFilters)) return false
         }
         val ownerMatches = when (condition.who) {
@@ -1243,6 +1261,8 @@ class GameEngine(
         if (condition.event.isPlayerEvent) return true
 
         val card = event.card ?: return false
+        // 伏せたままのカードの中身で誘発すると、誘発したことで中身が分かってしまう。
+        if (filtersWouldReveal(card, condition.filters, event.cardHidden)) return false
         return matchesAll(card, condition.filters)
     }
 
