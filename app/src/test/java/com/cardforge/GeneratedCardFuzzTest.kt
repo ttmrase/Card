@@ -90,6 +90,26 @@ class GeneratedCardFuzzTest {
     }
 
     /**
+     * 同じ3回目の自己対戦（[f3Game]）を、レビュー b4 の4回目（r-engine-fuzz-4）が不具合を見つけた種で回す。どれも a447b3a では
+     * 決まりを破っていた：41206003（2つのコストで見せた同じカードが「直前に扱ったカード」に2度入り、選ぶ一覧に2枚並んだ。
+     * F4-11、prompt-duplicate）、50614004（「カードを発動する」で置いたカードの【発動時】が、デッキの上から3枚送るコストのあとに
+     * 2枚ドローしてデッキ切れ。F4-1）、50881004（②の発動がカードの発動になり、【発動時】の「相手は2枚ドローする」で相手が
+     * デッキ切れ。F4-10）。この3つは見直したので、効果でのデッキ切れ（deck-out-by-effect）も決まり破りとして数える。
+     */
+    @Test
+    fun `fourth-pass self-play on the seeds that found review b4 fourth-pass bugs`() {
+        val seeds = listOf("regular" to 41206003L, "wider" to 50614004L, "wider" to 50881004L)
+        val soft = tolerated + setOf("activate-card-put-back", "state-off-field", "stat-over-cap", "notice-after-finish")
+        val base = F3Kit.base()
+        val broken = seeds.flatMap { (kind, seed) ->
+            val set = seed / 1000
+            val (label, game) = f3Game(kind, set, (seed % 1000).toInt(), f3Pool(kind, set, base))
+            game.res.violations.filter { it.kind !in soft }.map { "$label seed=$seed: ${it.kind}: ${it.detail.take(400)}" }
+        }
+        assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
+    }
+
+    /**
      * もっと広い自己対戦を長く回す。環境変数 R2_SETS があるときだけ。報告は RG_OUT（既定 build/rg2-report.txt）。
      * 例：`R2_FIRST=5001 R2_SETS=300 R2_GAMES=5 ./gradlew :app:testDebugUnitTest --tests 'com.cardforge.GeneratedCardFuzzTest'`
      * （R2_TURNS・R2_LONG・R2_SCAN も読む）。

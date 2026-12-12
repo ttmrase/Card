@@ -779,7 +779,18 @@ internal fun f3Play(seed: Long, library: Library, deckA: Deck, deckB: Deck, cfg:
     var lastTurn = state.turn
     var stagnant = 0
     var lastProgress = Triple(state.players.sumOf { it.life }, state.players.sumOf { it.deck.size }, state.turn)
+    // デッキ切れの負けが、負けた人自身のドローフェイズ以外で起きた（レビュー b4 第4回の確かめ）。効果のドローで負けたなら、
+    // 「最後まで処理できるか」（R3-1）が、その発動を出さないはずだったもの。相手の応答が間にデッキを減らした、任意の
+    // ドローを自分で選んだ、のような正しい負けも入るので、手がかりで、判定ではない（[GeneratedCardFuzzTest] では、
+    // 確かめた種でだけ決まり破りとして数える）。
+    fun checkDeckOut(label: String) {
+        val o = state.outcome ?: return
+        if (o.reason != com.cardforge.game.DuelEndReason.DECK_OUT) return
+        if (state.phase == Phase.DRAW && state.turnPlayerIndex == o.loserIndex) return
+        fuzz.violate("deck-out-by-effect", "'$label' T${state.turn} ${state.phase} turnPlayer=${state.turnPlayerIndex}: ${o.text}; log: ${state.log.takeLast(10)}")
+    }
     fun endMove(label: String) {
+        checkDeckOut(label)
         extra.activationsPerMove += activationsThisMove
         if (activationsThisMove > extra.maxActivationsInMove) { extra.maxActivationsInMove = activationsThisMove; extra.maxActivationsWhere = "T${state.turn} '$label'" }
         if (logLinesThisMove > extra.maxLogInMove) extra.maxLogInMove = logLinesThisMove
