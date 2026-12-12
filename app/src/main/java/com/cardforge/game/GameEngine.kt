@@ -1,5 +1,6 @@
 package com.cardforge.game
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
 import kotlin.math.min
@@ -4781,6 +4782,121 @@ class GameEngine(
             BoardSignalKind.NEGATED, "「${inst.card.name}」の${what.label}",
             card = inst, playerIndex = owner.index, target = target, negated = what, by = lastNegator
         )
+    }
+
+    // =======================================================================
+    // 攻撃の見通し
+    // =======================================================================
+
+    /**
+     * [block] を「もしも」の盤面で動かす。中で書き換えたカードや盤面の状態（Compose の状態）は、
+     * 終わると全て元に戻る（入れ子のスナップショットに書き、反映せずに捨てる）。
+     * スナップショットの外にあるもの（このターンの出来事の記録など）は、[block] の側で戻すこと。
+     *
+     * 描画中のように読むだけのスナップショットの中からは入れ子の書き込みが作れないので、その場合は外へ出て行う。
+     */
+    private fun <R> whatIf(block: () -> R): R {
+        if (Snapshot.current.readOnly) return Snapshot.global { whatIf(block) }
+        val sandbox = Snapshot.takeMutableSnapshot()
+        try {
+            return sandbox.enter(block)
+        } finally {
+            sandbox.dispose()
+        }
+    }
+
+    /**
+     * [attacker] で [target]（null なら直接攻撃）を攻撃したら、誰も応答しなければどうなるか。盤面は変えない。
+     *
+     * 戦闘の処理（[declareAttackInner]）と同じ判定を、同じ順に行う：攻撃宣言できるか、宣言で変わること
+     * （攻撃した印・「攻撃宣言したターン」の条件）、直接攻撃の制限と許可、攻撃対象にできるか、
+     * 裏側の相手が表になること（表になると永続効果が働き出す）、いまの攻撃力・守備力（永続効果・発動した効果の増減込み）、
+     * 表示形式、戦闘破壊の耐性、「戦闘ダメージを与えられない／受けない」。
+     * 攻撃宣言や戦闘ダメージに反応して発動する効果（誘発・応答）は見込まない。
+     *
+     * [viewer] は見る人。その人に中身が見えない裏側のモンスターが相手なら [AttackPreview.Unknown] を返し、
+     * 中身から決まる値は何も出さない（決定14）。null なら隠さずに全て計算する（AI やテスト向け）。
+     * 文の中のカードの呼び名も、[viewer] に見せてよい名前にする。
+     */
+    fun previewAttack(attacker: CardInstance, target: CardInstance?, viewer: Int? = null): AttackPreview {
+        whyCannotAttack(attacker)?.let { return AttackPreview.CannotAttack(attacker, target, it) }
+        if (target != null && viewer != null && !state.mayKnow(target, viewer)) {
+            return AttackPreview.Unknown(attacker, target, atkOf(attacker))
+        }
+        val attackingPlayer = state.turnPlayer
+        val defendingPlayer = state.nonTurnPlayer
+        // 呼び名は、裏側の相手を表にする前に決める（表にしたあとでは、誰にでも名前を出してしまう）。
+        val names = listOfNotNull(attacker, target).associateWith { card ->
+            if (viewer == null) "「${card.card.name}」" else state.nameFor(card, viewer)
+        }
+        fun nameOf(card: CardInstance): String = names[card] ?: "「${card.card.name}」"
+
+        return whatIf {
+            // 宣言で変わること。攻撃した印と、このターンに起きた出来事（「〜したターン」の条件が見る）。
+            // 出来事の記録は Compose の状態ではないので、最後に自分で取り除く。
+            val declared = listOfNotNull(
+                GameEvent(GameEventType.ATTACK_DECLARED, attackingPlayer.index, attacker, sourceCard = target),
+                target?.let { GameEvent(GameEventType.ATTACK_TARGETED, defendingPlayer.index, it, sourceCard = attacker) }
+            )
+            state.eventsThisTurn += declared
+            try {
+                attacker.hasAttacked = true
+                foreseeBattle(attacker, target, attackingPlayer, defendingPlayer, ::nameOf)
+            } finally {
+                repeat(declared.size) { state.eventsThisTurn.removeAt(state.eventsThisTurn.lastIndex) }
+            }
+        }
+    }
+
+    /** [previewAttack] の、宣言のあとの部分。[declareAttackInner] の応答より後と同じ順に見る。 */
+    private fun foreseeBattle(
+        attacker: CardInstance,
+        target: CardInstance?,
+        attackingPlayer: PlayerState,
+        defendingPlayer: PlayerState,
+        nameOf: (CardInstance) -> String
+    ): AttackPreview {
+        if (target == null) {
+            if (!allowed(attackingPlayer, RestrictionKind.DIRECT_ATTACK, attacker)) {
+                return AttackPreview.NoBattle(attacker, null, "制限により直接攻撃はできない。")
+            }
+            if (defendingPlayer.hasMonsters &&
+                !permitted(attackingPlayer, PermissionKind.DIRECT_ATTACK, attacker)
+            ) {
+                return AttackPreview.NoBattle(attacker, null, "相手フィールドにモンスターがいるため直接攻撃はできない。")
+            }
+            return battlePreview(battleResult(attacker, null, attackingPlayer, defendingPlayer), nameOf)
+        }
+        if (locate(target)?.zone != ZoneType.MONSTER_ZONE || attackTargets().none { it === target }) {
+            return AttackPreview.NoBattle(attacker, target, "${nameOf(target)}は攻撃対象にできない。")
+        }
+        // 攻撃された裏側のモンスターは、表の守備表示になってから戦う。
+        if (target.faceDown) {
+            target.faceDown = false
+            target.position = Position.DEFENSE
+        }
+        return battlePreview(battleResult(attacker, target, attackingPlayer, defendingPlayer), nameOf)
+    }
+
+    /** 戦闘の結果を、見通しの文にする。 */
+    private fun battlePreview(result: BattleResult, nameOf: (CardInstance) -> String): AttackPreview.Battle {
+        val damaged = result.damagedPlayer?.let { state.players[it] }
+        val lethal = damaged != null && result.damage >= damaged.life
+        val sentences = mutableListOf<String>()
+        if (result.destroyed.isNotEmpty()) {
+            sentences += result.destroyed.joinToString("と") { nameOf(it) } + "が破壊される"
+        }
+        result.survived.forEach { sentences += "${nameOf(it)}は戦闘では破壊されない" }
+        if (result.destroyed.isEmpty() && result.survived.isEmpty() && result.defender != null) {
+            sentences += "どちらも破壊されない"
+        }
+        sentences += when {
+            damaged != null -> "${damaged.name}に${result.damage}ダメージ"
+            result.damagePrevented -> "戦闘ダメージは0になる（制限による）"
+            else -> "ダメージは無い"
+        }
+        if (lethal && damaged != null) sentences += "${damaged.name}のライフが0になり、決着がつく"
+        return AttackPreview.Battle(result, lethal, sentences.joinToString("") { "$it。" })
     }
 
     // =======================================================================
