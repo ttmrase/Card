@@ -1633,12 +1633,13 @@ class GameEngine(
             }
 
             // 見せるだけ。「全て」「〜まで」や自分自身を見せるなら、いつでも払える。枚数を決めて選ぶ・ランダムに見せるなら、
-            // その枚数が要る（見せても手元に残るので、後のコストにも使える）。
+            // その枚数が要る（見せても手元に残るので、後のコストにも使える）。発動するカード自身は数えない
+            // （[revealPool]。捨てる・リリースのコストと同じ）。
             is RevealCost -> {
                 val scope = cost.scope
                 if (scope.selfOnly || scope.upTo || scope.selection == SelectionMode.ALL) NO_STEP
                 else CostStep.Cards(
-                    candidates(scope, controller, excluding, respectProtection = false),
+                    revealPool(scope, controller, excluding, forCost = true),
                     effectiveCount(scope, controller, excluding), keeps = true
                 )
             }
@@ -2160,6 +2161,22 @@ class GameEngine(
     }
 
     /**
+     * 見せるカードの候補。コストとして見せるなら、発動するカード自身（[source]）は入れない（「このカードを見せる」
+     * 自身の指定は別）。手札で発動する魔法はコストを払う時にはもう場にあるので、見積もりで数えると、発動できる一覧に
+     * 出たのに払う時には1枚足りない、が起きていた。その場で発動する手札のモンスターも、発動を宣言した時点で両方に
+     * 見えているので、見せる1枚には数えない（捨てる・リリースのコストが自身を使わないのと同じ）。
+     */
+    private fun revealPool(
+        scope: CardScope,
+        controller: PlayerState,
+        source: CardInstance?,
+        forCost: Boolean
+    ): List<CardInstance> {
+        val pool = candidates(scope, controller, source, respectProtection = false)
+        return if (forCost && !scope.selfOnly) pool.filter { it !== source } else pool
+    }
+
+    /**
      * カードを相手に見せる。指定した長さのあいだ公開したままにもできる。
      *
      * 見せるカードは、指定の選び方と枚数のとおりに決める（「全て」なら当てはまる全部、「ランダム」ならその枚数、
@@ -2177,7 +2194,7 @@ class GameEngine(
         forCost: Boolean = false,
         cancellable: Boolean = false
     ): RevealOutcome {
-        val pool = candidates(scope, controller, source, respectProtection = false)
+        val pool = revealPool(scope, controller, source, forCost)
         val want = if (scope.selfOnly || scope.selection == SelectionMode.ALL) pool.size
         else effectiveCount(scope, controller, source)
         if (forCost && !scope.upTo && !scope.selfOnly && scope.selection != SelectionMode.ALL && pool.size < want) {
@@ -2214,15 +2231,19 @@ class GameEngine(
             log("${controller.name}は${names}を相手に見せた。", LogKind.REVEAL, controller, *shown.toTypedArray(), shown = shown)
             // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。
             lastAffected = shown
+            // 公開の印は、「見せた場合」の誘発を起こす前に付ける。誘発がカードを動かせば（見せた罠が自分を手札に戻す）、
+            // 動いたところで印は消える（[removeFromCurrent]）。誘発のあとで付けると、動いた先（手札）で印が付き、
+            // 相手にずっと見えたままになっていた。見せた領域にある間だけ公開、の決まりどおりにする。
+            // もっと長く公開しているカードを、短い長さで見せ直しても短くはしない。
+            when (duration) {
+                RevealDuration.MOMENT -> Unit
+                RevealDuration.TURN -> shown.forEach { it.revealedUntilTurn = maxOf(it.revealedUntilTurn, state.turn) }
+                RevealDuration.PERMANENT ->
+                    shown.forEach { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
+            }
             shown.forEach { card ->
                 val owner = locate(card)?.player?.index ?: controller.index
                 emit(GameEvent(GameEventType.REVEALED, owner, card))
-            }
-            when (duration) {
-                RevealDuration.MOMENT -> Unit
-                RevealDuration.TURN -> shown.forEach { it.revealedUntilTurn = state.turn }
-                RevealDuration.PERMANENT ->
-                    shown.forEach { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
             }
             tell(
                 state.opponentOf(controller).index,
@@ -3711,7 +3732,9 @@ class GameEngine(
         val logMark: Long,
         val wasFaceDown: Boolean,
         /** 手札から魔法・罠ゾーンへ出した場合の、手札での元の位置。出していなければ -1。 */
-        val handIndex: Int
+        val handIndex: Int,
+        /** 手札で見せていた印（[CardInstance.revealedUntilTurn]）。発動をやめて手札へ戻すときに戻す。 */
+        val revealedUntilTurn: Int = -1
     )
 
     /**
@@ -3726,12 +3749,16 @@ class GameEngine(
         val start = ActivationStart(
             logMark = logCount,
             wasFaceDown = inst.faceDown,
-            handIndex = if (placeOnField) controller.hand.indexOfFirst { it === inst } else -1
+            handIndex = if (placeOnField) controller.hand.indexOfFirst { it === inst } else -1,
+            revealedUntilTurn = inst.revealedUntilTurn
         )
         if (placeOnField) {
             val zone = controller.freeSpellTrapZones().firstOrNull() ?: return null
             controller.hand.remove(inst)
             inst.timesMoved++
+            // 手札で見せていた印は、手札にある間だけのもの。ゾーンへ出たら外す（[removeFromCurrent] と同じ決まり）。
+            // 付けたままだと、あとで伏せ直されたときに、裏側のまま相手に見えてしまう。
+            inst.revealedUntilTurn = -1
             controller.spellTrapZones[zone] = inst
         }
         if (isOnField(inst)) inst.faceDown = false
@@ -3765,6 +3792,8 @@ class GameEngine(
             if (zone >= 0) {
                 controller.spellTrapZones[zone] = null
                 inst.timesMoved++
+                // 発動しなかったことにするので、手札で見せていた印も元に戻す。
+                inst.revealedUntilTurn = start.revealedUntilTurn
                 controller.hand.add(start.handIndex.coerceAtMost(controller.hand.size), inst)
             }
         }
