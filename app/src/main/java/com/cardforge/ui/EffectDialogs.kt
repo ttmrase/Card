@@ -1291,14 +1291,21 @@ fun CostDialog(
     }
     var addingTributeFilter by remember { mutableStateOf(false) }
     var count by remember { mutableIntStateOf((initial as? MillCost)?.count ?: 1) }
+    // 「手札を捨てる」（DiscardCost）と「墓地から除外する」（BanishFromGraveCost）は、この一覧に種類が無いので
+    // 「カードを動かす」で開く。対象には、そのコストの本当の枚数と条件を入れておく（UnlistedCosts）。
     var scope by remember {
         mutableStateOf(
             (initial as? MoveCost)?.scope
+                ?: UnlistedCosts.scopeOf(initial)
                 ?: CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, count = 1)
         )
     }
     var destination by remember {
-        mutableStateOf((initial as? MoveCost)?.destination ?: MoveDestination.GRAVEYARD)
+        mutableStateOf(
+            (initial as? MoveCost)?.destination
+                ?: UnlistedCosts.destinationOf(initial)
+                ?: MoveDestination.GRAVEYARD
+        )
     }
     var revealScope by remember {
         mutableStateOf((initial as? RevealCost)?.scope ?: RevealCost().scope)
@@ -1316,17 +1323,10 @@ fun CostDialog(
         mutableStateOf<ValueSpec>((initial as? CounterCost)?.amountSpec ?: FixedValue(1))
     }
 
-    // 「手札を捨てる」（DiscardCost）と「墓地から除外する」（BanishFromGraveCost）は、この一覧に種類が無いので
-    // 「カードを動かす」の初期値で開く。種類も対象も変えずに「決定」したら、元のコストのまま返す。
-    // （以前は MoveCost「自分の手札のカード1枚を墓地へ送る」に変わり、文も、捨てる条件も、エンジンでの扱いも変わっていた）
-    val unlisted = initial?.takeIf { it is DiscardCost || it is BanishFromGraveCost }
-
     fun build(): Cost = when (type) {
-        CostType.MOVE ->
-            if (unlisted != null && destination == MoveDestination.GRAVEYARD &&
-                scope == CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, count = 1)
-            ) unlisted
-            else MoveCost(scope, destination)
+        // 種類を変えず、対象と動かす先がまだ元のコストで書ける形なら、元の種類のまま返す
+        // （何も触らずに「決定」したときは元のコストそのもの）。書けない形に変えたときだけ MoveCost になる。
+        CostType.MOVE -> UnlistedCosts.rebuild(initial, scope, destination) ?: MoveCost(scope, destination)
         CostType.PAY_LIFE -> amount.let { spec ->
             if (spec is FixedValue) PayLifeCost(spec.value.coerceAtLeast(0))
             else PayLifeCost(0, amountValue = spec)
