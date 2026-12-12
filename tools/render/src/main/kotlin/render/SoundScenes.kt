@@ -412,6 +412,40 @@ object SoundScenes {
             }
         },
 
+        // 「初期データで始める」を押しても書けなかったとき（端末の空きが無いなど）。
+        // 知らせは閉じずに残り、書けなかったことを伝える。書けるようになってから押し直せば閉じる。
+        "snd-loadproblem-savefail" to {
+            for ((key, w, h, fs) in sizes) {
+                val dir = File("files-broken-${System.nanoTime()}").apply { mkdirs() }
+                System.setProperty("cardforge.files", dir.absolutePath)
+                val broken = "{ \"cards\": [ { \"id\": \"x\", \"name\": \"途中で切れたファイル"
+                File(dir, "library.json").writeText(broken)
+                val repo = LibraryRepository(Context()).also { it.load() }
+                // 一時ファイルの名前にフォルダーを置いて、書けなくする。
+                val tmp = File(dir, "library.json.tmp").apply { mkdirs() }
+                File(tmp, "x").writeText("x")
+                sceneAt("snd-loadproblem-savefail-$key", w, h, fs, content = {
+                    com.cardforge.ui.AppRoot(repo)
+                    com.cardforge.ui.LoadProblemDialog(repo, onQuit = {})
+                }) {
+                    advance(600)
+                    tap("初期データで始める", 1)
+                    advance(200)
+                    Thread.sleep(500)
+                    advance(200)
+                    shot("0-not-written")
+                    println("SFXLOG snd-loadproblem-savefail $key: problem=${repo.loadProblem != null} saveFailed=${repo.saveFailed} original untouched=${File(dir, "library.json").readText() == broken} message shown=${exists("保存できませんでした")}")
+                    tmp.deleteRecursively()
+                    tap("初期データで始める", 1)
+                    advance(200)
+                    Thread.sleep(500)
+                    advance(400)
+                    shot("1-written")
+                    println("SFXLOG snd-loadproblem-savefail $key: after the second try problem=${repo.loadProblem != null} saveFailed=${repo.saveFailed} original replaced=${File(dir, "library.json").readText() != broken}")
+                }
+            }
+        },
+
         // デュエルの上の帯（音・設定・ログの3つのボタン）と、歯車から開く設定のシート。
         "snd-header" to {
             engine

@@ -85,12 +85,40 @@ class LibraryRepository internal constructor(
      * 「読めなかったので初期データで始める」ことを、利用者が承知した。
      * ここで初めて、いまの状態（初期データと、その後の変更）を library.json に書く。
      * 読めなかった元のファイルの写し（library.broken-….json）は残る。
+     *
+     * [loadProblem] が消えるのは、書けたとき。書けなければ（端末の空きが無いなど）知らせは残り、
+     * 元のファイルにも再び触れなくなる。[saveFailed] が立つので、知らせの中でそれを伝え、もう一度押してもらう。
+     * （先に消してしまうと、何も書けていないのに知らせが消え、次の起動でまた同じ知らせが出る）
      */
     fun acknowledgeLoadProblem() {
         if (loadProblem == null) return
-        loadProblem = null
         holdWrites = false
         persist()
+    }
+
+    /**
+     * 最後に library.json へ書こうとして、書けなかったか（端末の空きが無い、など）。Compose の状態。
+     *
+     * true の間、画面に見えている変更はメモリーにしか無く、アプリを閉じると失われる。
+     * 次に何かを保存するとき（[retrySave] でも）まとめて書き直し、書けたら false に戻る。
+     * 保存の音や振動は、[awaitSaved] で書けたことを確かめてから出すこと。
+     */
+    var saveFailed: Boolean by mutableStateOf(false)
+        private set
+
+    /** 書けなかった変更を、もう一度書いてみる（「もう一度保存する」のボタンなど）。 */
+    fun retrySave() = persist()
+
+    /**
+     * 頼んである保存が全部終わるまで待ち、いま見えている状態が library.json に書けていれば true。
+     * 書く処理は裏で数ミリ秒で済むので、保存を押したあとに待ってから音を出しても遅れは感じない。
+     * 例: `scope.launch { if (repository.awaitSaved()) feedback.both(Sfx.SAVE, Haptic.CONFIRM) else … }`
+     *
+     * 読めなかったファイルの件（[loadProblem]）が片付く前は、書かないので false。
+     */
+    suspend fun awaitSaved(): Boolean {
+        awaitWrites()
+        return writtenLibrary === library
     }
 
     /** library.json への書き込みを止めているか（[loadProblem] が残っている間）。書く係のスレッドから読む。 */
@@ -234,9 +262,14 @@ class LibraryRepository internal constructor(
                 // 続けて変えたとき、古い状態が後から書かれて残ることを防ぐ。
                 val latest = pendingLibrary ?: return@withLock
                 if (latest === writtenLibrary) return@withLock
-                runCatching {
-                    writeAtomically(file, json.encodeToString(latest))
-                    writtenLibrary = latest
+                val written = runCatching { writeAtomically(file, json.encodeToString(latest)) }.isSuccess
+                // 書けなかったときは writtenLibrary を進めない。次の保存で、いちばん新しい状態をまた書く。
+                if (written) writtenLibrary = latest
+                if (saveFailed == written) saveFailed = !written
+                // 読めなかったファイルの件は、承知のあと初めて書けたところで片付く。
+                // 書けなければ知らせを残し、元のファイルを再び守る（もう一度承知してもらうまで書かない）。
+                if (loadProblem != null) {
+                    if (written) loadProblem = null else holdWrites = true
                 }
             }
         }
