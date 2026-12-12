@@ -25,6 +25,9 @@ class AiTurnPassThroughTest {
         val c = testController(versusAi = true)
         c.attach(this)
         val me = c.state.players[0]
+        // デッキの並びは毎回違う。CPU の引きがよいと、ターン4のうちに人のライフを削り切って決着し、ターン5が来ない
+        // （このテストの前提が崩れる。49ded0d でも40回に6回ほど）。人のライフを多めにして、決着で終わらないようにする。
+        me.life = 80_000
         // 人の墓地：「自分のドローフェイズに、このカードを除外してターンを終了する」（強制、1度だけ。誰も応答できない）。
         val sleeper = CardInstance(newId(), CardDef(id = newId(), name = "寝坊の兵", kind = CardKind.MONSTER, level = 4,
             effect = EffectText(locations = listOf(ActivationLocation.GRAVEYARD), noResponseFrom = PlayerRef.BOTH, clauses = listOf(EffectClause(
