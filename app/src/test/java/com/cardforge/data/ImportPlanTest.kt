@@ -372,4 +372,44 @@ class ImportPlanTest {
         assertNull(readImportFile(legacy).getOrThrow().notes.firstOrNull())
         assertFalse(card.effect!!.isEmpty)
     }
+
+    // -- 下見と取り込みが同じことを言う（r-data-04）-----------------------------------
+
+    @Test
+    fun `a file whose only news is an unused attribute does not claim to change nothing`() {
+        val repo = repoWith(Library(master = master, cards = listOf(monster("a", "A"))))
+        // 同じカードと、どのカードも使っていない属性「風」（library.json そのものや、手で書いたファイル）。
+        val file = CardExchange(
+            master = master.copy(attributes = listOf(dark, NamedEntry("attr-wind", "風"))),
+            cards = listOf(monster("a", "A"))
+        )
+        val plan = repo.planImport(exchangeText(file)).getOrThrow()
+        assertFalse("apply adds 風, so the plan must not say nothing changes", plan.changesNothing)
+        assertEquals("同じなので飛ばすカード1枚・新しい属性・種族など1個", plan.summary)
+        val before = repo.library
+        val summary = repo.applyImport(plan)
+        assertTrue(repo.library !== before)
+        assertEquals(listOf("闇", "風"), repo.library.master.attributes.map { it.name })
+        assertEquals("取り込みました：新しい属性・種族など1個。", summary.message)
+    }
+
+    @Test
+    fun `changesNothing is true exactly when importing everything leaves the library as it is`() {
+        val local = Library(master = master, cards = listOf(monster("a", "A"), monster("b", "B")), decks = listOf(Deck("d", "D", listOf("a", "b"))))
+        val files = listOf(
+            ImportFile(master = master, cards = local.cards, decks = local.decks),                          // まったく同じ
+            ImportFile(master = master, cards = listOf(monster("a", "A"))),                                 // 一部だけ、同じ
+            ImportFile(master = MasterData(attributes = listOf(NamedEntry("x", "ＬＩＧＨＴ")))),             // 属性だけ（新しい）
+            ImportFile(master = MasterData(attributes = listOf(NamedEntry("x", "闇")))),                     // 属性だけ（手元にある）
+            ImportFile(master = master, cards = listOf(monster("a", "A", atk = 1))),                        // 上書き
+            ImportFile(master = master, cards = listOf(monster("c", "C"))),                                 // 新しいカード
+            ImportFile(master = master, decks = listOf(Deck("d", "D", listOf("b", "a")))),                  // デッキの並びだけ
+            ImportFile(master = master.copy(counters = listOf(NamedEntry("k", "魔力"))), cards = local.cards) // 使っていないカウンター
+        )
+        files.forEachIndexed { i, file ->
+            val plan = planImport(local, file)
+            val unchanged = mergeImport(local, plan).library === local
+            assertEquals("file $i: ${plan.summary}", unchanged, plan.changesNothing)
+        }
+    }
 }

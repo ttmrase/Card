@@ -237,9 +237,17 @@ data class ImportPlan(
     val newDecks: List<DeckImport> get() = decks.filter { it.status == ImportStatus.NEW }
     val conflictDecks: List<DeckImport> get() = decks.filter { it.status == ImportStatus.CONFLICT }
 
-    /** 取り込んでも何も変わらないか（同じファイルを2回取り込んだときなど）。 */
+    /**
+     * 全部を取り込んでも何も変わらないか（同じファイルを2回取り込んだときなど）。[mergeImport] と同じ決まりで答える。
+     *
+     * ファイルの属性・種族・カテゴリ・カウンターで手元に無いものは、使うカードを取り込むかどうかに関わらず足す
+     * （以前から。ライブラリを丸ごと移すときに、まだカードに付けていない項目も持っていけるように）。
+     * それだけのファイルも「変わる」と答える（r-data-04: 以前はカードとデッキしか見ず「何も変わらない」と答えたのに、
+     * 取り込むと属性が増え、「元に戻す」も出ていた）。
+     */
     val changesNothing: Boolean
-        get() = cards.all { it.status == ImportStatus.SAME } && decks.all { it.status == ImportStatus.SAME }
+        get() = cards.all { it.status == ImportStatus.SAME } && decks.all { it.status == ImportStatus.SAME } &&
+            master.none { it.addedAs != null }
 
     /** 下見の1行まとめ。例: 「新しいカード12枚・上書きになるカード2枚・同じなので飛ばすカード3枚・新しいデッキ1個」 */
     val summary: String
