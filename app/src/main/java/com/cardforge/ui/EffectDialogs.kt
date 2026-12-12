@@ -1316,9 +1316,8 @@ fun CostDialog(
     var counterScope by remember {
         mutableStateOf((initial as? CounterCost)?.scope ?: CardScope(selfOnly = true))
     }
-    var counterId by remember {
-        mutableStateOf((initial as? CounterCost)?.counterId ?: master.counters.firstOrNull()?.id)
-    }
+    // 開いたコストの種類のまま（種類なしの「カウンター」も種類なしのまま）。EffectSection.kt の counterKindAtOpen。
+    var counterId by remember { mutableStateOf(counterKindAtOpen(initial, master)) }
     var counterAmount by remember {
         mutableStateOf<ValueSpec>((initial as? CounterCost)?.amountSpec ?: FixedValue(1))
     }

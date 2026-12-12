@@ -4,13 +4,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.cardforge.model.CardDef
-import com.cardforge.model.EffectBranch
-import com.cardforge.model.EffectClause
-import com.cardforge.model.MasterData
-import com.cardforge.model.stepUnits
+import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
+import com.cardforge.ui.ActionDialog
 import com.cardforge.ui.CardEditScreen
+import com.cardforge.ui.ConditionDialog
+import com.cardforge.ui.CostDialog
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -28,7 +27,10 @@ object EditorScenes {
         "editor-roundtrip" to { editorRoundTrip() },
         // さらに、効果の欄の項目（条件・コスト・制限・縛り・処理）を1つずつタップして編集ダイアログを開き、
         // 何も変えずに「決定」して保存し、カードが変わらないかを確かめる。項目ごとに PASS / FAIL を出す。
-        "editor-roundtrip-dialogs" to { editorRoundTripDialogs() }
+        "editor-roundtrip-dialogs" to { editorRoundTripDialogs() },
+        // コスト・条件・処理のダイアログを、いろいろな項目で直接開き、何も変えずに「決定」して、同じものが返るかを見る。
+        // 初期データに無い形（カウンターの種類を決めていないコストなど。r-data-02）も入れてある。
+        "editor-cost-roundtrip" to { editorCostRoundTrip() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -192,6 +194,92 @@ object EditorScenes {
         if (checked == 0) failures += "確かめた行が1つも無い"
         out.println("editor-roundtrip-dialogs: $knownFailures KNOWN-FAIL (不具合として報告済み)")
         finish("editor-roundtrip-dialogs", checked - knownFailures, failures)
+    }
+
+    // -----------------------------------------------------------------------
+
+    /**
+     * ダイアログのまま確かめる分の、分かっている不具合（直るまでは KNOWN、直ったら NOW-PASSES と出る）。
+     * 処理と条件のダイアログはこのレーンでは直せない（ui/EffectDialogs.kt の ActionDialog / ConditionDialog。
+     * requests/ui-track.md に、counterKindAtOpen を使う1行の直し方を書いた）。
+     */
+    private val KNOWN_ITEM_FAILURES = mapOf(
+        "処理 AddCounterAction 種類なし" to "ActionDialog が種類なしのカウンターを最初の種類に変える（r-data-02 の残り）",
+        "処理 RemoveCounterAction 種類なし" to "ActionDialog が種類なしのカウンターを最初の種類に変える（r-data-02 の残り）",
+        "条件 CounterCondition 種類なし" to "ConditionDialog が種類なしのカウンターを最初の種類に変える（r-data-02 の残り）"
+    )
+
+    private fun editorCostRoundTrip() {
+        val dark = NamedEntry("attr-dark", "闇")
+        val dragon = NamedEntry("race-dragon", "ドラゴン族")
+        val mana = NamedEntry("ctr-mana", "魔力カウンター")
+        val master = MasterData(attributes = listOf(dark), races = listOf(dragon), counters = listOf(mana))
+        val self = CardScope(selfOnly = true)
+        val items: List<Pair<String, Any>> = listOf(
+            "コスト DiscardCost 1" to DiscardCost(1),
+            "コスト DiscardCost 2 条件付き" to DiscardCost(2, listOf(KindFilter(CardKind.MONSTER))),
+            "コスト BanishFromGraveCost 1" to BanishFromGraveCost(1),
+            "コスト BanishFromGraveCost 2 条件付き" to BanishFromGraveCost(2, listOf(AttributeFilter(dark.id))),
+            "コスト PayLifeCost 1000" to PayLifeCost(1000),
+            "コスト PayLifeCost 数で決める" to PayLifeCost(
+                0, amountValue = CountValue(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, selection = SelectionMode.ALL), multiplier = 200)
+            ),
+            "コスト TributeCost 2 条件付き" to TributeCost(2, listOf(RaceFilter(dragon.id))),
+            "コスト MillCost 3" to MillCost(3),
+            "コスト MoveCost デッキ→除外 まで" to MoveCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, count = 2, upTo = true), MoveDestination.BANISHED),
+            "コスト DiscardSelfCost 除外" to DiscardSelfCost(banish = true),
+            "コスト DiscardSelfCost 墓地" to DiscardSelfCost(banish = false),
+            "コスト RevealCost" to RevealCost(),
+            "コスト CounterCost 種類あり" to CounterCost(self, counterId = mana.id, amount = 2),
+            // カウンターの種類を作る前に書いたコスト（種類なし＝ただの「カウンター」）。
+            "コスト CounterCost 種類なし" to CounterCost(self, counterId = null, amount = 2),
+            "処理 AddCounterAction 種類あり" to AddCounterAction(self, counterId = mana.id, amount = 2),
+            "処理 AddCounterAction 種類なし" to AddCounterAction(self, counterId = null, amount = 2),
+            "処理 RemoveCounterAction 種類なし" to RemoveCounterAction(self, counterId = null, amount = 1),
+            "条件 CounterCondition 種類あり" to CounterCondition(self, counterId = mana.id, value = 2),
+            "条件 CounterCondition 種類なし" to CounterCondition(self, counterId = null, value = 2)
+        )
+        var index by mutableStateOf(0)
+        var result: Any? = null
+        val failures = mutableListOf<String>()
+        var known = 0
+        scene("editor-cost-roundtrip", {
+            val item = items.getOrNull(index)?.second
+            if (item != null) key(index) {
+                when (item) {
+                    is Cost -> CostDialog(master = master, initial = item, onDismiss = {}, onConfirm = { result = it })
+                    is Action -> ActionDialog(initial = item, master = master, onDismiss = {}, onConfirm = { result = it })
+                    is Condition -> ConditionDialog(master = master, initial = item, onDismiss = {}, onConfirm = { result = it })
+                }
+            }
+        }) {
+            items.forEachIndexed { i, (label, item) ->
+                index = i
+                result = null
+                advance(300)
+                // 種類なしのカウンターのコストは、開いたときの見え方も撮っておく（種類の欄が空になる。UI 側への頼みごと）。
+                if (label == "コスト CounterCost 種類なし") shot("counter-none")
+                tapNow("決定")
+                advance(300)
+                val back = result
+                val problem = if (back == item) null else "$item → $back"
+                val knownProblem = KNOWN_ITEM_FAILURES[label]
+                when {
+                    knownProblem != null && problem != null -> {
+                        known++
+                        out.println("KNOWN-FAIL editor-cost-roundtrip $label: $knownProblem")
+                    }
+
+                    knownProblem != null -> out.println("NOW-PASSES editor-cost-roundtrip $label: KNOWN_ITEM_FAILURES から消してください")
+                    else -> report("editor-cost-roundtrip", label, problem, failures)
+                }
+                if (problem != null) shot("fail-${i + 1}")
+            }
+            index = items.size
+            advance(100)
+        }
+        out.println("editor-cost-roundtrip: $known KNOWN-FAIL (不具合として報告済み)")
+        finish("editor-cost-roundtrip", items.size - known, failures)
     }
 
     // -----------------------------------------------------------------------
