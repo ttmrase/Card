@@ -40,6 +40,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -392,6 +393,15 @@ interface AppNav {
 /** [AppRoot] の外（プレビューや、画面だけを置いた確認用の場面）では、呼んでも何も起きない。 */
 val LocalAppNav = staticCompositionLocalOf<AppNav> { NoAppNav }
 
+/**
+ * この画面が、上に重ねたもの（[AppNav.openHelp] で重ねた遊び方）に覆われていて、プレイヤーから見えていないか。
+ *
+ * 覆われている画面は、ダイアログ（別の窓なので、遊び方の上に出てしまう）を出さず、プレイヤーの代わりに
+ * 答えもしないで、覆いが外れるのを待つこと。デュエルの問い合わせは [DuelFx.settled] がこれを見て止めている。
+ * [AppRoot] の外では、いつも false。
+ */
+val LocalScreenCovered = compositionLocalOf { false }
+
 private object NoAppNav : AppNav {
     override fun openSettings() = Unit
     override fun openHelp(topic: HelpTopic) = Unit
@@ -489,7 +499,10 @@ internal fun AppShell(
                 // 箱はいつも置いておき、印だけを付け外しする。箱ごと出し入れすると下の画面が作り直されてしまう。
                 val covered = helpTopicOnTop != null && stack.isTop(entry)
                 Box(if (covered) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
-                    screen(entry, stack)
+                    // 覆われていることを画面にも知らせる。デュエルは、その間に来た問い合わせを遊び方の上に出さない。
+                    CompositionLocalProvider(LocalScreenCovered provides covered) {
+                        screen(entry, stack)
+                    }
                 }
             }
 

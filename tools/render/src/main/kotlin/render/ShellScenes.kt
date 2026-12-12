@@ -36,11 +36,24 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
+import com.cardforge.game.CardInstance
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.model.DrawAction
+import com.cardforge.model.EffectClause
+import com.cardforge.model.EffectText
+import com.cardforge.model.EventCondition
+import com.cardforge.model.GameEventType
+import com.cardforge.model.PlayerRef
+import com.cardforge.model.newId
 import com.cardforge.model.MasterData
 import com.cardforge.ui.AppNav
 import com.cardforge.ui.AppRoot
 import com.cardforge.ui.AppScreen
 import com.cardforge.ui.AppShell
+import com.cardforge.ui.DuelConfig
+import com.cardforge.ui.DuelController
+import com.cardforge.ui.DuelTable
 import com.cardforge.ui.HelpTopic
 import com.cardforge.ui.LocalAppNav
 import com.cardforge.ui.LocalMasterData
@@ -259,6 +272,39 @@ object ShellScenes {
             AppScreen(entry, stack, repo)
         }
     }
+
+    /**
+     * [AppWithNav] と同じ土台に、作り済みの [duel] を置く（デュエルの段では、その盤面を出す）。
+     * 場面から重なり（[NavStack]）と窓口（[AppNav]）に触れるよう、[onReady] で渡す。
+     */
+    @Composable
+    private fun ShellWithDuel(repo: LibraryRepository, duel: DuelController?, onReady: (AppNav, NavStack) -> Unit) {
+        AppShell(repo, null) { entry, stack ->
+            val nav = LocalAppNav.current
+            SideEffect { onReady(nav, stack) }
+            if (duel != null && entry.screen is Screen.Duel) {
+                DuelTable(duel, repo.library.master, onExit = { stack.pop(entry) }, onRematch = {})
+            } else {
+                AppScreen(entry, stack, repo)
+            }
+        }
+    }
+
+    /** 相手がドローしたとき「1枚ドローする」かを聞かれる【任意】のモンスター（相手のドローフェイズに必ず聞かれる）。 */
+    private fun lookout(): CardInstance = CardInstance(
+        newId(),
+        CardDef(
+            id = newId(), name = "見張りの兵", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000,
+            effect = EffectText(
+                clauses = listOf(
+                    EffectClause(
+                        conditions = listOf(EventCondition(event = GameEventType.CARD_DRAWN, who = PlayerRef.OPPONENT)),
+                        actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                    )
+                )
+            )
+        )
+    )
 
     /** 保存される状態のうち、段ごとの置き場（SaveableStateHolder）が持っている段の名前。 */
     private fun heldKeys(registry: SaveableStateRegistry): List<String> =
@@ -631,6 +677,63 @@ object ShellScenes {
                 shot("6-duel-asks")
                 note("exit question shown: ${exists("デュエルを中断して戻ります")}")
                 strip(scale = 0.3f)
+            }
+        },
+
+        // 相手のターンに遊び方を重ねていたら、自分への問い合わせは遊び方の上に出ず、閉じたところで出る。
+        // 以前は窓が遊び方の上に出て、遊び方の本文を押す（Android では端末の「戻る」も）だけで「いいえ」になった。
+        // （査読 r7 の場面 r7-help-over-confirm / r7-help-over-response を元にしたもの）
+        "shell-help-over-prompt" to {
+            for (kind in listOf("confirm", "response")) {
+                val repo = freshRepository()
+                val c = stagedDuel(repo, versusAi = true)
+                val me = c.state.players[0]
+                if (kind == "confirm") {
+                    me.monsterZones[0] = lookout()
+                } else {
+                    // 伏せた罠。相手の発動・召喚・攻撃に応答できる（選ぶ形の問い合わせ）。
+                    me.spellTrapZones[4] = CardInstance(
+                        newId(),
+                        CardDef(
+                            id = newId(), name = "待ち伏せ", kind = CardKind.TRAP,
+                            effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))
+                        )
+                    ).also { it.faceDown = true; it.setOnTurn = 1 }
+                }
+                val deck = repo.library.decks.first()
+                var nav: AppNav? = null
+                var stack: NavStack? = null
+                scene("shell-help-over-prompt-$kind", {
+                    SoundScenes.WithFeedback(repo) { ShellWithDuel(repo, c) { n, s -> nav = n; stack = s } }
+                }) {
+                    stack!!.push(Screen.DuelSetup); advance(400)
+                    stack!!.push(Screen.Duel(DuelConfig(deck.id, deck.id, "あなた", "CPU", true, 0))); advance(900)
+                    val handBefore = me.hand.size
+                    press("ターン終了"); advance(64)
+                    nav!!.openHelp(HelpTopic.RULES); advance(500)
+                    var guard = 0
+                    while (c.pendingPrompt == null && guard++ < 300) advance(100)
+                    val asked = c.pendingPrompt
+                    // 問い合わせが来てから十分に待っても、遊び方の上に窓は出ない。
+                    advance(3000)
+                    val buttons = listOf("はい", "いいえ", "発動しない", "決定").filter { exists(it) }
+                    note("$kind: question while the help is open: ${asked?.let { it::class.simpleName }} for player ${asked?.playerIndex}")
+                    note("$kind: 3 s later, buttons of the question over the help: $buttons (expected none), help on top: ${exists("お互いのライフ")}")
+                    shot("0-help-while-asked")
+                    // 遊び方の本文を押しても、問い合わせには答えない。
+                    tapAt(180f, 600f); advance(400)
+                    note("$kind: after a tap on the help text, the same question is still waiting: ${c.pendingPrompt === asked && asked != null}")
+                    // 端末の「戻る」は遊び方を閉じる。問い合わせはそこで出る。
+                    note("$kind: back handled: ${back()}"); advance(900)
+                    shot("1-help-closed")
+                    val shown = listOf("はい", "いいえ", "発動しない", "決定").filter { exists(it) }
+                    note("$kind: after closing the help the question is shown: $shown, still the same question: ${c.pendingPrompt === asked}")
+                    if (kind == "confirm") {
+                        press("はい"); advance(800)
+                        note("confirm: answered はい on the board: hand $handBefore -> ${me.hand.size} (expected +1 beyond the CPU's draws on my side: none)")
+                    }
+                    strip(scale = 0.3f)
+                }
             }
         },
 

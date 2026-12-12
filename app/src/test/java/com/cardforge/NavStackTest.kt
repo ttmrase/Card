@@ -1,6 +1,10 @@
 package com.cardforge
 
+import com.cardforge.game.BoardSignalKind
+import com.cardforge.game.GameState
+import com.cardforge.game.PlayerState
 import com.cardforge.ui.DuelConfig
+import com.cardforge.ui.DuelFx
 import com.cardforge.ui.HelpTopic
 import com.cardforge.ui.NavStack
 import com.cardforge.ui.Screen
@@ -222,5 +226,22 @@ class NavStackTest {
         // 何も抱えていない画面。遊び方はふつうの画面として開く。
         listOf(Screen.Home, Screen.CardList, Screen.DeckList, Screen.MasterData, Screen.Help(HelpTopic.RULES))
             .forEach { assertFalse("$it", holdsWorkInProgress(it)) }
+    }
+
+    @Test
+    fun aDuelCoveredByTheGuideAsksNothingUntilTheGuideCloses() {
+        // デュエルの上に遊び方を重ねている間に来た問い合わせは、遊び方の上に窓を出さない。
+        // 以前は窓が遊び方の上に出て、遊び方を閉じようとした「戻る」で「いいえ」と答えてしまった。
+        val state = GameState(listOf(PlayerState(0, "A"), PlayerState(1, "B")))
+        val fx = DuelFx(state)
+        assertTrue("an idle board is settled", fx.settled)
+        fx.covered = true
+        assertFalse("a covered board must not be settled, so no question is shown over the guide", fx.settled)
+        assertTrue("covering does not hold the effects back", fx.idle)
+        fx.covered = false
+        assertTrue(fx.settled)
+        // 演出が残っていれば、覆いを外しても演出の区切りを待つのは前と同じ。
+        state.signal(BoardSignalKind.DRAW, "d", playerIndex = 0, amount = 1)
+        assertFalse(fx.settled)
     }
 }
