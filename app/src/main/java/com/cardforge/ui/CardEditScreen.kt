@@ -95,7 +95,8 @@ fun CardEditScreen(
             error = "カード名を入力してください。"
             return
         }
-        val saved = card.copy(name = card.name.trim())
+        // 保存する形（前後の空白を除いた名前）。保存前の確かめ（checkBeforeSave）も同じ形を見る。
+        val saved = card.asSaved()
         repository.upsertCard(saved)
         finish(saved)
     }

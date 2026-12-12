@@ -99,12 +99,37 @@ class DeckNameLimitTest {
 
     @Test
     fun `names are compared exactly, as the engine does`() {
-        // 前後の空白が違う名前は、エンジンの「同名カード」でも別のカード（validateCard は「同じ名前」と注意する）。
+        // 前後の空白が違う名前は、エンジンの「同名カード」でも別のカード。カードの確かめ（validateCard）も同じ比べ方をする
+        // （レビュー b4 F8: 以前は「同じ名前のカードが他に1枚あります。…同じカードとして数えられます」と注意していた）。
         val spaced = scroll.copy(id = "spaced", name = "知識の巻物 ")
         val lib = seed.copy(cards = seed.cards + spaced)
         val deck = Deck("d", "d", others + listOf(scroll.id, scroll.id, scroll.id, spaced.id))
         assertTrue(lib.deckProblems(deck).none { it.kind == DeckProblemKind.TOO_MANY_COPIES })
         assertNull(lib.whyCannotAdd(Deck("d", "d", List(3) { scroll.id }), spaced.id))
+        assertTrue(validateCard(spaced, lib.master, lib).none { it.message.contains("同じ名前") })
+        assertTrue(validateCard(scroll, lib.master, lib).none { it.message.contains("同じ名前") })
+    }
+
+    @Test
+    fun `the editor's duplicate-name warning agrees with the deck count, for the name the editor saves`() {
+        // 名前そのものが同じなら、注意が出て、デッキも2つを合わせて数える。
+        val sameName = validateCard(twin, library.master, library).filter { it.target == IssueTarget.Field(CardField.NAME) }
+        assertEquals(listOf("同じ名前のカードが他に1枚あります。「同名カード」の回数制限などで、同じカードとして数えられます。別のカードにするなら名前を変えてください。"),
+            sameName.map { it.message })
+        assertTrue(library.deckProblems(twinDeck).any { it.kind == DeckProblemKind.TOO_MANY_COPIES })
+
+        // 編集画面で「知識の巻物 」と打って保存すると、前後の空白を除いた「知識の巻物」になる。保存前の確かめはその名前で注意し、
+        // 保存したカードはデッキでも同じ名前として数えられる。
+        val typed = scroll.copy(id = "typed", name = "知識の巻物 ")
+        val check = checkBeforeSave(typed, seed)
+        assertTrue(check.warnings.any { it.target == IssueTarget.Field(CardField.NAME) && it.message.contains("同じ名前のカードが他に1枚") })
+        val saved = typed.asSaved()
+        assertEquals("知識の巻物", saved.name)
+        val afterSave = seed.copy(cards = seed.cards + saved)
+        val deck = Deck("d", "d", others + listOf(scroll.id, scroll.id, saved.id, saved.id))
+        assertTrue(afterSave.deckProblems(deck).any { it.kind == DeckProblemKind.TOO_MANY_COPIES })
+        // 変える所の無いカードは、そのまま（同じオブジェクト）。
+        assertSame(scroll, scroll.asSaved())
     }
 
     @Test

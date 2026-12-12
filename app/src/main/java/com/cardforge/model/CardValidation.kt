@@ -198,9 +198,17 @@ data class SaveCheck(val issues: List<CardIssue>) {
 /**
  * 保存ボタンから呼ぶ確認。`val check = checkBeforeSave(card, repository.library)`。
  * [SaveCheck.canSave] が false のときは保存せず、[SaveCheck.first] の場所を見せる。
+ * 確かめるのは保存される形（[asSaved]）。打った名前の後ろに空白があっても、保存すると同じ名前になるカードには
+ * 「同じ名前」と注意する。
  */
 fun checkBeforeSave(card: CardDef, library: Library): SaveCheck =
-    SaveCheck(validateCard(card, library.master, library))
+    SaveCheck(validateCard(card.asSaved(), library.master, library))
+
+/** 編集画面が保存する形。カード名の前後の空白を除く（ほかは書いたまま）。 */
+fun CardDef.asSaved(): CardDef {
+    val trimmed = name.trim()
+    return if (trimmed == name) this else copy(name = trimmed)
+}
 
 /**
  * カードを確かめ、見つかった問題を「保存できない」ものから順に返す。
@@ -261,8 +269,11 @@ private class CardChecker(
         if (card.name.isBlank()) {
             blocking(name, "カード名が空です。カード名を入力してください。")
         } else {
-            // エンジンは「同名カード」の回数制限や「1枚しか存在できない」を名前で数える。
-            val same = library.cards.filter { it.id != card.id && it.name.trim() == card.name.trim() }
+            // エンジンは「同名カード」の回数制限や「1枚しか存在できない」を名前で数える。比べ方はエンジン（limitKey）と
+            // デッキの「同名カードは3枚まで」（data/DeckCheck.kt）と同じく、名前そのもの。以前は前後の空白を無視して比べ、
+            // 「知識の巻物 」（取り込んだ古いカードなど）にも「同じカードとして数えられます」と言っていたが、デッキにも
+            // エンジンにも別のカードだった。編集画面が保存する名前（前後の空白を除く）で比べるのは [checkBeforeSave]。
+            val same = library.cards.filter { it.id != card.id && it.name == card.name }
             if (same.isNotEmpty()) {
                 warning(
                     name,
