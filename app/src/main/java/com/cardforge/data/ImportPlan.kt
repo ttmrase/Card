@@ -179,7 +179,12 @@ data class CardImport(
     /** 上書きすると何が変わるか（[ImportStatus.CONFLICT] のときだけ）。例: 「攻撃力が 1500 から 1800 に変わります」 */
     val differences: List<String> = emptyList(),
     /** 新しいカードと同じ名前の、手元の別のカード（同名カードの扱いに関わるので知らせる）。 */
-    val sameNameAs: CardDef? = null
+    val sameNameAs: CardDef? = null,
+    /**
+     * 手元のカードと、イラストの中身が同じか（どちらにも絵が無いときも true）。
+     * 同じなら、上書きしても手元の絵のファイルをそのまま使う（同じ絵の写しを増やさない）。
+     */
+    val sameImage: Boolean = false
 )
 
 data class DeckImport(
@@ -318,9 +323,12 @@ fun planImport(
             val sameImage = if (imageIn == null || imageHere == null) imageIn == null && existing.imagePath == null
             else imageIn.contentEquals(imageHere)
             if (sameImage && incoming.copy(imagePath = null) == existing.copy(imagePath = null)) {
-                CardImport(incoming, ImportStatus.SAME, existing)
+                CardImport(incoming, ImportStatus.SAME, existing, sameImage = true)
             } else {
-                CardImport(incoming, ImportStatus.CONFLICT, existing, describeCardChanges(existing, incoming, names, sameImage))
+                CardImport(
+                    incoming, ImportStatus.CONFLICT, existing, describeCardChanges(existing, incoming, names, sameImage),
+                    sameImage = sameImage
+                )
             }
         }
     }
@@ -435,14 +443,26 @@ data class ImportMerge(
     val unusedImages: List<String>
 )
 
-/** この取り込みで書く必要のあるイラスト（ファイルの中の鍵）。取り込まれるカードの絵だけ。 */
+/**
+ * この取り込みで書く必要のあるイラスト（ファイルの中の鍵）。取り込まれるカードの絵だけ。
+ * 上書きするカードの絵が手元と同じ中身なら書かない（手元のファイルをそのまま使う。r-data-06:
+ * 以前は同じ絵でも新しいファイルを書き、古いファイルが残って、取り込むたびに写しが増えていた）。
+ */
 fun ImportPlan.imageKeysToWrite(choices: ImportChoices): List<String> = cards.filter { plan ->
     plan.incoming.imagePath != null && choices.cardSelected(plan.incoming.id) && when (plan.status) {
         ImportStatus.NEW -> true
         ImportStatus.SAME -> false
-        ImportStatus.CONFLICT -> choices.forCard(plan.incoming.id) != ConflictChoice.SKIP
+        ImportStatus.CONFLICT -> when (choices.forCard(plan.incoming.id)) {
+            ConflictChoice.SKIP -> false
+            ConflictChoice.OVERWRITE -> !plan.keepsLocalImage
+            ConflictChoice.KEEP_BOTH -> true
+        }
     }
 }.mapNotNull { it.incoming.imagePath }.distinct()
+
+/** 上書きするとき、手元の絵のファイルをそのまま使うか（絵の中身が同じ）。 */
+private val CardImport.keepsLocalImage: Boolean
+    get() = sameImage && existing != null
 
 /**
  * 下見 [plan] と扱い [choices] から、取り込んだ後のライブラリを作る。
@@ -493,8 +513,10 @@ fun mergeImport(
             ImportStatus.CONFLICT -> when (choices.forCard(incoming.id)) {
                 ConflictChoice.SKIP -> skipped++
                 ConflictChoice.OVERWRITE -> {
+                    // 絵の中身が同じなら、手元のファイルをそのまま指す（新しいファイルは書いていない）。
+                    val card = if (item.keepsLocalImage) incoming.copy(imagePath = item.existing?.imagePath) else withImage(incoming)
                     val index = cards.indexOfFirst { it.id == incoming.id }
-                    if (index >= 0) cards[index] = withImage(incoming) else cards += withImage(incoming)
+                    if (index >= 0) cards[index] = card else cards += card
                     imported += incoming.id; overwritten++
                 }
                 ConflictChoice.KEEP_BOTH -> {

@@ -242,4 +242,70 @@ class ImageReleaseTest {
         assertEquals(list, ImagePathsSaver.restore(with(ImagePathsSaver) { scope.save(list) }!!))
         assertEquals(emptyList<String>(), ImagePathsSaver.restore(with(ImagePathsSaver) { scope.save(emptyList()) }!!))
     }
+
+    // -- 取り込み（r-data-06）---------------------------------------------------
+
+    @Test
+    fun `re-importing a card whose picture did not change keeps the picture file it has`() {
+        dir = folder.newFolder()
+        val p = picture("p.jpg", 5, 6, 7)
+        val x = monster("x", "X", p)
+        val repo = repoWith(Library(cards = listOf(x)))
+        val text = repo.exportAll()
+        repo.upsertCard(x.copy(atk = 1))   // 手元で攻撃力だけ変えた
+        repo.flush()
+        val plan = repo.planImport(text).getOrThrow()
+        assertEquals(ImportStatus.CONFLICT, plan.cards.single().status)
+        assertEquals(listOf("攻撃力が1から0に変わります"), plan.cards.single().differences)
+        repo.applyImport(plan)
+        assertTrue(repo.saved())
+        repo.flush()
+        assertEquals(0, repo.library.card("x")!!.atk)
+        assertEquals("the card keeps its own file", p.absolutePath, repo.library.card("x")!!.imagePath)
+        assertEquals(listOf("p.jpg"), imageDir.list()!!.toList())
+        // 戻しても、絵はそのまま。
+        assertTrue(repo.undo())
+        repo.flush()
+        assertEquals(listOf("p.jpg"), imageDir.list()!!.toList())
+        assertEquals(1, repo.library.card("x")!!.atk)
+    }
+
+    @Test
+    fun `keep both still gives the imported copy its own file`() {
+        dir = folder.newFolder()
+        val p = picture("p.jpg", 5, 6, 7)
+        val x = monster("x", "X", p)
+        val repo = repoWith(Library(cards = listOf(x)))
+        val text = repo.exportAll()
+        repo.upsertCard(x.copy(atk = 1))
+        val plan = repo.planImport(text).getOrThrow()
+        repo.applyImport(plan, ImportChoices(cards = mapOf("x" to ConflictChoice.KEEP_BOTH)))
+        repo.flush()
+        val copy = repo.library.cards.last()
+        assertEquals("X（2）", copy.name)
+        assertNotEquals(p.absolutePath, copy.imagePath)
+        assertEquals(p.readBytes().toList(), File(copy.imagePath!!).readBytes().toList())
+        assertEquals(p.absolutePath, repo.library.card("x")!!.imagePath)
+    }
+
+    @Test
+    fun `a picture replaced by an import is removed once the import can no longer be undone`() {
+        dir = folder.newFolder()
+        val old = picture("old.jpg", 9, 9, 9)
+        val x = monster("x", "X", old)
+        val repo = repoWith(Library(cards = listOf(x, monster("y", "Y"))))
+        val file = CardExchange(
+            cards = listOf(x.copy(atk = 2000, imagePath = "/other/device/p.jpg")),
+            images = mapOf("/other/device/p.jpg" to encodeImage(byteArrayOf(1, 2, 3)))
+        )
+        repo.applyImport(repo.planImport(fileJson.encodeToString(CardExchange.serializer(), file)).getOrThrow())
+        assertTrue(repo.saved())
+        repo.flush()
+        val now = repo.library.card("x")!!.imagePath!!
+        assertTrue("kept while the import can be undone", old.exists())
+        repo.forgetUndo()
+        repo.flush()
+        assertFalse(old.exists())
+        assertEquals(listOf(File(now).name), imageDir.list()!!.toList())
+    }
 }
