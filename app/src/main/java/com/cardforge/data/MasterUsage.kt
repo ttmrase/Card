@@ -6,7 +6,6 @@ import com.cardforge.model.EffectPreset
 import com.cardforge.model.Library
 import com.cardforge.model.MasterData
 import com.cardforge.model.NamedEntry
-import com.cardforge.model.newId
 
 // ===========================================================================
 // 属性・種族・カテゴリ・カウンター（マスターデータ）の、使われ方と名前の決まり（lib-18 の中身の部分）。
@@ -149,14 +148,24 @@ fun cleanMasterName(name: String): String = name.trim { it.isWhitespace() || it 
  * カードの参照はどれも1つ目を指していた（名前を出すときも1つ目が見つかる）ので、2つ目以降を新しい ID に
  * しても、カードの見た目も動きも変わらない。重なったままだと、1つを消すと両方消え、1つの名前を変えると
  * 両方変わってしまう。重なりが無ければ同じものを返す。
+ *
+ * 新しい ID は元の ID から決まる（「元の ID~2」「~3」…。どの種類の項目とも重ならない番号）。読み込みだけでは
+ * ファイルを書き直さないので、起動のたびに同じ ID にならないと、アプリが裏で終了されて戻ってきたカード編集の
+ * 下書きや、別の起動で書き出したファイルが、その項目を見失う（r-data-03。以前は起動ごとに乱数の ID だった）。
  */
 fun MasterData.withUniqueIds(): MasterData {
+    val taken = MasterKind.entries.flatMapTo(HashSet()) { kind -> entries(kind).map { it.id } }
     var result = this
     MasterKind.entries.forEach { kind ->
         val list = result.entries(kind)
         if (list.map { it.id }.toSet().size == list.size) return@forEach
         val seen = mutableSetOf<String>()
-        result = result.withEntries(kind, list.map { if (seen.add(it.id)) it else it.copy(id = newId()) })
+        result = result.withEntries(kind, list.map { entry ->
+            if (seen.add(entry.id)) return@map entry
+            var n = 2
+            while ("${entry.id}~$n" in taken) n++
+            entry.copy(id = "${entry.id}~$n").also { taken += it.id }
+        })
     }
     return result
 }

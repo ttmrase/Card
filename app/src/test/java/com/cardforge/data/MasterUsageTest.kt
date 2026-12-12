@@ -230,4 +230,49 @@ class MasterUsageTest {
         val plain = sample().master
         assertSame(plain, plain.withUniqueIds())
     }
+
+    @Test
+    fun `split ids are the same on every launch, so drafts and exports keep pointing at the entry`() {
+        // r-data-03: 2つ目以降に起動のたびに別の乱数の ID を振っていたので、アプリが裏で終了されて戻ってきた
+        // カード編集の下書き（選んだ属性の ID を持っている）が「選んでいた属性は削除されています」になっていた。
+        val dir = folder.newFolder()
+        val card = CardDef(id = "x", name = "X", kind = CardKind.MONSTER, attributeId = "same")
+        val doubled = Library(
+            master = MasterData(attributes = listOf(NamedEntry("same", "闇"), NamedEntry("same", "光"))),
+            cards = listOf(card)
+        )
+        File(dir, "library.json").writeText(fileJson.encodeToString(Library.serializer(), doubled))
+        fun launch() = LibraryRepository(dir, null, CoroutineScope(SupervisorJob() + Dispatchers.IO)).also {
+            it.load()
+            runBlocking { it.awaitWrites() }
+        }
+        val first = launch()
+        val lightId = first.library.master.attributes[1].id
+        val draft = CardDef(id = "new", name = "新", kind = CardKind.MONSTER, attributeId = lightId)
+        // 読み込んだだけでは書き直さない（ファイルの ID は重なったまま）。
+        assertEquals(listOf("same", "same"), fileJson.decodeFromString(Library.serializer(), File(dir, "library.json").readText())
+            .master.attributes.map { it.id })
+
+        val second = launch()
+        assertEquals(first.library.master, second.library.master)
+        assertEquals("光", second.library.master.attributes.first { it.id == lightId }.name)
+        assertTrue(validateCard(draft, second.library.master, second.library).none { it.message.startsWith("選んでいた属性は削除されています") })
+    }
+
+    @Test
+    fun `split ids never collide with another entry of any kind`() {
+        val master = MasterData(
+            attributes = listOf(NamedEntry("a", "闇"), NamedEntry("a", "光"), NamedEntry("a", "風")),
+            races = listOf(NamedEntry("a~2", "ドラゴン族")),
+            categories = listOf(NamedEntry("c", "X"), NamedEntry("c", "Y"))
+        )
+        val fixed = master.withUniqueIds()
+        assertEquals(fixed, master.withUniqueIds())
+        val all = fixed.attributes + fixed.races + fixed.categories + fixed.counters
+        assertEquals(all.size, all.map { it.id }.toSet().size)
+        assertEquals("a", fixed.attributes[0].id)
+        assertEquals(listOf("闇", "光", "風"), fixed.attributes.map { it.name })
+        assertEquals("a~2", fixed.races.single().id)
+        assertEquals("c", fixed.categories[0].id)
+    }
 }
