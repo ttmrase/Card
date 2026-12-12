@@ -14,8 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.MasterKind
+import com.cardforge.data.entries
 import com.cardforge.model.NamedEntry
-import com.cardforge.model.newId
 
 /**
  * 属性・種族・カテゴリを自由に作成／編集／削除する画面。
@@ -81,11 +81,15 @@ fun MasterDataScreen(
         NameInputDialog(
             title = if (entry == null) "${kind.label}を追加" else "${kind.label}の名前を変更",
             initial = initial,
+            // 同じ種類に同じ名前があれば、入力欄の下で知らせて保存させない（lib-18）。
+            existingNames = master.entries(kind).filter { it.id != entry?.id }.map { it.name },
             onDismiss = { editing = null },
             onConfirm = { name ->
-                val updated = entry?.copy(name = name) ?: NamedEntry(newId(), name)
-                repository.updateMaster(applyEntry(repository, kind, updated, entry != null))
-                editing = null
+                // 全角・半角や大文字・小文字だけが違う同じ名前（「ＬＩＧＨＴ」と「Light」）もここで止まる。
+                // そのときはダイアログを開いたままにする（何も書き換えない）。
+                val result = if (entry == null) repository.addMasterEntry(kind, name)
+                else repository.renameMasterEntry(kind, entry.id, name)
+                if (result.isSuccess) editing = null
             }
         )
     }
@@ -101,23 +105,6 @@ fun MasterDataScreen(
             },
             onDismiss = { pendingDelete = null }
         )
-    }
-}
-
-private fun applyEntry(
-    repository: LibraryRepository,
-    kind: MasterKind,
-    entry: NamedEntry,
-    isUpdate: Boolean
-) = repository.library.master.let { master ->
-    fun merge(list: List<NamedEntry>) =
-        if (isUpdate) list.map { if (it.id == entry.id) entry else it } else list + entry
-
-    when (kind) {
-        MasterKind.ATTRIBUTE -> master.copy(attributes = merge(master.attributes))
-        MasterKind.RACE -> master.copy(races = merge(master.races))
-        MasterKind.CATEGORY -> master.copy(categories = merge(master.categories))
-        MasterKind.COUNTER -> master.copy(counters = merge(master.counters))
     }
 }
 

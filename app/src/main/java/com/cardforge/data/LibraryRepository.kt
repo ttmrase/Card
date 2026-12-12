@@ -209,7 +209,11 @@ class LibraryRepository internal constructor(
     }
 
     private fun migrated(library: Library): Library =
-        library.copy(cards = library.cards.map(LegacyMigration::migrate))
+        library.copy(
+            // 以前の取り込みで ID が重なった属性などは、2つ目以降を別の ID にする（MasterData.withUniqueIds）。
+            master = library.master.withUniqueIds(),
+            cards = library.cards.map(LegacyMigration::migrate)
+        )
 
     /**
      * 読めなかった library.json の写しを library.broken-<日時>.json として残し、その名前を返す。
@@ -431,23 +435,45 @@ class LibraryRepository internal constructor(
     }
 
     /**
+     * マスター項目を足す。同じ種類に同じ名前（[checkName] の決まり）があれば足さず、理由を返す。
+     * 例: `repository.addMasterEntry(MasterKind.RACE, name).onFailure { show(it.message) }`
+     */
+    fun addMasterEntry(kind: MasterKind, name: String): Result<NamedEntry> {
+        val master = library.master
+        master.checkName(kind, name)?.let { return Result.failure(MasterNameError(it)) }
+        val entry = NamedEntry(newId(), cleanMasterName(name))
+        update { it.copy(master = master.withEntries(kind, master.entries(kind) + entry)) }
+        return Result.success(entry)
+    }
+
+    /**
+     * マスター項目の名前を変える。カードは ID で指しているので、使っているカードの表示も変わる。
+     * 同じ種類のほかの項目と同じ名前（[checkName] の決まり）なら変えず、理由を返す。
+     */
+    fun renameMasterEntry(kind: MasterKind, entryId: String, name: String): Result<NamedEntry> {
+        val master = library.master
+        val entry = master.entries(kind).firstOrNull { it.id == entryId }
+            ?: return Result.failure(MasterNameError("その${kind.label}は、もうありません。"))
+        master.checkName(kind, name, renaming = entryId)?.let { return Result.failure(MasterNameError(it)) }
+        val renamed = entry.copy(name = cleanMasterName(name))
+        if (renamed == entry) return Result.success(entry)
+        update { it.copy(master = master.withEntries(kind, master.entries(kind).map { e -> if (e.id == entryId) renamed else e })) }
+        return Result.success(renamed)
+    }
+
+    /**
      * マスター項目を削除し、それを参照しているカード側の参照も掃除する。元に戻せる（[undo]）。
+     *
+     * カードの属性・種族は「なし」に、カテゴリはカードから外す（同じカテゴリが2回入っていても全部）。
+     * 効果の中の参照（「闇属性の」など）は残す: 消すと条件が無くなって「どのカードでも」に広がってしまうため。
+     * 残った参照は当てはまるカードが無くなり、文では「－」、カウンターは「カウンター」と出る（カウンターの動きは同じ）。
+     * 何が起きるかは `library.masterUsage(kind, id)?.deletionLines` で、消す前に見せられる。
      */
     fun deleteMasterEntry(kind: MasterKind, entryId: String) {
         val before = library
         val master = before.master
-        val entry = when (kind) {
-            MasterKind.ATTRIBUTE -> master.attributes
-            MasterKind.RACE -> master.races
-            MasterKind.CATEGORY -> master.categories
-            MasterKind.COUNTER -> master.counters
-        }.firstOrNull { it.id == entryId } ?: return
-        val newMaster = when (kind) {
-            MasterKind.ATTRIBUTE -> master.copy(attributes = master.attributes.filterNot { it.id == entryId })
-            MasterKind.RACE -> master.copy(races = master.races.filterNot { it.id == entryId })
-            MasterKind.CATEGORY -> master.copy(categories = master.categories.filterNot { it.id == entryId })
-            MasterKind.COUNTER -> master.copy(counters = master.counters.filterNot { it.id == entryId })
-        }
+        val entry = master.entries(kind).firstOrNull { it.id == entryId } ?: return
+        val newMaster = master.withEntries(kind, master.entries(kind).filterNot { it.id == entryId })
         val newCards = before.cards.map { card ->
             when (kind) {
                 MasterKind.ATTRIBUTE ->
@@ -456,9 +482,10 @@ class LibraryRepository internal constructor(
                 MasterKind.RACE ->
                     if (card.raceId == entryId) card.copy(raceId = null) else card
 
+                // 以前は `categoryIds - entryId` で、2つ入っていると1つ残り、消した項目を指したままになった。
                 MasterKind.CATEGORY ->
                     if (entryId in card.categoryIds)
-                        card.copy(categoryIds = card.categoryIds - entryId)
+                        card.copy(categoryIds = card.categoryIds.filterNot { it == entryId })
                     else card
 
                 // カウンターの種類はカード本体には載らないので、そのまま。
@@ -679,6 +706,9 @@ class LibraryRepository internal constructor(
         const val BROKEN_PREFIX = "library.broken-"
     }
 }
+
+/** 属性などの名前が付けられなかった。message は画面にそのまま出せる文。 */
+class MasterNameError(message: String) : Exception(message)
 
 /** 保存してあったカードデータを読めなかったときの状況。 */
 data class LoadProblem(
