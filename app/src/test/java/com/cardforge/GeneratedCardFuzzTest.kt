@@ -36,6 +36,47 @@ class GeneratedCardFuzzTest {
         assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
     }
 
+    /**
+     * もっと広い自己対戦（[rg2Game]：CPU・絞ったデッキ・長い対戦、持ち主・見せたカード・一覧と発動の食い違いも見る）を、
+     * レビュー b3 の2回目（r-engine-generated-2）が不具合を見つけた種で回す。どれも 49ded0d では決まりを破っていた：
+     * 5191004・5119002・5237002・5333001・5493004（見せたカードの印が、動いた先に残る。RGX-6 と、手札で見せた魔法を
+     * 発動して場へ出したとき）、5237001（「手札を2枚見せる」コストの魔法が、一覧に出たのに断られる。RGX-7）、
+     * 5011001（「カードを発動する」が置いたカードを戻す。RGX-3 のきっかけ）。
+     * activate-card-put-back は記録だけ（その場で発動できないカードを選べば、元の場所へ戻すのが決まり）。
+     */
+    @Test
+    fun `wider self-play on the seeds that found review b3 second-pass bugs`() {
+        val seeds = listOf(5191004L, 5237001L, 5119002L, 5237002L, 5333001L, 5493004L, 5011001L)
+        val soft = tolerated + "activate-card-put-back"
+        val broken = seeds.flatMap { seed ->
+            val (game, r) = rg2Game(seed / 1000, (seed % 1000).toInt())
+            r.violations.filter { it.kind !in soft }.map { "$game seed=${r.seed}: ${it.kind}: ${it.detail.take(400)}" }
+        }
+        assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
+    }
+
+    /**
+     * もっと広い自己対戦を長く回す。環境変数 R2_SETS があるときだけ。報告は RG_OUT（既定 build/rg2-report.txt）。
+     * 例：`R2_FIRST=5001 R2_SETS=300 R2_GAMES=5 ./gradlew :app:testDebugUnitTest --tests 'com.cardforge.GeneratedCardFuzzTest'`
+     * （R2_TURNS・R2_LONG・R2_SCAN も読む）。
+     */
+    @Test
+    fun `wider generated-card run`() {
+        fun env(name: String) = System.getenv(name) ?: System.getProperty(name.lowercase().replace('_', '.'))
+        assumeTrue("set R2_SETS to run", env("R2_SETS") != null)
+        val out = File(env("RG_OUT") ?: "build/rg2-report.txt")
+        runRg2(
+            firstSet = (env("R2_FIRST") ?: "5001").toLong(),
+            sets = env("R2_SETS")!!.toInt(),
+            games = (env("R2_GAMES") ?: "5").toInt(),
+            maxTurns = (env("R2_TURNS") ?: "40").toInt(),
+            longTurns = (env("R2_LONG") ?: "150").toInt(),
+            scanEvery = (env("R2_SCAN") ?: "3").toInt(),
+            out = out
+        )
+        println("rg2 report: ${out.absolutePath}")
+    }
+
     @Test
     fun `generated cards, larger run`() {
         fun env(name: String) = System.getenv(name) ?: System.getProperty(name.lowercase().replace('_', '.'))
