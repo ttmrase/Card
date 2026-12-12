@@ -188,8 +188,9 @@ class ExportContentsTest {
         val (base, deck) = StressLibrary.build()
         // 絵の付いたカードとトークンも混ぜる。
         val images = folder.newFolder("pictures")
-        val picture = File(images, "maker.jpg").apply { writeBytes(ByteArray(300) { (it * 7).toByte() }) }
-        val tokenPicture = File(images, "token.png").apply { writeBytes(ByteArray(90) { (it * 3 + 1).toByte() }) }
+        // 本物の小さな絵（取り込みは描ける形式でない絵を書かない）。
+        val picture = File(images, "maker.jpg").apply { writeBytes(tinyPng(*ByteArray(30) { (it * 7).toByte() })) }
+        val tokenPicture = File(images, "token.png").apply { writeBytes(tinyPng(*ByteArray(9) { (it * 3 + 1).toByte() })) }
         val library = base.copy(cards = base.cards.map {
             when {
                 it.name == "石ころ遊び" -> it.copy(imagePath = picture.absolutePath)

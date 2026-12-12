@@ -447,9 +447,9 @@ class ImportRobustnessTest {
             "/a/broken.png" to "!!!!"
         )
         val file = readImportFile(exchange(cards, images = images)).getOrThrow()
-        // 読めないもの・大きすぎるものは付けない。読めるが絵の形式でないものは以前どおり書く（端末で描けなければ絵の無いカード）。
-        assertEquals(setOf("/a/good.png", "/a/text.png"), file.images.keys)
-        assertTrue(file.notes.joinToString(), file.notes.any { "イラスト2枚" in it })
+        // 読めないもの・大きすぎるもの・読めるが絵の形式でないもの（アプリが描けない）は付けない（b9: 以前は書いていた）。
+        assertEquals(setOf("/a/good.png"), file.images.keys)
+        assertTrue(file.notes.joinToString(), file.notes.any { "イラスト3枚" in it })
         val dir = folder.newFolder()
         val repo = repoWith(Library(), dir)
         val plan = repo.planImport(exchange(cards, images = images)).getOrThrow()
@@ -457,11 +457,10 @@ class ImportRobustnessTest {
         assertEquals(5, summary.addedCards)
         val stored = repo.library.cards.associateBy { it.id }
         assertNotNull(stored.getValue("good").imagePath)
-        assertNotNull(stored.getValue("text").imagePath)
-        listOf("big", "broken", "none").forEach { assertEquals(it, null, stored.getValue(it).imagePath) }
+        listOf("text", "big", "broken", "none").forEach { assertEquals(it, null, stored.getValue(it).imagePath) }
         repo.flush()
         val written = File(dir, "images").listFiles()!!.map { it.readBytes() }
-        assertEquals(2, written.size)
+        assertEquals(1, written.size)
         assertTrue(written.any { it.contentEquals(png(1)) })
     }
 

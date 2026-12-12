@@ -35,7 +35,11 @@ class ValueKindTest {
     fun `picking the kind that is already chosen keeps every value`() {
         configured.forEach { spec ->
             val kind = ValueKind.of(spec)
-            assertSame("「${kind.label}」を選び直した: $spec", spec, kind.create(spec))
+            // 欄が何の数か（枚数・ポイント）に関わらず、選び直しても変わらない。
+            ValueMeaning.entries.forEach { meaning ->
+                assertSame("「${kind.label}」を選び直した（$meaning）: $spec", spec, kind.create(spec, meaning))
+                assertSame("前の決まった数があっても: $spec", spec, kind.create(spec, meaning, lastFixed = 7))
+            }
         }
     }
 
@@ -48,11 +52,13 @@ class ValueKindTest {
     @Test
     fun `picking another kind starts that kind from its defaults`() {
         // 別の決め方に切り替えたときは、これまでどおり既定から始まる（欄が入れ替わるので、見て分かる）。
+        // 「1枚あたり」と、前の数の無い「決まった数」は欄が何の数かで決まる（ValueMeaningTest）ので、ここでは
+        // 既定どおりになる方を渡す（以前は create の既定がポイントで、渡さなくてもこの値だった。レビュー b4 F6 で既定を無くした）。
         val count = configured[2]
-        assertEquals(FixedValue(0), ValueKind.FIXED.create(count))
-        assertEquals(CounterValue(), ValueKind.COUNTER.create(count))
-        assertEquals(LevelValue(), ValueKind.LEVEL.create(count))
-        assertEquals(AffectedCountValue(), ValueKind.AFFECTED.create(count))
-        assertEquals(CountValue(), ValueKind.CARD_COUNT.create(FixedValue(3)))
+        assertEquals(FixedValue(0), ValueKind.FIXED.create(count, ValueMeaning.POINTS))
+        assertEquals(CounterValue(), ValueKind.COUNTER.create(count, ValueMeaning.COUNT))
+        assertEquals(LevelValue(), ValueKind.LEVEL.create(count, ValueMeaning.COUNT))
+        assertEquals(AffectedCountValue(), ValueKind.AFFECTED.create(count, ValueMeaning.COUNT))
+        assertEquals(CountValue(), ValueKind.CARD_COUNT.create(FixedValue(3), ValueMeaning.POINTS))
     }
 }

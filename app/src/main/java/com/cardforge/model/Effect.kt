@@ -138,14 +138,57 @@ data class CardScope(
      */
     val zones: List<ZoneType> = emptyList()
 ) {
-    /** 実際に見る領域の一覧。 */
-    val zoneList: List<ZoneType> get() = zones.ifEmpty { listOf(zone) }
+    /**
+     * 実際に見る領域の一覧。「フィールド」と「モンスターゾーン」（「魔法・罠ゾーン」）を一緒に指す並びは、
+     * 同じカードを2度指すだけなので「フィールド」1つとして読む（[mergeOverlappingZones]）。保存してある値は書き換えない。
+     */
+    val zoneList: List<ZoneType> get() = mergeOverlappingZones(zones.ifEmpty { listOf(zone) })
+
+    /**
+     * 重なる領域をまとめた対象指定。編集画面が返す値はこれを通す（保存し直すと「フィールド」1つになる）。
+     * まとめるものが無ければ、この指定そのもの。
+     */
+    fun normalized(): CardScope {
+        val merged = zoneList
+        val raw = zones.ifEmpty { listOf(zone) }
+        return if (merged == raw) this else copy(zone = merged.first(), zones = merged)
+    }
 
     /** 表示や既定値に使う代表の領域。 */
     val mainZone: ZoneType get() = zoneList.first()
 
     /** 枚数の指定。[countSpec] があればそちらが優先される。 */
     val countValue: ValueSpec get() = countSpec ?: FixedValue(count)
+}
+
+/**
+ * 「フィールド」と一緒に書かれた「モンスターゾーン」「魔法・罠ゾーン」を「フィールド」にまとめる（同じ領域が2度あれば1つ）。
+ * フィールドはその2つを合わせた場所なので、意味は変わらない。「フィールド」が無ければ [zones] そのもの。
+ * まとめた「フィールド」は、重なる領域のうち最初のものの位置に置く（エンジンが候補を並べる順をなるべく変えない）。
+ */
+fun mergeOverlappingZones(zones: List<ZoneType>): List<ZoneType> {
+    if (ZoneType.FIELD !in zones) return zones
+    val merged = ArrayList<ZoneType>(zones.size)
+    for (zone in zones) {
+        val read = if (zone == ZoneType.MONSTER_ZONE || zone == ZoneType.SPELL_TRAP_ZONE) ZoneType.FIELD else zone
+        if (read !in merged) merged += read
+    }
+    return merged
+}
+
+/**
+ * 「どこの」の選択肢 [tapped] を押したあとの領域の並び（[current] はいまの並び。1つは必ず残す）。
+ * 「フィールド」と「モンスターゾーン」「魔法・罠ゾーン」は重ねて選べない：フィールドを選ぶと2つのゾーンが外れ、
+ * ゾーンを選ぶとフィールドが外れる（重ねて選ぶと、文が「フィールドまたはモンスターゾーン」になっていた）。
+ */
+fun toggleZone(current: List<ZoneType>, tapped: ZoneType): List<ZoneType> {
+    val parts = setOf(ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE)
+    return when {
+        tapped in current -> (current - tapped).ifEmpty { listOf(tapped) }
+        tapped == ZoneType.FIELD -> current.filterNot { it in parts } + tapped
+        tapped in parts -> current.filterNot { it == ZoneType.FIELD } + tapped
+        else -> current + tapped
+    }
 }
 
 // ---------------------------------------------------------------------------

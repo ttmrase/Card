@@ -10,14 +10,16 @@ import com.cardforge.model.Library
 // デッキを調べる（lib-03 / lib-08 / lib-09 / lib-17）: 中身の内訳、デュエルに使えない理由、
 // 1枚足せない理由、一覧の1行、デュエルに使えるデッキ。
 //
-// 決まりは DeckRules（20〜60枚、同じカードは3枚まで）。デュエルを始める画面（DuelSetupScreen）は
+// 決まりは DeckRules（20〜60枚、同名カードは3枚まで）。デュエルを始める画面（DuelSetupScreen）は
 // [duelReadyDecks] に入るデッキだけを選ばせる。だから「[deckProblems] が空」＝「デュエルを始められる」
 // （DeckCheckTest が、デュエルの初期状態を作って確かめる）。
 //
 // 数え方:
 // - 枚数は「デュエルで使える枚数」＝ライブラリにあって、トークンでないカードの枚数。デュエルの山札
 //   （GameSetup.build）は、もう無いカードを黙って飛ばすので、デッキに書かれた ID の数とずれることがある。
-// - 「同じカード」は同じ ID のカード（デッキ編集画面と同じ数え方）。名前が同じでも別に作ったカードは別に数える。
+// - 3枚までは「同名カード」で数える（デッキ編集の「同名カードは3枚まで」、エンジンの「同名カード」の回数制限と同じく、
+//   カード名がまったく同じなら、別に作ったカードでも同じカードとして数える）。以前は ID で数えていたので、同じ名前の
+//   カードを2種類作ると6枚まで入った。
 // - もう無いカード（消したカード、取り込まなかったカード）とトークンは、それだけでデュエルに使えない理由になる。
 //   どちらもデッキ編集画面の一覧には出ないので、編集画面は開いたときにそれを外す（[playablePart]）。
 // ---------------------------------------------------------------------------
@@ -30,7 +32,7 @@ enum class DeckProblemKind {
     /** 60枚を超えている。 */
     TOO_MANY,
 
-    /** 同じカードが4枚以上。カード1種類ごとに1つ。 */
+    /** 同名カードが4枚以上。名前ごとに1つ。 */
     TOO_MANY_COPIES,
 
     /** もう無いカードが入っている。 */
@@ -183,17 +185,22 @@ private fun Library.deckProblems(deck: Deck, byId: Map<String, CardDef>): List<D
             "${over}枚多い"
         )
     }
-    deck.cardIds.groupingBy { it }.eachCount().forEach { (id, count) ->
-        val card = byId[id]
-        if (card.isPlayable() && count > DeckRules.MAX_COPIES) {
-            problems += DeckProblem(
-                DeckProblemKind.TOO_MANY_COPIES,
-                "「${card!!.name}」が${count}枚入っています。同じカードは${DeckRules.MAX_COPIES}枚までです" +
-                    "（${count - DeckRules.MAX_COPIES}枚減らしてください）。",
-                "「${card.name}」が${count}枚",
-                listOf(id)
-            )
-        }
+    copiesByName(deck, byId).forEach { (name, ids) ->
+        val count = ids.size
+        if (count <= DeckRules.MAX_COPIES) return@forEach
+        val kinds = ids.distinct()
+        val over = count - DeckRules.MAX_COPIES
+        problems += DeckProblem(
+            DeckProblemKind.TOO_MANY_COPIES,
+            if (kinds.size == 1) {
+                "「$name」が${count}枚入っています。同じカードは${DeckRules.MAX_COPIES}枚までです（${over}枚減らしてください）。"
+            } else {
+                "「$name」という名前のカードが、${kinds.size}種類合わせて${count}枚入っています。同名カードは" +
+                    "${DeckRules.MAX_COPIES}枚までです（${over}枚減らしてください）。"
+            },
+            "「$name」が${count}枚",
+            kinds
+        )
     }
     val missing = deck.cardIds.filter { byId[it] == null }
     if (missing.isNotEmpty()) {
@@ -218,8 +225,82 @@ private fun Library.deckProblems(deck: Deck, byId: Map<String, CardDef>): List<D
     return problems
 }
 
+/**
+ * デュエルで使えるカードを、名前（[CardDef.name] そのもの。エンジンの「同名カード」と同じ比べ方）ごとにまとめる。
+ * 値はデッキに入っている順の ID（同じ ID も枚数ぶん）。名前は最初に出た順。
+ */
+private fun copiesByName(deck: Deck, byId: Map<String, CardDef>): Map<String, List<String>> {
+    val out = LinkedHashMap<String, MutableList<String>>()
+    for (id in deck.cardIds) {
+        val card = byId[id]?.takeIf { it.isPlayable() } ?: continue
+        out.getOrPut(card.name) { mutableListOf() } += id
+    }
+    return out
+}
+
+/** [deck] に入っている、[name] という名前のカードの枚数（デュエルで使えるものだけ）。 */
+fun Library.copiesNamed(deck: Deck, name: String): Int {
+    val byId = cardsById()
+    return deck.cardIds.count { id -> byId[id]?.takeIf { it.isPlayable() }?.name == name }
+}
+
+/**
+ * [deck] から、同名カードの4枚目からを外したもの（デッキに入っている順で、先の3枚を残す）。外すものが無ければ [deck] そのもの。
+ * 同じ名前のカードを2種類作って合わせて4枚以上入れたデッキ（ID で数えていた頃に作ったもの）を、デッキ編集で開いたときに
+ * 使える形に直す（[playablePart] と同じく、開いただけでは保存しない。保存すると直ったデッキになる）。
+ */
+fun Library.withinCopyLimit(deck: Deck): Deck {
+    val byId = cardsById()
+    val seen = HashMap<String, Int>()
+    var dropped = false
+    val kept = deck.cardIds.filter { id ->
+        val name = byId[id]?.takeIf { it.isPlayable() }?.name ?: return@filter true
+        val n = (seen[name] ?: 0) + 1
+        seen[name] = n
+        (n <= DeckRules.MAX_COPIES).also { if (!it) dropped = true }
+    }
+    return if (dropped) deck.copy(cardIds = kept) else deck
+}
+
 /** [deck] でデュエルを始められるか（[deckProblems] が空）。 */
 fun Library.canDuelWith(deck: Deck): Boolean = deckProblems(deck).isEmpty()
+
+/**
+ * デッキ [deckIds] のうち、同名カードが3枚を超えるのでデュエルに使えないものの知らせ（デッキごとに1文）。
+ * 取り込み（[mergeImport]）が、取り込んだデッキについて言う。同じ名前のカードを2種類、合わせて4枚以上入れたデッキ
+ * （ID で数えていた頃の書き出し・別の端末のファイル）は、取り込めてもデュエルの設定に出ないので、黙っていると
+ * 「取り込みました」のあとでデッキが消えたように見える（レビュー b4 F9）。
+ */
+fun Library.copyLimitNotes(deckIds: Collection<String>): List<String> {
+    if (deckIds.isEmpty()) return emptyList()
+    val byId = cardsById()
+    val wanted = deckIds.toSet()
+    return decks.filter { it.id in wanted }.mapNotNull { deck ->
+        val over = deckProblems(deck, byId).filter { it.kind == DeckProblemKind.TOO_MANY_COPIES }
+        if (over.isEmpty()) return@mapNotNull null
+        "デッキ「${deck.name}」は、同名カードが${DeckRules.MAX_COPIES}枚を超えているので（${over.joinToString("・") { it.short }}）、" +
+            "このままではデュエルに使えません。デッキ編集で開いて保存すると、${DeckRules.MAX_COPIES + 1}枚目からが外れます。"
+    }
+}
+
+/**
+ * デュエルの設定で、使えるデッキが1つも無いときの文。デッキが無ければ作るように言い、あればデッキごとに
+ * 使えない理由（[deckSummary] の状態）を並べる（以前は、40枚のデッキを持っていても「20枚以上のデッキを作成してください」
+ * と言っていた。同名カードの数え方を変えて、使えなくなったデッキがありうる）。並べるのは [max] 個まで。
+ */
+fun Library.noUsableDeckHint(max: Int = 5): String {
+    if (decks.isEmpty()) {
+        return "使用できるデッキがありません。\n${DeckRules.MIN_SIZE}枚以上のデッキを作成してください。"
+    }
+    val lines = decks.take(max).map { deck -> "・「${deck.name.ifBlank { "名前なし" }}」：${deckSummary(deck).status}" }
+    val rest = decks.size - lines.size
+    return buildString {
+        append("デュエルに使えるデッキがありません。\n")
+        append(lines.joinToString("\n"))
+        if (rest > 0) append("\n（ほか${rest}個）")
+        append("\nデッキ編集で開いて直し、保存してください。")
+    }
+}
 
 /** デュエルに使えるデッキ（ライブラリの並びのまま）。デュエルの設定画面は、この中からだけ選ばせる。 */
 fun Library.duelReadyDecks(): List<Deck> {
@@ -239,7 +320,7 @@ fun Library.playablePart(deck: Deck): Deck {
 
 /**
  * [deck] に [cardId] をもう1枚入れられない理由。入れられるなら null。
- * 理由の順: もう無いカード → トークン → デッキが60枚 → 同じカードが3枚。
+ * 理由の順: もう無いカード → トークン → デッキが60枚 → 同じカードが3枚 → 同名の別のカードと合わせて3枚。
  */
 fun Library.whyCannotAdd(deck: Deck, cardId: String): String? {
     val byId = cardsById()
@@ -250,6 +331,10 @@ fun Library.whyCannotAdd(deck: Deck, cardId: String): String? {
     }
     if (deck.cardIds.count { it == cardId } >= DeckRules.MAX_COPIES) {
         return "同じカードは${DeckRules.MAX_COPIES}枚までです。"
+    }
+    val sameName = deck.cardIds.count { id -> byId[id]?.takeIf { it.isPlayable() }?.name == card.name }
+    if (sameName >= DeckRules.MAX_COPIES) {
+        return "同名カードは${DeckRules.MAX_COPIES}枚までです（「${card.name}」という名前の別のカードと合わせて${sameName}枚入っています）。"
     }
     return null
 }

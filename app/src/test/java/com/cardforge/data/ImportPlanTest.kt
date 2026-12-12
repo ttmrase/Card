@@ -151,7 +151,7 @@ class ImportPlanTest {
     @Test
     fun `the same file imported twice changes nothing the second time`() {
         val pictures = folder.newFolder("pictures")
-        val art = File(pictures, "a.jpg").apply { writeBytes(ByteArray(64) { it.toByte() }) }
+        val art = File(pictures, "a.jpg").apply { writeBytes(tinyPng(*ByteArray(8) { it.toByte() })) }
         val source = repoWith(
             Library(
                 master = master,
@@ -213,7 +213,7 @@ class ImportPlanTest {
     @Test
     fun `an image that differs counts as a change, an equal one does not`() {
         val pictures = folder.newFolder("pics")
-        val local = File(pictures, "here.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val local = File(pictures, "here.jpg").apply { writeBytes(tinyPng(1, 2, 3)) }
         val card = monster("a", "A").copy(imagePath = local.absolutePath)
         val library = Library(master = master, cards = listOf(card))
         fun planWith(bytes: ByteArray) = planImport(
@@ -221,8 +221,8 @@ class ImportPlanTest {
             ImportFile(master = master, cards = listOf(card.copy(imagePath = "/other/device.jpg")), images = mapOf("/other/device.jpg" to encodeImage(bytes))),
             localImage = { File(it).readBytes() }
         ).cards.single()
-        assertEquals(ImportStatus.SAME, planWith(byteArrayOf(1, 2, 3)).status)
-        val changed = planWith(byteArrayOf(9, 9))
+        assertEquals(ImportStatus.SAME, planWith(tinyPng(1, 2, 3)).status)
+        val changed = planWith(tinyPng(9, 9))
         assertEquals(ImportStatus.CONFLICT, changed.status)
         assertEquals(listOf("イラストが変わります"), changed.differences)
     }

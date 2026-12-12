@@ -14,12 +14,14 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.SaveMessages
+import com.cardforge.data.reportWithNotes
 import kotlinx.coroutines.launch
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -36,16 +38,18 @@ fun CardListScreen(
     onCreate: () -> Unit
 ) {
     val library = repository.library
-    var query by remember { mutableStateOf("") }
-    var kindFilter by remember { mutableStateOf<CardKind?>(null) }
-    var categoryFilter by remember { mutableStateOf<String?>(null) }
-    var showTokens by remember { mutableStateOf(false) }
+    // 検索の文字と絞り込みは、ほかの画面（カードの編集など）へ行って戻ったときや、アプリが裏で終了されたときにも残す。
+    var query by rememberSaveable { mutableStateOf("") }
+    var kindFilter by rememberSaveable { mutableStateOf<CardKind?>(null) }
+    var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var showTokens by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<CardDef?>(null) }
     var preview by remember { mutableStateOf<CardDef?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var exportSelection by remember { mutableStateOf<ExchangeSelection?>(null) }
     var choosingExport by remember { mutableStateOf(false) }
-    var importPayload by remember { mutableStateOf<com.cardforge.data.CardExchange?>(null) }
+    // 取り込む前の下見（readImportFile → planImport）。選ぶダイアログにはそのファイルの中身を出す。
+    var importPlan by remember { mutableStateOf<com.cardforge.data.ImportPlan?>(null) }
     var importSelection by remember { mutableStateOf<ExchangeSelection?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -76,17 +80,17 @@ fun CardListScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        // まず中身を読んで、何を取り込むか選ばせる。
+        // まず中身を読んで（大きさ・入れ子の深さに上限のある読み方。上限を超えたらそう言う）、何を取り込むか選ばせる。
         runCatching {
-            val text = context.contentResolver.openInputStream(uri)
-                ?.use { it.readBytes().decodeToString() }
+            val read = context.contentResolver.openInputStream(uri)?.use { com.cardforge.data.readImportText(it) }
+            val text = read?.getOrNull()
             if (text == null) {
-                message = "ファイルを読み込めませんでした。"
+                message = com.cardforge.data.importReadFailureMessage(read?.exceptionOrNull())
                 return@runCatching
             }
-            repository.parseExchange(text).fold(
-                onSuccess = { importPayload = it },
-                onFailure = { message = "このファイルは読み込めませんでした。" }
+            repository.planImport(text).fold(
+                onSuccess = { importPlan = it },
+                onFailure = { message = com.cardforge.data.importReadFailureMessage(it) }
             )
         }.onFailure { message = "取り込みに失敗しました。" }
     }
@@ -225,22 +229,24 @@ fun CardListScreen(
         )
     }
 
-    importPayload?.let { payload ->
+    importPlan?.let { plan ->
         ImportSelectionDialog(
-            payload = payload,
+            payload = plan.file.toExchange(),
             master = library.master,
-            onDismiss = { importPayload = null },
+            onDismiss = { importPlan = null },
             onConfirm = { selection ->
                 importSelection = selection
-                val summary = repository.importSelection(
-                    payload, selection.cardIds, selection.deckIds
+                // 選んだものだけを、上書きで取り込む（これまでの importSelection と同じ扱い）。下見の後にライブラリが
+                // 変わっていれば、applyImport が下見をやり直す。
+                val summary = repository.applyImport(
+                    plan,
+                    com.cardforge.data.ImportChoices(selectedCards = selection.cardIds, selectedDecks = selection.deckIds)
                 )
-                importPayload = null
-                // 端末のファイルに書けたのを確かめてから知らせる。書けなかったのに「取り込みました」とだけ出さない。
+                importPlan = null
+                // 端末のファイルに書けたのを確かめてから知らせる。取り込みをやめたとき（絵を書けなかった）はその理由を、
+                // 取り込めたときは結果と下見の知らせ（読めなかったカード・付けなかった絵など）を出す。
                 scope.launch {
-                    message = if (repository.awaitSaved()) "取り込みました。新規カード${summary.addedCards}枚、" +
-                        "更新${summary.updatedCards}枚、デッキ${summary.addedDecks}個。"
-                    else summary.reportAfterSave(saved = false)
+                    message = summary.reportWithNotes(repository.awaitSaved(), plan.notes)
                 }
             }
         )

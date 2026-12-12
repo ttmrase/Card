@@ -95,7 +95,8 @@ fun CardEditScreen(
             error = "カード名を入力してください。"
             return
         }
-        val saved = card.copy(name = card.name.trim())
+        // 保存する形（前後の空白を除いた名前）。保存前の確かめ（checkBeforeSave）も同じ形を見る。
+        val saved = card.asSaved()
         repository.upsertCard(saved)
         finish(saved)
     }
@@ -232,10 +233,10 @@ fun CardEditScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        NumberField("攻撃力", card.atk, Modifier.weight(1f)) {
+                        BoundedNumberField("攻撃力", card.atk, Modifier.weight(1f)) {
                             card = card.copy(atk = it.coerceAtLeast(0))
                         }
-                        NumberField("守備力", card.def, Modifier.weight(1f)) {
+                        BoundedNumberField("守備力", card.def, Modifier.weight(1f)) {
                             card = card.copy(def = it.coerceAtLeast(0))
                         }
                     }

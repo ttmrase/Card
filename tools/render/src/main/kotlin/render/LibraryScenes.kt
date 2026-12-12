@@ -15,6 +15,7 @@ import com.cardforge.data.canDuelWith
 import com.cardforge.data.masterUsage
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
+import com.cardforge.model.Deck
 import com.cardforge.model.newId
 import com.cardforge.ui.DeckEditScreen
 import com.cardforge.ui.DuelConfig
@@ -44,7 +45,16 @@ object LibraryScenes {
         "lib-deck-repair" to { deckRepair() },
         // デッキ編集で1枚減らして同じカードを1枚増やしただけ（中身は元どおり、並びだけが変わる）なら、
         // 「戻る」で確かめずにそのまま戻る（r-data-05）。ほかのカードを増やしたら確かめる（対照）。
-        "lib-deck-noop" to { deckNoop() }
+        "lib-deck-noop" to { deckNoop() },
+        // 同じ名前のカードを2種類作り、合わせて4枚入れたデッキ（ID で数えていた頃は使えた）をデッキ編集で開く。
+        // 3枚までに直って開き（開いただけでは保存しない）、保存するとデュエルに使える。＋ は同名カードを合わせて数える。
+        "lib-deck-same-name" to { deckSameName() },
+        // カード一覧で検索の文字と「魔法」の絞り込みを入れ、カードを開いて戻る（アプリの画面の重なりを通す）。
+        // 文字も絞り込みも残っていること（以前は remember なので、戻ると消えていた）。
+        "lib-filters-kept" to { filtersKept() },
+        // レビュー b4 F9: 使えるデッキが無いデュエルの設定。デッキがあるのに使えないときは、デッキごとに理由を出す
+        // （以前は40枚のデッキがあっても「20枚以上のデッキを作成してください」）。2つの大きさで撮る。
+        "lib-setup-unusable" to { setupUnusable() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -263,6 +273,68 @@ object LibraryScenes {
             tapDesc("保存"); advance(300)
             val saved = repo.library.decks.first { it.id == broken.id }
             out.println("CHECK lib-deck-repair saved: ${saved.cardIds == starter.cardIds.drop(2)} usable again: ${repo.library.canDuelWith(saved)} backs=$backs")
+        }
+    }
+
+    private fun deckSameName() {
+        val repo = freshRepository()
+        val scroll = repo.library.cards.first { it.name == "知識の巻物" }
+        val twin = scroll.copy(id = newId())
+        repo.upsertCard(twin)
+        val others = repo.library.cards.filter { it.name != "知識の巻物" && !it.isToken }.map { it.id }
+        val deck = Deck(id = newId(), name = "双子", cardIds = others + listOf(scroll.id, twin.id, scroll.id, twin.id))
+        repo.upsertDeck(deck)
+        out.println("CHECK lib-deck-same-name usable before opening: ${repo.library.canDuelWith(deck)} (expect false)")
+        var backs = 0
+        scene("lib-deck-same-name", { DeckEditScreen(repo, deck.id) { backs++ } }) {
+            shot("0")
+            val count = dumpTexts().firstOrNull { it.contains(" / 60枚") }
+            out.println("CHECK lib-deck-same-name opens with three of the name: $count (listed ${deck.cardIds.size})")
+            val taken = BackPresses.press(); advance(300)
+            out.println("CHECK lib-deck-same-name opening alone is not an unsaved change: ${!taken && !exists("保存していない変更があります")}")
+            tapDesc("保存"); advance(300)
+            val saved = repo.library.decks.first { it.id == deck.id }
+            val named = saved.cardIds.count { it == scroll.id || it == twin.id }
+            out.println("CHECK lib-deck-same-name saved with 3 of the name: ${named == 3} usable now: ${repo.library.canDuelWith(saved)} backs=$backs")
+        }
+    }
+
+    private fun setupUnusable() {
+        for ((tag, size) in listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))) {
+            val repo = freshRepository()
+            val scroll = repo.library.cards.first { it.name == "知識の巻物" }
+            val twin = scroll.copy(id = newId())
+            repo.upsertCard(twin)
+            val others = repo.library.cards.filter { it.name != "知識の巻物" && !it.isToken }.map { it.id }
+            repo.library.decks.forEach { repo.deleteDeck(it.id) }
+            repo.upsertDeck(Deck(id = newId(), name = "双子", cardIds = others + listOf(scroll.id, twin.id, scroll.id, twin.id)))
+            repo.upsertDeck(Deck(id = newId(), name = "作りかけ", cardIds = others.take(10)))
+            val (w, h, fs) = size
+            sceneAt("lib-setup-unusable-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}, {}) }) {
+                advance(300)
+                shot("0")
+                val texts = dumpTexts().joinToString("\n")
+                out.println("CHECK lib-setup-unusable-$tag names the deck and why: ${texts.contains("「双子」：デュエルに使えません（「知識の巻物」が4枚）")}")
+                out.println("CHECK lib-setup-unusable-$tag no longer asks for a 20-card deck: ${!texts.contains("20枚以上のデッキを作成してください")}")
+            }
+        }
+    }
+
+    private fun filtersKept() {
+        val repo = freshRepository()
+        scene("lib-filters-kept", { com.cardforge.ui.AppRoot(repo) }) {
+            tap("カードを作る"); advance(400)
+            type("アララギ", intoNodeWithText = "カード名で検索"); advance(300)
+            tap("魔法"); advance(300)
+            shot("0-filtered")
+            val before = dumpTexts().filter { t -> repo.library.cards.any { it.name == t } }
+            tap(before.first()); advance(600)
+            shot("1-editor")
+            tapDesc("戻る"); advance(600)
+            shot("2-back")
+            val after = dumpTexts().filter { t -> repo.library.cards.any { it.name == t } }
+            out.println("CHECK lib-filters-kept search text kept: ${exists("アララギ")} same cards listed: ${before == after} ($before)")
+            out.println("CHECK lib-filters-kept only spells listed: ${after.all { n -> repo.library.cards.first { it.name == n }.kind == CardKind.SPELL }}")
         }
     }
 

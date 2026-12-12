@@ -226,7 +226,8 @@ class UndoTest {
                 CardDef(id = "n", name = "新入り", kind = CardKind.MONSTER, imagePath = "/far/n.jpg")
             ),
             decks = listOf(Deck("d9", "取り込んだデッキ", listOf("n", "a"))),
-            images = mapOf("/far/b.jpg" to encodeImage(byteArrayOf(7, 7)), "/far/n.jpg" to encodeImage(byteArrayOf(8, 8, 8)))
+            // 本物の小さな絵（取り込みは描ける形式でない絵を書かない）。
+            images = mapOf("/far/b.jpg" to encodeImage(tinyPng(7, 7)), "/far/n.jpg" to encodeImage(tinyPng(8, 8, 8)))
         )
         val summary = repo.importExchange(fileJson.encodeToString(CardExchange.serializer(), file)).getOrThrow()
         assertEquals("取り込みました：新しいカード1枚・上書きしたカード1枚・新しいデッキ1個。", summary.message)

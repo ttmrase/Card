@@ -57,8 +57,9 @@ class ImageReleaseTest {
         return { tmp.deleteRecursively() }
     }
 
+    /** [bytes] ごとに違う、本物の小さな絵（取り込みは描ける形式でない絵を書かない）。 */
     private fun picture(name: String, vararg bytes: Byte): File =
-        File(imageDir, name).apply { writeBytes(bytes) }
+        File(imageDir, name).apply { writeBytes(tinyPng(*bytes)) }
 
     private fun monster(id: String, name: String, image: File? = null) =
         CardDef(id = id, name = name, kind = CardKind.MONSTER, imagePath = image?.absolutePath)
@@ -296,7 +297,7 @@ class ImageReleaseTest {
         val repo = repoWith(Library(cards = listOf(x, monster("y", "Y"))))
         val file = CardExchange(
             cards = listOf(x.copy(atk = 2000, imagePath = "/other/device/p.jpg")),
-            images = mapOf("/other/device/p.jpg" to encodeImage(byteArrayOf(1, 2, 3)))
+            images = mapOf("/other/device/p.jpg" to encodeImage(tinyPng(1, 2, 3)))
         )
         repo.applyImport(repo.planImport(fileJson.encodeToString(CardExchange.serializer(), file)).getOrThrow())
         assertTrue(repo.saved())

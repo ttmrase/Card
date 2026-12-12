@@ -10,7 +10,8 @@ import org.junit.Test
 
 /**
  * 下見が、取り込んだ結果のとおりに言うこと（r6b-03）。
- * (1) ファイルの絵が読めずに付けないカードを上書きすると、手元の絵は外れる。下見は「イラストが無くなります」と言う。
+ * (1) ファイルの絵が読めずに付けないカードを上書きしても、手元の絵は残る（持ち主の決定。b9-validation 項目5）。
+ *     下見は「イラストはそのままです」と言う。r6b-03 のときは絵が外れ、下見は「イラストが無くなります」と言っていた。
  * (2) ファイルにも手元にも無い属性・種族・カテゴリ・カウンターを指すカード（前の版 f45d860 の書き出しでは、
  *     与える効果の場合分けなどの中だけで使う属性がファイルに入らなかった）は、下見の知らせで言う。
  */
@@ -26,7 +27,7 @@ class ImportPlanTruthTest {
     private val here = "/data/images/p.jpg"
     private val x = CardDef(id = "x", name = "X", kind = CardKind.MONSTER, atk = 1000, imagePath = here)
     private val local = Library(cards = listOf(x))
-    private val localImage: (String) -> ByteArray? = { if (it == here) byteArrayOf(1, 2, 3) else null }
+    private val localImage: (String) -> ByteArray? = { if (it == here) tinyPng(1, 2, 3) else null }
 
     private fun overwrite(file: ImportFile): Pair<CardImport, CardDef> {
         val plan = planImport(local, file, localImage)
@@ -35,19 +36,27 @@ class ImportPlanTruthTest {
     }
 
     @Test
-    fun `overwriting with a picture the file cannot give says the picture goes, and it goes`() {
+    fun `overwriting with a picture the file cannot give says the picture stays, and it stays`() {
         val files = listOf(
             // Base64 として読めない絵。
             read(CardExchange(cards = listOf(x.copy(atk = 1200, imagePath = "/far/p.jpg")), images = mapOf("/far/p.jpg" to "%%% not base64 %%%"))),
             // 絵の中身がファイルに入っていない。
-            read(CardExchange(cards = listOf(x.copy(atk = 1200, imagePath = "/far/p.jpg"))))
+            read(CardExchange(cards = listOf(x.copy(atk = 1200, imagePath = "/far/p.jpg")))),
+            // 読めるが絵の形式でない（b9: 書かない）。
+            read(CardExchange(cards = listOf(x.copy(atk = 1200, imagePath = "/far/p.jpg")), images = mapOf("/far/p.jpg" to encodeImage("絵ではない".toByteArray()))))
         )
         files.forEach { file ->
             val (item, result) = overwrite(file)
             assertEquals(ImportStatus.CONFLICT, item.status)
-            assertEquals(listOf("攻撃力が1000から1200に変わります", "イラストが無くなります"), item.differences)
-            assertNull("下見のとおり、絵は外れる", result.imagePath)
+            assertEquals(listOf("攻撃力が1000から1200に変わります", KEPT_PICTURE), item.differences)
+            assertTrue(KEPT_PICTURE.startsWith("イラストはそのままです"))
+            assertEquals("下見のとおり、手元の絵が残る", here, result.imagePath)
+            assertEquals(1200, result.atk)
         }
+        // 絵のほかに違いが無ければ、上書きしても何も変わらないので「同じ」。
+        val pictureOnly = overwrite(read(CardExchange(cards = listOf(x.copy(imagePath = "/far/p.jpg")))))
+        assertEquals(ImportStatus.SAME, pictureOnly.first.status)
+        assertEquals(here, pictureOnly.second.imagePath)
     }
 
     @Test
@@ -65,7 +74,7 @@ class ImportPlanTruthTest {
         val file = read(
             CardExchange(
                 cards = listOf(x.copy(imagePath = "/far/q.jpg")),
-                images = mapOf("/far/q.jpg" to encodeImage(byteArrayOf(9, 9, 9)))
+                images = mapOf("/far/q.jpg" to encodeImage(tinyPng(9, 9, 9)))
             )
         )
         val (item, result) = overwrite(file)

@@ -139,7 +139,7 @@ fun FilterDialog(
                     ) { categoryId = it.id }
 
                     FilterType.LEVEL, FilterType.ATK, FilterType.DEF -> {
-                        NumberField("数値", value) { value = it }
+                        BoundedNumberField("数値", value) { value = it }
                         Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
                     }
 
@@ -262,12 +262,15 @@ fun CardScopeEditor(
     onChange: (CardScope) -> Unit
 ) {
     var showFilterDialog by remember { mutableStateOf(false) }
+    // 返す対象指定は、重なる領域をまとめておく（「フィールド」と「モンスターゾーン」を一緒に選んだ古いデータを、
+    // どこかを変えて決定したときに「フィールド」1つで保存する。何も触らなければ元の値のまま）。
+    val emit: (CardScope) -> Unit = { onChange(it.normalized()) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = scope.selfOnly,
-                onCheckedChange = { onChange(scope.copy(selfOnly = it)) }
+                onCheckedChange = { emit(scope.copy(selfOnly = it)) }
             )
             Text("この効果を持つカード自身を対象にする")
         }
@@ -279,11 +282,11 @@ fun CardScopeEditor(
         )
         FlowRowSimple {
             Chip("指定しない", selected = scope.triggerCard == null) {
-                onChange(scope.copy(triggerCard = null))
+                emit(scope.copy(triggerCard = null))
             }
             TriggerCardRef.all.forEach { candidate ->
                 Chip(candidate.label, selected = scope.triggerCard == candidate) {
-                    onChange(scope.copy(triggerCard = candidate, selfOnly = false))
+                    emit(scope.copy(triggerCard = candidate, selfOnly = false))
                 }
             }
         }
@@ -325,14 +328,14 @@ fun CardScopeEditor(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = scope.excludeSelf,
-                onCheckedChange = { onChange(scope.copy(excludeSelf = it)) }
+                onCheckedChange = { emit(scope.copy(excludeSelf = it)) }
             )
             Text("この効果を持つカード自身を除く")
         }
 
         Dropdown(
             "誰の", PlayerRef.all, scope.who, { it.label }
-        ) { onChange(scope.copy(who = it)) }
+        ) { emit(scope.copy(who = it)) }
 
         Text(
             "どこの（複数選べます）",
@@ -342,11 +345,9 @@ fun CardScopeEditor(
         FlowRowSimple {
             ZoneType.all.forEach { candidate ->
                 Chip(candidate.label, selected = candidate in scope.zoneList) {
-                    val current = scope.zoneList
-                    val updated =
-                        if (candidate in current) (current - candidate).ifEmpty { listOf(candidate) }
-                        else current + candidate
-                    onChange(scope.copy(zone = updated.first(), zones = updated))
+                    // フィールドと2つのゾーンは重ねて選べない（[toggleZone]）。
+                    val updated = toggleZone(scope.zoneList, candidate)
+                    emit(scope.copy(zone = updated.first(), zones = updated))
                 }
             }
         }
@@ -365,10 +366,10 @@ fun CardScopeEditor(
             ) {
                 Dropdown(
                     "選び方", SelectionMode.all, scope.selection, { it.label }, Modifier.weight(1f)
-                ) { onChange(scope.copy(selection = it)) }
+                ) { emit(scope.copy(selection = it)) }
                 if (scope.selection != SelectionMode.ALL && scope.countSpec == null) {
                     NumberField("枚数／体数", scope.count, Modifier.weight(1f)) {
-                        onChange(scope.copy(count = it.coerceIn(1, 9)))
+                        emit(scope.copy(count = it.coerceIn(1, 9)))
                     }
                 }
             }
@@ -378,7 +379,7 @@ fun CardScopeEditor(
                     Checkbox(
                         checked = scope.countSpec != null,
                         onCheckedChange = { useCount ->
-                            onChange(
+                            emit(
                                 scope.copy(
                                     countSpec = if (useCount) CountValue(multiplier = 1) else null
                                 )
@@ -393,12 +394,12 @@ fun CardScopeEditor(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    CountSpecEditor(spec, master) { onChange(scope.copy(countSpec = it)) }
+                    CountSpecEditor(spec, master) { emit(scope.copy(countSpec = it)) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = scope.upTo,
-                        onCheckedChange = { onChange(scope.copy(upTo = it)) }
+                        onCheckedChange = { emit(scope.copy(upTo = it)) }
                     )
                     Text("「〜まで」（足りなくても発動できる）")
                 }
@@ -417,7 +418,7 @@ fun CardScopeEditor(
                     selected = true,
                     color = Accent
                 ) {
-                    onChange(
+                    emit(
                         scope.copy(
                             filters = scope.filters.toMutableList().also { it.removeAt(index) }
                         )
@@ -441,7 +442,7 @@ fun CardScopeEditor(
             master = master,
             onDismiss = { showFilterDialog = false },
             onConfirm = { filter ->
-                onChange(scope.copy(filters = scope.filters + filter))
+                emit(scope.copy(filters = scope.filters + filter))
                 showFilterDialog = false
             }
         )

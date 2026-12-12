@@ -409,7 +409,8 @@ fun ActionDialog(
                             label = "変化量",
                             spec = statValue,
                             master = master,
-                            allowNegative = true
+                            allowNegative = true,
+                            meaning = ValueMeaning.POINTS
                         ) { statValue = it }
                     }
 
@@ -420,17 +421,17 @@ fun ActionDialog(
 
                     ActionType.DRAW, ActionType.MILL -> {
                         Dropdown("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
-                        ValueSpecEditor("枚数", countValue, master) { countValue = it }
+                        ValueSpecEditor("枚数", countValue, master, meaning = ValueMeaning.COUNT) { countValue = it }
                     }
 
                     ActionType.DAMAGE, ActionType.RECOVER -> {
                         Dropdown("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
-                        ValueSpecEditor("ポイント", amountValue, master) { amountValue = it }
+                        ValueSpecEditor("ポイント", amountValue, master, meaning = ValueMeaning.POINTS) { amountValue = it }
                     }
 
                     ActionType.DISCARD -> {
                         Dropdown("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
-                        ValueSpecEditor("枚数", countValue, master) { countValue = it }
+                        ValueSpecEditor("枚数", countValue, master, meaning = ValueMeaning.COUNT) { countValue = it }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = randomDiscard,
@@ -572,7 +573,8 @@ fun ActionDialog(
                             ValueSpecEditor(
                                 "必要な枚数",
                                 material.countValue ?: FixedValue(material.count),
-                                master
+                                master,
+                                meaning = ValueMeaning.COUNT
                             ) { spec ->
                                 material = if (spec is FixedValue) {
                                     material.copy(count = spec.value.coerceIn(1, 9), countValue = null)
@@ -607,7 +609,7 @@ fun ActionDialog(
                     ActionType.ADD_COUNTER, ActionType.REMOVE_COUNTER -> {
                         HorizontalDivider()
                         CounterPicker(master, counterId) { counterId = it }
-                        ValueSpecEditor("個数", counterAmount, master) { counterAmount = it }
+                        ValueSpecEditor("個数", counterAmount, master, meaning = ValueMeaning.COUNT) { counterAmount = it }
                     }
 
                     ActionType.CREATE_TOKEN -> {
@@ -628,7 +630,7 @@ fun ActionDialog(
                                 { it.name }
                             ) { tokenId = it.id }
                         }
-                        ValueSpecEditor("体数", tokenCount, master) { tokenCount = it }
+                        ValueSpecEditor("体数", tokenCount, master, meaning = ValueMeaning.COUNT) { tokenCount = it }
                         Text(
                             "選べる表示形式",
                             style = MaterialTheme.typography.labelSmall,
@@ -751,7 +753,7 @@ fun ActionDialog(
                     ActionType.EXTRA_SUMMON -> {
                         HorizontalDivider()
                         Dropdown("誰が", PlayerRef.all, who, { it.label }) { who = it }
-                        NumberField("増やす回数", extraSummons) { extraSummons = it }
+                        BoundedNumberField("増やす回数", extraSummons) { extraSummons = it }
                         Text(
                             "そのターンだけ、通常召喚・セットできる回数が増えます。",
                             style = MaterialTheme.typography.bodySmall,
@@ -1118,7 +1120,7 @@ fun ConditionDialog(
                             counterScope = it
                         }
                         CounterPicker(master, counterId) { counterId = it }
-                        NumberField("個数", counterValue) { counterValue = it.coerceAtLeast(0) }
+                        BoundedNumberField("個数", counterValue) { counterValue = it.coerceAtLeast(0) }
                         Dropdown("比較", Cmp.all, counterCmp, { it.label }) { counterCmp = it }
                     }
 
@@ -1219,7 +1221,7 @@ fun ConditionDialog(
                     ConditionType.EXISTS -> {
                         HorizontalDivider()
                         CardScopeEditor(scope, master) { scope = it }
-                        NumberField("必要な数", atLeast) { atLeast = it }
+                        BoundedNumberField("必要な数", atLeast) { atLeast = it }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = negate, onCheckedChange = { negate = it })
                             Text("逆に「存在しない」ことを条件にする")
@@ -1228,14 +1230,14 @@ fun ConditionDialog(
 
                     ConditionType.LIFE -> {
                         Dropdown("対象", PlayerRef.all, who, { it.label }) { who = it }
-                        NumberField("ライフ", value) { value = it }
+                        BoundedNumberField("ライフ", value) { value = it }
                         Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
                     }
 
                     ConditionType.ZONE_COUNT -> {
                         Dropdown("対象", PlayerRef.all, who, { it.label }) { who = it }
                         Dropdown("領域", ZoneType.all, zone, { it.label }) { zone = it }
-                        NumberField("枚数", value) { value = it }
+                        BoundedNumberField("枚数", value) { value = it }
                         Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
                     }
                 }
@@ -1438,7 +1440,7 @@ fun CostDialog(
                         ) { destination = it }
                     }
 
-                    CostType.PAY_LIFE -> ValueSpecEditor("支払うライフ", amount, master) { amount = it }
+                    CostType.PAY_LIFE -> ValueSpecEditor("支払うライフ", amount, master, meaning = ValueMeaning.POINTS) { amount = it }
 
                     CostType.TRIBUTE -> {
                         HorizontalDivider()
@@ -1456,7 +1458,7 @@ fun CostDialog(
                             }
                             Chip("＋ 条件を追加") { addingTributeFilter = true }
                         }
-                        ValueSpecEditor("体数", tributeCount, master) { tributeCount = it }
+                        ValueSpecEditor("体数", tributeCount, master, meaning = ValueMeaning.COUNT) { tributeCount = it }
                     }
 
                     CostType.REVEAL -> {
@@ -1473,7 +1475,7 @@ fun CostDialog(
                             counterScope = it
                         }
                         CounterPicker(master, counterId) { counterId = it }
-                        ValueSpecEditor("取り除く個数", counterAmount, master) { counterAmount = it }
+                        ValueSpecEditor("取り除く個数", counterAmount, master, meaning = ValueMeaning.COUNT) { counterAmount = it }
                     }
 
                     CostType.SELF_TO_GRAVE, CostType.SELF_BANISH -> Text(
@@ -1484,7 +1486,7 @@ fun CostDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    else -> NumberField("枚数／体数", count) { count = it }
+                    else -> BoundedNumberField("枚数／体数", count) { count = it }
                 }
 
                 HorizontalDivider()
@@ -1571,7 +1573,7 @@ fun LimitDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Dropdown("数える単位", LimitScope.all, scope, { it.label }) { scope = it }
-                NumberField("1ターンに発動できる回数", times) { times = it }
+                BoundedNumberField("1ターンに発動できる回数", times) { times = it }
 
                 if (clauseCount > 0) {
                     HorizontalDivider()

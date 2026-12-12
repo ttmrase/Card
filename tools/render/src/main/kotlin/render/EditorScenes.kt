@@ -48,7 +48,19 @@ object EditorScenes {
         "editor-preset-append" to { editorPresetAppend() },
         // 古い書き方の召喚の制限（場合分けの中などに残る RestrictSummonAction）を処理のダイアログで開いた見え方。
         // 以前は「発動を無効にし破壊する」と出て、「決定」でその処理に書き換わっていた。2つの大きさで撮る。
-        "editor-legacy-summon-lock" to { legacySummonLock() }
+        "editor-legacy-summon-lock" to { legacySummonLock() },
+        // 「フィールド」と「モンスターゾーン」を一緒に指す古い対象指定（RG-13）。何も触らなければそのまま返り、
+        // どこかを変えると「フィールド」1つにまとまり、「どこの」の選択肢はフィールドとゾーンを重ねて選ばせない。
+        "editor-zone-overlap" to { ValueBoundsScenes.zoneOverlap() },
+        // 数の欄に、空・「-」付き・全角の数字・貼り付けた長い数を打って「決定」し、返った値を見る（RG-14）。
+        // 上限は 999,999、マイナスは下げる量などの欄だけ。空のままなら元の値のまま。
+        "editor-number-bounds" to { ValueBoundsScenes.numberBounds() },
+        // 数の欄ごとに「決め方」を「カードの枚数で決める」に切り替えて「決定」し、「1枚あたり」の始まりを見る。
+        // 枚数・個数・体数は ×1、ポイント（攻撃力・守備力・ライフ・ダメージ）は ×100。
+        "editor-count-start" to { ValueBoundsScenes.countStart() },
+        // レビュー b4 F6: ほかの数え方（直前の処理で扱った枚数・カウンターの数・レベル）も「1枚あたり」が欄の意味で始まり、
+        // 「決まった数」から別の決め方へ切り替えて戻すと、前の数に戻る（以前は ×1 と 0）。
+        "editor-value-start" to { ValueBoundsScenes.valueStart() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1179,6 +1191,10 @@ private object DialogValueScene {
     // ハーネスの Scene は画面の座標でタップするので、ダイアログの中で送らないと見えない欄に届かない。
     // ここではセマンティクスの操作（押す・文字を入れる）を直接呼ぶので、欄が送った先にあっても届く。
 
+    /** 同じファイルのほかの場面から、ダイアログを操作する道具を使う。 */
+    fun probe(name: String, content: @androidx.compose.runtime.Composable () -> Unit, script: Probe.() -> Unit) =
+        probeScene(name, content, script)
+
     private fun probeScene(name: String, content: @androidx.compose.runtime.Composable () -> Unit, script: Probe.() -> Unit) {
         androidx.compose.ui.test.runDesktopComposeUiTest(width = (W_DP * DENSITY).toInt(), height = (H_DP * DENSITY).toInt()) {
             mainClock.autoAdvance = false
@@ -1261,6 +1277,15 @@ private object DialogValueScene {
             advance(200)
         }
 
+        /** ラベル [label] の数の欄に、文字 [text] をそのまま入れる（空・「-」・全角・貼り付けた長い数を試す）。 */
+        fun setText(label: String, text: String, last: Boolean = false) {
+            val fields = test.onAllNodes(exact(label) and androidx.compose.ui.test.hasSetTextAction())
+            val count = fields.fetchSemanticsNodes().size
+            require(count > 0) { "数の欄「$label」が無い" }
+            fields[if (last) count - 1 else 0].performTextReplacement(text)
+            advance(200)
+        }
+
         fun shot(label: String) {
             runCatching {
                 val bitmap = test.captureToImage().asSkiaBitmap()
@@ -1270,5 +1295,271 @@ private object DialogValueScene {
                 println("shot: $name-$label.png")
             }
         }
+    }
+}
+
+/**
+ * 数の欄と対象指定の場所の場面（b9-validation）。本物のダイアログを [DialogValueScene.Probe] で操作し、
+ * 返ってきた値を確かめる。1つずつ PASS / FAIL を出し、1つでも FAIL なら最後に例外で止まる。
+ */
+private object ValueBoundsScenes {
+    private val out = PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8")
+    private val master = MasterData()
+
+    private class Run(val name: String) {
+        val failures = mutableListOf<String>()
+        var checks = 0
+        fun check(label: String, problem: String?) {
+            checks++
+            if (problem == null) out.println("PASS $name $label")
+            else {
+                out.println("FAIL $name $label: $problem")
+                failures += "$label: $problem"
+            }
+        }
+
+        fun finish() {
+            out.println("$name: ${checks - failures.size} / $checks PASS")
+            if (failures.isNotEmpty()) throw AssertionError("$name FAILED (${failures.size}):\n" + failures.joinToString("\n"))
+        }
+    }
+
+    /** [initial] の処理ダイアログを開き、[edit] をしてから「決定」して、返った処理を [verify] で確かめる。 */
+    private fun actionCase(
+        run: Run,
+        label: String,
+        initial: Action,
+        edit: DialogValueScene.Probe.() -> Unit,
+        verify: (Action?) -> String?
+    ) {
+        var result: Action? = null
+        val problem = runCatching {
+            DialogValueScene.probe(run.name, {
+                ActionDialog(initial = initial, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = { result = it })
+            }) {
+                advance(300)
+                edit()
+                advance(200)
+                click("決定")
+            }
+            verify(result)
+        }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+        run.check(label, problem)
+    }
+
+    /** 数の欄1つ: どのダイアログを何で開くか、欄の名前、マイナスを使う欄か、返った値から数を読む方法、打った数の収め方。 */
+    private class NumberCase(
+        val label: String,
+        val initial: Any,
+        val field: String,
+        val negative: Boolean,
+        val read: (Any?) -> Int?,
+        val coerce: (Int) -> Int = { it },
+        val last: Boolean = false
+    )
+
+    private fun numberCases(): List<NumberCase> {
+        val self = CardScope(selfOnly = true)
+        val counted = CountValue(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, selection = SelectionMode.ALL), multiplier = 2)
+        return listOf(
+            NumberCase("ドロー", DrawAction(PlayerRef.SELF, 2), "枚数", false, { (it as? DrawAction)?.count }),
+            NumberCase("ダメージ", DamageAction(PlayerRef.OPPONENT, 500), "ポイント", false, { (it as? DamageAction)?.amount }),
+            NumberCase("攻撃力の変化", ModifyStatAction(self, StatKind.ATK, delta = 300), "変化量（マイナスで下げる）", true, { (it as? ModifyStatAction)?.delta }),
+            NumberCase("カウンターを乗せる", AddCounterAction(self, amount = 2), "個数", false, { (it as? AddCounterAction)?.amount }, { it.coerceAtLeast(1) }),
+            NumberCase("トークンの体数", CreateTokenAction("tok", count = 2), "体数", false, { (it as? CreateTokenAction)?.count }),
+            NumberCase("通常召喚の回数", ExtraSummonAction(PlayerRef.SELF, 1), "増やす回数", false, { (it as? ExtraSummonAction)?.count }, { it.coerceAtLeast(1) }),
+            NumberCase("カードの枚数×", DrawAction(PlayerRef.SELF, 1, countValue = counted), "1枚あたり", true,
+                { ((it as? DrawAction)?.countValue as? CountValue)?.multiplier }, last = true),
+            NumberCase("存在する数", CardExistsCondition(CardScope(), atLeast = 2), "必要な数", false, { (it as? CardExistsCondition)?.atLeast }, { it.coerceAtLeast(1) }),
+            NumberCase("ライフの条件", LifeCondition(PlayerRef.SELF, Cmp.LE, 4000), "ライフ", false, { (it as? LifeCondition)?.value }),
+            NumberCase("領域の枚数", ZoneCountCondition(PlayerRef.SELF, ZoneType.HAND, Cmp.GE, 3), "枚数", false, { (it as? ZoneCountCondition)?.value }),
+            NumberCase("カウンターの条件", CounterCondition(self, value = 1), "個数", false, { (it as? CounterCondition)?.value }),
+            NumberCase("デッキから墓地へ送るコスト", MillCost(1), "枚数／体数", false, { (it as? MillCost)?.count }, { it.coerceAtLeast(1) }),
+            NumberCase("ライフを払う", PayLifeCost(1000), "支払うライフ", false, { (it as? PayLifeCost)?.amount }),
+            NumberCase("リリースのコスト", TributeCost(1), "体数", false, { (it as? TributeCost)?.count }, { it.coerceAtLeast(1) }),
+            NumberCase("カウンターのコスト", CounterCost(self, amount = 1), "取り除く個数", false, { (it as? CounterCost)?.amount }, { it.coerceAtLeast(1) }),
+            NumberCase("発動回数の制限", UsageLimit(times = 1), "1ターンに発動できる回数", false, { (it as? UsageLimit)?.times }, { it.coerceAtLeast(1) })
+        )
+    }
+
+    fun numberBounds() {
+        val run = Run("editor-number-bounds")
+        // 打つ文字と、マイナスを使わない欄・使う欄で欄が受け取る数（null = 空なので値は変わらない）。
+        // 上限は MAX_TYPED_NUMBER と同じ数を書き写す（-PappRoot で以前のチェックアウトを試すときもコンパイルできるように）。
+        val cap = 999_999
+        val inputs = listOf(
+            Triple("空", "", null as Pair<Int?, Int?>?),
+            Triple("マイナス", "-5", 5 to -5),
+            Triple("全角", "１２", 12 to 12),
+            Triple("貼り付けた長い数", "12345678901234567890", cap to cap),
+            Triple("貼り付けた長いマイナス", "-98765432109876543210", cap to -cap)
+        )
+        numberCases().forEach { case ->
+            inputs.forEach { (what, text, expected) ->
+                var result: Any? = null
+                val problem = runCatching {
+                    DialogValueScene.probe(run.name, {
+                        val done: (Any) -> Unit = { result = it }
+                        when (val v = case.initial) {
+                            is Action -> ActionDialog(initial = v, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = done)
+                            is Condition -> ConditionDialog(master = master, initial = v, onDismiss = {}, onConfirm = done)
+                            is Cost -> CostDialog(master = master, initial = v, onDismiss = {}, onConfirm = done)
+                            is UsageLimit -> com.cardforge.ui.LimitDialog(master = master, initial = v, clauseCount = 0, onDismiss = {}, onConfirm = done)
+                        }
+                    }) {
+                        advance(300)
+                        setText(case.field, text, last = case.last)
+                        advance(200)
+                        click("決定")
+                    }
+                    val got = case.read(result)
+                    if (expected == null) {
+                        if (result == case.initial) null else "空にして決定したのに変わった: ${case.initial} → $result"
+                    } else {
+                        val typed = if (case.negative) expected.second!! else expected.first!!
+                        val want = case.coerce(typed)
+                        if (got == want) null else "期待 $want → 実際 $got（$result）"
+                    }
+                }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                run.check("${case.label}「${case.field}」に$what「$text」", problem)
+            }
+        }
+        run.finish()
+    }
+
+    fun countStart() {
+        val run = Run("editor-count-start")
+        val self = CardScope(selfOnly = true)
+        fun mult(spec: ValueSpec?) = (spec as? CountValue)?.multiplier
+        // (名前, 開く値, 返った値から CountValue の係数を読む, 期待する係数)
+        val cases: List<Triple<String, Any, Pair<(Any?) -> Int?, Int>>> = listOf(
+            Triple("ドローの枚数", DrawAction(PlayerRef.SELF, 1), Pair({ v: Any? -> mult((v as? DrawAction)?.countValue) }, 1)),
+            Triple("デッキから墓地へ送る枚数", MillAction(PlayerRef.OPPONENT, 1), Pair({ v: Any? -> mult((v as? MillAction)?.countValue) }, 1)),
+            Triple("捨てさせる枚数", DiscardAction(PlayerRef.OPPONENT, 1), Pair({ v: Any? -> mult((v as? DiscardAction)?.countValue) }, 1)),
+            Triple("ダメージ", DamageAction(PlayerRef.OPPONENT, 500), Pair({ v: Any? -> mult((v as? DamageAction)?.amountValue) }, 100)),
+            Triple("回復", RecoverAction(PlayerRef.SELF, 500), Pair({ v: Any? -> mult((v as? RecoverAction)?.amountValue) }, 100)),
+            Triple("攻撃力の変化量", ModifyStatAction(self, StatKind.ATK, delta = 300), Pair({ v: Any? -> mult((v as? ModifyStatAction)?.deltaValue) }, 100)),
+            Triple("乗せるカウンターの個数", AddCounterAction(self, amount = 1), Pair({ v: Any? -> mult((v as? AddCounterAction)?.amountValue) }, 1)),
+            Triple("取り除くカウンターの個数", RemoveCounterAction(self, amount = 1), Pair({ v: Any? -> mult((v as? RemoveCounterAction)?.amountValue) }, 1)),
+            Triple("トークンの体数", CreateTokenAction("tok", count = 1), Pair({ v: Any? -> mult((v as? CreateTokenAction)?.countValue) }, 1)),
+            Triple("素材の枚数", MaterialSummonAction(requirement = MaterialRequirement.COUNT, count = 2), Pair({ v: Any? -> mult((v as? MaterialSummonAction)?.countValue) }, 1)),
+            Triple("対象の枚数（〜の数だけ）", DestroyAction(CardScope(countSpec = AffectedCountValue())), Pair({ v: Any? -> mult((v as? DestroyAction)?.scope?.countSpec) }, 1)),
+            Triple("ライフを払う", PayLifeCost(1000), Pair({ v: Any? -> mult((v as? PayLifeCost)?.amountValue) }, 100)),
+            Triple("リリースの体数", TributeCost(1), Pair({ v: Any? -> mult((v as? TributeCost)?.countValue) }, 1)),
+            Triple("コストで取り除くカウンターの個数", CounterCost(self, amount = 1), Pair({ v: Any? -> mult((v as? CounterCost)?.amountValue) }, 1))
+        )
+        cases.forEach { (label, initial, expectation) ->
+            val (read, want) = expectation
+            var result: Any? = null
+            val problem = runCatching {
+                DialogValueScene.probe(run.name, {
+                    val done: (Any) -> Unit = { result = it }
+                    when (initial) {
+                        is Action -> ActionDialog(initial = initial, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = done)
+                        is Cost -> CostDialog(master = master, initial = initial, onDismiss = {}, onConfirm = done)
+                    }
+                }) {
+                    advance(300)
+                    pick("決め方", "カードの枚数で決める")
+                    advance(200)
+                    click("決定")
+                }
+                val got = read(result)
+                if (got == want) null else "1枚あたり 期待 ×$want → 実際 ×$got（$result）"
+            }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+            run.check(label, problem)
+        }
+        run.finish()
+    }
+
+    fun valueStart() {
+        val run = Run("editor-value-start")
+        val self = CardScope(selfOnly = true)
+        fun multiplierOf(spec: ValueSpec?): Int? = when (spec) {
+            is AffectedCountValue -> spec.multiplier
+            is CounterValue -> spec.multiplier
+            is LevelValue -> spec.multiplier
+            is CountValue -> spec.multiplier
+            else -> null
+        }
+        // (名前, 開く値, 返った値から数の欄を読む, 欄の意味の「1枚あたり」, 開いたときの決まった数)
+        data class Field(val label: String, val initial: Any, val read: (Any?) -> ValueSpec?, val start: Int, val fixed: Int)
+        val fields = listOf(
+            Field("ドローの枚数", DrawAction(PlayerRef.SELF, 3), { (it as? DrawAction)?.countSpec }, 1, 3),
+            Field("ダメージ", DamageAction(PlayerRef.OPPONENT, 500), { (it as? DamageAction)?.amountSpec }, 100, 500),
+            Field("攻撃力の変化量", ModifyStatAction(self, StatKind.ATK, delta = -300), { (it as? ModifyStatAction)?.amountSpec }, 100, -300),
+            Field("ライフを払う", PayLifeCost(1000), { (it as? PayLifeCost)?.amountSpec }, 100, 1000),
+            Field("乗せるカウンターの個数", AddCounterAction(self, amount = 2), { (it as? AddCounterAction)?.amountSpec }, 1, 2)
+        )
+        fun open(initial: Any, script: DialogValueScene.Probe.() -> Unit): Any? {
+            var result: Any? = null
+            DialogValueScene.probe(run.name, {
+                val done: (Any) -> Unit = { result = it }
+                when (initial) {
+                    is Action -> ActionDialog(initial = initial, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = done)
+                    is Cost -> CostDialog(master = master, initial = initial, onDismiss = {}, onConfirm = done)
+                }
+            }) {
+                advance(300)
+                script()
+                advance(200)
+                click("決定")
+            }
+            return result
+        }
+        fields.forEach { field ->
+            for (kind in listOf("直前の処理で扱った枚数で決める", "カウンターの数で決める", "モンスターのレベルで決める")) {
+                val problem = runCatching {
+                    val got = field.read(open(field.initial) { pick("決め方", kind) })
+                    if (multiplierOf(got) == field.start) null else "1枚あたり 期待 ×${field.start} → 実際 $got"
+                }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+                run.check("${field.label}「$kind」", problem)
+            }
+            val back = runCatching {
+                val got = field.read(open(field.initial) {
+                    pick("決め方", "カードの枚数で決める")
+                    advance(200)
+                    pick("決め方", "決まった数")
+                })
+                if (got == FixedValue(field.fixed)) null else "期待 決まった数 ${field.fixed} → 実際 $got"
+            }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+            run.check("${field.label}「決まった数」へ戻す", back)
+        }
+        run.finish()
+    }
+
+    fun zoneOverlap() {
+        val run = Run("editor-zone-overlap")
+        val stored = DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, zones = listOf(ZoneType.MONSTER_ZONE, ZoneType.FIELD)))
+        fun scopeOf(a: Action?) = (a as? DestroyAction)?.scope
+
+        actionCase(run, "古い重なった指定をそのまま決定すると、元のまま返る", stored, {
+            val text = EffectTextRenderer.actionToText(stored, master) + "。"
+            require(exists(text)) { "プレビューが「$text」でない" }
+            require(!text.contains("モンスターゾーン")) { "文に重なった場所が出る: $text" }
+        }) { if (it == stored) null else "変わった: $it" }
+
+        actionCase(run, "古い重なった指定で「誰の」を変えると、フィールド1つで返る", stored, { pick("誰の", PlayerRef.SELF.label) }) {
+            val s = scopeOf(it)
+            if (s?.zones == listOf(ZoneType.FIELD) && s.zone == ZoneType.FIELD && s.who == PlayerRef.SELF) null else "返った指定: $s"
+        }
+
+        val plain = DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE))
+        actionCase(run, "モンスターゾーンにフィールドを足すと、フィールドだけになる", plain, { click(ZoneType.FIELD.label) }) {
+            val s = scopeOf(it)
+            if (s?.zoneList == listOf(ZoneType.FIELD) && s.zones == listOf(ZoneType.FIELD)) null else "返った指定: $s"
+        }
+
+        val field = DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.FIELD))
+        actionCase(run, "フィールドで魔法・罠ゾーンを選ぶと、魔法・罠ゾーンだけになる", field, { click(ZoneType.SPELL_TRAP_ZONE.label) }) {
+            val s = scopeOf(it)
+            if (s?.zones == listOf(ZoneType.SPELL_TRAP_ZONE)) null else "返った指定: $s"
+        }
+
+        actionCase(run, "モンスターゾーンに手札を足すのは、これまでどおり両方", plain, { click(ZoneType.HAND.label) }) {
+            val s = scopeOf(it)
+            if (s?.zones == listOf(ZoneType.MONSTER_ZONE, ZoneType.HAND)) null else "返った指定: $s"
+        }
+        run.finish()
     }
 }
