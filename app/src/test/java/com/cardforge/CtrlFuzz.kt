@@ -38,7 +38,7 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
     c.handoverEnabled = handover
     val state = c.state
     val engine = c.engine
-    // deterministic deck order and engine random
+    // デッキの順番とエンジンの乱数を種で決める（DuelController は種なしでシャッフルするので、並べ直す）。
     EngineRandom.field.set(engine, kotlin.random.Random(seed * 31 + 7))
     state.players.forEach { p ->
         val all = (p.hand + p.deck).sortedBy { it.card.name }.toMutableList()
@@ -96,7 +96,7 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
             while (!state.finished && state.turn <= maxTurns) {
                 if (++steps > 200_000) { violate("no-progress", "200000 driver steps, turn ${state.turn}"); break }
                 if (violations.size > 20) break
-                // The screen calls startAiTurn when (turn, turnPlayerIndex) changes.
+                // 画面は（ターン、ターンプレイヤー）が変わると startAiTurn を呼ぶ。同じようにする。
                 val key = state.turn to state.turnPlayerIndex
                 if (key != lastTurnKey) {
                     lastTurnKey = key
@@ -117,7 +117,7 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
                     if (handover && prompt.playerIndex != c.holder) violate("prompt-to-non-holder", "${prompt.message} for P${prompt.playerIndex}, holder ${c.holder}")
                     checkBoard("at prompt '${prompt.message}'")
                     hidden?.finish()
-                    // occasionally concede in the middle of a prompt
+                    // ときどき、問い合わせの途中で降参する。
                     if (rng.nextDouble() < 0.002) {
                         trace += "  concede P${prompt.playerIndex} during '${prompt.message}'"
                         c.concede(prompt.playerIndex)
@@ -151,7 +151,7 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
                     continue
                 }
                 if (c.busy) continue
-                // at rest
+                // 休み（何も動いていない）。
                 checkBoard("at rest T${state.turn}")
                 val left = runCatching { RgProbeAccess.leftovers(engine) }.getOrDefault(emptyList())
                 if (left.isNotEmpty()) violate("engine-not-at-rest", "T${state.turn}: $left")
@@ -159,7 +159,7 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
                 if (state.finished) break
                 val me = state.turnPlayer
                 if (versusAi && me.index == 1) {
-                    // the CPU's turn, nothing running: the screen would not call startAiTurn again for the same key.
+                    // CPU のターンなのに何も動いていない。画面は同じ（ターン、ターンプレイヤー）では startAiTurn を呼び直さない。
                     if (++idleOnAi > 3) { violate("cpu-turn-idle", "the CPU's turn ${state.turn} (${state.phase}) is idle and startAiTurn does nothing (started=${!c.startAiTurn()})"); break }
                     continue
                 }
@@ -187,12 +187,12 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
                 trace += "T${state.turn} ${state.phase} P${me.index} >> $label"
                 val rev = c.revision
                 if (!c.act(block)) violate("act-refused-at-rest", "'$label' refused while idle (busy=${c.busy} waiting=${c.waitingFor})")
-                // let it run until the first prompt or the end
+                // 最初の問い合わせか、終わるまで進める。
                 var g = 0
                 while (c.busy && c.pendingPrompt == null && g++ < 100_000) yield()
                 if (!c.busy && c.revision == rev) violate("revision-not-advanced", label)
             }
-            // let anything running finish (a concession, the CPU's turn)
+            // 動いているもの（降参、CPU のターン）を終わらせる。
             var g = 0
             while (c.busy && g++ < 100_000) {
                 val p = c.pendingPrompt
