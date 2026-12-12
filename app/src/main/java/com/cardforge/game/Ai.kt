@@ -209,9 +209,12 @@ class AiController(
     private suspend fun playBattlePhase() {
         // 攻撃力の高い順に攻撃させる。盤面は攻撃ごとに変わるので毎回取り直す。
         var guard = 0
+        // 攻撃を見送ったモンスター。「攻撃した」印（[CardInstance.hasAttacked]）は付けない：付けると、相手の画面では
+        // 攻撃したモンスターとして薄く描かれ、「このターンは、もう攻撃した。」と読めてしまう（本当は攻撃していない）。
+        val heldBack = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
         while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
             val attacker = me.monsters
-                .filter { engine.canStartAttack(it) }
+                .filter { it !in heldBack && engine.canStartAttack(it) }
                 .maxByOrNull { engine.atkOf(it) } ?: break
 
             val defenders = engine.attackTargets()
@@ -223,7 +226,7 @@ class AiController(
             val target = pickTarget(attacker, defenders)
             if (target == null) {
                 // 勝てる相手がいないので、この打点での攻撃は見送る。
-                attacker.hasAttacked = true
+                heldBack += attacker
                 continue
             }
             step(AiStep.ATTACK) { engine.declareAttack(attacker, target) }

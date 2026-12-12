@@ -196,6 +196,9 @@ class GameEngine(
      */
     private val MAX_VALUE = 1_000_000
 
+    /** 発動した効果による攻撃力・守備力の増減の合計（[CardInstance.atkMod]）の上限。 */
+    private val MAX_STAT_MOD = 2 * MAX_VALUE
+
     /** 効果が効果を呼ぶ連鎖の暴走を防ぐための深さ制限。 */
     private var triggerDepth = 0
     private val MAX_TRIGGER_DEPTH = 4
@@ -332,6 +335,7 @@ class GameEngine(
             val statChanges = card.statChanges.toList()
             val turnProtectionOrigins = card.turnProtectionOrigins.toMap()
             val attackLockOrigin = card.attackLockOrigin
+            val placedFaceUpOnTurn = card.placedFaceUpOnTurn
 
             fun putBack(card: CardInstance) {
                 card.position = position
@@ -354,6 +358,7 @@ class GameEngine(
                 card.turnProtectionOrigins.clear()
                 card.turnProtectionOrigins.putAll(turnProtectionOrigins)
                 card.attackLockOrigin = attackLockOrigin
+                card.placedFaceUpOnTurn = placedFaceUpOnTurn
             }
         }
 
@@ -610,6 +615,8 @@ class GameEngine(
         // 「その領域にある限り」見せていたカードは、領域を移ると見えなくなる（デッキで見せたカードを引いても、手札では伏せる）。
         inst.revealedUntilTurn = -1
         inst.timesMoved++
+        // 表側で置かれた印は、その場所にある間だけ。
+        inst.placedFaceUpOnTurn = -1
         when (loc.zone) {
             ZoneType.MONSTER_ZONE -> loc.player.monsterZones[loc.index] = null
             ZoneType.SPELL_TRAP_ZONE -> loc.player.spellTrapZones[loc.index] = null
@@ -640,6 +647,7 @@ class GameEngine(
         inst.statChanges.clear()
         inst.turnProtectionOrigins.clear()
         inst.attackLockOrigin = null
+        inst.placedFaceUpOnTurn = -1
     }
 
     fun applyPosition(inst: CardInstance, position: Position) {
@@ -939,7 +947,9 @@ class GameEngine(
 
     /** 永続の効果による攻撃力・守備力の増減。 */
     private fun statBonus(target: CardInstance, stat: StatKind): Int =
-        continuousStatParts(target, stat).sumOf { it.second }
+        // 永続の効果がとても多くても桁あふれしないよう、大きな数で足して収める。
+        continuousStatParts(target, stat).sumOf { it.second.toLong() }
+            .coerceIn(-4L * MAX_VALUE, 4L * MAX_VALUE).toInt()
 
     /**
      * 永続の効果による攻撃力・守備力の増減を、出どころのカードごとに（効いている順に）。
@@ -957,12 +967,12 @@ class GameEngine(
 
     /** 永続の効果込みの攻撃力。表示や戦闘の計算はこちらを使う。 */
     fun atkOf(inst: CardInstance): Int = query {
-        (inst.atkValue + statBonus(inst, StatKind.ATK)).coerceAtLeast(0)
+        (inst.atkValue.toLong() + statBonus(inst, StatKind.ATK)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     /** 永続の効果込みの守備力。 */
     fun defOf(inst: CardInstance): Int = query {
-        (inst.defValue + statBonus(inst, StatKind.DEF)).coerceAtLeast(0)
+        (inst.defValue.toLong() + statBonus(inst, StatKind.DEF)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     /** [target] が [kind] の耐性を持っているか。そのターンだけの耐性も含む。 */
@@ -1903,15 +1913,47 @@ class GameEngine(
     ): CostOutcome = withCause(EventCause.EFFECT, controller.index, excluding) {
         val before = BoardSnapshot(state)
         val eventsBefore = state.eventsThisTurn.size
+        // この支払いでコストとして見せたカードと、見せる前の公開の印（[reveal]）。
+        val outerShown = costShown
+        val shownHere = mutableListOf<Pair<CardInstance, Int>>()
+        costShown = shownHere
+        try {
+            payCostsShown(costs, controller, excluding, summonScope, cancellable, before, eventsBefore, shownHere)
+        } finally {
+            costShown = outerShown
+        }
+    }
+
+    /**
+     * コストとして見せたカードと、見せる前の [CardInstance.revealedUntilTurn]（払っている最中だけ。[payCostsHeld]）。
+     *
+     * コストで見せたカードは「直前に扱ったカード」にしない（[lastAffected] を変えない）。発動できるかの見積もりは、見せる前の
+     * 「直前に扱ったカード」で後のコスト（「直前に扱ったカードの数だけライフを払う」「同じ名前ではないカードを捨てる」）を
+     * 数える。払うときに見せたカードで数えると、一覧に出たのに、見せたあとで払えずに断られていた。見せたカードは、払い終えて
+     * から「直前に扱ったカード」の覚え（[lastHandled]）にする（効果が「見せたカード」を指せるように）。
+     * 払えずに断ったら、見せた印は見せる前に戻す（発動しなかったのに、手札とデッキがそのターン見えたままにしない）。
+     */
+    private var costShown: MutableList<Pair<CardInstance, Int>>? = null
+
+    private suspend fun payCostsShown(
+        costs: List<Cost>,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        summonScope: CardScope?,
+        cancellable: Boolean,
+        before: BoardSnapshot,
+        eventsBefore: Int,
+        shownHere: List<Pair<CardInstance, Int>>
+    ): CostOutcome {
         if (summonScope != null && needsSummonTarget(costs)) {
             // 払う量が出すモンスターで決まるので、先にそのモンスターを選ぶ。
             val pool = affordableSummons(costs, controller, excluding, summonScope)
-            if (pool.isEmpty()) return@withCause CostOutcome.FAILED
+            if (pool.isEmpty()) return CostOutcome.FAILED
             val chosen = askCards(
                 controller.index, "特殊召喚するモンスターを選択", pool, 1, 1,
                 PromptInfo(PromptPurpose.SUMMON_TARGET, excluding, cancellable)
             ).firstOrNull { picked -> pool.any { it === picked } }
-                ?: return@withCause if (cancellable) CostOutcome.CANCELLED else CostOutcome.FAILED
+                ?: return if (cancellable) CostOutcome.CANCELLED else CostOutcome.FAILED
             summonReserve = chosen
             // 手札やデッキから選んだモンスターは、出すまで相手には見えない（決定14）。
             log(
@@ -1920,8 +1962,12 @@ class GameEngine(
                 LogKind.COST, controller, chosen, shown = if (isHidden(chosen)) emptyList() else listOf(chosen)
             )
         }
-        when (val outcome = payCostsInner(costs, controller, excluding, cancellable)) {
-            CostOutcome.PAID -> outcome
+        return when (val outcome = payCostsInner(costs, controller, excluding, cancellable)) {
+            CostOutcome.PAID -> {
+                // 見せたカードを、効果が「直前に扱ったカード」として指せるようにする（コストの間は変えない）。
+                if (shownHere.isNotEmpty()) lastHandled = shownHere.map { it.first }
+                outcome
+            }
             CostOutcome.CANCELLED -> {
                 summonReserve = null
                 outcome
@@ -1934,6 +1980,9 @@ class GameEngine(
                     before.restore()
                     CostOutcome.FAILED
                 } else {
+                    // 見せたことは無かったことにできないが、公開の印（「このターン見せたまま」）は戻す。見せた場所に
+                    // まだあるカードだけ（動いたカードの印は、動いたときに外れている）。
+                    shownHere.asReversed().forEach { (card, was) -> if (card.revealedUntilTurn != -1) card.revealedUntilTurn = was }
                     CostOutcome.FAILED_AFTER_PAYING
                 }
             }
@@ -2280,8 +2329,11 @@ class GameEngine(
         state.revealing += added
         try {
             log("${controller.name}は${names}を相手に見せた。", LogKind.REVEAL, controller, *shown.toTypedArray(), shown = shown)
-            // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。
-            lastAffected = shown
+            // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。コストで見せたカードは、払い終えてから
+            // 覚える（[costShown]。後のコストを、見積もりと同じ「直前に扱ったカード」で数えるため）。
+            val payment = costShown
+            if (forCost && payment != null) shown.forEach { card -> payment += card to card.revealedUntilTurn }
+            else lastAffected = shown
             // 公開の印は、「見せた場合」の誘発を起こす前に付ける。誘発がカードを動かせば（見せた罠が自分を手札に戻す）、
             // 動いたところで印は消える（[removeFromCurrent]）。誘発のあとで付けると、動いた先（手札）で印が付き、
             // 相手にずっと見えたままになっていた。見せた領域にある間だけ公開、の決まりどおりにする。
@@ -2603,12 +2655,16 @@ class GameEngine(
                 val delta = resolveValue(action.amountSpec, controller, source)
                 val origin = originOf(source, controller)
                 targets.forEachLive(controller) { target ->
+                    // 1回の増減は ±[MAX_VALUE] に収めてあるが、重ねると桁あふれしていた（-1,000,000 を 2,148 回で、
+                    // 攻撃力が約 21 億に跳ねた）。増減の合計も [MAX_STAT_MOD] に収める。
+                    val before = if (action.stat == StatKind.ATK) target.atkMod else target.defMod
+                    val after = (before.toLong() + delta).coerceIn(-MAX_STAT_MOD.toLong(), MAX_STAT_MOD.toLong()).toInt()
                     when (action.stat) {
-                        StatKind.ATK -> target.atkMod += delta
-                        StatKind.DEF -> target.defMod += delta
+                        StatKind.ATK -> target.atkMod = after
+                        StatKind.DEF -> target.defMod = after
                     }
-                    // どの効果でいくつ変わったかを残す（「いま何が効いているか」の出どころ）。
-                    target.statChanges += StatChange(action.stat, delta, origin)
+                    // どの効果でいくつ変わったかを残す（「いま何が効いているか」の出どころ）。収めた分を引いた、実際の増減。
+                    target.statChanges += StatChange(action.stat, after - before, origin)
                     log("${logName(target)}の${action.stat.label}が${delta}変化した。", LogKind.STAT, controller, target)
                 }
             }
@@ -2944,6 +3000,8 @@ class GameEngine(
             if (inst.card.kind == CardKind.MONSTER) return emptyList()
             if (inst.card.kind == CardKind.TRAP && inst.setOnTurn !in 0 until state.turn) return emptyList()
         }
+        // 効果で表側で置かれた罠も、置いた次のターンから。
+        if (trapPlacedThisTurn(inst)) return emptyList()
         // 「魔法カードを発動できない」のような制限。
         if (!activationAllowed(inst, controller)) return emptyList()
 
@@ -2969,6 +3027,8 @@ class GameEngine(
             ) {
                 return@filter false
             }
+            // 「このカードを発動するターン、〜できない」は、発動する前にこのターンもうしたことにも当たる。
+            if (brokenPlayLock(effect.playLocksFor(index), controller) != null) return@filter false
 
             conditionsMet(effect.conditionsFor(index), controller, inst)
         }
@@ -3697,6 +3757,7 @@ class GameEngine(
         ) {
             return notNow("伏せたターンには発動できない。")
         }
+        if (trapPlacedThisTurn(inst)) return notNow("表側で置かれたターンには発動できない。")
         if (isFaceDownMonster(inst)) return notNow(FACE_DOWN_MONSTER)
 
         val reasons = effect.clauses.indices.mapNotNull { index ->
@@ -3710,6 +3771,9 @@ class GameEngine(
 
                 !limitsAllow(inst, index, controller) ->
                     "【制限】により、このターンはもう発動できない。"
+
+                brokenPlayLock(effect.playLocksFor(index), controller) != null ->
+                    playLockText(brokenPlayLock(effect.playLocksFor(index), controller)!!, controller)
 
                 // holder を渡さないと「このカードが〜」の条件が常に不成立になる。
                 !conditionsMet(effect.conditionsFor(index), controller, inst) ->
@@ -3775,6 +3839,7 @@ class GameEngine(
         ) {
             return notNow("伏せたターンには発動できない。")
         }
+        if (trapPlacedThisTurn(inst)) return notNow("表側で置かれたターンには発動できない。")
         // 自分から発動する効果を持たず、誘発効果（フェイズの【強制】の効果を含む）だけのカード。
         val standalone = working.filterNot { effect.isContinuous(it) || effect.isOnActivation(it) }
         if (standalone.isNotEmpty() &&
@@ -3935,6 +4000,22 @@ class GameEngine(
      */
     fun canActivateCardItself(inst: CardInstance, controller: PlayerState): Boolean = query { canActivateCardItselfNow(inst, controller) }
 
+    /**
+     * 効果で魔法・罠ゾーンに表側で置かれ（[CardInstance.placedFaceUpOnTurn]）、まだ発動していない、永続の効果を持たない
+     * 魔法・罠か。表側でセットしたカードとして、カードの発動ができる（罠は置いた次のターンから）。
+     */
+    private fun placedFaceUpUnactivated(inst: CardInstance): Boolean {
+        if (inst.card.kind == CardKind.MONSTER || inst.faceDown || inst.placedFaceUpOnTurn < 0) return false
+        if (locate(inst)?.zone != ZoneType.SPELL_TRAP_ZONE) return false
+        val effect = inst.card.effect ?: return false
+        return effect.clauses.indices.none { effect.isContinuous(it) }
+    }
+
+    /** 効果で表側で置かれた罠を、置いたターンのうちは発動できない（伏せた罠と同じ）。 */
+    private fun trapPlacedThisTurn(inst: CardInstance): Boolean =
+        inst.card.kind == CardKind.TRAP && !inst.faceDown && inst.placedFaceUpOnTurn >= state.turn &&
+            locate(inst)?.zone == ZoneType.SPELL_TRAP_ZONE && !isPlacedToActivate(inst)
+
     private fun canActivateCardItselfNow(inst: CardInstance, controller: PlayerState): Boolean {
         if (inst.card.kind == CardKind.MONSTER) return false
         if (inst.uid in resolvingCards) return false
@@ -3944,7 +4025,10 @@ class GameEngine(
         if (!effect.supportsCardActivation()) return false
         // 表側で場に出ているカードは、既に発動を終えている。「カードを発動する」効果が置いたばかりのカードは別。
         val placedByEffect = isPlacedToActivate(inst)
-        if (isOnField(inst) && !inst.faceDown && !placedByEffect) return false
+        // 効果で表側で置かれ、まだ発動していないカード（表側でセットしたカードと同じ扱い）も別。永続の効果を持つカードは、
+        // 置かれた時からもう働いているので、発動は要らない。
+        val placedFaceUp = placedFaceUpUnactivated(inst)
+        if (isOnField(inst) && !inst.faceDown && !placedByEffect && !placedFaceUp) return false
 
         val locations = effect.locations.ifEmpty { listOf(ActivationLocation.FIELD) }
         if (!canActivateFrom(inst, locations)) return false
@@ -3960,14 +4044,18 @@ class GameEngine(
             if (declaredPhases.isEmpty()) state.phase.isMain else state.phase in declaredPhases
         when (inst.card.kind) {
             CardKind.SPELL -> if (!isOwnTurn || !phaseOk) return false
-            CardKind.TRAP ->
-                // 罠は伏せた次のターン以降。効果が発動させる罠は、伏せずに発動する。
-                if (!placedByEffect && (!inst.faceDown || inst.setOnTurn !in 0 until state.turn)) return false
+            CardKind.TRAP -> {
+                // 罠は伏せた（表側で置かれた）次のターン以降。効果が発動させる罠は、伏せずに発動する。
+                val setBefore = if (placedFaceUp) inst.placedFaceUpOnTurn in 0 until state.turn
+                else inst.faceDown && inst.setOnTurn in 0 until state.turn
+                if (!placedByEffect && !setBefore) return false
+            }
 
             CardKind.MONSTER -> return false
         }
 
         if (!limitsAllow(inst, CARD_ACTIVATION, controller)) return false
+        if (brokenPlayLock(effect.playLocks, controller) != null) return false
         if (!conditionsMet(effect.conditions, controller, inst)) return false
         // コストと発動時処理は、手札から場に出した盤面で見積もる（[asIfPlaced]。払うのも処理するのも出したあと）。
         return asIfPlaced(inst, controller, needsFieldPlacement(inst, locations)) {
@@ -4040,7 +4128,9 @@ class GameEngine(
         /** 手札から魔法・罠ゾーンへ出した場合の、手札での元の位置。出していなければ -1。 */
         val handIndex: Int,
         /** 手札で見せていた印（[CardInstance.revealedUntilTurn]）。発動をやめて手札へ戻すときに戻す。 */
-        val revealedUntilTurn: Int = -1
+        val revealedUntilTurn: Int = -1,
+        /** 効果で表側で置かれた印（[CardInstance.placedFaceUpOnTurn]）。発動をやめたら戻す。 */
+        val placedFaceUpOnTurn: Int = -1
     )
 
     /**
@@ -4056,8 +4146,11 @@ class GameEngine(
             logMark = logCount,
             wasFaceDown = inst.faceDown,
             handIndex = if (placeOnField) controller.hand.indexOfFirst { it === inst } else -1,
-            revealedUntilTurn = inst.revealedUntilTurn
+            revealedUntilTurn = inst.revealedUntilTurn,
+            placedFaceUpOnTurn = inst.placedFaceUpOnTurn
         )
+        // 発動したので、もう「表側で置かれただけ」のカードではない。
+        inst.placedFaceUpOnTurn = -1
         if (placeOnField) {
             val zone = controller.freeSpellTrapZones().firstOrNull() ?: return null
             controller.hand.remove(inst)
@@ -4103,7 +4196,10 @@ class GameEngine(
                 controller.hand.add(start.handIndex.coerceAtMost(controller.hand.size), inst)
             }
         }
-        if (isOnField(inst)) inst.faceDown = start.wasFaceDown
+        if (isOnField(inst)) {
+            inst.faceDown = start.wasFaceDown
+            inst.placedFaceUpOnTurn = start.placedFaceUpOnTurn
+        }
     }
 
     /**
@@ -4458,7 +4554,7 @@ class GameEngine(
         // 魔法・罠は、番号の効果を発動することがそのまま「カードの発動」になる。
         // まだ表になっていなければ、これがそのカードの発動。
         val isCardActivation = !lastKnown && isSpellOrTrap && (placeOnField || inst.faceDown ||
-            locate(inst)?.zone == ZoneType.HAND || isPlacedToActivate(inst))
+            locate(inst)?.zone == ZoneType.HAND || isPlacedToActivate(inst) || placedFaceUpUnactivated(inst))
         val start = beginActivation(inst, controller, placeOnField)
         if (start == null) {
             tell(controller.index, "魔法・罠ゾーンに空きが無い。")
@@ -4530,7 +4626,7 @@ class GameEngine(
         val landed = locate(inst)?.zone
         val disposable = !lastKnown || landed == ZoneType.GRAVEYARD || landed == ZoneType.BANISHED
         if (disposable && inst.timesMoved == movesBefore) {
-            disposeAfterActivation(inst, after, written)
+            disposeAfterActivation(inst, after, written, lastKnown)
         }
         return Activation.DONE
     }
@@ -4850,6 +4946,8 @@ class GameEngine(
             controller.spellTrapZones[zone] = target
             target.faceDown = faceDown
             if (faceDown) target.setOnTurn = state.turn
+            // 表側で置いたカードは、まだ発動していない（[CardInstance.placedFaceUpOnTurn]）。
+            else target.placedFaceUpOnTurn = state.turn
             // 伏せたカードの名前は、相手にも見えるログには書かない（手札から伏せるときと同じ文にする）。
             log(
                 if (faceDown) "${controller.name}はカードを1枚セットした。"
@@ -4898,18 +4996,29 @@ class GameEngine(
      *
      * 墓地・除外ゾーンで使ったカードも、書いてある行き先（除外する・手札に戻す・デッキに戻す）へ動かす。ヘルプの
      * 【発動後】は「使ったあと、そのカードをどうするか」で、墓地の効果に「除外する」と書けば、使うたびに墓地に残って
-     * 毎ターン使える、にはならない。省略時の決まり（魔法・罠は墓地へ、モンスターはそのまま）は場や手札から片付けるための
-     * ものなので、墓地・除外ゾーンでは何もしない。除外ゾーンのカードを墓地へ送るのは、「墓地へ送る」と書いてある
-     * とき（[written]）だけ。
+     * 毎ターン使える、にはならない。省略時の決まり（魔法・罠は墓地へ、モンスターはそのまま）も同じ：除外ゾーンで使った
+     * 魔法・罠は墓地へ行く（墓地で使ったものは、もう墓地にある）。除外ゾーンで「除外されたことへの誘発」を処理しただけの
+     * カード（[lastKnown]）を墓地へ送るのは、「墓地へ送る」と書いてあるとき（[written]）だけ。
      */
-    private suspend fun disposeAfterActivation(inst: CardInstance, after: AfterActivation, written: Boolean = false) {
+    private suspend fun disposeAfterActivation(
+        inst: CardInstance,
+        after: AfterActivation,
+        written: Boolean = false,
+        /** 場を離れたカード自身の誘発を、離れた先で処理したのか（[GameEngine.leftFrom]）。そこで使ったのではない。 */
+        lastKnown: Boolean = false
+    ) {
         val zone = locate(inst)?.zone ?: return
         if (zone == ZoneType.GRAVEYARD || zone == ZoneType.BANISHED) {
             val to = when (after) {
                 AfterActivation.BANISH -> MoveDestination.BANISHED
                 AfterActivation.TO_HAND -> MoveDestination.HAND
                 AfterActivation.TO_DECK -> MoveDestination.DECK_TOP
-                AfterActivation.TO_GRAVE -> MoveDestination.GRAVEYARD.takeIf { written }
+                // 除外ゾーンで使った魔法・罠は、書かなくても墓地へ（ヘルプ「書かなければ、魔法・罠は墓地へ」。レビュー b4 の
+                // R3-5：書かないと除外ゾーンに残り、【制限】が無ければ1ターンに何度でも使えた）。除外されたことへの誘発を
+                // 除外ゾーンで処理したカード（[lastKnown]）は、そこで使ったのではないので、書いてあるときだけ。
+                AfterActivation.TO_GRAVE -> MoveDestination.GRAVEYARD.takeIf {
+                    written || (!lastKnown && inst.card.kind != CardKind.MONSTER)
+                }
                 AfterActivation.STAY_ON_FIELD -> null
             } ?: return
             // もう行き先にある（除外ゾーンで使ったカードを「除外する」）。
@@ -5283,7 +5392,9 @@ class GameEngine(
                         inst, index, player,
                         cancellable = clause.mode == ActivationMode.OPTIONAL,
                         // 自分が場を離れたことへの誘発は、離れた先で処理する（手札へ戻った魔法を、置き直して発動しない）。
-                        lastKnown = leftFrom(inst, effectiveLocations(effect, index), event)
+                        // 召喚されてすぐ場を離れたモンスター自身の「召喚された場合」も同じ（[summonedSelf]）。
+                        lastKnown = leftFrom(inst, effectiveLocations(effect, index), event) ||
+                            summonedSelf(inst, effectiveLocations(effect, index), event)
                     )
                     // 発動で盤面が変わった（効果を与えるカードが出た・消えた）かもしれない。下調べを作り直す。
                     grants = null
@@ -5349,6 +5460,23 @@ class GameEngine(
     private fun leftFrom(inst: CardInstance, locations: List<ActivationLocation>, event: GameEvent): Boolean =
         event.card === inst && event.type in LEAVING_EVENTS && zoneIsIn(event.from, locations)
 
+    /**
+     * [event] が [inst] 自身の召喚の出来事で、[inst] がもう召喚された場所（モンスターゾーン）に無いか。
+     *
+     * 特殊召喚は「特殊召喚された」「召喚・特殊召喚された」の2つを順に知らせ、1つずつ誘発を処理する。最初の出来事への
+     * 相手の誘発（警告の妖精）がそのモンスターを破壊すると、2つ目の出来事のときにはもう墓地にあり、「このカードが
+     * 召喚・特殊召喚された場合」が決して起きなかった（ヘルプの例のアララギの巫女）。通常召喚でも、相手の応答で
+     * 破壊されると同じだった（召喚は無効になっていないのに）。自分の召喚の出来事は、自分が場を離れた出来事
+     * （[leftFrom]）と同じく、召喚された場所で判定し、離れた先で処理する。
+     */
+    private fun summonedSelf(inst: CardInstance, locations: List<ActivationLocation>, event: GameEvent): Boolean =
+        event.card === inst && event.type in SUMMON_EVENTS && zoneIsIn(ZoneType.MONSTER_ZONE, locations) &&
+            locate(inst)?.zone != ZoneType.MONSTER_ZONE
+
+    private val SUMMON_EVENTS = setOf(
+        GameEventType.SUMMONED, GameEventType.NORMAL_SUMMONED, GameEventType.SPECIAL_SUMMONED
+    )
+
     private val LEAVING_EVENTS = setOf(
         GameEventType.DESTROYED, GameEventType.SENT_TO_GRAVEYARD, GameEventType.BANISHED, GameEventType.LEFT_FIELD
     )
@@ -5375,7 +5503,8 @@ class GameEngine(
         // 効果は、自分自身の発動には答えない（「カードが発動した場合」の効果が、その発動でまた誘発しない）。
         if (event.type == GameEventType.ACTIVATED && event.card === inst && event.clauseIndex == index) return false
         if (!canActivateFrom(inst, effectiveLocations(effect, index)) &&
-            !leftFrom(inst, effectiveLocations(effect, index), event)
+            !leftFrom(inst, effectiveLocations(effect, index), event) &&
+            !summonedSelf(inst, effectiveLocations(effect, index), event)
         ) {
             return false
         }
@@ -5415,6 +5544,49 @@ class GameEngine(
                 addRestriction(player, lock.kind, lock.filters, lock.except, state.turn, originOf(inst, controller))
             }
         }
+    }
+
+    /**
+     * 【制限】の「このカードを発動するターン、〜できない」（[locks]）のうち、このターンにもう破っているもの。無ければ null。
+     *
+     * 「発動するターン」は、発動する前にしたことにも当たる（このターンもう「アララギ」以外を特殊召喚していれば、
+     * アララギの号令は発動できない）。それまでは、発動した後のことにしか掛からなかった。このターンの出来事
+     * （[GameState.eventsThisTurn]）から、制限が止める行動（通常召喚・特殊召喚・攻撃・カードの発動）をしたかを見る。
+     */
+    private fun brokenPlayLock(locks: List<PlayLock>, controller: PlayerState): PlayLock? {
+        if (locks.isEmpty()) return null
+        return locks.firstOrNull { lock ->
+            val covered = playersFor(lock.who, controller).map { it.index }
+            state.eventsThisTurn.any { event ->
+                if (event.playerIndex !in covered) return@any false
+                val asked = when (event.type) {
+                    GameEventType.NORMAL_SUMMONED -> RestrictionKind.NORMAL_SUMMON
+                    GameEventType.SPECIAL_SUMMONED -> RestrictionKind.SPECIAL_SUMMON
+                    GameEventType.ATTACK_DECLARED ->
+                        if (event.sourceCard == null) RestrictionKind.DIRECT_ATTACK else RestrictionKind.ATTACK
+                    GameEventType.ACTIVATED -> when (event.card?.card?.kind) {
+                        CardKind.SPELL -> RestrictionKind.ACTIVATE_SPELL
+                        CardKind.TRAP -> RestrictionKind.ACTIVATE_TRAP
+                        CardKind.MONSTER -> RestrictionKind.ACTIVATE_MONSTER_EFFECT
+                        null -> return@any false
+                    }
+                    else -> return@any false
+                }
+                // 「攻撃できない」は直接攻撃にも当たる（[coversKind]）。
+                if (!coversKind(lock.kind, asked)) return@any false
+                val card = event.card ?: return@any true
+                // 中身が見えないカードは、中身を見るフィルタには当てはまらないものとして扱う（決定14）。
+                val matches = !filtersWouldReveal(card, lock.filters, event.cardHidden) && matchesAll(card, lock.filters)
+                if (lock.except) !matches else matches
+            }
+        }
+    }
+
+    /** [brokenPlayLock] の理由の文。 */
+    private fun playLockText(lock: PlayLock, controller: PlayerState): String {
+        val player = playersFor(lock.who, controller).first()
+        val sentence = EffectTextRenderer.restrictionSentence(player.name, lock.kind, lock.filters, lock.except, state.master)
+        return "このカードを発動するターンは「${sentence}」。このターンにもうそれをしているので、発動できない。"
     }
 
     /**
@@ -5930,6 +6102,16 @@ class GameEngine(
         }
         if (state.finished) return
         if (phaseEnding) {
+            log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
+            return
+        }
+        // 攻撃宣言への誘発（攻撃したモンスター自身の「攻撃宣言した場合、このカードを手札に戻す」など）で、攻撃モンスターが
+        // 場を離れた・裏側や守備表示になった・相手のものになったなら、攻撃はここで終わる。もう無い攻撃への応答を、
+        // 相手に聞かない（聞くと、相手は無駄に罠を使い、伏せられたモンスターの名前が問い合わせに出ていた）。
+        val declaredAt = locate(attacker)
+        if (declaredAt?.zone != ZoneType.MONSTER_ZONE || declaredAt.player !== attackingPlayer ||
+            attacker.faceDown || attacker.position != Position.ATTACK
+        ) {
             log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }

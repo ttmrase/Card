@@ -79,6 +79,16 @@ class CardInstance(
         internal set
 
     /**
+     * 効果で魔法・罠ゾーンに表側で置かれた（「魔法・罠ゾーンに表側で置く」）ターン。まだ発動していない間だけ。-1 はそうではない。
+     * 表側で置かれた魔法・罠は、表側でセットされたカードとして扱う：永続の効果を持たないなら、カードの発動ができる
+     * （罠は置いた次のターンから）。発動すると -1 に戻る。場を離れても -1 に戻る。
+     * それまでは、表側で場にあるカードは「もう発動を終えた」ものとされ、発動時の効果しか持たない魔法・罠は、
+     * 何もできないまま魔法・罠ゾーンを1つ埋め続けた。
+     */
+    var placedFaceUpOnTurn by mutableIntStateOf(-1)
+        internal set
+
+    /**
      * 持ち主（デッキに入れたプレイヤー）の番号。場を離れたカードは、いま操っているプレイヤーではなく
      * 持ち主の墓地・除外ゾーン・手札・デッキへ行く（相手の墓地から特殊召喚したモンスターも、破壊されれば相手の墓地へ）。
      * -1 はまだ決まっていない（テストで直接置いたカード）。エンジンが最初に動かすときに、そのときの場所の
@@ -90,8 +100,9 @@ class CardInstance(
     fun isRevealed(turn: Int): Boolean =
         revealedUntilTurn == PERMANENT_REVEAL || revealedUntilTurn >= turn
 
-    val atkValue: Int get() = (card.atk + atkMod).coerceAtLeast(0)
-    val defValue: Int get() = (card.def + defMod).coerceAtLeast(0)
+    // 桁あふれしないよう、大きな数で足してから収める。
+    val atkValue: Int get() = (card.atk.toLong() + atkMod).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val defValue: Int get() = (card.def.toLong() + defMod).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
     /** 効果の対象判定や表示に使う、実際の表示形式。 */
     val displayPosition: Position
