@@ -110,6 +110,23 @@ class GeneratedCardFuzzTest {
     }
 
     /**
+     * 画面の入口（DuelController）を通した自己対戦（[ctrlGame]）を、レビュー b4 の4回目が見つけた種で回す。
+     * 47300000（CPU 戦、見張りつき）：裏側でリリースされて墓地で公開になったカードが、同じ1歩の中で相手の効果のコストで
+     * デッキへ戻り、見張りがリリースの行を漏れに数えた（F4-W。見張りの誤り、エンジンは正しい）。
+     * 同じ組の残りの3戦（2人対戦・絞ったデッキも通る）も一緒に回す。
+     */
+    @Test
+    fun `controller self-play on the seeds that found review b4 fourth-pass bugs`() {
+        val base = RgCardGen.base()
+        val pool = RgDecks.pool(47300, base, 40)
+        val broken = (47300000L..47300003L).flatMap { seed ->
+            val (game, r) = ctrlGame(seed, base = base, pool = pool)
+            r.violations.map { "$game seed=${r.seed}: ${it.kind}: ${it.detail.take(400)}" }
+        }
+        assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
+    }
+
+    /**
      * もっと広い自己対戦を長く回す。環境変数 R2_SETS があるときだけ。報告は RG_OUT（既定 build/rg2-report.txt）。
      * 例：`R2_FIRST=5001 R2_SETS=300 R2_GAMES=5 ./gradlew :app:testDebugUnitTest --tests 'com.cardforge.GeneratedCardFuzzTest'`
      * （R2_TURNS・R2_LONG・R2_SCAN も読む）。
