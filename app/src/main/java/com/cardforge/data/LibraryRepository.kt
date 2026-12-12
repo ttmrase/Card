@@ -37,7 +37,9 @@ class LibraryRepository internal constructor(
     private val context: Context?,
     private val scope: CoroutineScope,
     /** イラストの切り抜き。端末では BitmapFactory と Bitmap で行う。テストでは差し替える。 */
-    private val cropper: ImageCropper = BitmapImageCropper
+    private val cropper: ImageCropper = BitmapImageCropper,
+    /** 取り込んだイラストをファイルに書く。テストでは、途中で失敗する書き込みに差し替える。 */
+    private val writeImage: (File, ByteArray) -> Unit = { target, bytes -> target.writeBytes(bytes) }
 ) {
 
     constructor(context: Context) : this(
@@ -678,10 +680,14 @@ class LibraryRepository internal constructor(
         val written = mutableMapOf<String, String>()
         current.imageKeysToWrite(choices).forEach { key ->
             val bytes = current.file.imageBytes(key) ?: return@forEach
+            val target = runCatching { File(imageDir, newId() + if (isPng(bytes)) ".png" else ".jpg") }.getOrNull() ?: return@forEach
             runCatching {
-                val target = File(imageDir, newId() + if (isPng(bytes)) ".png" else ".jpg")
-                target.writeBytes(bytes)
+                writeImage(target, bytes)
                 written[key] = target.absolutePath
+            }.onFailure {
+                // 途中まで書けたファイル（空きが無くなったなど）は、どのカードも使わないまま images に残る。ここで消す。
+                // 書けたほかの絵は、取り込みをやめるときに mergeImport が「消してよい」に入れる。
+                runCatching { target.delete() }
             }
         }
         val before = library

@@ -43,8 +43,11 @@ data class ImportFile(
     /** 読めずに飛ばしたものなど、利用者に伝えること。 */
     val notes: List<String> = emptyList()
 ) {
-    /** [key] のイラストの中身。無い・壊れていれば null。 */
-    fun imageBytes(key: String?): ByteArray? = key?.let { images[it] }?.let(::decodeImage)
+    /**
+     * [key] のイラストの中身。無い・壊れている・絵の形式でない（[isShowableImage]）・大きすぎるなら null（使えない絵）。
+     * [readImportFile] は使えない絵を [images] に入れないが、[of] で作ったファイルにはまだ入っていることがある。
+     */
+    fun imageBytes(key: String?): ByteArray? = key?.let { images[it] }?.let(::decodeImage)?.let(::usableImage)
 
     /** 前の版の API（ImportSelectionDialog など）に渡す形。 */
     fun toExchange(): CardExchange =
@@ -144,23 +147,22 @@ fun readImportFile(text: String): Result<ImportFile> {
     val master = MasterData(entries("attributes"), entries("races"), entries("categories"), entries("counters"))
 
     // --- イラスト ---
-    // カードが使うものだけを残す。Base64 として読めないもの・大きすぎるものは付けずに取り込む
-    // （そのカードは絵の無いカードになる。下見の「イラストが無くなります」と、取り込んだ結果が同じになる）。
-    // 読めても絵の形式でないもの（PNG・JPEG などでない）は、以前どおり書く。端末で描けなければ、そのカードは
-    // 絵の無いときの絵で描かれる（CardImageCache は読めない絵を null にする）。1枚ずつ戻して確かめ、すぐ捨てる。
+    // カードが使うものだけを残す。Base64 として読めないもの・絵の形式でないもの（PNG・JPEG・WebP・GIF・BMP の
+    // どれでもない。アプリが描けない）・大きすぎるものは付けない（書かない）。新しいカードは絵の無いカードになり、
+    // 上書きするカードは手元の絵のまま（下見は「イラストはそのままです」と言う）。1枚ずつ戻して確かめ、すぐ捨てる。
     val wanted = cards.mapNotNullTo(HashSet()) { it.imagePath }
     var leftOut = 0
     val images = (root["images"] as? JsonObject)?.mapNotNull { (key, value) ->
         if (key !in wanted) return@mapNotNull null
         val data = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-        if (data == null || decodedSizeOf(data) > MAX_IMPORT_IMAGE_BYTES + 3 || decodeImage(data).let { it == null || it.size > MAX_IMPORT_IMAGE_BYTES }) {
+        if (data == null || decodedSizeOf(data) > MAX_IMPORT_IMAGE_BYTES + 3 || decodeImage(data)?.let(::usableImage) == null) {
             leftOut++
             null
         } else key to data
     }?.toMap().orEmpty()
     if (leftOut > 0) {
-        notes += "イラスト${leftOut}枚は、読めないか大きすぎる（${MAX_IMPORT_IMAGE_BYTES / (1024 * 1024)}MBまで）ので、" +
-            "付けずに取り込みます。"
+        notes += "イラスト${leftOut}枚は、読めないか、絵ではないか、大きすぎる（${MAX_IMPORT_IMAGE_BYTES / (1024 * 1024)}MBまで）ので、" +
+            "付けずに取り込みます（上書きするカードは、手元のイラストのままです）。"
     }
 
     return Result.success(ImportFile(version, master, cards, decks, images, notes))
@@ -180,44 +182,16 @@ private val MasterKind.refKind: RefKind
     }
 
 /**
- * 参照の欄の名前 → 指す先の種類。CardReferences と同じ名前（同じであることは ImportRobustnessTest が確かめる）。
- * CardReferences.remap は全ての種類を1つの表で貼り替えるので、取り込みではこちらを使う。
+ * 参照の欄の名前 → 指す先の種類。CardReferences と同じ表（同じであることは ImportRobustnessTest が確かめる）。
  */
-internal val REF_FIELDS: Map<String, RefKind> = mapOf(
-    "attributeId" to RefKind.ATTRIBUTE,
-    "raceId" to RefKind.RACE,
-    "categoryId" to RefKind.CATEGORY,
-    "categoryIds" to RefKind.CATEGORY,
-    "counterId" to RefKind.COUNTER,
-    "tokenCardId" to RefKind.CARD
-)
-
-private val refJson = Json { encodeDefaults = true }
+internal val REF_FIELDS: Map<String, RefKind> get() = CardReferences.fields
 
 /**
  * [card] の中の参照を、種類ごとの表 [mapping] で貼り替える（属性の欄は属性の表だけ、トークンの欄はカードの表だけ）。
- * 何も当てはまらなければ同じカードを返す。
+ * 何も当てはまらなければ同じカードを返す。中身は [CardReferences.remapByKind]。
  */
-internal fun remapByKind(card: CardDef, mapping: Map<RefKind, Map<String, String>>): CardDef {
-    if (mapping.values.all { it.isEmpty() }) return card
-    var changed = false
-    fun swap(value: JsonElement, table: Map<String, String>): JsonElement = when (value) {
-        is JsonPrimitive ->
-            if (value.isString) table[value.content]?.let { changed = true; JsonPrimitive(it) } ?: value else value
-        is JsonArray -> JsonArray(value.map { swap(it, table) })
-        else -> value
-    }
-    fun walk(element: JsonElement): JsonElement = when (element) {
-        is JsonObject -> JsonObject(element.mapValues { (key, value) ->
-            val kind = REF_FIELDS[key]
-            if (kind != null) swap(value, mapping[kind].orEmpty()) else walk(value)
-        })
-        is JsonArray -> JsonArray(element.map { walk(it) })
-        else -> element
-    }
-    val result = walk(refJson.encodeToJsonElement(CardDef.serializer(), card))
-    return if (!changed) card else refJson.decodeFromJsonElement(CardDef.serializer(), result)
-}
+internal fun remapByKind(card: CardDef, mapping: Map<RefKind, Map<String, String>>): CardDef =
+    CardReferences.remapByKind(card, mapping)
 
 /** ファイル全体の入れ子の深さの上限（カードの深さの上限に、ファイルの外側の数段と余裕を足したもの）。 */
 private const val MAX_FILE_DEPTH = 512
@@ -321,7 +295,12 @@ data class CardImport(
      * 手元のカードと、イラストの中身が同じか（どちらにも絵が無いときも true）。
      * 同じなら、上書きしても手元の絵のファイルをそのまま使う（同じ絵の写しを増やさない）。
      */
-    val sameImage: Boolean = false
+    val sameImage: Boolean = false,
+    /**
+     * ファイルのカードに絵が付いているのに、その絵が使えない（読めない・絵の形式でない・大きすぎる・ファイルに無い）。
+     * 上書きしても、手元の絵をそのまま残す（持ち主の決定。以前は手元の絵が外れた）。
+     */
+    val unusableImage: Boolean = false
 )
 
 data class DeckImport(
@@ -481,19 +460,24 @@ fun planImport(
             CardImport(incoming, ImportStatus.NEW, null, sameNameAs = sameName)
         } else {
             val imageIn = file.imageBytes(incoming.imagePath)
+            // ファイルのカードに絵が付いているのに使えない（付けずに取り込むと決めた絵・入っていない絵）。上書きしても
+            // 手元の絵は残すので、絵は変わらない（以前は手元の絵が外れた）。
+            val unusable = incoming.imagePath != null && imageIn == null
             val imageHere = existing.imagePath?.let(localImage)
-            val sameImage = if (imageIn == null || imageHere == null) imageIn == null && existing.imagePath == null
-            else imageIn.contentEquals(imageHere)
-            if (sameImage && incoming.copy(imagePath = null) == existing.copy(imagePath = null)) {
-                CardImport(incoming, ImportStatus.SAME, existing, sameImage = true)
+            val sameImage = when {
+                unusable -> false
+                imageIn == null || imageHere == null -> imageIn == null && existing.imagePath == null
+                else -> imageIn.contentEquals(imageHere)
+            }
+            val pictureKept = sameImage || unusable
+            if (pictureKept && incoming.copy(imagePath = null) == existing.copy(imagePath = null)) {
+                CardImport(incoming, ImportStatus.SAME, existing, sameImage = sameImage, unusableImage = unusable)
             } else {
-                // ファイルに読める絵が無い（readImportFile が付けずに取り込むと決めた絵・入っていない絵）なら、
-                // 上書きした結果は絵の無いカード。違いの文もそれで決める（以前は imagePath の鍵だけを見て
-                // 「イラストが変わります」と言い、取り込むと手元の絵が外れていた）。
-                val after = if (imageIn == null && incoming.imagePath != null) incoming.copy(imagePath = null) else incoming
+                val differences = describeCardChanges(existing, incoming, names, pictureKept) +
+                    listOfNotNull(KEPT_PICTURE.takeIf { unusable && existing.imagePath != null })
                 CardImport(
-                    incoming, ImportStatus.CONFLICT, existing, describeCardChanges(existing, after, names, sameImage),
-                    sameImage = sameImage
+                    incoming, ImportStatus.CONFLICT, existing, differences,
+                    sameImage = sameImage, unusableImage = unusable
                 )
             }
         }
@@ -697,9 +681,29 @@ fun ImportPlan.imageKeysToWrite(choices: ImportChoices): List<String> = cards.fi
     }
 }.mapNotNull { it.incoming.imagePath }.distinct()
 
-/** 上書きするとき、手元の絵のファイルをそのまま使うか（絵の中身が同じ）。 */
+/** 上書きするとき、手元の絵のファイルをそのまま使うか（絵の中身が同じか、ファイルの絵が使えない）。 */
 private val CardImport.keepsLocalImage: Boolean
-    get() = sameImage && existing != null
+    get() = (sameImage || unusableImage) && existing != null
+
+/** 上書きするカードの、ファイルの絵が使えないときの違いの文（手元の絵を残す）。 */
+internal const val KEPT_PICTURE = "イラストはそのままです（ファイルのイラストは使えないので、手元のイラストを残します）"
+
+/**
+ * アプリが描ける絵の形式か（PNG・JPEG・WebP・GIF・BMP。端末の BitmapFactory が読める形式）。中身の頭の印だけを見る。
+ * 書き出しファイルの絵は、アプリが端末に書いた絵（取り込み・切り抜きの PNG / JPEG）をそのまま入れたもの。
+ */
+internal fun isShowableImage(bytes: ByteArray): Boolean {
+    fun at(i: Int, vararg values: Int) = bytes.size >= i + values.size && values.indices.all { bytes[i + it] == values[it].toByte() }
+    return at(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) ||    // PNG
+        at(0, 0xFF, 0xD8, 0xFF) ||                                     // JPEG
+        (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) || // WebP（RIFF....WEBP）
+        at(0, 0x47, 0x49, 0x46, 0x38) ||                               // GIF8
+        at(0, 0x42, 0x4D)                                              // BMP
+}
+
+/** 取り込みで使える絵（描ける形式で、大きすぎない）なら [bytes]、使えなければ null。 */
+internal fun usableImage(bytes: ByteArray): ByteArray? =
+    bytes.takeIf { it.size <= MAX_IMPORT_IMAGE_BYTES && isShowableImage(it) }
 
 /**
  * 下見 [plan] と扱い [choices] から、取り込んだ後のライブラリを作る。

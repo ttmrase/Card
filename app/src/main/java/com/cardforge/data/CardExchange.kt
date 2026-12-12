@@ -134,6 +134,22 @@ data class ImportSummary(
     }
 }
 
+/**
+ * 取り込んだあとに見せる文。結果（[ImportSummary.reportAfterSave]）に、下見の知らせ（[ImportPlan.notes]：読めなかった
+ * カード・付けなかった絵・ファイルにも手元にも無い属性など）を1行ずつ続ける。取り込みをやめたとき（[ImportSummary.failure]）は
+ * やめた理由だけ（何も変わっていないので、ファイルの細かな知らせは要らない）。
+ * 例: `message = summary.reportWithNotes(repository.awaitSaved(), plan.notes)`
+ */
+fun ImportSummary.reportWithNotes(saved: Boolean, notes: List<String>): String {
+    val head = reportAfterSave(saved)
+    if (failure != null || notes.isEmpty()) return head
+    return head + "\n" + notes.joinToString("\n")
+}
+
+/** 取り込むファイルを読めなかったときの文。読む・下見の失敗（[ImportReadError]）の文があればそれ、無ければ一般の文。 */
+fun importReadFailureMessage(error: Throwable?): String =
+    (error as? ImportReadError)?.message ?: "ファイルを読み込めませんでした。"
+
 /** 保存できなかったときの知らせの文（画面にそのまま出せる）。 */
 object SaveMessages {
     /** library.json に書けなかった（端末の空きが無いなど）。「〜が」「〜ましたが、」の後に続けられる形。 */
@@ -158,8 +174,17 @@ object SaveMessages {
  */
 object IdRemapper {
 
-    /** [card] の中の属性・種族・カテゴリ・カウンター（とトークン）の ID を [mapping] で貼り替える。 */
+    /**
+     * [card] の中の属性・種族・カテゴリ・カウンター（とトークン）の ID を [mapping] で貼り替える。
+     * 1つの表を全ての種類に使う（種類をまたいで同じ ID があると取り違える）。種類が分かるなら [remapCardByKind] を使う。
+     */
     fun remapCard(card: CardDef, mapping: Map<String, String>): CardDef = CardReferences.remap(card, mapping)
+
+    /**
+     * 種類ごとの表で貼り替える（属性の欄は属性の表だけ、トークンの欄はカードの表だけ）。取り込みと同じ貼り替え方。
+     * 例: `IdRemapper.remapCardByKind(card, mapOf(RefKind.CATEGORY to mapOf("cat-remote" to "cat-local")))`
+     */
+    fun remapCardByKind(card: CardDef, mapping: Map<RefKind, Map<String, String>>): CardDef = CardReferences.remapByKind(card, mapping)
 
     /** カードが参照している属性・種族・カテゴリ・カウンターの ID を全て集める。書き出す範囲を決めるのに使う。 */
     fun referencedIds(card: CardDef): Set<String> = CardReferences.of(card).masterIds

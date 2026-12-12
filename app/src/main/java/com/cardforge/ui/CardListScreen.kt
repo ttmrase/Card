@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.SaveMessages
+import com.cardforge.data.reportWithNotes
 import kotlinx.coroutines.launch
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -45,7 +46,8 @@ fun CardListScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var exportSelection by remember { mutableStateOf<ExchangeSelection?>(null) }
     var choosingExport by remember { mutableStateOf(false) }
-    var importPayload by remember { mutableStateOf<com.cardforge.data.CardExchange?>(null) }
+    // 取り込む前の下見（readImportFile → planImport）。選ぶダイアログにはそのファイルの中身を出す。
+    var importPlan by remember { mutableStateOf<com.cardforge.data.ImportPlan?>(null) }
     var importSelection by remember { mutableStateOf<ExchangeSelection?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -76,17 +78,17 @@ fun CardListScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        // まず中身を読んで、何を取り込むか選ばせる。
+        // まず中身を読んで（大きさ・入れ子の深さに上限のある読み方。上限を超えたらそう言う）、何を取り込むか選ばせる。
         runCatching {
-            val text = context.contentResolver.openInputStream(uri)
-                ?.use { it.readBytes().decodeToString() }
+            val read = context.contentResolver.openInputStream(uri)?.use { com.cardforge.data.readImportText(it) }
+            val text = read?.getOrNull()
             if (text == null) {
-                message = "ファイルを読み込めませんでした。"
+                message = com.cardforge.data.importReadFailureMessage(read?.exceptionOrNull())
                 return@runCatching
             }
-            repository.parseExchange(text).fold(
-                onSuccess = { importPayload = it },
-                onFailure = { message = "このファイルは読み込めませんでした。" }
+            repository.planImport(text).fold(
+                onSuccess = { importPlan = it },
+                onFailure = { message = com.cardforge.data.importReadFailureMessage(it) }
             )
         }.onFailure { message = "取り込みに失敗しました。" }
     }
@@ -225,22 +227,24 @@ fun CardListScreen(
         )
     }
 
-    importPayload?.let { payload ->
+    importPlan?.let { plan ->
         ImportSelectionDialog(
-            payload = payload,
+            payload = plan.file.toExchange(),
             master = library.master,
-            onDismiss = { importPayload = null },
+            onDismiss = { importPlan = null },
             onConfirm = { selection ->
                 importSelection = selection
-                val summary = repository.importSelection(
-                    payload, selection.cardIds, selection.deckIds
+                // 選んだものだけを、上書きで取り込む（これまでの importSelection と同じ扱い）。下見の後にライブラリが
+                // 変わっていれば、applyImport が下見をやり直す。
+                val summary = repository.applyImport(
+                    plan,
+                    com.cardforge.data.ImportChoices(selectedCards = selection.cardIds, selectedDecks = selection.deckIds)
                 )
-                importPayload = null
-                // 端末のファイルに書けたのを確かめてから知らせる。書けなかったのに「取り込みました」とだけ出さない。
+                importPlan = null
+                // 端末のファイルに書けたのを確かめてから知らせる。取り込みをやめたとき（絵を書けなかった）はその理由を、
+                // 取り込めたときは結果と下見の知らせ（読めなかったカード・付けなかった絵など）を出す。
                 scope.launch {
-                    message = if (repository.awaitSaved()) "取り込みました。新規カード${summary.addedCards}枚、" +
-                        "更新${summary.updatedCards}枚、デッキ${summary.addedDecks}個。"
-                    else summary.reportAfterSave(saved = false)
+                    message = summary.reportWithNotes(repository.awaitSaved(), plan.notes)
                 }
             }
         )

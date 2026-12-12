@@ -46,7 +46,9 @@ data class CardRefs(
 
 object CardReferences {
 
-    /** 欄の名前 → 指している先の種類。 */
+    /** 欄の名前 → 指している先の種類。取り込みの貼り替え（ImportPlan の REF_FIELDS）もこの表を使う。 */
+    val fields: Map<String, RefKind> get() = keys
+
     private val keys: Map<String, RefKind> = mapOf(
         "attributeId" to RefKind.ATTRIBUTE,
         "raceId" to RefKind.RACE,
@@ -104,20 +106,32 @@ object CardReferences {
     /**
      * [card] の中で [mapping] の左の ID を右の ID に貼り替える（属性・種族・カテゴリ・カウンター・トークン）。
      * 何も当てはまらなければ、同じカードをそのまま返す。
+     *
+     * 1つの表を全ての種類に使うので、属性と種族が同じ ID を持つ・属性の ID がトークンのカード ID と同じ、という
+     * ファイルでは、別の種類まで貼り替えてしまう。種類ごとに表を分けられるときは [remapByKind] を使う。
      */
-    fun remap(card: CardDef, mapping: Map<String, String>): CardDef {
-        if (mapping.isEmpty()) return card
+    fun remap(card: CardDef, mapping: Map<String, String>): CardDef =
+        if (mapping.isEmpty()) card else remapByKind(card, RefKind.entries.associateWith { mapping })
+
+    /**
+     * [card] の中の参照を、種類ごとの表 [mapping] で貼り替える（属性の欄は属性の表だけ、トークンの欄はカードの表だけ）。
+     * 表の無い種類は貼り替えない。何も当てはまらなければ、同じカードをそのまま返す。
+     * 例: `CardReferences.remapByKind(card, mapOf(RefKind.ATTRIBUTE to mapOf("x" to "attr-1"), RefKind.RACE to mapOf("x" to "race-9")))`
+     */
+    fun remapByKind(card: CardDef, mapping: Map<RefKind, Map<String, String>>): CardDef {
+        if (mapping.values.all { it.isEmpty() }) return card
         var changed = false
-        fun swap(value: JsonElement): JsonElement = when (value) {
+        fun swap(value: JsonElement, table: Map<String, String>): JsonElement = when (value) {
             is JsonPrimitive ->
-                if (value.isString) mapping[value.content]?.let { changed = true; JsonPrimitive(it) } ?: value
+                if (value.isString) table[value.content]?.let { changed = true; JsonPrimitive(it) } ?: value
                 else value
-            is JsonArray -> JsonArray(value.map { swap(it) })
+            is JsonArray -> JsonArray(value.map { swap(it, table) })
             else -> value
         }
         fun walk(element: JsonElement): JsonElement = when (element) {
             is JsonObject -> JsonObject(element.mapValues { (key, value) ->
-                if (key in keys) swap(value) else walk(value)
+                val kind = keys[key]
+                if (kind != null) swap(value, mapping[kind].orEmpty()) else walk(value)
             })
             is JsonArray -> JsonArray(element.map { walk(it) })
             else -> element
