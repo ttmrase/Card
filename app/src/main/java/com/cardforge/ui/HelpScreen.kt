@@ -929,7 +929,14 @@ private val HelpRulesBlocks = listOf(
         HelpTerm("自分で使う", "自分のメインフェイズに、カードをタップして「発動する」か「効果を発動する」。", color = Gold, chars = 6)
         HelpTerm("【任意】", "書かれた出来事が起きたとき、使うかどうか聞かれる。", chars = 6)
         HelpTerm("【強制】", "書かれた出来事が起きたとき、自動で発動する。", chars = 6)
-        HelpTerm("〜限り", "「存在する限り」と書かれた効果。場にある間ずっと働く。発動は要らない。", color = Gold, chars = 6)
+        // 裏側のカードの効果は働かない（GameEngine の continuousFrom）。伏せた魔法・罠は、カードを発動して表にするまで何もしない。
+        HelpTerm(
+            "〜限り",
+            "「存在する限り」と書かれた効果。表になって場にある間ずっと働き、発動は要らない。" +
+                "ただし魔法・罠は、カードを発動して表にしておく（伏せたままでは働かない）。",
+            color = Gold,
+            chars = 6
+        )
         HelpTerm("【誘発即時】", "相手のターンでも、相手の行動への応答でも使える。", chars = 6)
         HelpLink("テキストの読みかたは「効果の書き方」へ") { go(HelpTopic.EFFECT_TEXT) }
     }
@@ -1079,6 +1086,13 @@ internal object HelpExamples {
             "①：相手の効果の発動を無効にし、そのカードを破壊する。"
     )
 
+    /**
+     * 処理を並べた文の形。「効果の文の組み立て」で名前を挙げる。カードのテキストは、まとめた処理を
+     * 「〜し、〜する」、順に行う処理を「〜する。その後、〜する」とつなぐ（HelpExamplesTest で書き出しと突き合わせる）。
+     */
+    const val LINKED_STEPS = "〜し、〜する"
+    const val SEQUENTIAL_STEPS = "〜する。その後、〜する"
+
     /** 最初から入っているカード。テストで1枚ずつ突き合わせる。 */
     val fromStarterCards = listOf(GUARDIAN, SCROLL, MAIDEN, ALMA, BANNER, TITAN, FAIRY, BARRIER)
 
@@ -1109,7 +1123,8 @@ private val HelpEffectBlocks = listOf(
 
     HelpBlock("効果の前に置く5つの欄", chip = "5つの欄") {
         HelpTerm("【場所】", "そのカードがどこにあるときに使えるか。書かなければフィールド。「手札」「墓地」「除外ゾーン」にすると、そこから使える。", chars = 5)
-        HelpTerm("【条件】", "これを満たすときだけ使える。書かなければ、いつでも使える。", chars = 5)
+        // 【条件】が無くても、自分で使う効果は自分のメインフェイズだけ（GameEngine の phaseAllows）。
+        HelpTerm("【条件】", "これを満たすときだけ使える。書かなくても、使える時は「効果がいつ働くか」のとおり（自分で使う効果は自分のメインフェイズだけ）。", chars = 5)
         HelpTerm("【コスト】", "発動するために先に払うもの。払えなければ発動できない。", chars = 5)
         HelpTerm("【制限】", "1ターンに使える回数など。書かなければ何度でも使える。", chars = 5)
         HelpTerm("【発動後】", "使ったあと、そのカードをどうするか。書かなければ、魔法・罠は墓地へ、モンスターはそのまま。", chars = 5)
@@ -1125,22 +1140,30 @@ private val HelpEffectBlocks = listOf(
     HelpBlock("効果がいつ働くか", chip = "いつ働く") {
         HelpSubhead("自分で発動する")
         HelpNote("何も印が無い効果。自分のメインフェイズに、自分で発動する。上の「アララギの守護竜」がこの形。")
+        // 発動タイプ「強制」で出来事の無い効果は、印が付かないのに誘発即時と同じに扱われる（GameEngine の isQuickEffect）。
+        // カードのテキストに印が出るようになったら、この一文は消す。
+        HelpNote("ただし、カードを作る画面で発動タイプを「強制」にした効果は、印が無くても【誘発即時】と同じく、相手のターンでも応答でも使える。")
         HelpSubhead("出来事が起きたとき【任意】【強制】")
         HelpExampleBox(HelpExamples.MAIDEN, note = "【条件】に「〜した場合」と書くと、その出来事が起きたときに働く。【任意】は、使うかどうか聞かれる。")
         HelpExampleBox(HelpExamples.ALMA, note = "【強制】は、聞かれずに必ず発動する。")
         HelpNote("この2つは、自分から発動することはできない。")
         HelpSubhead("発動したとき・場にある間ずっと")
-        HelpExampleBox(HelpExamples.BANNER, note = "①「このカードの発動時に、」は、カードを発動したときに1回。②「存在する限り、」は、場にある間ずっと働く。")
+        HelpExampleBox(HelpExamples.BANNER, note = "①「このカードの発動時に、」は、カードを発動したときに1回。②「存在する限り、」は、発動して表のまま場にある間ずっと働く（伏せただけでは働かない）。")
         HelpSubhead("相手のターンにも使う【誘発即時】")
         HelpExampleBox(caption = "例", text = HelpExamples.QUICK, note = "相手のターンでも、相手の発動・召喚・攻撃への応答でも発動できる。罠ははじめからこの扱い。")
     },
 
     HelpBlock("効果の文の組み立て", chip = "文") {
         HelpSentenceParts(*HelpExamples.SENTENCE_PARTS.toTypedArray())
-        HelpPoint("カードを作る画面では、この順に選んでいくだけで文になる。")
+        // カードを作る画面の「効果を追加」は、どうする → 誰の → どこの → どう選んで・何枚 → どんなカード の順に聞く
+        // （EffectDialogs / EffectEditorParts の CardScopeEditor）。聞く順を変えたら、ここも直す。
+        HelpPoint("カードを作る画面では、まず「どうする」を選び、そのあと誰の・どこの・どう選んで何枚・どんなカードを決めると、この並びの文になる。")
         HelpPoint("「どんなカード」は、種類・属性・種族・**カテゴリ**・レベル・攻撃力・守備力・カード名などで絞れる。")
         HelpPoint("「アララギ」モンスター ＝ カテゴリ「アララギ」が付いたモンスター。")
-        HelpPoint("「〜し、その後〜する」と並べた効果は、**最後まで処理できるとき**だけ発動できる。")
+        HelpPoint(
+            "「${HelpExamples.LINKED_STEPS}」「${HelpExamples.SEQUENTIAL_STEPS}」と並べた効果は、**最後まで処理できるとき**だけ発動できる" +
+                "（「〜することができる」と書いた部分は除く）。"
+        )
     },
 
     HelpBlock("場合分け（●）", chip = "場合分け") {
