@@ -22,6 +22,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.MasterKind
+import com.cardforge.data.togglingCategory
+import com.cardforge.data.withoutOwnEntry
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.Gold
@@ -411,11 +413,8 @@ fun CardEditScreen(
                             selected = category.id in card.categoryIds,
                             color = Gold
                         ) {
-                            card = card.copy(
-                                categoryIds =
-                                    if (category.id in card.categoryIds) card.categoryIds - category.id
-                                    else card.categoryIds + category.id
-                            )
+                            // 同じカテゴリが2回入っていても、1回押せば全部外れる（`- id` は1つしか外さなかった）。
+                            card = card.togglingCategory(category.id)
                         }
                     }
                 }
@@ -649,17 +648,9 @@ fun CardEditScreen(
             onRename = { entry, name -> repository.renameMasterEntry(kind, entry.id, name).isSuccess },
             onDelete = { entry ->
                 repository.deleteMasterEntry(kind, entry.id)
-                // 編集中のカードからも外す。
-                card = when (kind) {
-                    MasterKind.ATTRIBUTE ->
-                        if (card.attributeId == entry.id) card.copy(attributeId = null) else card
-
-                    MasterKind.RACE ->
-                        if (card.raceId == entry.id) card.copy(raceId = null) else card
-
-                    MasterKind.CATEGORY -> card.copy(categoryIds = card.categoryIds - entry.id)
-                    MasterKind.COUNTER -> card
-                }
+                // 編集中のカードからも、ライブラリと同じ決まりで外す（カテゴリが2回入っていても全部。
+                // 以前は1つ残り、消した項目を指したまま保存された）。
+                card = card.withoutOwnEntry(kind, entry.id)
             },
             onDismiss = { managingMaster = null }
         )

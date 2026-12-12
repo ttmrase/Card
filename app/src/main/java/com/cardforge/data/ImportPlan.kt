@@ -468,7 +468,13 @@ fun planImport(
     val localByName = HashMap<String, CardDef>()
     library.cards.forEach { localById.putIfAbsent(it.id, it); localByName.putIfAbsent(it.name, it) }
     val cardPlans = file.cards.map { raw ->
-        val incoming = remapByKind(raw, byKind)
+        // 名前の比べ方で同じになるファイルの2つのカテゴリ（以前の版では「Fire」と「FIRE」を両方作れた）は、
+        // 手元の1つに対応させる。その両方を持つカードは同じカテゴリを2回持つことになるので、1つにまとめる
+        // （2回あると、カードの文に2回出て、編集画面のチップを1回押しても外れない）。下見と取り込みは同じカードを使う。
+        val incoming = remapByKind(raw, byKind).let { card ->
+            val distinct = card.categoryIds.distinct()
+            if (distinct.size == card.categoryIds.size) card else card.copy(categoryIds = distinct)
+        }
         val existing = localById[incoming.id]
         if (existing == null) {
             val sameName = localByName[incoming.name]
