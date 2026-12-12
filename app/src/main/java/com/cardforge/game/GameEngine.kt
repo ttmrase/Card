@@ -1548,6 +1548,45 @@ class GameEngine(
         excluding: CardInstance?,
         summonScope: CardScope? = null,
         cancellable: Boolean = false
+    ): CostOutcome {
+        // 払っている間の合図（コストで手札に加えたカード）は、払い終わるまで画面に出さない。足りなくなって
+        // 元に戻したら、そのカードは手札に来なかったことになる（墓地に戻っている）ので、合図ごと捨てる。
+        val outer = heldCostSignals
+        val held = mutableListOf<() -> Unit>()
+        heldCostSignals = held
+        val outcome = try {
+            payCostsHeld(costs, controller, excluding, summonScope, cancellable)
+        } finally {
+            heldCostSignals = outer
+        }
+        if (outcome == CostOutcome.PAID || outcome == CostOutcome.FAILED_AFTER_PAYING) {
+            // 外側でもまだ払っている最中なら、そちらと一緒に出す（順番を崩さない）。
+            if (outer != null) outer += held else held.forEach { it() }
+        }
+        return outcome
+    }
+
+    /**
+     * 払っている最中のコストが出した合図（[payCosts]）。null なら払っている最中ではない。
+     * 払っている間に出来事が起きたら、もう元に戻さないので、その場で出す（[emit]）。
+     */
+    private var heldCostSignals: MutableList<() -> Unit>? = null
+
+    /** 溜めておいたコストの合図を、いま出す。 */
+    private fun releaseCostSignals() {
+        val held = heldCostSignals ?: return
+        if (held.isEmpty()) return
+        val pending = held.toList()
+        held.clear()
+        pending.forEach { it() }
+    }
+
+    private suspend fun payCostsHeld(
+        costs: List<Cost>,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        summonScope: CardScope?,
+        cancellable: Boolean
     ): CostOutcome = withCause(EventCause.EFFECT, controller.index, excluding) {
         val before = BoardSnapshot(state)
         val eventsBefore = state.eventsThisTurn.size
@@ -1917,12 +1956,17 @@ class GameEngine(
         }
     }
 
-    /** [moveForCost] で動かし、手札に着いたものを画面に知らせる。 */
+    /**
+     * [moveForCost] で動かし、手札に着いたものを画面に知らせる。コストを払っている最中なら、
+     * 払い終わるまで合図を溜めておく（[heldCostSignals]）。
+     */
     private fun moveForCostShown(inst: CardInstance, destination: MoveDestination) {
         val origin = locate(inst)?.zone
         val wasPublic = !isHidden(inst)
         moveForCost(inst, destination)
-        if (destination == MoveDestination.HAND) signalAddedToHand(inst, origin, wasPublic)
+        if (destination != MoveDestination.HAND) return
+        val send = addedToHandSignal(inst, origin, wasPublic) ?: return
+        heldCostSignals?.add(send) ?: send()
     }
 
     private fun moveForCost(inst: CardInstance, destination: MoveDestination) {
@@ -4075,6 +4119,8 @@ class GameEngine(
      * 発動する。効果が効果を呼ぶ連鎖は [triggerDepth] で打ち切る。
      */
     private suspend fun emit(vararg events: GameEvent) {
+        // コストを払っている最中に出来事が起きたら、その支払いはもう元に戻さない。溜めておいた合図を先に出す。
+        releaseCostSignals()
         // 「破壊された・墓地へ送られた・場を離れた」のように1枚の移動で重なる出来事は、
         // 画面には最初の1つだけ見せる。
         val shownLeaving = mutableSetOf<CardInstance>()
