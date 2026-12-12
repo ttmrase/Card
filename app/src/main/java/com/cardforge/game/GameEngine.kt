@@ -5029,7 +5029,7 @@ class GameEngine(
 
     /**
      * [inst] にいま効いているものを並べる。耐性、攻撃の封じ、攻撃力・守備力の増減、
-     * このカードに当たっている制限と許可の順。何も無ければ空。
+     * このカードに当たっている制限と許可、処理の差し替え、与えられた効果の順。何も無ければ空。
      *
      * [viewer] を渡すと、その人に見えないカード（相手の裏側のカードや手札）については、
      * 中身を知らなければ分からないもの（カード自身の決まり、属性や名前で絞った効果）を出さない。
@@ -5206,7 +5206,46 @@ class GameEngine(
                 }
             }
         }
+
+        // ---- 処理の差し替え ----
+        // 「墓地へ送られる代わりに除外される」。いちばん先に見つかったものが働く（[replacedDestination] と同じ）。
+        withoutRecursion(Unit) {
+            continuous.firstNotNullOfOrNull { (source, owner, clause) ->
+                clause.actions.filterIsInstance<ReplaceDestinationAction>()
+                    .firstOrNull { tellableScope(it.scope) && affects(it.scope, source, owner, inst) }
+                    ?.let { source to it }
+            }?.takeIf { it.second.to != MoveDestination.GRAVEYARD }?.let { (source, action) ->
+                lines += line(StatusKind.REPLACEMENT, "墓地へ送られる代わりに${arrivalLabel(action.to)}", source)
+            }
+        }
+
+        // ---- 与えられた効果 ----
+        // 見ている人に見えないカードでは出さない（中身を知らないうえ、裏側の間は使えない）。
+        if (!hidden) {
+            withoutRecursion(Unit) {
+                continuous.forEach { (source, owner, clause) ->
+                    clause.actions.filterIsInstance<GrantEffectAction>()
+                        .filter { grant ->
+                            grant.granted.hasWork && grant.granted.actions.none { it is GrantEffectAction } &&
+                                affects(grant.scope, source, owner, inst)
+                        }
+                        .forEach { grant ->
+                            val body = EffectTextRenderer.grantedClauseToText(grant.granted, state.master)
+                            lines += line(StatusKind.GRANTED_EFFECT, "次の効果を得ている「$body」", source)
+                        }
+                }
+            }
+        }
         return lines
+    }
+
+    /** 差し替えた行き先に着いたことを表す言い方。「除外される」「手札に戻る」など。 */
+    private fun arrivalLabel(to: MoveDestination): String = when (to) {
+        MoveDestination.GRAVEYARD -> "墓地へ送られる"
+        MoveDestination.BANISHED -> "除外される"
+        MoveDestination.HAND -> "手札に戻る"
+        MoveDestination.DECK_TOP -> "デッキの一番上に戻る"
+        MoveDestination.DECK_BOTTOM -> "デッキの一番下に戻る"
     }
 
     /**
@@ -5316,7 +5355,13 @@ enum class StatusKind {
     RESTRICTION,
 
     /** 「〜できる」という許可。 */
-    PERMISSION
+    PERMISSION,
+
+    /** 「墓地へ送られる代わりに除外される」のような、行き先の差し替え。 */
+    REPLACEMENT,
+
+    /** 別のカードの永続効果で与えられている効果。[StatusLine.text] にその効果の文が入る。 */
+    GRANTED_EFFECT
 }
 
 /** いつまで続くか。 */
