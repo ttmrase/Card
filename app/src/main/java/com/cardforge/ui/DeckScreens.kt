@@ -24,9 +24,12 @@ import com.cardforge.data.DuelNames
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.SaveMessages
 import com.cardforge.data.duelReadyDecks
+import com.cardforge.data.hasUnsavedChangesFrom
 import com.cardforge.data.playablePart
 import com.cardforge.data.resolveSetup
 import com.cardforge.data.whyCannotAdd
+import com.cardforge.data.withOneLess
+import com.cardforge.data.withOneMore
 import com.cardforge.model.*
 import androidx.compose.ui.platform.LocalContext
 import com.cardforge.text.EffectTextRenderer
@@ -183,13 +186,11 @@ fun DeckEditScreen(
     fun add(cardId: String) {
         // 同じカードは3枚まで、デッキは60枚まで（入れられない理由は data/DeckCheck.kt の whyCannotAdd）。
         if (library.whyCannotAdd(deck, cardId) != null) return
-        deck = deck.copy(cardIds = deck.cardIds + cardId)
+        deck = deck.withOneMore(cardId)
     }
 
     fun remove(cardId: String) {
-        val index = deck.cardIds.lastIndexOf(cardId)
-        if (index < 0) return
-        deck = deck.copy(cardIds = deck.cardIds.toMutableList().also { it.removeAt(index) })
+        deck = deck.withOneLess(cardId)
     }
 
     preview?.let { card ->
@@ -202,8 +203,8 @@ fun DeckEditScreen(
     }
 
     // 保存していない書き換えがあるまま画面を離れようとしたら、一度確かめる（カード編集画面と同じ）。
-    // 以前は「戻る」で何も聞かずに編集を捨てていた（lib-04）。
-    val unsaved = deck != initial
+    // 以前は「戻る」で何も聞かずに編集を捨てていた（lib-04）。比べるのは名前とカードごとの枚数（並びは見えないので比べない）。
+    val unsaved = deck.hasUnsavedChangesFrom(initial)
     var confirmingLeave by remember { mutableStateOf(false) }
     fun leave() {
         if (unsaved) confirmingLeave = true else onBack()

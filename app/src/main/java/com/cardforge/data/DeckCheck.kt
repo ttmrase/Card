@@ -254,6 +254,31 @@ fun Library.whyCannotAdd(deck: Deck, cardId: String): String? {
     return null
 }
 
+// ---------------------------------------------------------------------------
+// デッキ編集画面の操作（DeckEditScreen の ＋ / － と「保存していない変更」の確かめ）
+// ---------------------------------------------------------------------------
+
+/** [cardId] をもう1枚入れたデッキ（後ろに足す）。入れられるかは [whyCannotAdd] で先に確かめる。 */
+fun Deck.withOneMore(cardId: String): Deck = copy(cardIds = cardIds + cardId)
+
+/** [cardId] を1枚抜いたデッキ（いちばん後ろの1枚を抜く）。入っていなければ [this] そのもの。 */
+fun Deck.withOneLess(cardId: String): Deck {
+    val index = cardIds.lastIndexOf(cardId)
+    if (index < 0) return this
+    return copy(cardIds = cardIds.toMutableList().also { it.removeAt(index) })
+}
+
+/**
+ * デッキ編集画面で、開いたとき（[initial]）から保存していない変更があるか。
+ *
+ * 名前と、カードごとの枚数を比べる。並びは比べない: 編集画面には出ず、デュエルでは切り混ぜるので、
+ * 遊ぶ人には見えない。以前は並びまで比べていたので、1枚減らして同じカードを1枚増やしただけ
+ * （中身は元どおりで、抜いた1枚が後ろに回っただけ）で「保存していない変更があります」と聞いていた（r-data-05）。
+ */
+fun Deck.hasUnsavedChangesFrom(initial: Deck): Boolean =
+    id != initial.id || name != initial.name ||
+        cardIds.groupingBy { it }.eachCount() != initial.cardIds.groupingBy { it }.eachCount()
+
 /**
  * デッキの一覧の行に出す1行目と状態。
  * 例: line「42枚（モンスター24・魔法12・罠6）」、status「デュエルで使えます」／「あと1枚でデュエルに使えます」／

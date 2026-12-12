@@ -313,4 +313,26 @@ class DeckCheckTest {
         assertEquals("1P" to "1P2", DuelNames.resolve(false, "", "1P"))
         assertEquals("a b", DuelNames.clean(" a \n  b "))
     }
+
+    // -- デッキ編集の「保存していない変更」（r-data-05）---------------------------------
+
+    @Test
+    fun `taking a card out and putting it back is not an unsaved change`() {
+        val initial = starter
+        // 一覧のいちばん上のカードを「1枚減らす」→「1枚増やす」（デッキの最後のカードではない）。
+        val first = initial.cardIds.first()
+        assertTrue(initial.cardIds.last() != first)
+        val after = initial.withOneLess(first).withOneMore(first)
+        assertEquals(initial.cardIds.size, after.cardIds.size)
+        assertTrue("only the order changed", after.cardIds != initial.cardIds)
+        assertFalse(after.hasUnsavedChangesFrom(initial))
+        // 戻る前に、ほかのカードを増やしたり減らしたりしたら、変更がある。
+        assertTrue(initial.withOneLess(first).hasUnsavedChangesFrom(initial))
+        val other = initial.cardIds.first { it != first }
+        assertTrue(initial.withOneLess(first).withOneMore(other).hasUnsavedChangesFrom(initial))
+        assertTrue(initial.copy(name = initial.name + "！").hasUnsavedChangesFrom(initial))
+        assertFalse(initial.hasUnsavedChangesFrom(initial))
+        // 入っていないカードを減らしても、何も変わらない。
+        assertSame(initial, initial.withOneLess("nope"))
+    }
 }

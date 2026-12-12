@@ -41,7 +41,10 @@ object LibraryScenes {
         // デッキは使える最初のデッキに戻る。2人で交代するときの名前は「1P」「2P」。
         "lib-setup-last" to { setupLast() },
         // デッキ編集を開くと、もう無いカードとトークン（一覧に出ず、ほかに外す手段が無い）を外す。保存すると直る。
-        "lib-deck-repair" to { deckRepair() }
+        "lib-deck-repair" to { deckRepair() },
+        // デッキ編集で1枚減らして同じカードを1枚増やしただけ（中身は元どおり、並びだけが変わる）なら、
+        // 「戻る」で確かめずにそのまま戻る（r-data-05）。ほかのカードを増やしたら確かめる（対照）。
+        "lib-deck-noop" to { deckNoop() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -204,6 +207,44 @@ object LibraryScenes {
             }
         }
     }
+
+    private fun deckNoop() {
+        for ((tag, w, h, fs) in listOf(Quad("400", 400, 860, 1f), Quad("360fs13", 360, 640, 1.3f))) {
+            run {
+                val repo = freshRepository()
+                val deck = repo.library.decks.first()
+                var backs = 0
+                sceneAt("lib-deck-noop-$tag-a", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                    val before = dumpTexts().firstOrNull { it.contains(" / 60枚") }
+                    tapDesc("1枚減らす", 0); advance(200)
+                    tapDesc("1枚増やす", 0); advance(200)
+                    val after = dumpTexts().firstOrNull { it.contains(" / 60枚") }
+                    val taken = BackPresses.press(); advance(300)
+                    shot("after-back")
+                    out.println("CHECK $tag minus then plus ($before → $after): device Back is not taken, no question: " +
+                        "${!taken && !exists("保存していない変更があります")}")
+                    tapDesc("戻る"); advance(300)
+                    out.println("CHECK $tag minus then plus: arrow leaves at once, library unchanged: " +
+                        "${backs == 1 && !exists("保存していない変更があります") && repo.library.decks.first() == deck}")
+                }
+            }
+            // 対照: 1枚減らして、別のカードを1枚増やすと、中身が変わったので確かめる。
+            run {
+                val repo = freshRepository()
+                val deck = repo.library.decks.first()
+                var backs = 0
+                sceneAt("lib-deck-noop-$tag-b", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                    tapDesc("1枚減らす", 0); advance(200)
+                    tapDesc("1枚増やす", 1); advance(200)
+                    BackPresses.press(); advance(300)
+                    shot("asked")
+                    out.println("CHECK $tag minus one card, plus another: device Back asks: ${exists("保存していない変更があります") && backs == 0}")
+                }
+            }
+        }
+    }
+
+    private data class Quad(val tag: String, val w: Int, val h: Int, val fs: Float)
 
     private fun deckRepair() {
         val repo = freshRepository()
