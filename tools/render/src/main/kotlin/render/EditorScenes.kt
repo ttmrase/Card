@@ -48,7 +48,10 @@ object EditorScenes {
         "editor-preset-append" to { editorPresetAppend() },
         // 古い書き方の召喚の制限（場合分けの中などに残る RestrictSummonAction）を処理のダイアログで開いた見え方。
         // 以前は「発動を無効にし破壊する」と出て、「決定」でその処理に書き換わっていた。2つの大きさで撮る。
-        "editor-legacy-summon-lock" to { legacySummonLock() }
+        "editor-legacy-summon-lock" to { legacySummonLock() },
+        // 「フィールド」と「モンスターゾーン」を一緒に指す古い対象指定（RG-13）。何も触らなければそのまま返り、
+        // どこかを変えると「フィールド」1つにまとまり、「どこの」の選択肢はフィールドとゾーンを重ねて選ばせない。
+        "editor-zone-overlap" to { ValueBoundsScenes.zoneOverlap() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1179,6 +1182,10 @@ private object DialogValueScene {
     // ハーネスの Scene は画面の座標でタップするので、ダイアログの中で送らないと見えない欄に届かない。
     // ここではセマンティクスの操作（押す・文字を入れる）を直接呼ぶので、欄が送った先にあっても届く。
 
+    /** 同じファイルのほかの場面から、ダイアログを操作する道具を使う。 */
+    fun probe(name: String, content: @androidx.compose.runtime.Composable () -> Unit, script: Probe.() -> Unit) =
+        probeScene(name, content, script)
+
     private fun probeScene(name: String, content: @androidx.compose.runtime.Composable () -> Unit, script: Probe.() -> Unit) {
         androidx.compose.ui.test.runDesktopComposeUiTest(width = (W_DP * DENSITY).toInt(), height = (H_DP * DENSITY).toInt()) {
             mainClock.autoAdvance = false
@@ -1270,5 +1277,90 @@ private object DialogValueScene {
                 println("shot: $name-$label.png")
             }
         }
+    }
+}
+
+/**
+ * 数の欄と対象指定の場所の場面（b9-validation）。本物のダイアログを [DialogValueScene.Probe] で操作し、
+ * 返ってきた値を確かめる。1つずつ PASS / FAIL を出し、1つでも FAIL なら最後に例外で止まる。
+ */
+private object ValueBoundsScenes {
+    private val out = PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8")
+    private val master = MasterData()
+
+    private class Run(val name: String) {
+        val failures = mutableListOf<String>()
+        var checks = 0
+        fun check(label: String, problem: String?) {
+            checks++
+            if (problem == null) out.println("PASS $name $label")
+            else {
+                out.println("FAIL $name $label: $problem")
+                failures += "$label: $problem"
+            }
+        }
+
+        fun finish() {
+            out.println("$name: ${checks - failures.size} / $checks PASS")
+            if (failures.isNotEmpty()) throw AssertionError("$name FAILED (${failures.size}):\n" + failures.joinToString("\n"))
+        }
+    }
+
+    /** [initial] の処理ダイアログを開き、[edit] をしてから「決定」して、返った処理を [verify] で確かめる。 */
+    private fun actionCase(
+        run: Run,
+        label: String,
+        initial: Action,
+        edit: DialogValueScene.Probe.() -> Unit,
+        verify: (Action?) -> String?
+    ) {
+        var result: Action? = null
+        val problem = runCatching {
+            DialogValueScene.probe(run.name, {
+                ActionDialog(initial = initial, master = master, tokenCards = emptyList(), onDismiss = {}, onConfirm = { result = it })
+            }) {
+                advance(300)
+                edit()
+                advance(200)
+                click("決定")
+            }
+            verify(result)
+        }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
+        run.check(label, problem)
+    }
+
+    fun zoneOverlap() {
+        val run = Run("editor-zone-overlap")
+        val stored = DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, zones = listOf(ZoneType.MONSTER_ZONE, ZoneType.FIELD)))
+        fun scopeOf(a: Action?) = (a as? DestroyAction)?.scope
+
+        actionCase(run, "古い重なった指定をそのまま決定すると、元のまま返る", stored, {
+            val text = EffectTextRenderer.actionToText(stored, master) + "。"
+            require(exists(text)) { "プレビューが「$text」でない" }
+            require(!text.contains("モンスターゾーン")) { "文に重なった場所が出る: $text" }
+        }) { if (it == stored) null else "変わった: $it" }
+
+        actionCase(run, "古い重なった指定で「誰の」を変えると、フィールド1つで返る", stored, { pick("誰の", PlayerRef.SELF.label) }) {
+            val s = scopeOf(it)
+            if (s?.zones == listOf(ZoneType.FIELD) && s.zone == ZoneType.FIELD && s.who == PlayerRef.SELF) null else "返った指定: $s"
+        }
+
+        val plain = DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE))
+        actionCase(run, "モンスターゾーンにフィールドを足すと、フィールドだけになる", plain, { click(ZoneType.FIELD.label) }) {
+            val s = scopeOf(it)
+            if (s?.zoneList == listOf(ZoneType.FIELD) && s.zones == listOf(ZoneType.FIELD)) null else "返った指定: $s"
+        }
+
+        val field = DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.FIELD))
+        actionCase(run, "フィールドで魔法・罠ゾーンを選ぶと、魔法・罠ゾーンだけになる", field, { click(ZoneType.SPELL_TRAP_ZONE.label) }) {
+            val s = scopeOf(it)
+            if (s?.zones == listOf(ZoneType.SPELL_TRAP_ZONE)) null else "返った指定: $s"
+        }
+
+        actionCase(run, "モンスターゾーンに手札を足すのは、これまでどおり両方", plain, { click(ZoneType.HAND.label) }) {
+            val s = scopeOf(it)
+            if (s?.zones == listOf(ZoneType.MONSTER_ZONE, ZoneType.HAND)) null else "返った指定: $s"
+        }
+        run.finish()
     }
 }
