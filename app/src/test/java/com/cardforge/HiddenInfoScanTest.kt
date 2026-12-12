@@ -86,7 +86,21 @@ class HiddenInfoScanTest {
     }
 
     private inner class LogWatch(private val w: Watch) : GameStateListener {
-        override fun logged(line: String) = shared(w, "log: $line", line)
+        override fun logged(entry: LogEntry) {
+            shared(w, "log: ${entry.text}", entry.text)
+            // 構造化したログの「見せてよい」印も、同じ決まりに合っているか。名前を書いた行のカードは公開扱い。
+            val seatOf = seats(w.state).associateBy { System.identityHashCode(it.card) }
+            for (ref in entry.cards) {
+                val seat = seatOf[System.identityHashCode(ref.card)] ?: continue
+                if (entry.text.contains("「${ref.card.card.name}」")) continue
+                for (viewer in 0..1) {
+                    if (ref.shownTo(viewer) != knows(w.state, seat, viewer)) {
+                        w.leaks += "${w.where} log ref ${ref.card.card.name} for P$viewer: shownTo=${ref.shownTo(viewer)} " +
+                            "but the rule says ${knows(w.state, seat, viewer)} ('${entry.text}')"
+                    }
+                }
+            }
+        }
 
         override fun signalled(signal: BoardSignal) = shared(w, "signal ${signal.kind}: ${signal.text}", signal.text)
     }

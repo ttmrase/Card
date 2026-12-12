@@ -177,9 +177,13 @@ class GameEngine(
     /** これまでにログへ書いた行数。やめた発動の行を取り下げるために数える。 */
     private var logCount = 0L
 
-    private fun log(message: String) {
+    /**
+     * ログに1行書く。[kind] は行の種類、[actor] は主語のプレイヤー、[cards] は文に出てくるカード
+     * （名前を伏せたカードも入れる。誰が知ってよいかは [GameState.addLog] が決める）。
+     */
+    private fun log(message: String, kind: LogKind = LogKind.NOTE, actor: PlayerState? = null, vararg cards: CardInstance?) {
         logCount++
-        state.addLog(message)
+        state.addLog(message, kind, actor?.index, cards.filterNotNull())
     }
 
     /**
@@ -189,8 +193,8 @@ class GameEngine(
      * 手札や伏せカードの名前が相手に知られてしまう。何も起きなかったことにするために消す。
      */
     private fun rollbackLog(mark: Long) {
-        var extra = (logCount - mark).coerceAtLeast(0L)
-        while (extra-- > 0 && state.log.isNotEmpty()) state.log.removeAt(state.log.lastIndex)
+        val extra = (logCount - mark).coerceAtLeast(0L)
+        state.withdrawLog(extra.toInt())
         logCount = mark
     }
 
@@ -395,8 +399,8 @@ class GameEngine(
      * （理由にカード名や中身が入ることがある）。本人には [Interaction.notify] で詳しく伝える。
      */
     private fun logFailedActivation(inst: CardInstance, controller: PlayerState, reason: String) {
-        if (isHidden(inst)) log("${controller.name}はカードを発動できなかった。")
-        else log("「${inst.card.name}」は発動できなかった：$reason")
+        if (isHidden(inst)) log("${controller.name}はカードを発動できなかった。", LogKind.ACTIVATE, controller, inst)
+        else log("「${inst.card.name}」は発動できなかった：$reason", LogKind.ACTIVATE, controller, inst)
     }
 
     /**
@@ -503,14 +507,14 @@ class GameEngine(
     fun sendToGraveyard(inst: CardInstance) {
         val replacement = replacedDestination(inst)
         if (replacement != null) {
-            log("${graveboundName(inst)}は墓地へ送られる代わりに${replacement.label}。")
+            log("${graveboundName(inst)}は墓地へ送られる代わりに${replacement.label}。", LogKind.MOVE, null, inst)
             moveForCost(inst, replacement)
             return
         }
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。")
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
             return
         }
         loc.player.graveyard.add(inst)
@@ -533,7 +537,7 @@ class GameEngine(
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。")
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
             return
         }
         loc.player.banished.add(inst)
@@ -543,7 +547,7 @@ class GameEngine(
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。")
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
             return
         }
         loc.player.hand.add(inst)
@@ -553,7 +557,7 @@ class GameEngine(
         val loc = removeFromCurrent(inst) ?: return
         resetInstance(inst)
         if (inst.card.isToken) {
-            log("トークン「${inst.card.name}」はゲームから取り除かれた。")
+            log("トークン「${inst.card.name}」はゲームから取り除かれた。", LogKind.MOVE, null, inst)
             return
         }
         if (toBottom) loc.player.deck.add(inst) else loc.player.deck.add(0, inst)
@@ -570,7 +574,7 @@ class GameEngine(
                 else ProtectionKind.EFFECT_DESTRUCTION
             if (hasProtection(inst, kind)) {
                 // 場に残ったままなので、裏側のカードなら名前は伏せる。
-                log("${logName(inst)}は${kind.label}。")
+                log("${logName(inst)}は${kind.label}。", LogKind.RULE, null, inst)
                 return
             }
         }
@@ -578,7 +582,8 @@ class GameEngine(
         val hidden = isHidden(inst)
         log(
             if (hidden && staysHiddenWhenSentToGrave(inst)) "${hiddenName(inst)}は破壊された。"
-            else "${loc.player.name}の「${inst.card.name}」は破壊された。"
+            else "${loc.player.name}の「${inst.card.name}」は破壊された。",
+            LogKind.MOVE, loc.player, inst
         )
         sendToGraveyard(inst)
         if (wasOnField) {
@@ -1481,7 +1486,8 @@ class GameEngine(
             // 手札やデッキから選んだモンスターは、出すまで相手には見えない（決定14）。
             log(
                 if (isHidden(chosen)) "${controller.name}は特殊召喚するモンスターを選んだ。"
-                else "${controller.name}は特殊召喚するモンスターとして「${chosen.card.name}」を選んだ。"
+                else "${controller.name}は特殊召喚するモンスターとして「${chosen.card.name}」を選んだ。",
+                LogKind.COST, controller, chosen
             )
         }
         when (val outcome = payCostsInner(costs, controller, excluding, cancellable)) {
@@ -1524,7 +1530,7 @@ class GameEngine(
                     // 前のコストで量が変わっていることがある。払うとライフが残らないなら払えない。
                     if (amount > 0 && controller.life <= amount) return CostOutcome.FAILED
                     controller.life -= amount
-                    log("${controller.name}はライフを${amount}払った。（残り${controller.life}）")
+                    log("${controller.name}はライフを${amount}払った。（残り${controller.life}）", LogKind.COST, controller)
                     untouched = false
                 }
 
@@ -1542,7 +1548,7 @@ class GameEngine(
                     }
                     untouched = false
                     chosen.forEach { sendToGraveyard(it) }
-                    log("${controller.name}は手札を${cost.count}枚捨てた。")
+                    log("${controller.name}は手札を${cost.count}枚捨てた。", LogKind.COST, controller, *chosen.toTypedArray())
                 }
 
                 is TributeCost -> {
@@ -1561,7 +1567,7 @@ class GameEngine(
                         }
                         untouched = false
                         chosen.forEach { sendToGraveyard(it) }
-                        log("${controller.name}はモンスター${need}体をリリースした。")
+                        log("${controller.name}はモンスター${need}体をリリースした。", LogKind.COST, controller, *chosen.toTypedArray())
                     }
                 }
 
@@ -1579,7 +1585,7 @@ class GameEngine(
                     }
                     untouched = false
                     chosen.forEach { banish(it) }
-                    log("${controller.name}は墓地のカード${cost.count}枚を除外した。")
+                    log("${controller.name}は墓地のカード${cost.count}枚を除外した。", LogKind.COST, controller, *chosen.toTypedArray())
                 }
 
                 is MillCost -> {
@@ -1588,7 +1594,7 @@ class GameEngine(
                     repeat(cost.count) {
                         sendToGraveyard(controller.deck.first())
                     }
-                    log("${controller.name}はデッキの上から${cost.count}枚を墓地へ送った。")
+                    log("${controller.name}はデッキの上から${cost.count}枚を墓地へ送った。", LogKind.COST, controller)
                 }
 
                 is MoveCost -> {
@@ -1632,7 +1638,8 @@ class GameEngine(
                             chosen.forEach { moveForCostShown(it, cost.destination) }
                             log(
                                 "${controller.name}はコストとして" +
-                                    "${chosen.size}枚を${cost.destination.label}。"
+                                    "${chosen.size}枚を${cost.destination.label}。",
+                                    LogKind.COST, controller, *chosen.toTypedArray()
                             )
                         }
                     }
@@ -1643,10 +1650,10 @@ class GameEngine(
                     untouched = false
                     if (cost.banish) {
                         banish(self)
-                        log("${controller.name}はコストとして「${self.card.name}」を除外した。")
+                        log("${controller.name}はコストとして「${self.card.name}」を除外した。", LogKind.COST, controller, self)
                     } else {
                         sendToGraveyard(self)
-                        log("${controller.name}はコストとして「${self.card.name}」を墓地へ送った。")
+                        log("${controller.name}はコストとして「${self.card.name}」を墓地へ送った。", LogKind.COST, controller, self)
                     }
                 }
 
@@ -1674,7 +1681,8 @@ class GameEngine(
                     if (left > 0) return CostOutcome.FAILED
                     log(
                         "${controller.name}はコストとして" +
-                            "${state.master.counterName(cost.counterId)}を${amount}個取り除いた。"
+                            "${state.master.counterName(cost.counterId)}を${amount}個取り除いた。",
+                            LogKind.COST, controller
                     )
                 }
             }
@@ -1762,7 +1770,7 @@ class GameEngine(
     ) {
         val shown = candidates(scope, controller, source, respectProtection = false)
         if (shown.isEmpty()) {
-            log("${controller.name}は見せるカードを持っていない。")
+            log("${controller.name}は見せるカードを持っていない。", LogKind.REVEAL, controller)
             return
         }
         val names = shown.joinToString("、") { "「${it.card.name}」" }
@@ -1770,7 +1778,7 @@ class GameEngine(
         val added = shown.filter { c -> state.revealing.none { it === c } }
         state.revealing += added
         try {
-            log("${controller.name}は${names}を相手に見せた。")
+            log("${controller.name}は${names}を相手に見せた。", LogKind.REVEAL, controller, *shown.toTypedArray())
             // 「そのカードを破壊する」と後から書けるように、扱ったカードとして覚える。
             lastAffected = shown
             shown.forEach { card ->
@@ -1847,7 +1855,7 @@ class GameEngine(
     ) {
         if (amount <= 0) return
         player.life -= amount
-        log("${player.name}は${amount}ダメージを受けた。（残り${player.life.coerceAtLeast(0)}）")
+        log("${player.name}は${amount}ダメージを受けた。（残り${player.life.coerceAtLeast(0)}）", LogKind.DAMAGE, player)
         val event = GameEvent(GameEventType.DAMAGE_TAKEN, player.index, source, amount = amount)
         if (player.life <= 0) {
             // 決着の一撃は誘発を起こさないが、画面には見せる。
@@ -1862,7 +1870,7 @@ class GameEngine(
     suspend fun recoverLife(player: PlayerState, amount: Int) {
         if (amount <= 0) return
         player.life += amount
-        log("${player.name}はライフを${amount}回復した。（${player.life}）")
+        log("${player.name}はライフを${amount}回復した。（${player.life}）", LogKind.RECOVER, player)
         emit(GameEvent(GameEventType.LIFE_RECOVERED, player.index, amount = amount))
     }
 
@@ -1879,7 +1887,7 @@ class GameEngine(
             player.hand.add(card)
             drawn += card
         }
-        log("${player.name}はカードを${count}枚ドローした。")
+        log("${player.name}はカードを${count}枚ドローした。", LogKind.DRAW, player, *drawn.toTypedArray())
         emit(GameEvent(GameEventType.CARD_DRAWN, player.index, amount = count, cards = drawn))
     }
 
@@ -1888,7 +1896,7 @@ class GameEngine(
         state.finished = true
         state.winnerIndex = winnerIndex
         val winner = winnerIndex?.let { state.players[it].name } ?: "引き分け"
-        log("$reason。勝者: $winner")
+        log("$reason。勝者: $winner", LogKind.RESULT, winnerIndex?.let { state.players[it] })
     }
 
     // =======================================================================
@@ -1916,7 +1924,7 @@ class GameEngine(
                 targets.forEach {
                     val owner = locate(it)?.player?.index ?: controller.index
                     val leftField = isOnField(it)
-                    log("「${it.card.name}」を除外した。")
+                    log("「${it.card.name}」を除外した。", LogKind.MOVE, controller, it)
                     banish(it)
                     emit(
                         *listOfNotNull(
@@ -1938,7 +1946,7 @@ class GameEngine(
                     // 手札は相手から見えない。見えていなかったカード（デッキ・裏側）は、名前を伏せたまま加える。
                     // デッキから手札に加えたカードも公開しない（エンジンは公開扱いにしていない）。
                     val hidden = isHidden(it)
-                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}を手札に加えた。")
+                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}を手札に加えた。", LogKind.MOVE, controller, it)
                     returnToHand(it)
                     if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it, cardHidden = hidden))
                     else signalAddedToHand(it, origin, wasPublic = !hidden)
@@ -1953,7 +1961,7 @@ class GameEngine(
                     val owner = locate(it)?.player?.index ?: controller.index
                     val leftField = isOnField(it)
                     val hidden = isHidden(it)
-                    log("${graveboundName(it)}を墓地へ送った。")
+                    log("${graveboundName(it)}を墓地へ送った。", LogKind.MOVE, controller, it)
                     sendToGraveyard(it)
                     emit(
                         *listOfNotNull(
@@ -1973,7 +1981,7 @@ class GameEngine(
                     val leftField = isOnField(it)
                     // デッキは見えないので、見えていなかったカードは名前を伏せたまま戻す。
                     val hidden = isHidden(it)
-                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}をデッキに戻した。")
+                    log("${if (hidden) hiddenName(it) else "「${it.card.name}」"}をデッキに戻した。", LogKind.MOVE, controller, it)
                     returnToDeck(it, action.toBottom)
                     // 手札に戻す場合と同じく、場から離れたことを知らせる。
                     if (leftField) emit(GameEvent(GameEventType.LEFT_FIELD, owner, it, cardHidden = hidden))
@@ -1997,23 +2005,23 @@ class GameEngine(
                     candidates(action.scope, controller, source).any { it === reserved } -> listOf(reserved)
 
                     else -> {
-                        log("選んでおいたモンスターが、特殊召喚できる場所にいないため、特殊召喚できない。")
+                        log("選んでおいたモンスターが、特殊召喚できる場所にいないため、特殊召喚できない。", LogKind.SUMMON, controller)
                         emptyList()
                     }
                 }
                 val summoned = mutableListOf<CardInstance>()
                 for (target in targets) {
                     if (!summonAllowed(target, destination, SummonKind.SPECIAL)) {
-                        log("召喚の制限により${logName(target)}は特殊召喚できない。")
+                        log("召喚の制限により${logName(target)}は特殊召喚できない。", LogKind.SUMMON, destination, target)
                         continue
                     }
                     if (!specialSummonSourceAllowed(target, source)) {
-                        log("${logName(target)}はこの効果では特殊召喚できない。")
+                        log("${logName(target)}はこの効果では特殊召喚できない。", LogKind.SUMMON, destination, target)
                         continue
                     }
                     val zone = destination.freeMonsterZones().firstOrNull()
                     if (zone == null) {
-                        log("モンスターゾーンに空きが無いため特殊召喚できない。")
+                        log("モンスターゾーンに空きが無いため特殊召喚できない。", LogKind.SUMMON, destination)
                         break
                     }
                     val choices = action.choices
@@ -2039,7 +2047,8 @@ class GameEngine(
                     // 裏側で出したモンスターの名前は、相手にも見えるログには書かない。
                     log(
                         if (target.faceDown) "${destination.name}はモンスターを1体、裏側守備表示で特殊召喚した。"
-                        else "${destination.name}は「${target.card.name}」を特殊召喚した。"
+                        else "${destination.name}は「${target.card.name}」を特殊召喚した。",
+                        LogKind.SUMMON, destination, target
                     )
                     emit(
                         GameEvent(GameEventType.SPECIAL_SUMMONED, destination.index, target),
@@ -2058,7 +2067,7 @@ class GameEngine(
                         StatKind.ATK -> target.atkMod += delta
                         StatKind.DEF -> target.defMod += delta
                     }
-                    log("${logName(target)}の${action.stat.label}が${delta}変化した。")
+                    log("${logName(target)}の${action.stat.label}が${delta}変化した。", LogKind.STAT, controller, target)
                 }
             }
 
@@ -2069,7 +2078,7 @@ class GameEngine(
                     val wasFaceDown = it.faceDown
                     applyPosition(it, action.position)
                     // 裏側のまま向きだけ変えたのなら、名前は伏せたまま。
-                    log("${if (hidden && isHidden(it)) hiddenName(it) else "「${it.card.name}」"}を${action.position.label}にした。")
+                    log("${if (hidden && isHidden(it)) hiddenName(it) else "「${it.card.name}」"}を${action.position.label}にした。", LogKind.POSITION, controller, it)
                     val owner = locate(it)?.player
                     if (owner != null && wasFaceDown != it.faceDown) {
                         if (wasFaceDown) signalFlipped(it, owner, FlipCause.EFFECT)
@@ -2106,7 +2115,7 @@ class GameEngine(
                         )
                     }
                     discarded.forEach { sendToGraveyard(it) }
-                    log("${player.name}は手札を${discarded.size}枚捨てた。")
+                    log("${player.name}は手札を${discarded.size}枚捨てた。", LogKind.MOVE, player, *discarded.toTypedArray())
                 }
             }
 
@@ -2115,7 +2124,7 @@ class GameEngine(
                 for (player in playersFor(action.who, controller)) {
                     val n = min(want, player.deck.size)
                     repeat(n) { sendToGraveyard(player.deck.first()) }
-                    log("${player.name}はデッキの上から${n}枚を墓地へ送った。")
+                    log("${player.name}はデッキの上から${n}枚を墓地へ送った。", LogKind.MOVE, player)
                 }
             }
 
@@ -2148,7 +2157,7 @@ class GameEngine(
                     // 発動できなかったカードを、表のまま魔法・罠ゾーンに残さない（何もしないまま場を埋め続ける）。
                     if (placed && outcome != Activation.DONE && origin != null && isOnField(target)) {
                         // 表で置いて見せたカードなので名前を書いてよい。戻す前（見えているうち）に書く。
-                        log("「${target.card.name}」は発動できなかったため、元の場所に戻した。")
+                        log("「${target.card.name}」は発動できなかったため、元の場所に戻した。", LogKind.ACTIVATE, controller, target)
                         putBack(target, origin)
                     }
                 }
@@ -2160,7 +2169,7 @@ class GameEngine(
                 val targets = resolveTargets(action.scope, controller, "耐性を与える対象を選択", source)
                 targets.forEach {
                     if (action.kind !in it.turnProtections) it.turnProtections.add(action.kind)
-                    log("${logName(it)}はこのターン${action.kind.label}。")
+                    log("${logName(it)}はこのターン${action.kind.label}。", LogKind.RULE, controller, it)
                 }
             }
 
@@ -2168,14 +2177,14 @@ class GameEngine(
                 val targets = resolveTargets(action.scope, controller, "攻撃を封じる対象を選択", source)
                 targets.forEach {
                     it.attackLockedThisTurn = true
-                    log("${logName(it)}はこのターン攻撃できない。")
+                    log("${logName(it)}はこのターン攻撃できない。", LogKind.RULE, controller, it)
                 }
             }
 
             is RestrictSummonAction -> Unit // 【制限】へ移した。旧データのために残してある。
 
             // 効果の付与は【発動タイプ】が「永続」のときだけ働く。
-            is GrantEffectAction -> log("効果の付与は「永続」の効果に書いてください。")
+            is GrantEffectAction -> log("効果の付与は「永続」の効果に書いてください。", LogKind.NOTE, controller)
 
             is MaterialSummonAction -> runMaterialSummon(action, controller, source)
 
@@ -2201,7 +2210,8 @@ class GameEngine(
                     log(
                         EffectTextRenderer.permissionSentence(
                             player.name, action.kind, action.filters, action.except, state.master
-                        ) + "。"
+                        ) + "。",
+                        LogKind.RULE, player
                     )
                 }
             }
@@ -2209,7 +2219,7 @@ class GameEngine(
             is ExtraSummonAction -> {
                 playersFor(action.who, controller).forEach { player ->
                     player.normalSummonLimit += action.count.coerceAtLeast(1)
-                    log("${player.name}はこのターン、通常召喚をもう${action.count}回できる。")
+                    log("${player.name}はこのターン、通常召喚をもう${action.count}回できる。", LogKind.RULE, player)
                 }
             }
 
@@ -2223,7 +2233,7 @@ class GameEngine(
                 targets.forEach { target ->
                     val key = action.counterId ?: DEFAULT_COUNTER
                     if (amount > 0) target.counters[key] = target.counterCount(key) + amount
-                    log("${logName(target)}に${name}を${amount}個乗せた。")
+                    log("${logName(target)}に${name}を${amount}個乗せた。", LogKind.COUNTER, controller, target)
                 }
                 lastAffected = targets
             }
@@ -2238,7 +2248,7 @@ class GameEngine(
                     val key = action.counterId ?: DEFAULT_COUNTER
                     val left = (target.counterCount(key) - amount).coerceAtLeast(0)
                     if (left == 0) target.counters.remove(key) else target.counters[key] = left
-                    log("${logName(target)}から${name}を取り除いた。")
+                    log("${logName(target)}から${name}を取り除いた。", LogKind.COUNTER, controller, target)
                 }
                 lastAffected = targets
             }
@@ -2247,13 +2257,13 @@ class GameEngine(
 
             // 処理の差し替えは【発動タイプ】が「永続」のときだけ働く。
             is ReplaceDestinationAction ->
-                log("処理の差し替えは「永続」の効果に書いてください。")
+                log("処理の差し替えは「永続」の効果に書いてください。", LogKind.NOTE, controller)
 
             is AdvancePhaseAction -> {
                 // 効果の処理の途中でフェイズを動かすと壊れるので、
                 // 全ての処理が終わってから適用する。
                 pendingAdvance = action.kind
-                log("この効果の処理のあと、${action.kind.label}。")
+                log("この効果の処理のあと、${action.kind.label}。", LogKind.PHASE, controller)
             }
 
             is RevealAction -> reveal(action.scope, action.duration, controller, source)
@@ -2264,9 +2274,9 @@ class GameEngine(
                 // 別の効果（「②：ドローする」など）を選んだ場合や、途中で止まった場合は無効にしない。
                 if (source != null && source === respondingWith) {
                     negationRequested = true
-                    log("発動を無効にした。")
+                    log("発動を無効にした。", LogKind.NEGATE, controller, source)
                 } else {
-                    log("無効にするものが無かった。")
+                    log("無効にするものが無かった。", LogKind.NEGATE, controller, source)
                 }
             }
         }
@@ -2454,7 +2464,7 @@ class GameEngine(
             conditionsMet(it.conditions, controller, source) && it.actions.isNotEmpty()
         }
         if (matching.isEmpty()) {
-            log("当てはまる場合が無かった。")
+            log("当てはまる場合が無かった。", LogKind.NOTE, controller, source)
             return
         }
 
@@ -3187,7 +3197,7 @@ class GameEngine(
         val start = beginActivation(inst, controller, placeOnField) ?: return Activation.REFUSED
 
         declareActivation(inst)
-        log("${controller.name}は「${inst.card.name}」を発動。")
+        log("${controller.name}は「${inst.card.name}」を発動。", LogKind.ACTIVATE, controller, inst)
 
         when (val paid = payCosts(effect.costs, controller, inst, cardSummonScopeOf(effect), cancellable)) {
             CostOutcome.PAID -> Unit
@@ -3213,7 +3223,7 @@ class GameEngine(
             offerResponse(controller, "「${inst.card.name}」の発動", inst)
         }
         if (blocked) {
-            log("「${inst.card.name}」の発動は無効になった。")
+            log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst)
             signalNegated(inst, controller, NegatedAction.ACTIVATION)
             disposeAfterActivation(inst, AfterActivation.TO_GRAVE)
             return Activation.DONE
@@ -3413,13 +3423,13 @@ class GameEngine(
         if (state.finished) return
         when (kind) {
             PhaseAdvance.SKIP_PHASE -> {
-                log("${state.phase.label}をスキップした。")
+                log("${state.phase.label}をスキップした。", LogKind.PHASE, state.turnPlayer)
                 advancePhase()
             }
 
             PhaseAdvance.TO_END_PHASE -> {
                 if (state.phase != Phase.END) {
-                    log("エンドフェイズになった。")
+                    log("エンドフェイズになった。", LogKind.PHASE, state.turnPlayer)
                     var guard = 0
                     while (state.phase != Phase.END && !state.finished && guard++ < 5) {
                         advancePhase()
@@ -3428,7 +3438,7 @@ class GameEngine(
             }
 
             PhaseAdvance.END_TURN -> {
-                log("ターンを終了した。")
+                log("ターンを終了した。", LogKind.PHASE, state.turnPlayer)
                 endTurnImmediately()
             }
         }
@@ -3465,7 +3475,7 @@ class GameEngine(
         }
 
         declareActivation(inst)
-        log("${controller.name}は「${inst.card.name}」の${EffectNumbers.circled(clauseIndex)}を発動。")
+        log("${controller.name}は「${inst.card.name}」の${EffectNumbers.circled(clauseIndex)}を発動。", LogKind.ACTIVATE, controller, inst)
 
         // コストは発動宣言時に支払う。払えなければ発動そのものを取り消す。
         when (
@@ -3502,7 +3512,7 @@ class GameEngine(
             offerResponse(controller, "「${inst.card.name}」の発動", inst)
         }
         if (negated) {
-            log("「${inst.card.name}」の発動は無効になった。")
+            log("「${inst.card.name}」の発動は無効になった。", LogKind.NEGATE, controller, inst)
             signalNegated(inst, controller, NegatedAction.ACTIVATION)
             if (isSpellOrTrap) disposeAfterActivation(inst, AfterActivation.TO_GRAVE) else destroy(inst)
             return Activation.DONE
@@ -3585,7 +3595,7 @@ class GameEngine(
         source: CardInstance?
     ) {
         if (controller.freeMonsterZones().isEmpty()) {
-            log("モンスターゾーンに空きが無いため特殊召喚できない。")
+            log("モンスターゾーンに空きが無いため特殊召喚できない。", LogKind.SUMMON, controller)
             return
         }
         val targets = candidates(action.summon, controller, source)
@@ -3597,7 +3607,7 @@ class GameEngine(
                 canMeetMaterial(action, pool, materialNeed(action, target, controller, source))
             }
         if (targets.isEmpty()) {
-            log("特殊召喚できるモンスターがいない。")
+            log("特殊召喚できるモンスターがいない。", LogKind.SUMMON, controller)
             return
         }
 
@@ -3628,7 +3638,7 @@ class GameEngine(
         }
 
         if (!meetsMaterial(action, chosen, need)) {
-            log("素材の条件を満たせなかったため特殊召喚できない。")
+            log("素材の条件を満たせなかったため特殊召喚できない。", LogKind.SUMMON, controller, target)
             return
         }
 
@@ -3638,7 +3648,8 @@ class GameEngine(
         if (zone == null) {
             log(
                 "${controller.name}は${chosen.size}体を${action.destination.label}が、" +
-                    "モンスターゾーンに空きが無いため特殊召喚できない。"
+                    "モンスターゾーンに空きが無いため特殊召喚できない。",
+                    LogKind.SUMMON, controller, *chosen.toTypedArray()
             )
             return
         }
@@ -3665,7 +3676,8 @@ class GameEngine(
         log(
             "${controller.name}は${chosen.size}体を${action.destination.label}、" +
                 if (target.faceDown) "モンスターを裏側守備表示で特殊召喚した。"
-                else "「${target.card.name}」を特殊召喚した。"
+                else "「${target.card.name}」を特殊召喚した。",
+                LogKind.SUMMON, controller, target, *chosen.toTypedArray()
         )
         emit(
             GameEvent(GameEventType.SPECIAL_SUMMONED, controller.index, target),
@@ -3681,7 +3693,7 @@ class GameEngine(
     ) {
         val def = state.tokenDefs.firstOrNull { it.id == action.tokenCardId }
         if (def == null) {
-            log("出すトークンが見つからない。")
+            log("出すトークンが見つからない。", LogKind.SUMMON, controller)
             return
         }
         val destination = primaryPlayer(action.controller, controller)
@@ -3690,12 +3702,12 @@ class GameEngine(
         repeat(howMany) {
             val zone = destination.freeMonsterZones().firstOrNull()
             if (zone == null) {
-                log("モンスターゾーンに空きが無いためトークンを出せない。")
+                log("モンスターゾーンに空きが無いためトークンを出せない。", LogKind.SUMMON, destination)
                 return@repeat
             }
             val token = CardInstance(newId(), def)
             if (!summonAllowed(token, destination, SummonKind.SPECIAL)) {
-                log("召喚の制限によりトークンを出せない。")
+                log("召喚の制限によりトークンを出せない。", LogKind.SUMMON, destination, token)
                 return@repeat
             }
             destination.monsterZones[zone] = token
@@ -3714,7 +3726,7 @@ class GameEngine(
             applyPosition(token, position)
             token.summonedOnTurn = state.turn
             created += token
-            log("${destination.name}は「${def.name}」を特殊召喚した。")
+            log("${destination.name}は「${def.name}」を特殊召喚した。", LogKind.SUMMON, destination, token)
         }
         lastAffected = created
         created.forEach {
@@ -3748,7 +3760,7 @@ class GameEngine(
             if (target.card.kind == CardKind.MONSTER) continue
             val zone = controller.freeSpellTrapZones().firstOrNull()
             if (zone == null) {
-                log("魔法・罠ゾーンに空きが無い。")
+                log("魔法・罠ゾーンに空きが無い。", LogKind.NOTE, controller)
                 break
             }
             val origin = removeFromCurrent(target)?.zone
@@ -3759,7 +3771,8 @@ class GameEngine(
             // 伏せたカードの名前は、相手にも見えるログには書かない（手札から伏せるときと同じ文にする）。
             log(
                 if (faceDown) "${controller.name}はカードを1枚セットした。"
-                else "${controller.name}は「${target.card.name}」を魔法・罠ゾーンに表側で置いた。"
+                else "${controller.name}は「${target.card.name}」を魔法・罠ゾーンに表側で置いた。",
+                if (faceDown) LogKind.SET else LogKind.MOVE, controller, target
             )
             if (faceDown) signalSet(target, controller, origin, ZoneType.SPELL_TRAP_ZONE)
             placedAny = true
@@ -3825,7 +3838,7 @@ class GameEngine(
         if (responseDepth > 0 || state.finished) return false
         val responder = state.opponentOf(activator)
         if (!canRespondNow(responder)) {
-            log("この発動に対しては効果を発動できない。")
+            log("この発動に対しては効果を発動できない。", LogKind.RULE, responder)
             return false
         }
         // 「このターンは応答しない」としているプレイヤーには、聞かずに先へ進む。
@@ -4132,7 +4145,8 @@ class GameEngine(
         log(
             EffectTextRenderer.restrictionSentence(
                 player.name, kind, filters, except, state.master
-            ) + "。"
+            ) + "。",
+            LogKind.RULE, player
         )
     }
 
@@ -4347,7 +4361,7 @@ class GameEngine(
                 return false
             }
             chosen.forEach {
-                log("${controller.name}は「${it.card.name}」をリリースした。")
+                log("${controller.name}は「${it.card.name}」をリリースした。", LogKind.COST, controller, it)
                 sendToGraveyard(it)
             }
         }
@@ -4366,18 +4380,18 @@ class GameEngine(
         if (asSet) {
             applyPosition(inst, Position.FACE_DOWN_DEFENSE)
             inst.setOnTurn = state.turn
-            log("${controller.name}はモンスターを1体セットした。")
+            log("${controller.name}はモンスターを1体セットした。", LogKind.SET, controller, inst)
             signalSet(inst, controller, ZoneType.HAND, ZoneType.MONSTER_ZONE)
             return true
         }
 
         applyPosition(inst, Position.ATTACK)
-        log("${controller.name}は「${inst.card.name}」を召喚した。")
+        log("${controller.name}は「${inst.card.name}」を召喚した。", LogKind.SUMMON, controller, inst)
 
         // 応答の効果がターンを終わらせることになっても、この召喚の出来事を知らせ終えてから進める。
         withPhaseHeld {
             if (offerResponse(controller, "「${inst.card.name}」の召喚", inst, PromptTriggerKind.SUMMON)) {
-                log("召喚は無効になった。")
+                log("召喚は無効になった。", LogKind.NEGATE, controller, inst)
                 signalNegated(inst, controller, NegatedAction.SUMMON)
                 destroy(inst)
             } else {
@@ -4405,7 +4419,7 @@ class GameEngine(
         controller.spellTrapZones[zone] = inst
         inst.faceDown = true
         inst.setOnTurn = state.turn
-        log("${controller.name}はカードを1枚セットした。")
+        log("${controller.name}はカードを1枚セットした。", LogKind.SET, controller, inst)
         signalSet(inst, controller, ZoneType.HAND, ZoneType.SPELL_TRAP_ZONE)
         return true
     }
@@ -4432,7 +4446,7 @@ class GameEngine(
             else Position.DEFENSE
         )
         inst.positionChangedThisTurn = true
-        log("${controller.name}は「${inst.card.name}」を${inst.displayPosition.label}にした。")
+        log("${controller.name}は「${inst.card.name}」を${inst.displayPosition.label}にした。", LogKind.POSITION, controller, inst)
         if (flipped) signalFlipped(inst, controller, FlipCause.FLIP_SUMMON)
         return true
     }
@@ -4496,11 +4510,11 @@ class GameEngine(
     ) {
         if (amount <= 0) return
         if (!allowed(from, RestrictionKind.DEAL_BATTLE_DAMAGE, source)) {
-            log("「${source.card.name}」は戦闘ダメージを与えられない。")
+            log("「${source.card.name}」は戦闘ダメージを与えられない。", LogKind.BATTLE, from, source)
             return
         }
         if (!allowed(to, RestrictionKind.TAKE_BATTLE_DAMAGE, source)) {
-            log("${to.name}は戦闘ダメージを受けない。")
+            log("${to.name}は戦闘ダメージを受けない。", LogKind.BATTLE, to, source)
             return
         }
         // 「このカードの戦闘によって〜がダメージを受けた場合」を書けるように、
@@ -4550,7 +4564,7 @@ class GameEngine(
         val defendingPlayer = state.nonTurnPlayer
 
         attacker.hasAttacked = true
-        log("${attackingPlayer.name}の「${attacker.card.name}」が攻撃宣言。")
+        log("${attackingPlayer.name}の「${attacker.card.name}」が攻撃宣言。", LogKind.ATTACK, attackingPlayer, attacker, target)
 
         emit(
             GameEvent(
@@ -4573,7 +4587,7 @@ class GameEngine(
         }
         if (state.finished) return
         if (phaseEnding) {
-            log("攻撃は中断された。")
+            log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }
 
@@ -4582,14 +4596,14 @@ class GameEngine(
                 PromptTriggerKind.ATTACK, target = target, directAttack = target == null
             )
         ) {
-            log("攻撃は無効になった。")
+            log("攻撃は無効になった。", LogKind.NEGATE, attackingPlayer, attacker)
             signalNegated(attacker, attackingPlayer, NegatedAction.ATTACK, target)
             return
         }
         if (state.finished) return
         // 応答の効果が、バトルフェイズやターンを終わらせることになった。
         if (phaseEnding) {
-            log("攻撃は中断された。")
+            log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }
         // 応答で攻撃モンスターが場を離れた場合は攻撃が消える。
@@ -4597,16 +4611,16 @@ class GameEngine(
 
         if (target == null) {
             if (!allowed(attackingPlayer, RestrictionKind.DIRECT_ATTACK, attacker)) {
-                log("制限により直接攻撃はできない。")
+                log("制限により直接攻撃はできない。", LogKind.ATTACK, attackingPlayer, attacker)
                 return
             }
             if (defendingPlayer.hasMonsters &&
                 !permitted(attackingPlayer, PermissionKind.DIRECT_ATTACK, attacker)
             ) {
-                log("相手フィールドにモンスターがいるため直接攻撃はできない。")
+                log("相手フィールドにモンスターがいるため直接攻撃はできない。", LogKind.ATTACK, attackingPlayer, attacker)
                 return
             }
-            log("${defendingPlayer.name}への直接攻撃！")
+            log("${defendingPlayer.name}への直接攻撃！", LogKind.ATTACK, attackingPlayer, attacker)
             signalStrike(battleResult(attacker, null, attackingPlayer, defendingPlayer))
             dealBattleDamage(attacker, attackingPlayer, defendingPlayer, atkOf(attacker))
             return
@@ -4614,14 +4628,14 @@ class GameEngine(
 
         if (locate(target)?.zone != ZoneType.MONSTER_ZONE) return
         if (attackTargets().none { it === target }) {
-            log("${logName(target)}は攻撃対象にできない。")
+            log("${logName(target)}は攻撃対象にできない。", LogKind.ATTACK, attackingPlayer, attacker, target)
             return
         }
 
         if (target.faceDown) {
             target.faceDown = false
             target.position = Position.DEFENSE
-            log("「${target.card.name}」が反転した。")
+            log("「${target.card.name}」が反転した。", LogKind.BATTLE, defendingPlayer, target)
             signalFlipped(target, defendingPlayer, FlipCause.ATTACKED)
         }
 
@@ -4656,7 +4670,7 @@ class GameEngine(
                 attack > defense -> destroy(target, byBattle = true)
                 attack < defense ->
                     dealBattleDamage(target, defendingPlayer, attackingPlayer, defense - attack)
-                else -> log("戦闘は相殺された。")
+                else -> log("戦闘は相殺された。", LogKind.BATTLE, attackingPlayer, attacker, target)
             }
         }
     }
@@ -4890,7 +4904,7 @@ class GameEngine(
                 PromptInfo(PromptPurpose.HAND_LIMIT)
             )
             chosen.forEach { sendToGraveyard(it) }
-            log("${player.name}は手札上限のためカードを${excess}枚捨てた。")
+            log("${player.name}は手札上限のためカードを${excess}枚捨てた。", LogKind.MOVE, player, *chosen.toTypedArray())
         }
     }
 
@@ -4912,7 +4926,7 @@ class GameEngine(
 
         val player = state.turnPlayer
         state.phase = Phase.DRAW
-        log("── ターン${state.turn}：${player.name}のターン ──")
+        log("── ターン${state.turn}：${player.name}のターン ──", LogKind.TURN, player)
         state.signal(
             BoardSignalKind.TURN_START,
             "${player.name}のターン",

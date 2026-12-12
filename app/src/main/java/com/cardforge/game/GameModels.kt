@@ -386,7 +386,17 @@ class GameState(
     var winnerIndex by mutableStateOf<Int?>(null)
     var finished by mutableStateOf(false)
 
+    /** ログの文。両方のプレイヤーが読むので、知ってはいけないカードの名前は入れない（決定14）。 */
     val log: SnapshotStateList<String> = mutableStateListOf()
+
+    /**
+     * ログの各行をデータで表したもの。[log] と同じ行が同じ順に並ぶ（同じ数だけ古いものから捨てる）。
+     * ターン・主語のプレイヤー・種類・出てくるカード（見る人ごとに見せてよいか）を持つので、
+     * 画面はターンごとにまとめたり、自分のカードの名前だけを出したりできる。
+     */
+    val logEntries: SnapshotStateList<LogEntry> = mutableStateListOf()
+
+    private var logSeq = 0L
 
     /** トークンを作るための定義。ライブラリのトークンカードを持ち込む。 */
     var tokenDefs: List<CardDef> = emptyList()
@@ -456,16 +466,126 @@ class GameState(
 
     fun opponentOf(player: PlayerState): PlayerState = players[1 - player.index]
 
-    fun addLog(message: String) {
+    /** ログに1行書く。種類も主語も分からない行（デュエルの外から書く説明など）。 */
+    fun addLog(message: String) = addLog(message, LogKind.NOTE)
+
+    /**
+     * ログに1行書く。[actor] はその行の主語のプレイヤー、[cards] は文に出てくるカード。
+     * カードごとに、書いた時点で誰が知ってよいか（[LogCardRef.hiddenFrom]）を決めて残す。
+     */
+    fun addLog(message: String, kind: LogKind, actor: Int? = null, cards: List<CardInstance> = emptyList()) {
+        val refs = cards.distinctBy { System.identityHashCode(it) }.map { card ->
+            // 文に名前が書いてあるなら、エンジンが「両方に見せてよい」と決めたカード（動く直前に書いた行でも）。
+            val named = message.contains("「${card.card.name}」")
+            LogCardRef(card, if (named) emptySet() else hiddenFrom(card))
+        }
+        val entry = LogEntry(logSeq++, turn, actor, kind, message, refs)
         log.add(message)
-        if (log.size > 300) log.removeAt(0)
-        listener?.logged(message)
+        logEntries.add(entry)
+        while (log.size > MAX_LOG) log.removeAt(0)
+        while (logEntries.size > MAX_LOG) logEntries.removeAt(0)
+        listener?.logged(entry)
+    }
+
+    /** 最後の [count] 行を取り下げる（やめた発動の行を消すとき）。文とデータの両方から消す。 */
+    fun withdrawLog(count: Int) {
+        repeat(count) {
+            if (log.isNotEmpty()) log.removeAt(log.lastIndex)
+            if (logEntries.isNotEmpty()) logEntries.removeAt(logEntries.lastIndex)
+        }
     }
 
     private companion object {
         /** 演出が追いつかないときに溜めておく合図の上限。 */
         const val MAX_SIGNALS = 40
+
+        /** 残しておくログの行数。 */
+        const val MAX_LOG = 300
     }
+}
+
+/** ログの1行の種類。画面が色分けや絞り込みに使う。 */
+enum class LogKind {
+    /** デュエルの始まり・ターンの始まり。 */
+    TURN,
+
+    /** フェイズの移り変わり（スキップ・エンドフェイズへ・ターンを終える）。 */
+    PHASE,
+    DRAW,
+
+    /** 召喚・特殊召喚・トークン（出せなかったことも）。 */
+    SUMMON,
+
+    /** カードを裏向きで置いた。 */
+    SET,
+
+    /** 表示形式の変更・反転召喚・効果での表示形式の変更。 */
+    POSITION,
+
+    /** 発動した・発動できなかった。 */
+    ACTIVATE,
+
+    /** コストの支払い（ライフ・捨てる・リリース・除外など）。 */
+    COST,
+
+    /** 無効にした・無効になった。 */
+    NEGATE,
+
+    /** 攻撃の宣言・直接攻撃・攻撃の中断。 */
+    ATTACK,
+
+    /** 戦闘の中のこと（攻撃されて反転・相殺・戦闘ダメージが止められた）。 */
+    BATTLE,
+    DAMAGE,
+    RECOVER,
+
+    /** カードの移動（破壊・墓地へ・除外・手札へ・デッキへ・捨てる）。 */
+    MOVE,
+
+    /** 攻撃力・守備力の増減。 */
+    STAT,
+    COUNTER,
+
+    /** 制限・許可・耐性・攻撃の封じ・通常召喚の回数。 */
+    RULE,
+
+    /** カードを相手に見せた。 */
+    REVEAL,
+
+    /** 決着。 */
+    RESULT,
+
+    /** それ以外の説明（処理できなかった理由など）。 */
+    NOTE
+}
+
+/**
+ * ログの1行が指しているカード。名前を伏せた行のカードも入る。
+ * [hiddenFrom] は、行を書いた時点でそれが何のカードかを知ってはいけなかったプレイヤー（決定14）。
+ * 画面は、見る人がここに入っていなければ名前を出し、詳細を開けるようにしてよい。
+ */
+data class LogCardRef(val card: CardInstance, val hiddenFrom: Set<Int>) {
+    /** 見る人 [viewer] に、このカードの名前を見せてよいか。null は「両方のプレイヤー」。 */
+    fun shownTo(viewer: Int?): Boolean = if (viewer == null) hiddenFrom.isEmpty() else viewer !in hiddenFrom
+}
+
+/**
+ * ログの1行をデータで表したもの（[GameState.logEntries]）。[text] は [GameState.log] の同じ行と同じ文。
+ */
+data class LogEntry(
+    /** 通し番号。取り下げた行の番号は使い回さない。 */
+    val seq: Long,
+    /** 書いたときのターン。 */
+    val turn: Int,
+    /** その行の主語のプレイヤー（行った人・受けた人）。決まらなければ null。 */
+    val actor: Int?,
+    val kind: LogKind,
+    val text: String,
+    /** 文に出てくるカード。 */
+    val cards: List<LogCardRef> = emptyList()
+) {
+    /** 見る人 [viewer] に名前を見せてよいカード。null は「両方のプレイヤー」。 */
+    fun cardsShownTo(viewer: Int?): List<CardInstance> = cards.filter { it.shownTo(viewer) }.map { it.card }
 }
 
 /**
@@ -473,8 +593,8 @@ class GameState(
  * 呼ばれる時点の盤面は、書いたときのまま（次の処理はまだ動いていない）。
  */
 interface GameStateListener {
-    /** ログに1行書いた。 */
-    fun logged(line: String) {}
+    /** ログに1行書いた（[LogEntry.text] が [GameState.log] に加えた文）。 */
+    fun logged(entry: LogEntry) {}
 
     /** 画面への合図を1つ積んだ。 */
     fun signalled(signal: BoardSignal) {}
@@ -510,7 +630,7 @@ object GameSetup {
             drawInitial(p1)
         }
 
-        state.addLog("デュエル開始！ 先攻は ${state.turnPlayer.name}。")
+        state.addLog("デュエル開始！ 先攻は ${state.turnPlayer.name}。", LogKind.TURN, state.turnPlayerIndex)
         state.signal(
             BoardSignalKind.TURN_START,
             "${state.turnPlayer.name}のターン",
