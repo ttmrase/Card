@@ -1399,7 +1399,13 @@ private object ValueBoundsScenes {
             Triple("長音のマイナス", "ー500", 500 to -500),
             // 整数でない数を貼り付けたら、空と同じく値は変わらない（以前は「1.5」が 15、「1e9」が 19）。
             Triple("小数", "1.5", null),
-            Triple("指数", "1e9", null)
+            Triple("指数", "1e9", null),
+            // レビュー b5 F8：符号付きの指数（以前は 109）、前に文字のあるマイナス（マイナスを使う欄では空。以前は落ちて +500）、
+            // 先頭の見えない印（以前はマイナスが落ちた）、「ー」の変換候補の「―」（以前は落ちた）。
+            Triple("符号付きの指数", "1E+09", null),
+            Triple("前に文字のあるマイナス", "攻撃力-500", 500 to null),
+            Triple("見えない印の付いたマイナス", "\u200E-500", 500 to -500),
+            Triple("横棒のマイナス", "―500", 500 to -500)
         )
         numberCases().forEach { case ->
             inputs.forEach { (what, text, expected) ->
@@ -1420,10 +1426,10 @@ private object ValueBoundsScenes {
                         click("決定")
                     }
                     val got = case.read(result)
-                    if (expected == null) {
+                    val typed = if (case.negative) expected?.second else expected?.first
+                    if (typed == null) {
                         if (result == case.initial) null else "値は変わらないはずなのに変わった（「$text」）: ${case.initial} → $result"
                     } else {
-                        val typed = if (case.negative) expected.second!! else expected.first!!
                         val want = case.coerce(typed)
                         if (got == want) null else "期待 $want → 実際 $got（$result）"
                     }
