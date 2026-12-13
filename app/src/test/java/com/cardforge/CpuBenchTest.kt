@@ -374,7 +374,14 @@ fun benchGame(seed: Long, lib: Library, deck0: Deck, deck1: Deck, opp: BenchOpp,
         if (idleAttackers.isNotEmpty()) {
             st.inc("cpu.main2.attackerDidNotAttack.turns")
             if (!you.hasMonsters) { st.inc("cpu.main2.attackerDidNotAttack.emptyBoard.turns"); st.ex("attacker idle on empty board", "seed=$seed T${state.turn} ${idleAttackers.map { it.card.name }}") }
-            if (idleAttackers.any { it.card.selfPermissions.contains(PermissionKind.DIRECT_ATTACK) }) st.inc("cpu.main2.directAttackerIdle.turns")
+            val idleDirect = idleAttackers.filter { it.card.selfPermissions.contains(PermissionKind.DIRECT_ATTACK) }
+            if (idleDirect.isNotEmpty()) {
+                st.inc("cpu.main2.directAttackerIdle.turns")
+                st.ex("direct attacker idle", "seed=$seed T${state.turn} " + idleDirect.joinToString { m ->
+                    "${m.card.name} atk=${engine.atkOf(m)} summoned=${m.summonedOnTurn} canDirect=${engine.canAttackDirectlyWith(m)} " +
+                        "deal=${engine.allowed(cpu, RestrictionKind.DEAL_BATTLE_DAMAGE, m)}"
+                })
+            }
         }
         val setMonsters = cpu.monsters.filter { it.faceDown && it.summonedOnTurn == state.turn }
         if (setMonsters.isNotEmpty() && !you.hasMonsters) { st.inc("cpu.main2.setOntoEmptyBoard.turns"); st.ex("set a monster onto an empty board", "seed=$seed T${state.turn} ${setMonsters.map { "${it.card.name}(${it.card.atk}/${it.card.def})" }} youLP=${you.life}") }

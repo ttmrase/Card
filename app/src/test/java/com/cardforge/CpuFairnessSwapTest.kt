@@ -89,16 +89,18 @@ class CpuFairnessSwapTest {
         val cpu = state.players[1]
         if (state.finished || state.turnPlayerIndex != 1) return "legal (not the cpu's turn)"
         val parts = ArrayList<String>()
-        parts += "act=" + engine.activatableCards(cpu).joinToString(",") { it.uid }
+        // トークンの uid は作るたびに変わる（newId）。名前で書く。
+        fun id(c: CardInstance) = if (c.card.isToken) "token:" + c.card.name else c.uid
+        parts += "act=" + engine.activatableCards(cpu).joinToString(",") { id(it) }
         parts += "summon=" + cpu.hand.filter { it.card.kind == CardKind.MONSTER }.joinToString(",") {
-            "${it.uid}:${engine.canNormalSummon(it, cpu, false)}/${engine.canNormalSummon(it, cpu, true)}"
+            "${id(it)}:${engine.canNormalSummon(it, cpu, false)}/${engine.canNormalSummon(it, cpu, true)}"
         }
-        parts += "turn=" + cpu.monsters.filter { engine.canChangePosition(it, cpu) }.joinToString(",") { it.uid }
+        parts += "turn=" + cpu.monsters.filter { engine.canChangePosition(it, cpu) }.joinToString(",") { id(it) }
         if (state.phase == Phase.BATTLE) {
             parts += "strike=" + cpu.monsters.filter { engine.canStartAttack(it) }.joinToString(";") { a ->
                 (listOf<CardInstance?>(null) + engine.attackTargets()).joinToString(",") { t ->
                     when (val p = engine.previewAttack(a, t, viewer = 1)) {
-                        is AttackPreview.Battle -> "${p.result.outcome}:${p.result.damage}:${p.result.destroyed.joinToString("+") { it.uid }}"
+                        is AttackPreview.Battle -> "${p.result.outcome}:${p.result.damage}:${p.result.destroyed.joinToString("+") { id(it) }}"
                         else -> p::class.simpleName ?: "?"
                     }
                 }
