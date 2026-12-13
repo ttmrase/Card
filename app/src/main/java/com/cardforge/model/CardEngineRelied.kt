@@ -1,5 +1,7 @@
 package com.cardforge.model
 
+import com.cardforge.text.EffectTextRenderer
+
 // ---------------------------------------------------------------------------
 // エンジンの最近の決まり（レビュー b4 の修正）を前提にした注意（validateCard の一部）。
 //
@@ -70,11 +72,7 @@ internal class EngineReliedChecker(
             clause.conditions.forEachIndexed { i, condition ->
                 checkEitherOr(condition, IssueTarget.Clause(index, EffectPart.CONDITION, i), effect.conditionsFor(index), "", false)
             }
-            checkSelfFeeding(
-                clause, effect.conditionsFor(index), effect.costsFor(index), limited = hasLimit(index, clause),
-                target = IssueTarget.Clause(index, EffectPart.LIMIT), prefix = "", inGranted = false,
-                commonCosts = effect.costs.size
-            )
+            checkSelfFeeding(feedingOf(index, clause), IssueTarget.Clause(index, EffectPart.LIMIT), prefix = "")
             checkNegate(index, clause)
         }
     }
@@ -97,10 +95,12 @@ internal class EngineReliedChecker(
                 checkEitherOr(condition, target, given.conditions, "与える効果の【条件】：", true)
             }
             // 与える効果の【制限】は、その効果に書いたものだけを見る（受け取ったカードの共通の【制限】は分からない）。
-            checkSelfFeeding(
-                given, given.conditions, given.costs, limited = given.limits.isNotEmpty() || given.oncePerTurn,
-                target = target, prefix = "与える効果：", inGranted = true, commonCosts = 0
+            val feeding = Feeding(
+                clause = given, index = null, conditions = given.conditions, costs = given.costs, commonCosts = 0,
+                locations = given.locations, playLocks = given.playLocks, noResponse = given.noResponseFrom,
+                limited = given.limits.isNotEmpty() || given.oncePerTurn
             )
+            checkSelfFeeding(feeding, target, prefix = "与える効果：")
         }
     }
 
@@ -332,27 +332,45 @@ internal class EngineReliedChecker(
     // ---- 自分の処理にまた誘発する【強制】の効果 ---------------------------------------------
 
     /**
-     * 【強制】で【制限】の無い誘発効果が、自分の処理（またはコスト）で起きる出来事に誘発する。エンジンは、1つの操作の中で
-     * 誘発した効果を32回まで、入れ子を4段までで打ち切る（GameEngine MAX_TRIGGERS_PER_OPERATION・MAX_TRIGGER_DEPTH）が、
-     * それまでは聞かずに続けて発動する。
-     *
-     * 言い切れる組み合わせだけを見る：【条件】の出来事が「このカードが」でなく、カードの指定・原因のカードの指定が無く、
-     * 原因が「効果によって」か「自分の効果によって」か問わない。処理は「〜することができる」のまとまりでなく、場合分けの中で
-     * もない。数は決まった数（1以上）。「効果を発動した」は、効果が自分の発動には誘発しない（GameEvent.clauseIndex）ので、
-     * 同じカードが2枚以上あるときの話として言う。
+     * 自分の出来事にまた誘発するかを見る、1つの効果。カード自身の効果なら [index] はその番号、与える効果なら null
+     * （受け取ったカードは決まっていない）。[locations] が空なら【場所】はフィールド。
      */
-    private fun checkSelfFeeding(
-        clause: EffectClause,
-        conditions: List<Condition>,
-        costs: List<Cost>,
-        limited: Boolean,
-        target: IssueTarget,
-        prefix: String,
-        inGranted: Boolean,
-        commonCosts: Int
+    private class Feeding(
+        val clause: EffectClause,
+        val index: Int?,
+        val conditions: List<Condition>,
+        val costs: List<Cost>,
+        val commonCosts: Int,
+        val locations: List<ActivationLocation>,
+        val playLocks: List<PlayLock>,
+        val noResponse: PlayerRef?,
+        val limited: Boolean
     ) {
-        if (clause.mode != ActivationMode.MANDATORY || limited) return
-        val triggers = flatten(conditions).filterIsInstance<EventCondition>().filter { it.window == EventWindow.IMMEDIATE }
+        val granted: Boolean get() = index == null
+        val places: List<ActivationLocation> get() = locations.ifEmpty { listOf(ActivationLocation.FIELD) }
+    }
+
+    private fun feedingOf(index: Int, clause: EffectClause) = Feeding(
+        clause = clause, index = index, conditions = effect.conditionsFor(index), costs = effect.costsFor(index),
+        commonCosts = effect.costs.size, locations = effect.locationsFor(index), playLocks = effect.playLocksFor(index),
+        noResponse = effect.noResponseFor(index), limited = hasLimit(index, clause)
+    )
+
+    /**
+     * 【強制】で回数の【制限】の無い誘発効果が、自分の処理（またはコスト）で起きる出来事に誘発する。エンジンは、1つの操作の中で
+     * 誘発した効果を32回まで、入れ子を4段までで打ち切る（GameEngine MAX_TRIGGERS_PER_OPERATION・MAX_TRIGGER_DEPTH）が、
+     * それまでは聞かずに続けて発動する。出来事はその場で知らせ、誘発はその処理の途中で、入れ子で起きる（GameEngine emitEach）。
+     *
+     * 言い切れるときだけ言う：【条件】の出来事が「このカードが」でなく、カードの指定・原因のカードの指定が無く、
+     * 原因が「効果によって」か「自分の効果によって」か問わない。処理は「〜することができる」のまとまりでなく、場合分けの中で
+     * もない。数は決まった数（1以上）。そのうえで、その出来事が起きた時点でも、また発動できると言えるものだけ（[refiresAfter]）。
+     * 「効果を発動した」は、効果が自分の発動には誘発しない（GameEvent.clauseIndex）ので、カードのほかの効果か、同じカードが
+     * 2枚以上あるときの話として言う（[activationLoop]）。
+     */
+    private fun checkSelfFeeding(f: Feeding, target: IssueTarget, prefix: String) {
+        val clause = f.clause
+        if (clause.mode != ActivationMode.MANDATORY || f.limited) return
+        val triggers = flatten(f.conditions).filterIsInstance<EventCondition>().filter { it.window == EventWindow.IMMEDIATE }
         if (triggers.isEmpty()) return
 
         val checked = checkedSteps(clause.actions.size, clause.optionalSteps, clause.linkedSteps)
@@ -360,46 +378,414 @@ internal class EngineReliedChecker(
             if (!trigger.answersOwnEffect()) continue
             // 「かつ」で並んだほかの【条件】が、この種類の出来事では決して満たされない（別の種類の「〜した場合」）なら、
             // この出来事では誘発しない（1つの出来事の種類は1つ）。
-            if (conditions.any { it !== trigger && it.excludesEvent(trigger.event) }) continue
+            if (f.conditions.any { it !== trigger && it.excludesEvent(trigger.event) }) continue
             if (trigger.event == GameEventType.ACTIVATED) {
-                // 与える効果なら、発動するのは受け取ったカード（どのカードかは決まっていない）。カードの指定があれば言い切れない。
-                if (if (inGranted) trigger.filters.isNotEmpty() else !card.matchesStatically(trigger.filters)) continue
-                val copies = when {
-                    inGranted && trigger.who == PlayerRef.OPPONENT -> "相手のカードもこの効果を持っていると"
-                    inGranted -> "この効果を受け取ったカードが2枚以上あると"
-                    trigger.who == PlayerRef.SELF -> "このカードが自分の場などに2枚以上あると"
-                    trigger.who == PlayerRef.BOTH -> "このカードが（どちらのプレイヤーのものでも）2枚以上あると"
-                    else -> "相手も同じカードを使っていると"
-                }
-                warn(
-                    target, IssueCode.SELF_FEEDING_TRIGGER,
-                    prefix + "この効果は「${GameEventType.ACTIVATED.label}」に誘発する【強制】の効果で、【制限】がありません。" +
-                        "${copies}、互いの発動に答えて、発動できる間は聞かれることなく続けて発動します" +
-                        "（1回の操作で何十回にもなることがあります）。【制限】に「1ターンに1度」などを付けてください。",
-                    inGranted = inGranted
-                )
+                val message = activationLoop(f, trigger) ?: continue
+                warn(target, IssueCode.SELF_FEEDING_TRIGGER, prefix + message, inGranted = f.granted)
                 return
             }
             if (trigger.filters.isNotEmpty()) continue
+            // コストの出来事は、払い終えて発動を知らせるときに起きる（GameEngine heldCostEvents）。そのときは、まだ処理を
+            // 1つもしておらず、この発動も知らされていない。処理の出来事なら、その処理までが済んでいる。
+            val cost = f.costs.indices.firstOrNull { i -> causedBy(f.costs[i]).any { it.covers(trigger) } }
             val step = clause.actions.indices.firstOrNull { i ->
                 i in checked && causedBy(clause.actions[i]).any { it.covers(trigger) }
             }
-            val cost = costs.indices.firstOrNull { i -> causedBy(costs[i]).any { it.covers(trigger) } }
+            val byCost = cost != null &&
+                refiresAfter(f, trigger, causedBy(f.costs[cost]).first { it.covers(trigger) }, emptyList(), activationSeen = false)
             val where = when {
-                cost != null && cost < commonCosts -> "共通の【コスト】の${cost + 1}つ目"
-                cost != null -> "【コスト】の${cost - commonCosts + 1}つ目"
-                step != null -> "【効果】の${step + 1}つ目の処理"
+                byCost && cost!! < f.commonCosts -> "共通の【コスト】の${cost + 1}つ目"
+                byCost -> "【コスト】の${cost!! - f.commonCosts + 1}つ目"
+                step != null && refiresAfter(
+                    f, trigger, causedBy(clause.actions[step]).first { it.covers(trigger) },
+                    onActivationSteps(f) + clause.actions.take(step + 1), activationSeen = true
+                ) -> "【効果】の${step + 1}つ目の処理"
                 else -> continue
             }
             warn(
                 target, IssueCode.SELF_FEEDING_TRIGGER,
-                prefix + "この効果は、${where}で起きる「${trigger.event.label}」に、また誘発します。【強制】で【制限】が無いので、" +
-                    "1つの出来事から、発動できる間は聞かれることなく続けて発動します（同じカードが何枚もあると、1回の操作で" +
-                    "何十回にもなることがあります）。【制限】に「1ターンに1度」などを付けてください。",
-                inGranted = inGranted
+                prefix + "この効果は、${where}で起きる「${trigger.event.label}」に、また誘発します。【強制】で$COUNT_LIMIT" +
+                    "が無いので、1つの出来事から、発動できる間は聞かれることなく続けて発動します（同じカードが何枚もあると、" +
+                    "1回の操作で何十回にもなることがあります）。" +
+                    stopAdvice("【条件】の「何が原因で起きたか」を「相手の効果によって」などに絞る"),
+                inGranted = f.granted
             )
             return
         }
+    }
+
+    /**
+     * 「効果を発動した」に誘発する効果 [f] が続けて発動する組み合わせの文。言い切れなければ null。
+     *
+     * 効果は自分自身の発動には答えない（GameEngine isTriggeredByNow：event.clauseIndex）。答えるのは、同じカードの別の
+     * 【強制】の効果（このカード1枚で続く：[partnerOf]）か、同じカードのもう1枚。発動を知らせるのはコストを払ったあと、
+     * 処理の前（GameEngine activateClauseInner）。「この発動に対して効果を発動できない」の側は、その発動への誘発も
+     * 止まる（GameEngine dispatchInner：canRespondNow）。
+     */
+    private fun activationLoop(f: Feeding, trigger: EventCondition): String? {
+        // 与える効果なら、発動するのは受け取ったカード（どのカードかは決まっていない）。カードの指定があれば言い切れない。
+        if (if (f.granted) trigger.filters.isNotEmpty() else !card.matchesStatically(trigger.filters)) return null
+        val head = "この効果は「${GameEventType.ACTIVATED.label}」に誘発する【強制】の効果で、${COUNT_LIMIT}がありません。"
+        val tail = "、互いの発動に答えて、発動できる間は聞かれることなく続けて発動します（1回の操作で何十回にもなることがあります）。" +
+            stopAdvice(
+                if (f.granted) null
+                else "【条件】の「対象のカードを限定する」で、このカードが当てはまらないもの（${otherKindExample()}など）に絞る"
+            )
+        partnerOf(f, trigger)?.let { other ->
+            return head + "このカード1枚でも、この効果と効果${EffectTextRenderer.circledNumber(other)}が" + tail
+        }
+        if (!refiresAfter(f, trigger, feed = null, done = emptyList(), activationSeen = true)) return null
+        val same = trigger.who != PlayerRef.OPPONENT && answerable(f.noResponse, sameSide = true)
+        val other = trigger.who != PlayerRef.SELF && answerable(f.noResponse, sameSide = false)
+        val copies = when {
+            !same && !other -> return null
+            f.granted -> if (same) "この効果を受け取ったカードが2枚以上あると" else "相手のカードもこの効果を持っていると"
+            same && other -> "このカードが（どちらのプレイヤーのものでも）2枚以上あると"
+            same -> "このカードが自分の場などに2枚以上あると"
+            else -> "相手も同じカードを使っていると"
+        }
+        return head + copies + tail
+    }
+
+    /**
+     * このカードのほかの効果で、[f] と互いの発動に答え合うもの（このカード1枚で続く）の番号。無ければ null。
+     * どちらも【強制】で回数の【制限】が無く、自分の「効果を発動した」に答え、自分の側の応答を止めず、同じ【場所】から
+     * 発動でき、両方のコストを払ったあとでも、また発動できると言えるもの。
+     */
+    private fun partnerOf(f: Feeding, trigger: EventCondition): Int? {
+        val index = f.index ?: return null
+        if (trigger.who == PlayerRef.OPPONENT || !answerable(f.noResponse, sameSide = true)) return null
+        return effect.clauses.indices.firstOrNull { j ->
+            val other = effect.clauses[j]
+            if (j == index || !other.hasWork || other.mode != ActivationMode.MANDATORY) return@firstOrNull false
+            val g = feedingOf(j, other)
+            if (g.limited || !answerable(g.noResponse, sameSide = true)) return@firstOrNull false
+            if (g.places.none { it in f.places }) return@firstOrNull false
+            val answer = flatten(g.conditions).filterIsInstance<EventCondition>().firstOrNull {
+                it.window == EventWindow.IMMEDIATE && it.event == GameEventType.ACTIVATED && it.who != PlayerRef.OPPONENT &&
+                    it.answersOwnEffect() && card.matchesStatically(it.filters) &&
+                    g.conditions.none { c -> c !== it && c.excludesEvent(GameEventType.ACTIVATED) }
+            } ?: return@firstOrNull false
+            // 互いの発動を知らせる前に、両方のコストが払われている。
+            val costs = f.costs + g.costs
+            refiresAfter(f, trigger, null, emptyList(), activationSeen = true, costs = costs) &&
+                refiresAfter(g, answer, null, emptyList(), activationSeen = true, costs = costs)
+        }
+    }
+
+    /** 「この発動に対して効果を発動できない」が [blocked] の発動に、発動したプレイヤーの側（[sameSide]）か相手が答えられるか。 */
+    private fun answerable(blocked: PlayerRef?, sameSide: Boolean): Boolean = when (blocked) {
+        null -> true
+        PlayerRef.BOTH -> false
+        PlayerRef.SELF -> !sameSide
+        PlayerRef.OPPONENT -> sameSide
+    }
+
+    /** 直し方の文。[middle] は、カードの書き方に合わせた、もう1つの止め方（無ければ null）。 */
+    private fun stopAdvice(middle: String?): String =
+        "止めるには、【強制】を【任意】にする（断れば、その操作の中ではもう聞かれません）か、" +
+            (middle?.let { "${it}か、" } ?: "") + "【制限】に「1ターンに1度」などを付けてください。"
+
+    /** このカードが当てはまらない、カードの種類の例。 */
+    private fun otherKindExample(): String = if (card.kind == CardKind.SPELL) "「罠カード」" else "「魔法カード」"
+
+    /**
+     * 魔法・罠の効果を、まだ表になっていないカードで発動すると、それがカードの発動になり、【発動時】の効果を先に処理する
+     * （GameEngine activateClauseInner：isCardActivation）。その処理も、また誘発する時点までに済んでいる。
+     */
+    private fun onActivationSteps(f: Feeding): List<Action> =
+        if (f.granted || card.kind == CardKind.MONSTER) emptyList()
+        else effect.onActivationClauses().flatMap { effect.clauses[it].actions + effect.clauses[it].branches.flatMap { b -> b.actions } }
+
+    /**
+     * [f] の効果が、自分の出来事（[feed]。「効果を発動した」なら null）が起きた時点で、また発動できると言えるか。
+     * [done] はそのときまでに済んでいる処理、[costs] は払ってあるコスト、[activationSeen] はこの発動がもう知らされて
+     * いるか（処理の出来事なら知らされている。コストの出来事は、発動を知らせる前に起きる）。
+     *
+     * 言い切れないときは false（注意しない）：
+     * - このカードが、コストや済んだ処理で【場所】の外へ動く・裏側になるかもしれない（手札の「このカードを捨てて」、
+     *   「このカードを手札に戻し、〜」など。GameEngine isTriggeredByNow：canActivateFrom・裏側のカード）。
+     * - 【制限】の縛り（「このカードを発動するターン、〜できない」）を、この発動で破る（GameEngine brokenPlayLock。誘発にも
+     *   掛かる）。縛りは発動したときに掛かる（GameEngine applyPlayLocks）ので、済んだ処理の「〜できなくする」と同じく、
+     *   自分の処理（特殊召喚など）を縛って、また発動するときに最後まで処理できなくするかもしれない。
+     * - 【条件】の状態（ライフ・カウンター・カードの枚数）が、払ったコストや済んだ処理で当てはまらなくなるかもしれない
+     *   （「自分のモンスターゾーンのカードが1枚以下」で、トークンを出す、など）。
+     */
+    private fun refiresAfter(
+        f: Feeding,
+        trigger: EventCondition,
+        feed: Caused?,
+        done: List<Action>,
+        activationSeen: Boolean,
+        costs: List<Cost> = f.costs
+    ): Boolean {
+        val here = zonesOf(f)
+        val moves = costs.map { selfMoveOf(it, f) } + done.map { selfMoveOf(it, f, here) }
+        if (SelfMove.OUT in moves) return false
+        if (f.playLocks.any { lockBrokenByOwn(it, activationSeen, f.granted) }) return false
+        val all = f.clause.actions + f.clause.branches.flatMap { it.actions }
+        val restrictions = f.playLocks.map { it.kind } + done.filterIsInstance<RestrictAction>().map { it.kind }
+        if (restrictions.any { restrictsOwn(it, f.costs, all) }) return false
+        val changes = Changes(costs, done, here, selfMoved = SelfMove.WITHIN in moves)
+        return f.conditions.all { it === trigger || holdsAgain(it, trigger, feed, changes) }
+    }
+
+    /** このカード自身が動くか：動かない・【場所】の中で、また発動できる所へ動く・【場所】の外へ動くか裏側になる（かもしれない）。 */
+    private enum class SelfMove { NONE, WITHIN, OUT }
+
+    /** 【場所】にあるこのカードの居場所（領域）。与える効果なら、受け取ったカードの種類は決まっていない。 */
+    private fun zonesOf(f: Feeding): Set<ZoneType> = f.places.flatMap { place ->
+        when (place) {
+            ActivationLocation.HAND -> listOf(ZoneType.HAND)
+            ActivationLocation.GRAVEYARD -> listOf(ZoneType.GRAVEYARD)
+            ActivationLocation.BANISHED -> listOf(ZoneType.BANISHED)
+            ActivationLocation.FIELD -> listOfNotNull(
+                ZoneType.FIELD,
+                ZoneType.MONSTER_ZONE.takeIf { f.granted || card.kind == CardKind.MONSTER },
+                ZoneType.SPELL_TRAP_ZONE.takeIf { f.granted || card.kind != CardKind.MONSTER }
+            )
+        }
+    }.toSet()
+
+    /**
+     * 行き先 [zone] に着いたこのカードが、【場所】の中にいて、そこからまた発動できるか（GameEngine canActivateFrom）。
+     * フィールドは、モンスターが表側で特殊召喚されたときだけ（与える効果なら、受け取ったカードの種類が分からない）。
+     */
+    private fun landsWithin(zone: ZoneType, f: Feeding): Boolean = when (zone) {
+        ZoneType.HAND -> ActivationLocation.HAND in f.places
+        ZoneType.GRAVEYARD -> ActivationLocation.GRAVEYARD in f.places
+        ZoneType.BANISHED -> ActivationLocation.BANISHED in f.places
+        ZoneType.MONSTER_ZONE -> !f.granted && card.kind == CardKind.MONSTER && ActivationLocation.FIELD in f.places
+        else -> false
+    }
+
+    /**
+     * コスト [cost] が、発動するこのカード自身を動かすか。コストの候補は、ほかには発動するカード自身を含まない
+     * （GameEngine costStep：excluding）。「このカード」を動かす【コスト】（対象指定のもの）は払えない。
+     */
+    private fun selfMoveOf(cost: Cost, f: Feeding): SelfMove = when {
+        cost is DiscardSelfCost ->
+            if (landsWithin(if (cost.banish) ZoneType.BANISHED else ZoneType.GRAVEYARD, f)) SelfMove.WITHIN else SelfMove.OUT
+        cost is MoveCost && cost.scope.selfOnly -> SelfMove.OUT
+        else -> SelfMove.NONE
+    }
+
+    /**
+     * 処理 [action] が、【場所】（領域 [here]）にあるこのカードを動かす・裏側にするかもしれないか。「このカード」か、
+     * 「このカードを除く」の無い、このカードがいる領域の自分（お互い）のカードを指すもの。カードの指定にこのカードが
+     * 決して当てはまらないなら外す（与える効果なら、受け取ったカードは分からないので外さない）。動いても【場所】の中で
+     * また発動できる所（手札へ戻す処理で、【場所】に手札があるなど）なら [SelfMove.WITHIN]。
+     */
+    private fun selfMoveOf(action: Action, f: Feeding, here: Set<ZoneType>): SelfMove {
+        fun takes(scope: CardScope): Boolean = scope.selfOnly || (
+            scope.triggerCard == null && !scope.excludeSelf && scope.who != PlayerRef.OPPONENT &&
+                scope.zoneList.any { it in here } && (f.granted || scope.filters.none { card.staticMatch(it) == false })
+            )
+        fun to(scope: CardScope, zone: ZoneType?): SelfMove = when {
+            !takes(scope) -> SelfMove.NONE
+            zone != null && landsWithin(zone, f) -> SelfMove.WITHIN
+            else -> SelfMove.OUT
+        }
+        return when (action) {
+            is ToHandAction -> to(action.scope, ZoneType.HAND)
+            is ToGraveAction -> to(action.scope, ZoneType.GRAVEYARD)
+            is BanishAction -> to(action.scope, ZoneType.BANISHED)
+            // 表側で自分の場に出すときだけ、フィールドで続けて発動できる（裏側のモンスターは発動しない）。
+            is SpecialSummonAction -> to(
+                action.scope,
+                ZoneType.MONSTER_ZONE.takeIf { action.controller == PlayerRef.SELF && action.choices.none { it.isFaceDown } }
+            )
+            // 墓地のカードは破壊できない（墓地で「このカードを破壊する」を最後まで処理できない）、デッキからは発動しない、
+            // 魔法・罠ゾーンに置いたカードはそのターン発動できない・伏せたカードは発動しない、と言い切れないので、外へ動くとする。
+            is DestroyAction -> to(action.scope, null)
+            is ToDeckAction -> to(action.scope, null)
+            is SetSpellTrapAction -> to(action.scope, null)
+            is PlaceSpellTrapAction -> to(action.scope, null)
+            is ChangePositionAction -> if (action.position.isFaceDown) to(action.scope, null) else SelfMove.NONE
+            is MaterialSummonAction -> if (takes(action.summon) || takes(action.material)) SelfMove.OUT else SelfMove.NONE
+            is DiscardAction -> when {
+                ZoneType.HAND !in here || action.who == PlayerRef.OPPONENT -> SelfMove.NONE
+                landsWithin(ZoneType.GRAVEYARD, f) -> SelfMove.WITHIN
+                else -> SelfMove.OUT
+            }
+            // 発動させたカードが何をするかは、ここでは分からない。
+            is ActivateCardAction -> SelfMove.OUT
+            else -> SelfMove.NONE
+        }
+    }
+
+    /**
+     * 【制限】の縛り [lock] を、この効果の発動（[activationSeen]）で破るかもしれないか。エンジンは、縛られることをその
+     * ターンにもうしていれば、誘発しても発動させない（GameEngine brokenPlayLock は、召喚・特殊召喚・攻撃宣言・発動の
+     * 出来事を見る。自分の処理の特殊召喚は [restrictsOwn] が見る）。
+     */
+    private fun lockBrokenByOwn(lock: PlayLock, activationSeen: Boolean, granted: Boolean): Boolean {
+        val kind = lock.kind
+        if (!activationSeen || lock.who == PlayerRef.OPPONENT || kind !in ACTIVATION_KINDS) return false
+        // 与える効果なら、受け取ったカードの種類も中身も分からない。
+        if (granted) return true
+        val ownKind = when (card.kind) {
+            CardKind.MONSTER -> RestrictionKind.ACTIVATE_MONSTER_EFFECT
+            CardKind.SPELL -> RestrictionKind.ACTIVATE_SPELL
+            CardKind.TRAP -> RestrictionKind.ACTIVATE_TRAP
+        }
+        if (kind != RestrictionKind.ACTIVATE_ANY && kind != ownKind) return false
+        val matches = card.staticMatchAll(lock.filters) ?: return true
+        return if (lock.except) !matches else matches
+    }
+
+    /**
+     * 掛かった「〜できない」（種類 [kind]）が、この効果のコスト [costs] か処理 [all] を縛るかもしれないか。縛られた処理は、
+     * また発動するときの「最後まで処理できるか」を満たさないかもしれない。誰に掛かるか・カードの指定は見ない。
+     */
+    private fun restrictsOwn(kind: RestrictionKind, costs: List<Cost>, all: List<Action>): Boolean = when (kind) {
+        RestrictionKind.SPECIAL_SUMMON, RestrictionKind.ANY_SUMMON ->
+            all.any { it is SpecialSummonAction || it is CreateTokenAction || it is MaterialSummonAction }
+        RestrictionKind.TRIBUTE -> costs.any { it is TributeCost } || all.any { it is MaterialSummonAction }
+        RestrictionKind.CHANGE_POSITION -> all.any { it is ChangePositionAction }
+        in ACTIVATION_KINDS -> all.any { it is ActivateCardAction }
+        else -> false
+    }
+
+    /**
+     * 誘発し直す時点までに払ったコストと、済んだ処理。[here] は【場所】にあるこのカードの居場所、[selfMoved] はこのカードが
+     * 【場所】の中で動いたか（動くとカウンターは取り除かれ、居場所の【条件】も変わる）。
+     */
+    private class Changes(val costs: List<Cost>, val steps: List<Action>, val here: Set<ZoneType>, val selfMoved: Boolean)
+
+    /**
+     * 【条件】[condition] が、誘発し直す時点でもまだ当てはまると言えるか（1度目の発動では当てはまっていた）。
+     * 出来事 [feed] が満たす「〜した場合」・「〜したターン」・フェイズ・このカードの場所（このカードが動いていなければ）は、
+     * そのまま当てはまる。ライフ・カウンター・カードの枚数は、コストと済んだ処理がそれを変えないか、当てはまる向きに
+     * だけ変えるなら当てはまる（[stateHolds]）。
+     */
+    private fun holdsAgain(condition: Condition, trigger: EventCondition, feed: Caused?, changes: Changes): Boolean =
+        when (condition) {
+            is AnyOfCondition -> {
+                val inside = flatten(condition.conditions)
+                inside.any { it === trigger || (it is EventCondition && satisfiedBy(it, feed)) } ||
+                    (inside.isNotEmpty() && inside.all { stateHolds(it, changes) })
+            }
+            is EventCondition -> condition.window == EventWindow.THIS_TURN || satisfiedBy(condition, feed)
+            else -> stateHolds(condition, changes)
+        }
+
+    /** 自分の出来事 [feed] が、「〜した場合」[condition] に当てはまると言えるか。 */
+    private fun satisfiedBy(condition: EventCondition, feed: Caused?): Boolean =
+        feed != null && condition.window == EventWindow.IMMEDIATE && condition.answersOwnEffect() &&
+            condition.filters.isEmpty() && feed.covers(condition)
+
+    /**
+     * 状態の【条件】が、コストと済んだ処理 [changes] のあとでもまだ当てはまると言えるか。「〜した場合」（いま起きた出来事に
+     * 当てはめる）は、ここでは言えない。「〜したターン」は一度起きれば変わらない。
+     */
+    private fun stateHolds(condition: Condition, changes: Changes): Boolean = when (condition) {
+        is EventCondition -> condition.window == EventWindow.THIS_TURN
+        // フェイズは、1つの操作の中では進まない（効果で進めるのは、発動の処理が全部終わってから：GameEngine flushPendingAdvance）。
+        is PhaseCondition -> true
+        is SelfZoneCondition -> !changes.selfMoved
+        is LifeCondition -> lifeChanges(changes).all { (who, up) -> !overlaps(who, condition.who) || keeps(condition.cmp, up) }
+        is CounterCondition -> !changes.selfMoved && counterChanges(changes, condition.counterId).all { up -> keeps(condition.cmp, up) }
+        is CardExistsCondition -> {
+            val scope = condition.scope
+            val zones = if (scope.selfOnly) changes.here.toList() else scope.zoneList
+            val who = if (scope.selfOnly) PlayerRef.SELF else scope.who
+            cardsTouched(changes).none { it.touches(who, zones) }
+        }
+        is ZoneCountCondition -> cardsTouched(changes).none { it.touches(condition.who, listOf(condition.zone)) }
+        is AnyOfCondition -> flatten(condition.conditions).let { it.isNotEmpty() && it.all { c -> stateHolds(c, changes) } }
+    }
+
+    /** 増える（[up]）・減るだけの変化で、比べ方 [cmp] がずっと当てはまったままか。 */
+    private fun keeps(cmp: Cmp, up: Boolean): Boolean =
+        if (up) cmp == Cmp.GE || cmp == Cmp.GT else cmp == Cmp.LE || cmp == Cmp.LT
+
+    /** ライフを変えるもの：誰の、増える（true）か減る（false）か。回復・ダメージは0以下なら何もしない（GameEngine recoverLife・dealDamage）。 */
+    private fun lifeChanges(changes: Changes): List<Pair<PlayerRef, Boolean>> =
+        changes.costs.filterIsInstance<PayLifeCost>().map { PlayerRef.SELF to false } +
+            changes.steps.mapNotNull {
+                when (it) {
+                    is RecoverAction -> it.who to true
+                    is DamageAction -> it.who to false
+                    else -> null
+                }
+            }
+
+    /** 種類 [counterId] のカウンターの数を変えるもの：増える（true）か減る（false）か。種類を書かなければ、既定の種類。 */
+    private fun counterChanges(changes: Changes, counterId: String?): List<Boolean> {
+        fun same(id: String?) = (id ?: "") == (counterId ?: "")
+        return changes.costs.mapNotNull { if (it is CounterCost && same(it.counterId)) false else null } +
+            changes.steps.mapNotNull {
+                when {
+                    it is AddCounterAction && same(it.counterId) -> true
+                    it is RemoveCounterAction && same(it.counterId) -> false
+                    else -> null
+                }
+            }
+    }
+
+    /** 誰の、どの領域（null ならどこでも）のカードが変わるかもしれないか。 */
+    private class Spot(val who: PlayerRef, val zone: ZoneType?) {
+        /** [who] の [zones] のカードの数・中身に触れるか。フィールドは、モンスターゾーンと魔法・罠ゾーンを合わせた所。 */
+        fun touches(who: PlayerRef, zones: List<ZoneType>): Boolean =
+            overlaps(this.who, who) && (zone == null || zones.any { overlapsZone(it, zone) })
+    }
+
+    /**
+     * コストと済んだ処理が、置き場所・枚数・表示形式・攻撃力を変えるかもしれない、誰のどの領域のカードか。動いた先
+     * （持ち主の手札・墓地など）も、動いたカードの持ち主の領域として数える。何をするか分からないもの（発動させる・
+     * 無効にして破壊する・素材を送る）は、どこでも。
+     */
+    private fun cardsTouched(changes: Changes): List<Spot> {
+        val spots = ArrayList<Spot>()
+        fun add(who: PlayerRef, vararg zones: ZoneType) = zones.forEach { spots += Spot(who, it) }
+        fun scope(scope: CardScope, vararg to: ZoneType) = when {
+            scope.selfOnly -> { changes.here.forEach { add(PlayerRef.SELF, it) }; add(PlayerRef.SELF, *to) }
+            scope.triggerCard != null -> spots += Spot(PlayerRef.BOTH, null)
+            else -> { scope.zoneList.forEach { add(scope.who, it) }; add(scope.who, *to) }
+        }
+        changes.costs.forEach { cost ->
+            when (cost) {
+                is DiscardCost -> add(PlayerRef.SELF, ZoneType.HAND, ZoneType.GRAVEYARD)
+                is TributeCost -> add(PlayerRef.SELF, ZoneType.MONSTER_ZONE, ZoneType.GRAVEYARD)
+                is MillCost -> add(PlayerRef.SELF, ZoneType.DECK, ZoneType.GRAVEYARD)
+                is BanishFromGraveCost -> add(PlayerRef.SELF, ZoneType.GRAVEYARD, ZoneType.BANISHED)
+                is DiscardSelfCost -> {
+                    changes.here.forEach { add(PlayerRef.SELF, it) }
+                    add(PlayerRef.SELF, if (cost.banish) ZoneType.BANISHED else ZoneType.GRAVEYARD)
+                }
+                is MoveCost -> scope(cost.scope, *moveZones(cost.destination))
+                is PayLifeCost, is CounterCost, is RevealCost -> Unit
+            }
+        }
+        changes.steps.forEach { step ->
+            when (step) {
+                is DrawAction -> add(step.who, ZoneType.DECK, ZoneType.HAND)
+                is MillAction -> add(step.who, ZoneType.DECK, ZoneType.GRAVEYARD)
+                is DiscardAction -> add(step.who, ZoneType.HAND, ZoneType.GRAVEYARD)
+                is DestroyAction -> scope(step.scope, ZoneType.GRAVEYARD)
+                is BanishAction -> scope(step.scope, ZoneType.BANISHED)
+                is ToHandAction -> scope(step.scope, ZoneType.HAND)
+                is ToGraveAction -> scope(step.scope, ZoneType.GRAVEYARD)
+                is ToDeckAction -> scope(step.scope, ZoneType.DECK)
+                is SetSpellTrapAction -> scope(step.scope, ZoneType.SPELL_TRAP_ZONE)
+                is PlaceSpellTrapAction -> scope(step.scope, ZoneType.SPELL_TRAP_ZONE)
+                is ChangePositionAction -> scope(step.scope)
+                is ModifyStatAction -> scope(step.scope)
+                is SpecialSummonAction -> { scope(step.scope); add(step.controller, ZoneType.MONSTER_ZONE) }
+                is CreateTokenAction -> add(step.controller, ZoneType.MONSTER_ZONE)
+                is MaterialSummonAction, is ActivateCardAction, NegateAction, is GrantEffectAction -> spots += Spot(PlayerRef.BOTH, null)
+                else -> Unit
+            }
+        }
+        return spots
+    }
+
+    private fun moveZones(to: MoveDestination): Array<ZoneType> = when (to) {
+        MoveDestination.GRAVEYARD -> arrayOf(ZoneType.GRAVEYARD)
+        MoveDestination.BANISHED -> arrayOf(ZoneType.BANISHED)
+        MoveDestination.HAND -> arrayOf(ZoneType.HAND)
+        MoveDestination.DECK_TOP, MoveDestination.DECK_BOTTOM -> arrayOf(ZoneType.DECK)
     }
 
     /** 自分の処理が起こしうる出来事。[who] は、効果を発動したプレイヤーから見て、出来事が誰のものか。 */
@@ -548,6 +934,14 @@ internal class EngineReliedChecker(
         val LEAVING_EVENTS = setOf(
             GameEventType.DESTROYED, GameEventType.SENT_TO_GRAVEYARD, GameEventType.BANISHED, GameEventType.LEFT_FIELD
         )
+
+        val ACTIVATION_KINDS = setOf(
+            RestrictionKind.ACTIVATE_ANY, RestrictionKind.ACTIVATE_MONSTER_EFFECT,
+            RestrictionKind.ACTIVATE_SPELL, RestrictionKind.ACTIVATE_TRAP
+        )
+
+        /** 回数の【制限】。【制限】の欄には、「この発動に対して〜」や「このカードを発動するターン、〜」も書けるので、どれかを言う。 */
+        const val COUNT_LIMIT = "回数の【制限】（「1ターンに1度」など）"
     }
 }
 
@@ -565,6 +959,25 @@ internal fun checkedSteps(size: Int, optionalSteps: List<Int>, linkedSteps: List
  * デュエルの中で変わるものを見るフィルタがあれば false（言い切れない）。
  */
 internal fun CardDef.matchesStatically(filters: List<CardFilter>): Boolean = filters.all { staticMatch(it) == true }
+
+/** 「自分・相手・お互い」の2つが、同じプレイヤーを含むか。 */
+private fun overlaps(a: PlayerRef, b: PlayerRef): Boolean = a == PlayerRef.BOTH || b == PlayerRef.BOTH || a == b
+
+/** 2つの領域が重なるか。フィールドは、モンスターゾーンと魔法・罠ゾーンを合わせた所。 */
+private fun overlapsZone(a: ZoneType, b: ZoneType): Boolean {
+    val parts = setOf(ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE)
+    return a == b || (a == ZoneType.FIELD && b in parts) || (b == ZoneType.FIELD && a in parts)
+}
+
+/** カードの決まった中身だけで、[filters] の全部に当てはまる（true）・どれかに決して当てはまらない（false）。言い切れなければ null。 */
+private fun CardDef.staticMatchAll(filters: List<CardFilter>): Boolean? {
+    val each = filters.map { staticMatch(it) }
+    return when {
+        each.any { it == false } -> false
+        each.all { it == true } -> true
+        else -> null
+    }
+}
 
 private fun CardDef.staticMatch(filter: CardFilter): Boolean? = when (filter) {
     is KindFilter -> kind == filter.kind

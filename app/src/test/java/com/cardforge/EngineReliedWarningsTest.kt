@@ -244,6 +244,211 @@ class EngineReliedWarningsTest {
     }
 
     // ---------------------------------------------------------------------------------------------------------------
+    // レビュー b5 F1・F2：また誘発すると言えないもの（このカードが【場所】を離れる・状態が変わる・応答できない）と、文
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private val onOwnRecovery = EventCondition(GameEventType.LIFE_RECOVERED, who = PlayerRef.SELF)
+
+    @Test
+    fun `a field monster that returns itself to the hand before recovering fires once and is not warned`() = runBlocking {
+        val def = monsterDef("帰り花", effect(one(ToHandAction(CardScope(selfOnly = true)), RecoverAction(PlayerRef.SELF, 500),
+            mode = ActivationMode.MANDATORY, conditions = listOf(onOwnRecovery))))
+        assertTrue(coded(def, IssueCode.SELF_FEEDING_TRIGGER).map { it.message }.toString(), coded(def, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        engine.recoverLife(a, 100)
+        assertEquals(1, activations(a, card))
+        assertEquals(8600, a.life)
+        assertTrue(a.hand.any { it === card })
+
+        // 手札に戻っても【場所】（手札）の中なら、そこからまた誘発する。こちらは注意する。
+        val stays = monsterDef("帰り花", effect(one(ToHandAction(CardScope(selfOnly = true)), RecoverAction(PlayerRef.SELF, 500),
+            mode = ActivationMode.MANDATORY, conditions = listOf(onOwnRecovery), locations = listOf(ActivationLocation.HAND))))
+        assertWarns(coded(stays, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        val (state2, engine2) = scriptedGame(Scripted())
+        val a2 = state2.players[0]
+        val inHand = inst(stays)
+        a2.hand += inHand
+        engine2.recoverLife(a2, 100)
+        assertTrue("fired ${activations(a2, inHand)} times", activations(a2, inHand) >= 2)
+    }
+
+    @Test
+    fun `a hand card that discards itself as its cost fires once and is not warned - the classic hand trap too`() = runBlocking {
+        val healer = monsterDef("癒やしの雫", effect(one(RecoverAction(PlayerRef.SELF, 500), mode = ActivationMode.MANDATORY,
+            conditions = listOf(onOwnRecovery), locations = listOf(ActivationLocation.HAND), costs = listOf(DiscardSelfCost()))))
+        // 「相手がダメージを受けた場合（手札・強制）【コスト】このカードを捨てる：相手に500ダメージ」
+        val imp = monsterDef("追い打ちの小鬼", effect(one(DamageAction(PlayerRef.OPPONENT, 500), mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.DAMAGE_TAKEN, who = PlayerRef.OPPONENT)),
+            locations = listOf(ActivationLocation.HAND), costs = listOf(DiscardSelfCost()))))
+        for (def in listOf(healer, imp)) {
+            assertTrue(def.name, coded(def, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        }
+        run {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val card = inst(healer)
+            a.hand += card
+            engine.recoverLife(a, 100)
+            assertEquals(1, activations(a, card))
+            assertTrue(a.graveyard.any { it === card })
+        }
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = inst(imp)
+        a.hand += card
+        engine.dealDamage(b, 100)
+        assertEquals(1, activations(a, card))
+        assertEquals(7400, b.life)
+
+        // 捨てた先（墓地）も【場所】なら、墓地からまた誘発する。こちらは注意する。
+        val again = imp.copy(effect = effect(imp.effect!!.clauses[0].copy(locations = listOf(ActivationLocation.HAND, ActivationLocation.GRAVEYARD))))
+        assertWarns(coded(again, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        val (state2, engine2) = scriptedGame(Scripted())
+        val a2 = state2.players[0]
+        val b2 = state2.players[1]
+        val card2 = inst(again)
+        a2.hand += card2
+        engine2.dealDamage(b2, 100)
+        assertTrue("fired ${activations(a2, card2)} times", activations(a2, card2) >= 2)
+    }
+
+    @Test
+    fun `a state condition that the effect's own step makes false stops it, and is not warned`() = runBlocking {
+        val token = CardDef(id = newId(), name = "兵トークン", kind = CardKind.MONSTER, level = 1, atk = 0, def = 0, isToken = true)
+        val def = monsterDef("見張りの兵", effect(one(CreateTokenAction(tokenCardId = token.id, count = 1), mode = ActivationMode.MANDATORY,
+            conditions = listOf(
+                EventCondition(GameEventType.SPECIAL_SUMMONED, who = PlayerRef.BOTH),
+                ZoneCountCondition(PlayerRef.SELF, ZoneType.MONSTER_ZONE, Cmp.LE, 1)
+            ))))
+        assertTrue(issues(def, token).filter { it.code == IssueCode.SELF_FEEDING_TRIGGER }.isEmpty())
+        val (state, engine) = scriptedGame(Scripted())
+        state.tokenDefs = listOf(token)
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        b.hand += plain("Bの兵")
+        val call = inst(spellDef("呼び声", effect(one(SpecialSummonAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, count = 1))))))
+        b.hand += call
+        state.turnPlayerIndex = 1
+        assertTrue(engine.activateCard(call, b))
+        assertEquals("its own token makes the field condition false", 1, activations(a, card))
+
+        // 回復で「自分のライフが1000以上」は崩れない（増えるだけ）。また誘発するので注意する。
+        val kept = monsterDef("満ちる泉", effect(one(RecoverAction(PlayerRef.SELF, 500), mode = ActivationMode.MANDATORY,
+            conditions = listOf(onOwnRecovery, LifeCondition(PlayerRef.SELF, Cmp.GE, 1000)))))
+        assertWarns(coded(kept, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        // 「ライフが8500以下」は回復で崩れる：8100 → 8600 で止まる。注意しない。
+        val capped = monsterDef("控えの泉", effect(one(RecoverAction(PlayerRef.SELF, 500), mode = ActivationMode.MANDATORY,
+            conditions = listOf(onOwnRecovery, LifeCondition(PlayerRef.SELF, Cmp.LE, 8500)))))
+        assertTrue(coded(capped, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        for ((def2, expectMany) in listOf(kept to true, capped to false)) {
+            val (s, e) = scriptedGame(Scripted())
+            val p = s.players[0]
+            val c = inst(def2)
+            p.monsterZones[0] = c
+            e.recoverLife(p, 100)
+            if (expectMany) assertTrue("${def2.name} fired ${activations(p, c)}", activations(p, c) >= 2)
+            else assertEquals(def2.name, 1, activations(p, c))
+        }
+    }
+
+    @Test
+    fun `copies that block responses to their activation do not answer each other and are not warned`() = runBlocking {
+        val spark = spellDef("火種", effect(one(DrawAction(PlayerRef.SELF, 1))))
+        fun bell(who: PlayerRef, blocked: PlayerRef?) = monsterDef("呼応の鐘", effect(one(RecoverAction(PlayerRef.SELF, 100),
+            mode = ActivationMode.MANDATORY, conditions = listOf(EventCondition(GameEventType.ACTIVATED, who = who))).copy(noResponseFrom = blocked)))
+        // 「この発動に対して、お互いに効果を発動できない」：2枚あっても、それぞれ火種に1度ずつ。
+        val both = bell(PlayerRef.SELF, PlayerRef.BOTH)
+        val selfSide = bell(PlayerRef.SELF, PlayerRef.SELF)
+        assertTrue(coded(both, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        assertTrue(coded(selfSide, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        for (def in listOf(both, selfSide)) {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            a.deck += List(5) { plain("山札$it") }
+            val bells = List(2) { inst(def).also { b -> a.monsterZones[it] = b } }
+            val s = inst(spark)
+            a.hand += s
+            assertTrue(engine.activateCard(s, a))
+            assertEquals(2, bells.sumOf { activations(a, it) })
+        }
+
+        // 「お互いの発動に」答え、自分の側だけを止めるなら、相手の同じカードとは答え合う。文はそれを言う。
+        val crossing = bell(PlayerRef.BOTH, PlayerRef.SELF)
+        val issue = assertWarns(coded(crossing, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        assertTrue(issue.message, issue.message.contains("相手も同じカードを使っていると"))
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(5) { plain("山札$it") }
+        val mine = inst(crossing).also { a.monsterZones[0] = it }
+        val theirs = inst(crossing).also { b.monsterZones[0] = it }
+        val s = inst(spark)
+        a.hand += s
+        assertTrue(engine.activateCard(s, a))
+        val fired = activations(a, mine) + activations(b, theirs)
+        assertTrue("one copy on each side fired $fired times", fired >= 4)
+    }
+
+    @Test
+    fun `one card with two clauses that answer activations feeds itself, and the warning says one card is enough`() = runBlocking {
+        val onAct = EventCondition(GameEventType.ACTIVATED, who = PlayerRef.SELF)
+        val def = monsterDef("双つの鐘", effect(
+            one(RecoverAction(PlayerRef.SELF, 100), mode = ActivationMode.MANDATORY, conditions = listOf(onAct)),
+            one(RecoverAction(PlayerRef.SELF, 100), mode = ActivationMode.MANDATORY, conditions = listOf(onAct))
+        ))
+        val found = coded(def, IssueCode.SELF_FEEDING_TRIGGER)
+        assertEquals(found.map { it.message }.toString(), 2, found.size)
+        assertTrue(found[0].message, found[0].message.contains("このカード1枚でも、この効果と効果②が"))
+        assertTrue(found[1].message, found[1].message.contains("このカード1枚でも、この効果と効果①が"))
+        assertTrue(found.none { it.message.contains("2枚以上") })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(5) { plain("山札$it") }
+        val bell = inst(def)
+        a.monsterZones[0] = bell
+        val s = inst(spellDef("火種", effect(one(DrawAction(PlayerRef.SELF, 1)))))
+        a.hand += s
+        assertTrue(engine.activateCard(s, a))
+        assertTrue("one copy fired ${activations(a, bell, 0) + activations(a, bell, 1)} times", activations(a, bell, 0) + activations(a, bell, 1) >= 4)
+    }
+
+    @Test
+    fun `the self-feeding text names the count limit and offers optional and a cause first, and both fixes work`() = runBlocking {
+        val def = feeder("癒やしの泉", GameEventType.LIFE_RECOVERED, PlayerRef.SELF, RecoverAction(PlayerRef.SELF, 500))
+        val message = coded(def, IssueCode.SELF_FEEDING_TRIGGER).single().message
+        // 【制限】の欄には「この発動に対して〜」なども書けるので、足りないのは回数の【制限】だと言う。
+        assertTrue(message, message.contains("回数の【制限】（「1ターンに1度」など）が無い"))
+        assertFalse(message, message.contains("【制限】が無い") && !message.contains("回数の【制限】"))
+        val optional = message.indexOf("【任意】")
+        val cause = message.indexOf("「相手の効果によって」")
+        val limit = message.indexOf("【制限】に「1ターンに1度」")
+        assertTrue(message, optional in 0 until cause && cause < limit)
+        // 文のとおり【任意】にする：注意は消え、断ればその操作の中ではもう聞かれない。
+        val asOptional = def.copy(effect = effect(def.effect!!.clauses[0].copy(mode = ActivationMode.OPTIONAL)))
+        assertTrue(coded(asOptional, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        // 文のとおり原因を「相手の効果によって」に絞る：注意は消え、相手の効果での回復には（自分の回復でなく）1度だけ答える。
+        val byOpponent = def.copy(effect = effect(def.effect!!.clauses[0].copy(conditions = listOf(onOwnRecovery.copy(cause = CauseFilter.BY_OPPONENT_EFFECT)))))
+        assertTrue(coded(byOpponent, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = inst(byOpponent)
+        a.monsterZones[0] = card
+        val gift = inst(spellDef("施し", effect(one(RecoverAction(PlayerRef.OPPONENT, 100)))))
+        b.hand += gift
+        state.turnPlayerIndex = 1
+        assertTrue(engine.activateCard(gift, b))
+        assertEquals(1, activations(a, card))
+        assertEquals(8600, a.life)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
     // F3-7 「または」で出来事と状態をつないだ【条件】
     // ---------------------------------------------------------------------------------------------------------------
 
