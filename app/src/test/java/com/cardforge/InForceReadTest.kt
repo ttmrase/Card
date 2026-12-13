@@ -194,4 +194,41 @@ class InForceReadTest {
         assertEquals("a hidden card's level reads as 0", 1000, boostedAtk(8))
         assertEquals("a card seen on its way to the graveyard is read", 1800, boostedAtk(8, hidden = false))
     }
+
+    /**
+     * レビュー b7 第10回の R10-3：A の表の「自分のモンスターの攻撃力は、直前に扱ったカードのうち [filters] に当てはまる
+     * ものの数×500アップ」。A が自分のデッキから [searched] を手札に加える（B には見えない）か、[toGrave] なら墓地へ送る
+     * （両方に見える）。名前・レベルと同じく、中身を読むフィルタも、どちらかに見えない「直前に扱ったカード」を読まない。
+     */
+    private fun handledKindAtk(searched: CardInstance, filters: List<CardFilter>, toGrave: Boolean = false): Int = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]; val b = state.players[1]
+        repeat(5) { b.deck += mon("B山$it").also { c -> c.ownerIndex = 1 } }
+        a.deck += searched.also { it.ownerIndex = 0 }
+        repeat(3) { a.deck += mon("A山$it").also { c -> c.ownerIndex = 0 } }
+        val handled = CardScope(who = PlayerRef.BOTH, triggerCard = TriggerCardRef.LAST_HANDLED, filters = filters, selection = SelectionMode.ALL)
+        a.spellTrapZones[1] = testCard("記憶の加護・種類", CardKind.SPELL, EffectText(clauses = listOf(EffectClause(mode = ActivationMode.CONTINUOUS,
+            actions = listOf(ModifyStatAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL), StatKind.ATK,
+                deltaValue = CountValue(handled, multiplier = 500))))))).also { it.ownerIndex = 0 }
+        val dragon = testCard("竜", CardKind.MONSTER, atk = 1000).also { it.ownerIndex = 0; a.monsterZones[0] = it }
+        val pick = CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, filters = listOf(NameFilter(searched.card.name)), count = 1)
+        val search = testSpell("探索", if (toGrave) ToGraveAction(pick) else ToHandAction(pick)).also { it.ownerIndex = 0; a.hand += it }
+        engine.activateCard(search, a)
+        check(!toGrave || searched in a.graveyard) { "not in the graveyard" }
+        check(toGrave || (searched in a.hand && !state.mayKnow(searched, 1))) { "B must not know the searched card" }
+        engine.atkOf(dragon)
+    }
+
+    @Test
+    fun `the ATK shown on the board does not read the kind of a card A searched (R10-3)`() {
+        val monsters = listOf<CardFilter>(KindFilter(CardKind.MONSTER))
+        assertEquals(handledKindAtk(spl("探した魔法"), monsters), handledKindAtk(mon("探した兵"), monsters))
+        assertEquals("a hidden reference fits no content filter", 1000, handledKindAtk(mon("探した兵"), monsters))
+        val notSpell = listOf<CardFilter>(NotFilter(KindFilter(CardKind.SPELL)))
+        assertEquals("「ではない」 does not hold for it either", 1000, handledKindAtk(mon("探した兵"), notSpell))
+        assertEquals(1000, handledKindAtk(spl("探した魔法"), notSpell))
+        assertEquals("the number of handled cards is public", 1500, handledKindAtk(spl("探した魔法"), emptyList()))
+        assertEquals("a card seen on its way to the graveyard is read", 1500, handledKindAtk(mon("送った兵"), monsters, toGrave = true))
+        assertEquals(1000, handledKindAtk(spl("送った魔法"), monsters, toGrave = true))
+    }
 }

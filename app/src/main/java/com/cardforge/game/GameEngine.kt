@@ -1386,7 +1386,10 @@ class GameEngine(
                 // どこかに残っているカードだけを指す。
                 TriggerCardRef.LAST_HANDLED -> lastHandled.filter { locate(it) != null }
             }
-            return picked.filter { !filtersWouldReveal(it, scope.filters) && matchesAll(it, scope.filters, source) }
+            return picked.filter {
+                !filtersWouldReveal(it, scope.filters) && !(ref == TriggerCardRef.LAST_HANDLED && hiddenRefContent(it, scope.filters)) &&
+                    matchesAll(it, scope.filters, source)
+            }
         }
 
         // どれか分からないカードが抜けた自分のデッキ（[ownDeckRemoval]）の中身を読んだ。
@@ -4506,6 +4509,17 @@ class GameEngine(
         isBlind(ref) && blindRead == BlindRead.EVENT -> false
         else -> unknownAnswer(ref)
     }
+
+    /**
+     * 働いている効果が「直前に扱ったカード」（[TriggerCardRef.LAST_HANDLED] の指定）を中身を読むフィルタ [filters] で
+     * 読むとき、[ref] がどちらかのプレイヤーに見えていなければ、当てはまらない（「ではない」も当てはまらない）。名前
+     * （[refAnswer]）・レベル（[levelRead]）と同じ決まり（決定 D2、17.3 の (b)）。扱った数は、ログに出るので読む。
+     * 種類は、モンスターゾーンの外にあるときだけ中身（[filtersWouldReveal] と同じ）。これが無かったので、A が手札に加えた
+     * カード（B には見えない）の種類が、A の「直前に扱ったカードのうちモンスターの数×500アップ」の攻撃力で分かった
+     * （レビュー b7 第10回の R10-3）。
+     */
+    private fun hiddenRefContent(ref: CardInstance, filters: List<CardFilter>): Boolean =
+        hiddenRefInForce(ref) && needsCardInfo(filters, kindHidden = locate(ref)?.zone != ZoneType.MONSTER_ZONE)
 
     /** 数として読むレベル（[LevelValue]）。働いている効果では、知らないカード・見えていない「直前に扱ったカード」は0。 */
     private fun levelRead(inst: CardInstance, from: LevelSource): Int = when {
