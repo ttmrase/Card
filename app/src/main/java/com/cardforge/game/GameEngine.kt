@@ -1979,16 +1979,20 @@ class GameEngine(
             )
         }
 
+    // 捨てる・リリース・墓地から除外するコストも、ほかのコストと同じく [costPool] で読む：自分のカードでも、フィルタが
+    // 見えないカードを指すこと（「直前に扱ったカードと同名」で、直前に扱ったのが相手の見えないカード）があり、[BlindRead.TARGET]
+    // で読むと「同名かもしれない」で全部が当てはまって一覧に出て、本物の名前で払えずに断られた（レビュー b6 第9回の F9-5）。
     private fun discardPool(cost: DiscardCost, controller: PlayerState, excluding: CardInstance?) =
-        controller.hand.filter { it !== excluding && matchesAll(it, cost.filters) }
+        costPool { controller.hand.filter { it !== excluding && matchesAll(it, cost.filters) } }
 
-    private fun tributePool(cost: TributeCost, controller: PlayerState, excluding: CardInstance?) =
+    private fun tributePool(cost: TributeCost, controller: PlayerState, excluding: CardInstance?) = costPool {
         controller.monsters.filter {
             it !== excluding && matchesAll(it, cost.filters) && allowed(controller, RestrictionKind.TRIBUTE, it)
         }
+    }
 
     private fun banishPool(cost: BanishFromGraveCost, controller: PlayerState) =
-        controller.graveyard.filter { matchesAll(it, cost.filters) }
+        costPool { controller.graveyard.filter { matchesAll(it, cost.filters) } }
 
     private fun movePool(cost: MoveCost, controller: PlayerState, excluding: CardInstance?) =
         costPool { candidates(cost.scope, controller, excluding) }.filter { it !== excluding }
