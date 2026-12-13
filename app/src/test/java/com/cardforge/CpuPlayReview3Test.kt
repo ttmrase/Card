@@ -97,6 +97,23 @@ class CpuPlayReview3Test {
         assertEquals("heals while lethal is on the board\n  ${p.log()}", 0, p.cpuActivations("癒しの巨人"))
     }
 
+    /**
+     * 1200 + 1200 + 1800 = 4200 = 相手のライフ。手札にはリリース2体の 2500 が2枚。攻撃力の高い順に2体だけ試すと、リリースの
+     * 要る2体で埋まり、1800 を試さなかった。
+     */
+    @Test
+    fun `A summons the no-tribute 1800 for lethal when two tribute monsters sit higher in its hand`() {
+        val p = cpuTurn {
+            you.life = 4200
+            repeat(3) { you.hand += vanilla("相手の手札$it", 1600, 1000, you) }
+            repeat(2) { field(cpu, vanilla("巫女$it", 1200, 1000, cpu, level = 3)) }
+            repeat(2) { cpu.hand += vanilla("守護竜$it", 2500, 2000, cpu, level = 7) }
+            cpu.hand += vanilla("門番", 1800, 1500, cpu)
+        }
+        p.playCpuTurn()
+        assertTrue("opponent LP=${p.you.life}, CPU field ${p.cpu.monsters.map { it.card.name }}\n  ${p.log()}", p.you.life <= 0)
+    }
+
     // -----------------------------------------------------------------------------------------------------------------
     // B：点数の打点と本物の戦闘が食い違い、攻撃しないのに守備表示のモンスターを攻撃表示にしていた（メインフェイズ2に
     //    守備表示へ戻すので、毎ターン表示形式を行き来した）。
@@ -118,6 +135,25 @@ class CpuPlayReview3Test {
         val attacked = p.state.logEntries.count { it.actor == 1 && it.kind == LogKind.ATTACK }
         assertTrue("switched $switched time(s), attacked $attacked time(s), ends in ${maiden.displayPosition}\n  ${p.log()}",
             switched == 0 || attacked > 0)
+    }
+
+    /**
+     * 相手の場には「攻撃対象にできない」守備表示のモンスターだけ。点数はそれを倒して直接攻撃が通るとみていたが、本物の戦闘では
+     * どれも攻撃できない。メインフェイズ1に攻撃表示にするのは、得になる攻撃があるときだけ。
+     */
+    @Test
+    fun `B does not switch to attack position when no attack it could make pays`() {
+        val p = cpuTurn {
+            you.life = 1500
+            repeat(3) { you.hand += vanilla("相手の手札$it", 1600, 1000, you) }
+            field(you, vanilla("触れられぬ者", 1000, 1000, you, restrictions = listOf(RestrictionKind.BE_ATTACKED)), Position.DEFENSE, on = 1)
+            field(cpu, vanilla("前衛", 1800, 1000, cpu))
+            field(cpu, vanilla("守り手", 2000, 2100, cpu), Position.DEFENSE)
+        }
+        val keeper = p.cpu.monsters.single { it.card.name == "守り手" }
+        p.playCpuTurn()
+        val switched = p.state.logEntries.count { it.actor == 1 && it.kind == LogKind.POSITION && it.text.contains("守り手") }
+        assertEquals("守り手 switched $switched time(s), ends in ${keeper.displayPosition}\n  ${p.log()}", 0, switched)
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -198,6 +234,20 @@ class CpuPlayReview3Test {
     // -----------------------------------------------------------------------------------------------------------------
 
     @Test
+    fun `F two copies of a 100 LP recovery are not played eight times a turn`() {
+        val p = cpuTurn {
+            field(you, vanilla("相手の剣士", 1500, 1000, you), on = 1)
+            repeat(2) {
+                field(cpu, vanilla("癒し手", 1000, 1000, cpu, effect = EffectText(clauses = listOf(
+                    EffectClause(actions = listOf(RecoverAction(PlayerRef.SELF, 100)))))))
+            }
+        }
+        p.playCpuTurn()
+        val n = p.cpuActivations("癒し手")
+        assertTrue("activated $n times (LP ${p.cpu.life})\n  ${p.log()}", n <= 4)
+    }
+
+    @Test
     fun `H does not repeat a large recovery to the moves-per-phase cap when its life is already huge`() {
         val p = cpuTurn {
             cpu.life = 20000
@@ -211,6 +261,19 @@ class CpuPlayReview3Test {
     }
 
     /** 低いライフからの大きな回復も、1ターンに [4] 回まで（1回ごとに画面で間を置く）。 */
+    @Test
+    fun `H a large recovery at low life is repeated at most four times a turn`() {
+        val p = cpuTurn {
+            cpu.life = 1000
+            field(you, vanilla("相手の剣士", 1500, 1000, you), on = 1)
+            field(cpu, vanilla("泉の番人", 1000, 1000, cpu, effect = EffectText(clauses = listOf(
+                EffectClause(actions = listOf(RecoverAction(PlayerRef.SELF, 2000)))))))
+        }
+        p.playCpuTurn()
+        val n = p.cpuActivations("泉の番人")
+        assertTrue("activated $n times (LP ${p.cpu.life})\n  ${p.log().take(600)}", n in 1..4)
+    }
+
     // -----------------------------------------------------------------------------------------------------------------
     // G：デッキから来たカードの +40 を、手札上限で捨てるカードにも、相手が引くカードにも付けていた。
     // -----------------------------------------------------------------------------------------------------------------
