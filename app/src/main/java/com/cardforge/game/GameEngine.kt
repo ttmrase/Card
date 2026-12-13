@@ -503,14 +503,20 @@ class GameEngine(
         }
 
     /**
-     * プレイヤーごとの、これまでに出した問い合わせの数（選べるものの無い窓 [noChoiceWindow] も）。画面が聞かずに答える
-     * もの（候補の無いカードの選択、やめられない1つだけの選択肢）は数えない。出来事ごとの窓（[emitEach]）が、その人が
-     * もう聞かれたかを見る。
+     * これまでに出した問い合わせの通し番号（選べるものの無い窓 [noChoiceWindow] も）。画面が聞かずに答えるもの（候補の
+     * 無いカードの選択、やめられない1つだけの選択肢）は数えない。
      */
-    private val promptsAsked = IntArray(2)
+    private var promptSeq = 0
+
+    /**
+     * プレイヤーごとの、最後に出した問い合わせの通し番号（[promptSeq]）。出来事ごとの窓（[emitEach]）が、その出来事の
+     * 処理の最後に聞かれたのがその人かを見る。
+     */
+    private val lastPromptSeq = IntArray(2)
 
     private fun countPrompt(playerIndex: Int) {
-        if (playerIndex in promptsAsked.indices) promptsAsked[playerIndex]++
+        promptSeq++
+        if (playerIndex in lastPromptSeq.indices) lastPromptSeq[playerIndex] = promptSeq
     }
 
     /**
@@ -7614,10 +7620,15 @@ class GameEngine(
                 continue
             }
             // ターンプレイヤーでない人は、この出来事への誘発（手札・伏せたカードの「〜できる」効果も）を聞かれたかも
-            // しれない。聞かれなかったら、選べるものの無い窓を知らせる（決定 D3：2人で1台の厳しい窓では、誘発を聞かれた
-            // ときと同じく端末を渡すので、覆いで手札の誘発が分からない）。
+            // しれない。その誘発は、出来事の処理のいちばん最後に（ターンプレイヤーの誘発とその中の問い合わせの後に）
+            // 聞かれる。最後に聞かれたのがその人でなければ、選べるものの無い窓を知らせる（決定 D3：2人で1台の厳しい窓では、
+            // 誘発を聞かれたときと同じく端末を渡すので、覆いで手札の誘発が分からない）。「処理の間に1度でも聞かれたか」で
+            // 見ていたので、ターンプレイヤーの誘発の中の窓（その発動への応答）で聞かれた後に、ターンプレイヤーが
+            // 「〜することができる」を聞かれると、手札に誘発があるときだけ、その後にもう1度端末が渡った（レビュー b7
+            // 第10回の R10-1）。
             val other = state.nonTurnPlayer
-            val askedBefore = promptsAsked[other.index]
+            val mover = state.turnPlayer
+            val seqBefore = promptSeq
             val turn = state.turn
             triggerDepth++
             try {
@@ -7625,7 +7636,9 @@ class GameEngine(
             } finally {
                 triggerDepth--
             }
-            if (promptsAsked[other.index] == askedBefore && state.turn == turn && couldTrigger(other, event)) {
+            val otherLast = lastPromptSeq[other.index]
+            val askedLast = otherLast > seqBefore && otherLast > lastPromptSeq[mover.index]
+            if (!askedLast && state.turn == turn && couldTrigger(other, event)) {
                 noChoiceWindow(
                     other.index, "ここで発動できる効果はありません。",
                     PromptInfo(purpose = PromptPurpose.OPTIONAL_TRIGGER, trigger = triggerOf(event, other))

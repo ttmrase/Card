@@ -142,4 +142,47 @@ class StrictWindowTest {
     fun `without strict windows a hand trigger shows a cover (accepted by D3)`() {
         assertNotEquals(coversAfterSpell(trigger = true, strict = false), coversAfterSpell(trigger = false, strict = false))
     }
+
+    /**
+     * レビュー b7 第10回の R10-1：A の「このカードが召喚・特殊召喚された場合：100回復することができる」（強制の誘発、回復は
+     * 任意の手順）。その発動の窓（出来事・応答）で B は聞かれ、その後で A が「回復するか」を聞かれる。B の手札の「相手が
+     * 召喚・特殊召喚した場合（手札から）100回復できる」はさらにその後に聞かれる。B の手札は [trigger] ならそのカード、
+     * でなければ効果の無いモンスター。
+     */
+    private fun coversAfterTriggeringSummon(trigger: Boolean, strict: Boolean): List<Int> = runBlocking {
+        val c = testController(versusAi = false).also { it.handoverEnabled = true; it.hotseatStrictWindows = strict }
+        c.attach(this)
+        val a = c.state.players[0]
+        val b = c.state.players[1]
+        b.hand.clear()
+        b.hand += (
+            if (trigger) testCard("手札の見張り", CardKind.MONSTER, EffectText(clauses = listOf(EffectClause(
+                mode = ActivationMode.OPTIONAL,
+                locations = listOf(ActivationLocation.HAND),
+                conditions = listOf(EventCondition(GameEventType.SUMMONED, who = PlayerRef.OPPONENT)),
+                actions = listOf(RecoverAction(PlayerRef.SELF, 100))
+            ))))
+            else testCard("手札の兵", CardKind.MONSTER)
+            ).also { it.ownerIndex = 1 }
+        val herald = testCard("号令兵", CardKind.MONSTER, EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.SUMMONED, selfOnly = true)),
+            actions = listOf(RecoverAction(PlayerRef.SELF, 100)),
+            optionalSteps = listOf(0)
+        )))).also { it.ownerIndex = 0 }
+        a.hand += herald
+        c.confirmHandover()
+        c.act { normalSummon(herald, a, asSet = false) }
+        val covers = coversUntilIdle(c)
+        c.finish(this)
+        covers
+    }
+
+    @Test
+    fun `strict windows - a hand trigger asked after the turn player's later prompt does not show (R10-1)`() {
+        val withTrigger = coversAfterTriggeringSummon(trigger = true, strict = true)
+        val without = coversAfterTriggeringSummon(trigger = false, strict = true)
+        assertTrue("B gets the phone at least once: $without", 1 in without)
+        assertEquals("the cover must not depend on B's hand", withTrigger, without)
+    }
 }
