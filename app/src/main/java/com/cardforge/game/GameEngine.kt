@@ -1256,6 +1256,7 @@ class GameEngine(
         // 手札から除外したカードと同じ名前の自分の墓地のカードを数える効果の光り方で、相手の手札が分かった（F8-1 c）。
         is AffectedNameFilter -> {
             val unknownRefs = lastAffected.mapNotNull { unknownAnswer(it) }
+            if (readingAmount && unknownRefs.isNotEmpty()) amountDependsOnUnknown()
             val names = lastAffected.filter { unknownAnswer(it) == null }.map { it.card.name }.toSet()
             val same = inst.card.name in names
             if (filter.exclude) !same && unknownRefs.all { it } else same || unknownRefs.any { it }
@@ -1275,6 +1276,7 @@ class GameEngine(
         val unknown = unknownAnswer(inst) ?: return matchesKnown(inst, filters, source)
         // 種類は、モンスターゾーンにあればモンスターと分かる（[seenKind]）。身代わりは種類も分からない。
         val kindHidden = seenKind(inst) == null
+        if (readingAmount && needsCardInfo(filters, kindHidden)) amountDependsOnUnknown()
         if (!unknown) return !needsCardInfo(filters, kindHidden) && matchesKnown(inst, filters, source)
         // どんなカードでもありうる：中身を読むフィルタ（「ではない」も）には当てはまる。
         return filters.all { needsCardInfo(listOf(it), kindHidden) || matchesKnown(inst, listOf(it), source) }
@@ -1325,6 +1327,10 @@ class GameEngine(
             return picked.filter { !filtersWouldReveal(it, scope.filters) && matchesAll(it, scope.filters, source) }
         }
 
+        // どれか分からないカードが抜けた自分のデッキ（[ownDeckRemoval]）の中身を読んだ。
+        if (uncertainDecks.isNotEmpty() && ZoneType.DECK in scope.zoneList &&
+            playersFor(scope.who, controller).any { it in uncertainDecks }
+        ) uncertainDeckReads++
         return playersFor(scope.who, controller)
             .flatMap { player -> scope.zoneList.flatMap { zoneCards(player, it) } }
             // 「フィールド」と「モンスターゾーン」を両方書いた指定では、同じカードが2度並ぶ。1枚は1度だけ数える
@@ -1459,14 +1465,15 @@ class GameEngine(
         // 計算は桁の大きい数で行い、ありえる範囲（±[MAX_VALUE]）に収める。
         val raw: Long = when (spec) {
             is FixedValue -> spec.value.toLong()
+            // 中身の分からないカードは、数を読む側（[AmountWorld]）のとおりに数える（[amountRead]）。
             is CountValue ->
-                spec.base + candidates(spec.scope, controller, source, respectProtection = false).size.toLong() *
+                spec.base + amountRead { candidates(spec.scope, controller, source, respectProtection = false) }.size.toLong() *
                     spec.multiplier
 
-            is AffectedCountValue -> spec.base + lastAffected.size.toLong() * spec.multiplier
+            is AffectedCountValue -> spec.base + affectedCount().toLong() * spec.multiplier
 
             is CounterValue ->
-                spec.base + candidates(spec.scope, controller, source, respectProtection = false)
+                spec.base + amountRead { candidates(spec.scope, controller, source, respectProtection = false) }
                     .sumOf { it.counterCount(spec.counterId).toLong() } * spec.multiplier
 
             is LevelValue ->
@@ -1836,7 +1843,7 @@ class GameEngine(
         excluding: CardInstance? = null,
         /** この効果で特殊召喚する対象指定。レベルで量が決まるコストに使う。 */
         summonScope: CardScope? = null
-    ): Boolean = query { estimateScope { canPayCostsNow(costs, controller, excluding, summonScope) } }
+    ): Boolean = query { estimateScope({ it }) { canPayCostsNow(costs, controller, excluding, summonScope) } }
 
     private fun canPayCostsNow(
         costs: List<Cost>,
@@ -2051,6 +2058,16 @@ class GameEngine(
                         }, then)
                     }
                     val picked = pickForStep(step, controller, excluding, reserved, later, wanted) ?: return false
+                    // 自分のデッキの上から取るカードは、どれか分からない：どれが抜けたかは [ownDeckRemoval] が見る（続きのコストと効果
+                    // ごと）。特殊召喚するために選んであるモンスターは取らない（[pickForStep]）。
+                    if (move && step.inOrder && picked.isNotEmpty() && knowsDeckContent(controller)) {
+                        val pool = step.pool.filter { c -> reserved.none { it === c } }
+                        return ownDeckRemoval(pool, picked.size, controller, excluding, { chosen ->
+                            estimateMove {
+                                (chosen ?: picked).forEach { estimateMoveCard(it, step.destination, controller, blind = true, source = excluding) }
+                            }
+                        }) { simulateCostsFrom(costs, position + 1, controller, excluding, reserved, true, wanted, shown, then) }
+                    }
                     // デッキの上から取るカードと、何のカードか発動する人が知らないカードは、身代わりにして動かす（[estimateMoveCard]）。
                     if (move && picked.isNotEmpty()) {
                         estimateMove {
@@ -2103,11 +2120,15 @@ class GameEngine(
         val n = minOf(want, pool.size)
         if (n <= 0) return rest(emptyList())
         if (scope.selection == SelectionMode.RANDOM) {
-            // 1つずつ確かめられないときは、いちばん悪そうな取り方を、自分のデッキのカードを身代わりにして見る。
+            // 1つずつ確かめられないときは、いちばん悪そうな取り方を、自分のデッキのカードを身代わりにして見る（[blindly]）。
             val worst = worstRandomPick(pool, n, controller) to true
             val outcomes = randomOutcomes(pool, n, controller, excluding)?.map { it to false } ?: listOf(worst)
-            return branches(outcomes, all = true, fallback = worst) { (picked, blindly) ->
-                show(if (blindly) picked.map { if (pickedBlindly(it)) standInFor(it) else it } else picked)
+            return branches(outcomes, all = true, fallback = worst) { (picked, unchecked) ->
+                if (!unchecked) show(picked)
+                else {
+                    var standIns: List<CardInstance> = emptyList()
+                    blindly(picked, { standIns = picked.map { if (pickedBlindly(it)) standInFor(it) else it }; true }) { show(standIns) }
+                }
             }
         }
         val options: List<List<CardInstance>> =
@@ -2138,10 +2159,7 @@ class GameEngine(
         }
         val worst = worstRandomPick(avail, want, controller)
         val outcomes = randomOutcomes(avail, want, controller, excluding)
-        if (outcomes == null) {
-            take(worst, blindly = true)
-            return rest(then)
-        }
+        if (outcomes == null) return blindly(worst, { take(worst, blindly = true); true }) { rest(then) }
         // 取り方が1つなら、その盤面のまま続ける（後のコストを払えなければ、払えない）。いくつもあれば、取り方ごとに、取る
         // 写しと、後のコストを払えるかを確かめる写し。開けなければ（決まり B）、いちばん悪そうな取り方だけを、確かめずに
         // 取って見る（後のコストを払えなければ、払えないことになる：発動を出しすぎない側）。
@@ -2149,10 +2167,7 @@ class GameEngine(
             take(outcomes[0])
             return rest(then)
         }
-        if (!takeCopies(2 * outcomes.size)) {
-            take(worst, blindly = true)
-            return rest(then)
-        }
+        if (!takeCopies(2 * outcomes.size)) return blindly(worst, { take(worst, blindly = true); true }) { rest(then) }
         var payable = false
         for (picked in outcomes) {
             val result = whatIf {
@@ -3493,12 +3508,15 @@ class GameEngine(
         // コストと処理の見積もりは、発動を宣言したあとの盤面で行う（[gate] と同じ）。「もしも」の盤面は、置き方ごとに1度だけ作る。
         // カードの発動になる番号（まだ表になっていない魔法・罠）かどうかは、表にする「もしも」の前に決める。
         val asCard = passed.filter { activatesCard(inst, effect, it) }.toSet()
-        // 番号ごとに1つの見積もり（写しの上限：[estimateScope]）。入れ子の確かめなら、外の見積もりの残りを使う。
-        fun payable(index: Int) = estimateScope { gateCosts(inst, effect, index, controller, GateEntry.CLAUSE, index in asCard) == null }
-        val (placed, inPlace) = passed.partition { gatePlaces(inst, effect, it, GateEntry.CLAUSE, null) }
-        val ok = (if (inPlace.isEmpty()) emptyList() else asIfPlaced(inst, controller, false, { emptyList() }) { inPlace.filter { payable(it) } }) +
-            (if (placed.isEmpty()) emptyList() else asIfPlaced(inst, controller, true, { emptyList() }) { placed.filter { payable(it) } })
-        return passed.filter { it in ok }
+        // 番号ごとに1つの見積もり（写しの上限：[estimateScope]）。入れ子の確かめなら、外の見積もりの残りを使う。発動を宣言した
+        // あとの盤面（[asIfPlaced]）の写しも、その見積もりの写しに入れる（[gate] と同じ。番号ごとに置き直す）。
+        return passed.filter { index ->
+            estimateScope({ it }) {
+                asIfPlaced(inst, controller, gatePlaces(inst, effect, index, GateEntry.CLAUSE, null), { false }) {
+                    gateCosts(inst, effect, index, controller, GateEntry.CLAUSE, index in asCard) == null
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -3547,7 +3565,7 @@ class GameEngine(
         entry: GateEntry,
         event: GameEvent? = null,
         wasFaceDown: Boolean = false
-    ): GateRefusal? = knownTo(controller) { estimateScope { gateKnown(inst, index, controller, entry, event, wasFaceDown) } }
+    ): GateRefusal? = knownTo(controller) { estimateScope({ it == null }) { gateKnown(inst, index, controller, entry, event, wasFaceDown) } }
 
     /** [gate] の中身。発動する人 [controller]（か、外の問い合わせを尋ねた人）が知ってよいことだけで答える（[knownTo]）。 */
     private fun gateKnown(
@@ -4006,7 +4024,7 @@ class GameEngine(
         source: CardInstance?,
         /** その発動で先に払うコスト。リリースなどで空くモンスターゾーンを数えるのに使う。 */
         costs: List<Cost> = emptyList()
-    ): Boolean = query { knownTo(controller) { estimateScope { estimateResolution(costs, listOf(EstimateUnit(clause)), controller, source) } } }
+    ): Boolean = query { knownTo(controller) { estimateScope({ it }) { estimateResolution(costs, listOf(EstimateUnit(clause)), controller, source) } } }
 
     /**
      * 魔法・罠の効果番号 [index] を発動することが、そのままカードの発動になるか（[activateClauseInner] と同じ決まり）。
@@ -4122,8 +4140,8 @@ class GameEngine(
 
     /**
      * 読むだけの問い合わせを尋ねた人 [viewer] と、始めたときにその人が中身を知らなかったカード（[blind]：始めたときの
-     * [CardInstance.timesMoved] と一緒に）。[deckLevel] は [viewer] の自分のデッキにあるモンスターのいちばん高いレベル
-     * （デッキの上から取った身代わりのレベル）。[eventsBefore] は、始めたときにもう起きていたこのターンの出来事の数
+     * [CardInstance.timesMoved] と一緒に）。[deckHighest]・[deckLowest] は [viewer] の自分のデッキのカードの、数として読む
+     * レベル（[levelOf]：モンスター以外は0）のいちばん高いもの・低いもの（デッキから取った身代わりのレベル：[levelForValue]）。[eventsBefore] は、始めたときにもう起きていたこのターンの出来事の数
      * （それより後ろは見積もりの盤面で起きたもの）。[handInForce] は、始めたときに手札で働いていた見えないカードの
      * 自前の永続効果（[blindEffectsInForce]）。[estimateCopies] は、この問い合わせの中の1つの見積もりが開いてよい写しの数
      * （決まり B：[estimateCopiesFor]）。
@@ -4131,7 +4149,8 @@ class GameEngine(
     private class Knowledge(
         val viewer: Int,
         val blind: java.util.IdentityHashMap<CardInstance, Int>,
-        val deckLevel: Int,
+        val deckHighest: Int,
+        val deckLowest: Int,
         val eventsBefore: Int,
         val handInForce: java.util.IdentityHashMap<CardInstance, List<EffectClause>>,
         val estimateCopies: Int
@@ -4145,12 +4164,15 @@ class GameEngine(
      */
     private inline fun <R> knownTo(viewer: PlayerState, block: () -> R): R {
         if (knowledge != null) return block()
-        val deckLevel = viewer.deck.filter { it.card.kind == CardKind.MONSTER }.maxOfOrNull { it.card.level } ?: 0
+        val deckLevels = viewer.deck.map { levelOf(it) }
         val blind = java.util.IdentityHashMap<CardInstance, Int>()
         state.unknownTo(viewer.index).forEach { blind[it] = it.timesMoved }
         // 働いている効果は、見えないカードを決める前の盤面で求める（状態の一覧 [playerStatus] と同じ答え）。
         val inForce = blindEffectsInForce(blind)
-        knowledge = Knowledge(viewer.index, blind, deckLevel, state.eventsThisTurn.size, inForce, estimateCopiesFor(viewer))
+        knowledge = Knowledge(
+            viewer.index, blind, deckLevels.maxOrNull() ?: 0, deckLevels.minOrNull() ?: 0, state.eventsThisTurn.size, inForce,
+            estimateCopiesFor(viewer)
+        )
         try {
             return block()
         } finally {
@@ -4232,17 +4254,95 @@ class GameEngine(
     }
 
     /**
-     * [inst] の中身を読むフィルタへの答え。読めるカードなら null。身代わり（自分のデッキの上から取った、どれか分からない
-     * カード）は、いつも当てはまらない（14.2 の 1）。見えないカードは [blindRead] のとおり。
+     * [inst] の中身を読むフィルタへの答え。読めるカードなら null。見えないカードは [blindRead] のとおり。身代わり（自分の
+     * デッキから取った、どれか分からないカード）は、手順の対象・コストの候補としては当てはまらない（14.2 の 1）。
+     * 数として数える（[readingAmount]）ときは、どちらも見積もりの側（[AmountWorld]）のとおり：多い側では当てはまり、
+     * 少ない側では当てはまらない。
      */
     private fun unknownAnswer(inst: CardInstance): Boolean? = when {
-        isStandIn(inst) -> false
+        isStandIn(inst) -> readingAmount && amountWorld == AmountWorld.MOST
         !isBlind(inst) -> null
+        readingAmount && blindRead != BlindRead.EVENT -> amountWorld == AmountWorld.MOST
         else -> when (blindRead) {
             BlindRead.TARGET -> true
             BlindRead.ABSENT -> false
             BlindRead.EVENT -> null
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 中身の分からないカードから読む数（レビュー b6 第8回の F8-3・F8-2）
+    //
+    // 数（「相手の手札のモンスターの数だけ」「そのレベルの数だけ」「直前に扱った数だけ」）を中身の分からないカード（見えない
+    // カード・自分のデッキから取った身代わり）から読むと、本当の数は分からない。それまでは、見えないカードはいちばん多く
+    // （全部を数え、レベルは12）、身代わりはいちばん少なく（数えない）読んでいた。多く読むのが「最後まで処理しにくい」側
+    // なのは、数が引く・送る枚数に正の向きで効くときだけ：編集画面は負の倍率も書ける（「5−相手の手札のモンスターの数だけ
+    // ドロー」）ので、多く読むと引く枚数が少なくなり、一覧に出て、本当の数が少なければデッキが尽きた。身代わりを数えない
+    // 読み方は、「デッキの上から3枚墓地へ送り、墓地のモンスターの数だけドロー」をデッキが5枚のモンスターで一覧に出した
+    // （送るのは必ずモンスター3枚で、3枚引いて尽きる）。
+    //
+    // 決まり：1つの見積もり（[estimateScope]）は、数を多い側（[AmountWorld.MOST]：中身の分からないカードは数えるフィルタに
+    // 当てはまり、レベルはありうるいちばん高いもの）で見て、数が中身の分からないカードで変わったなら（[amountWorldMattered]）、
+    // 少ない側（[AmountWorld.FEWEST]：当てはまらず、レベルはいちばん低いもの、直前に扱った数は確かに扱ったものだけ）でも
+    // 見る。両方で最後まで処理できるときだけ通す。手順の対象（どのカードを扱えるか）は、どちらの側でも決まり K の
+    // とおり（見えないカードはどれでもありうる）：本物が当てはまらなければ、その手順はそのカードに何もしない。
+    // -----------------------------------------------------------------------
+
+    /** 数を読む側。[MOST] は中身の分からないカードを数え、レベルを高く読む。[FEWEST] は数えず、低く読む。 */
+    private enum class AmountWorld { MOST, FEWEST }
+
+    private var amountWorld = AmountWorld.MOST
+
+    /** いまの見積もりで、数が中身の分からないカードで変わった（少ない側でも見る）か。 */
+    private var amountWorldMattered = false
+
+    /** いま数（[resolveValue]）を読んでいる最中か。 */
+    private var readingAmount = false
+
+    private inline fun <R> amountRead(block: () -> R): R {
+        val outer = readingAmount
+        readingAmount = true
+        try {
+            return block()
+        } finally {
+            readingAmount = outer
+        }
+    }
+
+    /** 数が中身の分からないカードの読み方で変わった。見積もりは少ない側でも見る（[estimateScope]）。 */
+    private fun amountDependsOnUnknown() {
+        if (inEstimate) amountWorldMattered = true
+    }
+
+    /**
+     * 見積もりで「直前に扱ったカード」にしたもののうち、中身を読むフィルタに見えないカードとして当てはまっただけのもの
+     * （本物が当てはまらなければ、その手順は扱わない）。数の少ない側（[AmountWorld.FEWEST]）では、直前に扱った数に入れない。
+     */
+    private var maybeAffected: Set<CardInstance> = emptySet()
+
+    /**
+     * 手順（対象の指定 [scope]）が取った [picked] のうち、中身を読むフィルタに見えないカードとして当てはまっただけのもの。
+     * 動かす前の場所で求める（相手の手札から出したカードは、出した先では種類が分かってしまう：[seenKind]）。
+     */
+    private fun maybeOf(picked: List<CardInstance>, scope: CardScope?, source: CardInstance?): Set<CardInstance> {
+        if (scope == null || picked.none { unknownCard(it) }) return emptySet()
+        val set = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
+        picked.filter { unknownCard(it) && !readingBlind(BlindRead.ABSENT) { matchesAll(it, scope.filters, source) } }.forEach { set += it }
+        return set
+    }
+
+    /** 見積もりで、手順が [cards] を扱った。「直前に扱ったカード」にし、当てはまったか分からないもの（[maybe]）を覚える。 */
+    private fun estimatedAffected(cards: List<CardInstance>, maybe: Set<CardInstance> = emptySet()) {
+        lastAffected = cards
+        maybeAffected = maybe
+    }
+
+    /** 「直前に扱った数」（[AffectedCountValue]）。少ない側では、当てはまったか分からないものを数えない。 */
+    private fun affectedCount(): Int {
+        if (maybeAffected.isEmpty()) return lastAffected.size
+        val maybe = lastAffected.count { it in maybeAffected }
+        if (maybe > 0) amountDependsOnUnknown()
+        return if (amountWorld == AmountWorld.FEWEST) lastAffected.size - maybe else lastAffected.size
     }
 
     /** 中身の分からないカード（見えないカード・身代わり）か。見積もりは、これを中身で選ばない（[estimateOrder]）。 */
@@ -4264,13 +4364,23 @@ class GameEngine(
     private val MAX_MONSTER_LEVEL = 12
 
     /**
-     * 数として読むレベル（[LevelValue]）。見えないカードは、ありうるいちばん高いレベル（12）、身代わりは、自分のデッキに
-     * あるモンスターのいちばん高いレベルで読む：数は、多く引く・捨てる・送る・払う方が、最後まで処理しにくい。
+     * 数として読むレベル（[LevelValue]）。中身の分からないカードは、数を読む側（[AmountWorld]）のとおり：見えないカードは
+     * ありうるいちばん高いレベル（12）といちばん低いもの（0：魔法・罠かもしれない）、身代わりは自分のデッキのカードの
+     * いちばん高いレベルと低いもの（[Knowledge.deckHighest]・[Knowledge.deckLowest]）。
      */
-    private fun levelForValue(inst: CardInstance): Int = when {
-        isStandIn(inst) -> knowledge?.deckLevel ?: MAX_MONSTER_LEVEL
-        isBlind(inst) && blindRead != BlindRead.EVENT -> MAX_MONSTER_LEVEL
-        else -> levelOf(inst)
+    private fun levelForValue(inst: CardInstance): Int {
+        val most = amountWorld == AmountWorld.MOST
+        return when {
+            isStandIn(inst) -> {
+                amountDependsOnUnknown()
+                if (most) knowledge?.deckHighest ?: MAX_MONSTER_LEVEL else knowledge?.deckLowest ?: 0
+            }
+            isBlind(inst) && blindRead != BlindRead.EVENT -> {
+                amountDependsOnUnknown()
+                if (most) MAX_MONSTER_LEVEL else 0
+            }
+            else -> levelOf(inst)
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -4309,17 +4419,51 @@ class GameEngine(
     private var copiesLeft = 0
 
     /**
-     * 1つの見積もりとして [block] を動かす。中の写しは合わせて、いまの問い合わせの1つの見積もりの上限
-     * （[Knowledge.estimateCopies]。問い合わせの外なら [MAX_ESTIMATE_COPIES]）まで。入れ子なら外の見積もりの残りを使う。
+     * 1つの見積もりとして [block] を動かす。中の写しは、いまの問い合わせの1つの見積もりの上限（[Knowledge.estimateCopies]。
+     * 問い合わせの外なら [MAX_ESTIMATE_COPIES]）まで。入れ子なら外の見積もりの残りを使う。
+     *
+     * 1度目は、数を多い側で読み（[AmountWorld.MOST]）、自分のデッキから抜けるどれか分からないカードは決まった順の分として
+     * 見る（[DeckRemovals.FIXED]）。通ったら（[passed]）、答えがそれで変わりえたときだけ見直す（それぞれ同じ写しの上限で、
+     * 合わせて3回まで：[MAX_ESTIMATE_RUNS]）：抜けたあとのデッキを読んだなら、抜けるカードの組み合わせを1つずつ確かめて
+     * （[DeckRemovals.EACH]）、数が中身の分からないカードで変わったなら、少ない側（[AmountWorld.FEWEST]）でも見る。
+     * 見直しは、答えがその読み方で変わりうるときだけ（ほとんどの見積もりは1度で終わる）。
      */
-    private inline fun <R> estimateScope(block: () -> R): R {
+    private inline fun <R> estimateScope(passed: (R) -> Boolean = { false }, block: () -> R): R {
         if (inEstimate) return block()
         inEstimate = true
-        copiesLeft = knowledge?.estimateCopies ?: MAX_ESTIMATE_COPIES
+        val copies = knowledge?.estimateCopies ?: MAX_ESTIMATE_COPIES
+        amountWorldMattered = false
+        deckRemovalMattered = false
         try {
-            return block()
+            amountWorld = AmountWorld.MOST
+            deckRemovals = DeckRemovals.FIXED
+            copiesLeft = copies
+            var result = block()
+            if (!passed(result)) return result
+            if (deckRemovalMattered) {
+                deckRemovals = DeckRemovals.EACH
+                copiesLeft = copies
+                result = block()
+                if (!passed(result)) return result
+            }
+            if (!amountWorldMattered) return result
+            amountWorld = AmountWorld.FEWEST
+            deckRemovalMattered = false
+            copiesLeft = copies
+            result = block()
+            // 少ない側で初めて、抜けたあとのデッキを読んだ：抜けるカードの組み合わせごとにも確かめる。
+            if (deckRemovals == DeckRemovals.FIXED && deckRemovalMattered && passed(result)) {
+                deckRemovals = DeckRemovals.EACH
+                copiesLeft = copies
+                result = block()
+            }
+            return result
         } finally {
             inEstimate = false
+            amountWorld = AmountWorld.MOST
+            deckRemovals = DeckRemovals.FIXED
+            amountWorldMattered = false
+            deckRemovalMattered = false
         }
     }
 
@@ -4402,6 +4546,8 @@ class GameEngine(
         val loc = state.locationOf(card) ?: return card
         val stand = CardInstance("\u0000stand-in-${++standInCount}", STAND_IN)
         stand.ownerIndex = if (card.ownerIndex in state.players.indices) card.ownerIndex else loc.player.index
+        // デッキのカードを身代わりにすると、そのデッキに何が残っているかは分からない（[ownDeckRemoval]）。
+        if (loc.zone == ZoneType.DECK) uncertainDecks = uncertainDecks + loc.player
         when (loc.zone) {
             ZoneType.MONSTER_ZONE -> loc.player.monsterZones[loc.index] = stand
             ZoneType.SPELL_TRAP_ZONE -> loc.player.spellTrapZones[loc.index] = stand
@@ -4438,7 +4584,7 @@ class GameEngine(
     }
 
     /**
-     * 並びを読まずにカードを選ぶ、決まった順：中身の分かるカード（自分のデッキ）はカードの種類（id）の順、中身の
+     * 並びを読まずにカードを選ぶ、決まった順：中身の分かるカード（自分のデッキ）はカードの中身（[contentKey]）の順、中身の
      * 分からないカード（見えないカード・身代わり）はその後ろで、いる場所（プレイヤー・領域・何枚目か：見えている）の順。
      * 同じ種類どうしは入れ替えても答えが変わらないので、uid（でたらめな文字列）で並べる。分からないカードを uid で
      * 並べると、見えないカードを別のカードに替えたとき（uid も替わる）に、場所や乗っているカウンターの違う見えない
@@ -4447,10 +4593,22 @@ class GameEngine(
      */
     private val FIXED_ORDER: Comparator<CardInstance> = compareBy<CardInstance>(
         { if (unknownCard(it)) 1 else 0 },
-        { if (unknownCard(it)) "" else it.card.id },
+        { if (unknownCard(it)) "" else contentKey(it.card) },
         { if (unknownCard(it)) placeOrder(it) else 0L },
         { it.uid }
     )
+
+    private val contentKeys = java.util.IdentityHashMap<CardDef, String>()
+
+    /**
+     * カードの中身だけで決まる並びの鍵（名前・種類・レベル・効果…。id・イラスト・説明文は入れない）。カードの id は
+     * ライブラリごとにでたらめな文字列なので、id で並べると、同じ中身のデッキでも見積もりが取るカード（決まった順の
+     * 1枚・選ぶカードの1つ目）がライブラリごとに変わり、光り方が変わった（レビュー b6 の F8-2：生成カードの対戦が再現
+     * しなかった）。
+     */
+    private fun contentKey(def: CardDef): String = contentKeys.getOrPut(def) {
+        def.copy(id = "", imagePath = null, flavor = "", textOverride = null).toString()
+    }
 
     /** カードの、誰にでも見えている状態（中身ではないもの）。同じなら、中身の分からないカードどうしは入れ替えられる。 */
     private fun publicState(card: CardInstance): List<Any?> = listOf(
@@ -4497,22 +4655,114 @@ class GameEngine(
 
     /**
      * 見積もりで、[player] のデッキの上から1枚を手札に加える（[takeTopToHand]）。デッキの並びは誰にも見えないので、
-     * デッキから抜けるのは決まった順（[FIXED_ORDER]）の1枚。自分のデッキなら、どれを引くか分からないので身代わりにする（14.2 の 1）。
-     * 相手のデッキのカードは見えないカードなので、そのまま引く（見えないカードのまま）。引いたカードを返す。
+     * デッキから抜けるのは [victim]（null なら決まった順：[FIXED_ORDER] の1枚）。自分のデッキなら、どれを引くか分からないので
+     * 身代わりにする（14.2 の 1。どのカードが抜けたかは [ownDeckRemoval] が見る）。相手のデッキのカードは見えないカード
+     * なので、そのまま引く（見えないカードのまま）。引いたカードを返す。
      */
-    private fun estimateDrawOne(player: PlayerState): CardInstance? {
-        val victim = player.deck.minWithOrNull(FIXED_ORDER) ?: return null
-        val drawn = if (isBlind(victim)) victim else standInFor(victim)
+    private fun estimateDrawOne(player: PlayerState, victim: CardInstance? = null): CardInstance? {
+        val card = victim ?: player.deck.minWithOrNull(FIXED_ORDER) ?: return null
+        val drawn = if (isBlind(card)) card else standInFor(card)
         player.deck.remove(drawn)
         player.deck.add(0, drawn)
         return takeTopToHand(player)
     }
 
-    /** 見積もりで、[player] のデッキの上から [n] 枚を墓地へ送る（どれを送るかは [estimateDrawOne] と同じ決まり）。 */
-    private fun estimateMill(player: PlayerState, n: Int, controller: PlayerState, source: CardInstance?) {
-        player.deck.sortedWith(FIXED_ORDER).take(n).forEach {
+    /** 見積もりで、[player] のデッキから [n] 枚を引く（[picked] があればそのカード、無ければ決まった順）。引いた出来事も足す。 */
+    private fun estimateDraw(player: PlayerState, n: Int, picked: List<CardInstance>?, controller: PlayerState, source: CardInstance?) {
+        val drawn = if (picked == null) (0 until n).mapNotNull { estimateDrawOne(player) } else picked.mapNotNull { estimateDrawOne(player, it) }
+        estimateEvents(listOf(GameEvent(GameEventType.CARD_DRAWN, player.index, amount = n, cards = drawn)), controller, source)
+    }
+
+    /** 見積もりで、[player] のデッキの上から [n] 枚を墓地へ送る（[picked] があればそのカード、無ければ決まった順）。 */
+    private fun estimateMill(player: PlayerState, n: Int, controller: PlayerState, source: CardInstance?, picked: List<CardInstance>? = null) {
+        (picked ?: player.deck.sortedWith(FIXED_ORDER).take(n)).forEach {
             estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = !isBlind(it), source = source)
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 自分のデッキから、どれか分からないカードが抜けたあと（レビュー b6 第8回の F8-2）
+    //
+    // ドロー・デッキの上から送る・そのコストで自分のデッキから抜けるカードは、どれか分からない（並びは誰にも見えない）。
+    // 抜けたカードは身代わり（[standInFor]）になるが、デッキに残るカードは、どれが抜けたかで変わる。それまでは決まった
+    // 1枚（カードの id の順）が抜けたものとして見ていたので、後でデッキを読む手順（デッキのモンスターの数・デッキから
+    // ランダムに1枚）が、そのカードが残っている場合を見ずに一覧に出し、デッキが尽きた。カードの id はライブラリごとに
+    // でたらめなので、同じ盤面でも光り方が変わり、生成カードの対戦が再現しなかった。
+    //
+    // 決まり：見積もりは、まず決まった順の分が抜けたものとして続きを見る（[DeckRemovals.FIXED]：写しは使わない）。続きが
+    // そのデッキの中身を読まなければ（[uncertainDeckReads]）、どれが抜けても答えは同じ。読んだなら、見積もりをもう1度
+    // （[estimateScope]）、抜けるカードの組み合わせ（違うカードごと：[randomOutcomes]）を1つずつ確かめて見る
+    // （[DeckRemovals.EACH]）。どれでも通るときだけ通す。確かめきれなければ（組み合わせが [MAX_RANDOM_OUTCOMES] より多い・
+    // 写しが足りない）、最後まで処理できるとは言わない。
+    // -----------------------------------------------------------------------
+
+    /** 自分のデッキから抜けるどれか分からないカードの見方。[FIXED] は決まった順の分、[EACH] は組み合わせごと。 */
+    private enum class DeckRemovals { FIXED, EACH }
+
+    private var deckRemovals = DeckRemovals.FIXED
+
+    /** いまの見積もりで、どれか分からないカードが抜けたあとのデッキを読んだ（組み合わせごとに見直す）か。 */
+    private var deckRemovalMattered = false
+
+    /** 見積もりの盤面で、どれか分からないカードが抜けた（身代わりになった）デッキの持ち主。「もしも」を出ると戻る。 */
+    private var uncertainDecks: Set<PlayerState> = emptySet()
+
+    /** [uncertainDecks] のデッキの中身を、見積もりが読んだ回数（[candidates]）。 */
+    private var uncertainDeckReads = 0L
+
+    /** [player] のデッキの中身を、いまの問い合わせを尋ねた人が知っているか（自分のデッキ。並びは知らない）。 */
+    private fun knowsDeckContent(player: PlayerState): Boolean = player.deck.none { isBlind(it) }
+
+    /**
+     * 自分のデッキ [pool] から、どれか分からない [count] 枚が抜ける手順を見積もる。[take] は抜く（null なら決まった順の分、
+     * そうでなければそのカード）。続き [rest] がそのデッキの中身を読んだら、抜けるカードの組み合わせごとに確かめる。
+     */
+    private fun ownDeckRemoval(
+        pool: List<CardInstance>,
+        count: Int,
+        controller: PlayerState,
+        source: CardInstance?,
+        take: (List<CardInstance>?) -> Unit,
+        rest: () -> Boolean
+    ): Boolean {
+        val reads = uncertainDeckReads
+        if (deckRemovals == DeckRemovals.FIXED) {
+            take(null)
+            val ok = rest()
+            if (uncertainDeckReads != reads) deckRemovalMattered = true
+            return ok
+        }
+        // 組み合わせごと：決まった順の分で見て、デッキを読まなければそれで決まる。読んだなら、組み合わせを1つずつ。
+        if (!takeCopies(1)) {
+            take(null)
+            return rest() && uncertainDeckReads == reads
+        }
+        var read = false
+        val first = whatIf {
+            take(null)
+            rest().also { read = uncertainDeckReads != reads }
+        }
+        if (!first || !read) return first
+        val outcomes = randomOutcomes(pool, count, controller, source) ?: return false
+        return branches(outcomes, all = true) { picked -> take(picked); rest() }
+    }
+
+    /**
+     * 決まった道（決まり B：ランダムな取り方を確かめきれず、いちばん悪そうな取り方 [worst] を身代わりで見る）を見る。
+     * 自分のデッキのカードを身代わりで取ったなら、続きがそのデッキの中身を読むと、どれが抜けたかで答えが変わりうるので、
+     * 最後まで処理できるとは言わない。
+     */
+    private fun blindly(worst: List<CardInstance>, apply: () -> Boolean, rest: () -> Boolean): Boolean {
+        val fromDeck = worst.any { pickedBlindly(it) }
+        val reads = uncertainDeckReads
+        val ok = apply() && rest()
+        if (!fromDeck || uncertainDeckReads == reads) return ok
+        // 決まった順の分で見ている間は、見直しを頼む（[estimateScope]）。組み合わせごとに見ているときは、確かめきれない。
+        if (deckRemovals == DeckRemovals.FIXED) {
+            deckRemovalMattered = true
+            return ok
+        }
+        return false
     }
 
     /** コスト [costs] を払い、[units] を順に処理したら、最後まで処理できるか（「もしも」の盤面で見る）。 */
@@ -4610,7 +4860,7 @@ class GameEngine(
         then: () -> Boolean
     ): Boolean {
         // 「直前の処理で扱ったカード」は、効果ごとに数え直す（[runClauseInner] と同じ。いつも「もしも」の盤面の中）。
-        lastAffected = emptyList()
+        estimatedAffected(emptyList())
         return estimateSteps(
             clause.actions, optionalPositions(clause.actions.size, clause.optionalSteps, clause.linkedSteps), 0, controller, source
         ) { estimateBranches(clause, controller, source, then) }
@@ -4682,6 +4932,12 @@ class GameEngine(
 
         /** 決着がつく（ライフが0になる）。残りの手順は処理しないので、そこで最後まで処理できたことになる。 */
         object Finished : EstimateStep
+
+        /**
+         * 自分のデッキ [pool] から、どれか分からない [count] 枚が抜ける（ドロー・デッキの上から送る）。[take] で抜く
+         * （null なら決まった順の分）。続きと一緒に [ownDeckRemoval] で見る。
+         */
+        class OwnDeck(val pool: List<CardInstance>, val count: Int, val take: (List<CardInstance>?) -> Unit) : EstimateStep
     }
 
     // -----------------------------------------------------------------------
@@ -4774,12 +5030,13 @@ class GameEngine(
         apply: (picked: List<CardInstance>, blindly: Boolean) -> Boolean
     ): EstimateStep? {
         val worst = worstRandomPick(pool, want, controller)
+        val fallback = { rest: () -> Boolean -> blindly(worst, { apply(worst, true) }, rest) }
         val outcomes = randomOutcomes(pool, want, controller, source)
-            ?: return if (apply(worst, true)) EstimateStep.Done else null
+            ?: return EstimateStep.AllOf(listOf(fallback), fallback)
         if (outcomes.size == 1) return if (apply(outcomes[0], false)) EstimateStep.Done else null
         return EstimateStep.AllOf(
             outcomes.map { picked -> { rest: () -> Boolean -> apply(picked, false) && rest() } },
-            fallback = { rest -> apply(worst, true) && rest() }
+            fallback = fallback
         )
     }
 
@@ -4808,6 +5065,10 @@ class GameEngine(
                 is EstimateStep.AllOf -> {
                     val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
                     return branches(step.options, all = true, fallback = step.fallback) { option -> option(rest) }
+                }
+                is EstimateStep.OwnDeck -> {
+                    val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
+                    return ownDeckRemoval(step.pool, step.count, controller, source, step.take, rest)
                 }
             }
         }
@@ -4844,13 +5105,13 @@ class GameEngine(
                 val n = count(action.countSpec)
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
-                moved {
-                    players.forEach { p ->
-                        val drawn = (0 until n).mapNotNull { estimateDrawOne(p) }
-                        estimateEvents(listOf(GameEvent(GameEventType.CARD_DRAWN, p.index, amount = n, cards = drawn)), controller, source)
-                    }
-                }
-                return EstimateStep.Done
+                if (!move || n <= 0) return EstimateStep.Done
+                // 自分のデッキ（中身を知っている）から引くカードは、どれか分からない：どれが抜けたかは [ownDeckRemoval] が見る。
+                // 相手のデッキのカードは見えないカードのまま引く。
+                val own = players.firstOrNull { knowsDeckContent(it) }
+                estimateMove { players.filter { it !== own }.forEach { estimateDraw(it, n, null, controller, source) } }
+                if (own == null) return EstimateStep.Done
+                return EstimateStep.OwnDeck(own.deck.toList(), n) { picked -> estimateMove { estimateDraw(own, n, picked, controller, source) } }
             }
 
             is DiscardAction -> {
@@ -4897,8 +5158,11 @@ class GameEngine(
                 val n = count(action.countSpec)
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
-                moved { players.forEach { p -> estimateMill(p, n, controller, source) } }
-                return EstimateStep.Done
+                if (!move || n <= 0) return EstimateStep.Done
+                val own = players.firstOrNull { knowsDeckContent(it) }
+                estimateMove { players.filter { it !== own }.forEach { estimateMill(it, n, controller, source) } }
+                if (own == null) return EstimateStep.Done
+                return EstimateStep.OwnDeck(own.deck.toList(), n) { picked -> estimateMove { estimateMill(own, n, controller, source, picked) } }
             }
 
             // トークンを出すなら、少なくとも1体分のモンスターゾーンの空きが要り、召喚の制限で止められていてもいけない（空きが
@@ -4923,7 +5187,7 @@ class GameEngine(
                             it.summonedOnTurn = state.turn
                         }
                     }
-                    lastAffected = created
+                    estimatedAffected(created)
                     estimateEvents(created.flatMap {
                         listOf(GameEvent(GameEventType.SPECIAL_SUMMONED, destination.index, it), GameEvent(GameEventType.SUMMONED, destination.index, it))
                     }, controller, source)
@@ -4944,6 +5208,7 @@ class GameEngine(
                 if (needed > destination.freeMonsterZones().size) return null
                 if (!move) return EstimateStep.Done
                 fun summon(picked: List<CardInstance>, blindly: Boolean = false): Boolean {
+                    val maybe = maybeOf(picked, action.scope, source)
                     estimateMove {
                         val summoned = mutableListOf<CardInstance>()
                         picked.forEach { card ->
@@ -4956,7 +5221,7 @@ class GameEngine(
                                 GameEvent(GameEventType.SUMMONED, destination.index, target, from = from?.zone)
                             ), controller, source)
                         }
-                        lastAffected = summoned
+                        estimatedAffected(summoned, maybe)
                     }
                     return true
                 }
@@ -5060,7 +5325,7 @@ class GameEngine(
                             else removeCounters(it, (action as RemoveCounterAction).counterId, amount)
                         }
                     }
-                    lastAffected = picked
+                    estimatedAffected(picked, maybeOf(picked, scope, source))
                     return true
                 }
                 if (scope.selection == SelectionMode.RANDOM) return estimateRandom(pool, handled, controller, source, ::apply)
@@ -5086,7 +5351,7 @@ class GameEngine(
                             RevealDuration.TURN -> shown.forEach { it.revealedUntilTurn = maxOf(it.revealedUntilTurn, state.turn) }
                             RevealDuration.PERMANENT -> shown.forEach { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
                         }
-                        lastAffected = shown
+                        estimatedAffected(shown, maybeOf(picked, scope, source))
                         estimateEvents(shown.map { card ->
                             GameEvent(GameEventType.REVEALED, locate(card)?.player?.index ?: controller.index, card)
                         }, controller, source)
@@ -5169,8 +5434,9 @@ class GameEngine(
         blindly: Boolean
     ): Boolean {
         fun blind(card: CardInstance) = blindly && pickedBlindly(card)
+        val maybe = maybeOf(picked, scopeOf(action), source)
         fun move(to: MoveDestination) {
-            lastAffected = picked.map { estimateMoveCard(it, to, controller, blind(it), source) }
+            estimatedAffected(picked.map { estimateMoveCard(it, to, controller, blind(it), source) }, maybe)
         }
         estimateMove {
             when (action) {
@@ -5178,7 +5444,7 @@ class GameEngine(
                     val zone = controller.freeSpellTrapZones().firstOrNull() ?: return@forEach
                     putIntoSpellTrapZone(card, controller, zone, faceDown = action is SetSpellTrapAction)
                 }
-                is DestroyAction -> lastAffected = picked.map {
+                is DestroyAction -> estimatedAffected(picked.map {
                     val card = if (blind(it)) standInFor(it) else it
                     val loc = locate(card)
                     if (loc != null && !survivesDestruction(card, byBattle = false)) {
@@ -5190,7 +5456,7 @@ class GameEngine(
                         }
                     }
                     card
-                }
+                }, maybe)
                 is BanishAction -> move(MoveDestination.BANISHED)
                 is ToHandAction -> move(MoveDestination.HAND)
                 is ToGraveAction -> move(MoveDestination.GRAVEYARD)
@@ -8317,6 +8583,8 @@ class GameEngine(
         val eventsBefore = state.eventsThisTurn.size
         val outerAffected = affected
         val outerHandled = lastHandled
+        val outerMaybe = maybeAffected
+        val outerUncertain = uncertainDecks
         // 「もしも」の盤面は、外で覚えた永続効果と同じとは限らない。入るときも出るときも覚え直す。
         forgetQueryMemo()
         try {
@@ -8326,6 +8594,8 @@ class GameEngine(
             while (state.eventsThisTurn.size > eventsBefore) state.eventsThisTurn.removeAt(state.eventsThisTurn.lastIndex)
             affected = outerAffected
             lastHandled = outerHandled
+            maybeAffected = outerMaybe
+            uncertainDecks = outerUncertain
             forgetQueryMemo()
         }
     }
@@ -9445,6 +9715,13 @@ internal const val MAX_QUERY_COPIES = 8 * MAX_ESTIMATE_COPIES
 
 /** 盤面が大きくても、1つの見積もりが開いてよい写しの数（効果の盤面に1枚と、置き直す・表にする1枚）。 */
 internal const val MIN_ESTIMATE_COPIES = 2
+
+/**
+ * 1つの見積もりを、多くて何回動かすか（決まり B）。1度目で通り、答えが中身の分からないカードの読み方で変わりえたときだけ
+ * 見直す（デッキから抜けるカードの組み合わせごと・数の少ない側）。それぞれ同じ写しの上限なので、1つの見積もりが開く写しは
+ * 多くても MAX_ESTIMATE_RUNS × その上限。
+ */
+internal const val MAX_ESTIMATE_RUNS = 3
 
 /** ある行動ができない理由の、種類。画面は種類で見せ方（色や言い回し）を変えられる。 */
 enum class RefusalKind {
