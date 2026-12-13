@@ -1765,7 +1765,7 @@ class GameEngine(
                 // 「満たすかもしれないか」（[conditionsPossibly]）は、その逆の数え方。
                 is CardExistsCondition -> {
                     val count = readingBlind(if (condition.negate != conditionsPossibly) BlindRead.TARGET else BlindRead.ABSENT) {
-                        candidates(condition.scope, controller, holder).size
+                        conditionCards(candidates(condition.scope, controller, holder)).size
                     }
                     if (condition.negate) count == 0 else count >= condition.atLeast
                 }
@@ -1788,7 +1788,7 @@ class GameEngine(
 
                 // 見えないカードを数えても数えなくても満たすときだけ（多い・少ないのどちらを比べても同じ決まり）。
                 is CounterCondition -> {
-                    fun total() = candidates(condition.scope, controller, holder, false)
+                    fun total() = conditionCards(candidates(condition.scope, controller, holder, false))
                         .sumOf { it.counterCount(condition.counterId ?: DEFAULT_COUNTER) }
                     if (knowledge == null) condition.cmp.test(total(), condition.value)
                     else {
@@ -1798,11 +1798,27 @@ class GameEngine(
                     }
                 }
 
+                // 見積もりが動かしたかもしれないだけのカード（[maybeMoved]）は、いてもいなくても：満たすと言えるのは
+                // どちらでも満たすとき、満たすかもしれないのはどちらかで満たすとき。
                 is ZoneCountCondition -> playersFor(condition.who, controller).all {
-                    condition.cmp.test(zoneCards(it, condition.zone).size, condition.value)
+                    val cards = zoneCards(it, condition.zone)
+                    val maybe = if (maybeMoved.isEmpty()) 0 else cards.count { c -> c in maybeMoved }
+                    val counts = (cards.size - maybe)..cards.size
+                    if (conditionsPossibly) counts.any { n -> condition.cmp.test(n, condition.value) }
+                    else counts.all { n -> condition.cmp.test(n, condition.value) }
                 }
             }
         }
+
+    /**
+     * 【条件】が数えるカード [cards]。満たすと言える側の読み方（[BlindRead.ABSENT]）では、見積もりが動かしたかもしれない
+     * だけのカード（[maybeMoved]：本物によっては手順が動かさない）を数えない。数え方の向きは見えないカードと同じ：
+     * 「ある」は数えずに、「無い」は数えて満たすときだけ満たすと言える。数えていたので、「相手の手札のモンスター1体を
+     * 相手の場に特殊召喚する。その後、フィールドにモンスターがいなければ6枚ドロー、いれば1枚」が、出したカードを確かに
+     * モンスターとして読んで1枚の方だけを見て、デッキ5枚で一覧に出た（レビュー b7 第10回の R10-2）。
+     */
+    private fun conditionCards(cards: List<CardInstance>): List<CardInstance> =
+        if (maybeMoved.isEmpty() || blindRead != BlindRead.ABSENT) cards else cards.filter { it !in maybeMoved }
 
     /**
      * 【条件】を「見えないカードによっては満たすかもしれないか」で判定している最中（[conditionHolds]）。ふだんは
@@ -1851,7 +1867,10 @@ class GameEngine(
             else -> BlindRead.ABSENT
         }
     ) {
-        matchesEventNow(condition, event, holder, controller)
+        // 見積もりが動かしたかもしれないだけのカード（[maybeMoved]）の出来事は、起きなかったかもしれない：満たすと言える
+        // ときには数えない（[conditionCards] と同じ。レビュー b7 第10回の R10-2）。
+        if (estimated && !conditionsPossibly && event.card?.let { it in maybeMoved } == true) false
+        else matchesEventNow(condition, event, holder, controller)
     }
 
     /**
@@ -4540,15 +4559,30 @@ class GameEngine(
     private var maybeAffected: Set<CardInstance> = emptySet()
 
     /**
-     * 手順（対象の指定 [scope]）が取った [picked] のうち、中身を読むフィルタに見えないカードとして当てはまっただけのもの。
-     * 動かす前の場所で求める（相手の手札から出したカードは、出した先では種類が分かってしまう：[seenKind]）。
+     * 手順（対象の指定 [scope]）が取った [picked] のうち、本物によっては手順が扱わないかもしれない中身の分からないカード：
+     * 中身を読むフィルタに見えないカードとして当てはまっただけのものと、手順 [action] が扱えるかの見極めが中身を読む
+     * もの（[handlingReadsContent]：特殊召喚・セットするのは、本物がモンスター・魔法か罠のときだけ）。動かす前の場所で
+     * 求める（相手の手札から出したカードは、出した先では種類が分かってしまう：[seenKind]）。
+     * 見極めの分を見ていなかったので、決定 D1 で見ずに選んだカードが魔法なら何もしないのに、「相手の手札1枚を相手の場に
+     * 特殊召喚し、（6 − 場のモンスターの数）枚ドロー」がデッキ5枚で一覧に出て、6枚引いて負けた（レビュー b7 第10回の R10-2）。
      */
-    private fun maybeOf(picked: List<CardInstance>, scope: CardScope?, source: CardInstance?): Set<CardInstance> {
+    private fun maybeOf(picked: List<CardInstance>, scope: CardScope?, source: CardInstance?, action: Action? = null): Set<CardInstance> {
         if (scope == null || picked.none { unknownCard(it) }) return emptySet()
+        val handling = action != null && handlingReadsContent(action)
         val set = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
-        picked.filter { unknownCard(it) && !readingBlind(BlindRead.ABSENT) { matchesAll(it, scope.filters, source) } }.forEach { set += it }
+        picked.filter {
+            unknownCard(it) && (handling || !readingBlind(BlindRead.ABSENT) { matchesAll(it, scope.filters, source) })
+        }.forEach { set += it }
         return set
     }
+
+    /**
+     * 手順 [action] が、取ったカードを扱えるかをカードの中身で決めるか（処理するときの見極め [resolveTargets] の `usable`、
+     * [placeIntoSpellTrapZone]）。特殊召喚はモンスターで、出せない決まりの無いものだけ（[canBeSpecialSummoned]）、
+     * セットする・表で置くのは魔法・罠だけ。見積もりは中身の分からないカードを扱えるものとして見る（[BlindRead.TARGET]）。
+     */
+    private fun handlingReadsContent(action: Action): Boolean =
+        action is SpecialSummonAction || action is SetSpellTrapAction || action is PlaceSpellTrapAction
 
     /** 見積もりで、手順が [cards] を扱った。「直前に扱ったカード」にし、当てはまったか分からないもの（[maybe]）を覚える。 */
     private fun estimatedAffected(cards: List<CardInstance>, maybe: Set<CardInstance> = emptySet()) {
@@ -5490,7 +5524,7 @@ class GameEngine(
                 if (needed > destination.freeMonsterZones().size) return null
                 if (!move) return EstimateStep.Done
                 fun summon(picked: List<CardInstance>, blindly: Boolean = false): Boolean {
-                    val maybe = maybeOf(picked, action.scope, source)
+                    val maybe = maybeOf(picked, action.scope, source, action)
                     estimateMove {
                         val summoned = mutableListOf<CardInstance>()
                         picked.forEach { card ->
@@ -5716,15 +5750,19 @@ class GameEngine(
         blindly: Boolean
     ): Boolean {
         fun blind(card: CardInstance) = blindly && pickedBlindly(card)
-        val maybe = maybeOf(picked, scopeOf(action), source)
+        val maybe = maybeOf(picked, scopeOf(action), source, action)
         fun move(to: MoveDestination) {
             estimatedAffected(picked.map { estimateMoveCard(it, to, controller, blind(it), source) }, maybe)
         }
         estimateMove {
             when (action) {
-                is SetSpellTrapAction, is PlaceSpellTrapAction -> picked.forEach { card ->
-                    val zone = controller.freeSpellTrapZones().firstOrNull() ?: return@forEach
-                    putIntoSpellTrapZone(card, controller, zone, faceDown = action is SetSpellTrapAction)
+                is SetSpellTrapAction, is PlaceSpellTrapAction -> {
+                    picked.forEach { card ->
+                        val zone = controller.freeSpellTrapZones().firstOrNull() ?: return@forEach
+                        putIntoSpellTrapZone(card, controller, zone, faceDown = action is SetSpellTrapAction)
+                    }
+                    // 「直前に扱ったカード」は変えない（[applyAction] と同じ）。置かなかったかもしれないカードだけ覚える。
+                    if (maybe.isNotEmpty()) maybeMoved = maybeMoved + maybe
                 }
                 is DestroyAction -> estimatedAffected(picked.map {
                     val card = if (blind(it)) standInFor(it) else it
