@@ -297,6 +297,30 @@ class BlindCardRuleTest {
         assertEquals(true, withMonsters[0])
     }
 
+    /**
+     * ターンを終える前の確かめ（[GameEngine.endTurnCheck]）は、先のフェイズで起きる【強制】の効果を見る。相手の伏せた罠の
+     * その効果を読むと、確かめの答えで伏せた罠の中身が分かった（生成カードの対戦、regular5 102022002・102027003）。
+     */
+    @Test
+    fun `the end-turn check does not read the opponent's face-down card`() {
+        fun check(mandatory: Boolean): EndTurnCheck = runBlocking {
+            val (state, engine) = scriptedGame(Scripted(), turn = 3, phase = Phase.MAIN1)
+            val a = state.players[0]
+            val b = state.players[1]
+            a.monsterZones[0] = monster("騎士", 0, atk = 1800).also { it.summonedOnTurn = 1 }
+            val effect = if (!mandatory) EffectText(clauses = listOf(EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, 100)))))
+            else EffectText(clauses = listOf(EffectClause(
+                mode = ActivationMode.MANDATORY,
+                conditions = listOf(PhaseCondition(listOf(Phase.BATTLE))),
+                actions = listOf(PreventAttackAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL)))
+            )))
+            setTrap(b, testCard("伏せた罠", CardKind.TRAP, effect).also { it.ownerIndex = 1 })
+            engine.endTurnCheck(a)
+        }
+        assertEquals(check(false).attackers.map { it.card.name }, check(true).attackers.map { it.card.name })
+        assertEquals(check(false).canNormalSummon, check(true).canNormalSummon)
+    }
+
     /** CPU が選ぶ発動も、同じ一覧から：B（CPU）の一覧も、A の手札の中身で変わらない。 */
     @Test
     fun `the opponent's list does not depend on my hand either`() {

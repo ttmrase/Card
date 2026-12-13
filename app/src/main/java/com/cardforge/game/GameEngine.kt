@@ -3542,6 +3542,9 @@ class GameEngine(
         event: GameEvent?,
         wasFaceDown: Boolean
     ): GateRefusal? {
+        // 尋ねた人に見えないカード（ターンを終える前の確かめ [endTurnCheck] が、相手の裏側・手札のカードのフェイズの【強制】を
+        // 見るとき）の効果は読まない：起きるかどうかで、そのカードに何が書いてあるかが分かる（決まり K）。
+        if (isBlind(inst)) return GateRefusal.NO_EFFECT
         // カードの発動は、カードに書いてある効果だけで行う（与えられた効果では、カードの発動にならない）。
         val effect = (if (entry == GateEntry.CARD) inst.card.effect else effectOf(inst)) ?: return GateRefusal.NO_EFFECT
         gateBefore(inst, effect, index, controller, entry, event, wasFaceDown)?.let { return it }
