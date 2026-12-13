@@ -203,11 +203,17 @@ enum class IssueCode(val neverWorks: Boolean) {
 
     /**
      * 【条件】の「〜が存在する」が、相手の手札・デッキのカードを中身（種類・属性・レベル・名前など）で数える
-     * （CardEngineRules.kt の HiddenReadChecker）。発動できるかを決めるとき（決まり K）、エンジンは相手の手札・デッキの
-     * カードの中身を、公開されているものしか読まない。公開されれば満たせるので、[neverWorks] は false（何が起きるかは
-     * 文で言う）。
+     * （CardEngineRules.kt の HiddenReadChecker）。発動できるかを決めるとき（決まり K）と、永続の効果が働いているかを
+     * 決めるとき（決定 D2）、エンジンは相手の手札・デッキのカードの中身を、公開されているものしか読まない。
+     * 公開されれば満たせるので、[neverWorks] は false（何が起きるかは文で言う）。
      */
-    HIDDEN_CONDITION(false)
+    HIDDEN_CONDITION(false),
+
+    /**
+     * 永続の効果の範囲（届くカード）か、攻撃力・守備力の増減の量を決める「カードの枚数」が、相手の手札・デッキのカードを
+     * 中身で読む（決定 D2）。公開されていないカードには届かず、数えない。公開されれば届くので、[neverWorks] は false。
+     */
+    HIDDEN_IN_FORCE(false)
 }
 
 /** 確認で見つかった1つの問題。 */

@@ -120,6 +120,22 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
      */
     val hiddenGate = ArrayList<HiddenGate>()
 
+    /**
+     * b13（決定 D2）：永続の効果の【条件】（[HiddenReadClaims.force]）。相手の [HiddenGate.zones] のカードが1枚も公開されていない間、
+     * その永続の効果は働かない：その効果の「〜できない」（[RestrictAction]）は、状態の一覧（[GameEngine.playerStatus]）に出ない。
+     * 「〜できない」を持つ効果だけを見張る。
+     */
+    val hiddenForce = ArrayList<Pair<HiddenGate, List<RestrictAction>>>()
+
+    /**
+     * b13（決定 D2）：このカードの永続の攻撃力・守備力の増減は全て「相手の手札・デッキの〜の枚数×n」（足す数0）。その領域の
+     * 相手のカードが1枚も公開されていない間、このカードを出どころにする永続の増減は無い。null なら言い分なし。
+     */
+    var hiddenZero: Set<ZoneType>? = null
+
+    /** b13（決定 D2）：このカードの永続の効果は、相手の手札・デッキの公開されていないカードに届かない（[HiddenReadClaims.unreached]）。 */
+    var hiddenUnreached = false
+
     val codes = issues.filter { it.neverWorks || it.code in NOTE_CODES }.map { it.code!! }
 
     init {
@@ -204,7 +220,21 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
             }
         }
         // b13：相手の手札・デッキのカードを中身で読む【条件】（注意と同じ調べ方：[hiddenReadClaims]）。
-        if (issues.any { it.code == IssueCode.HIDDEN_CONDITION }) hiddenGate += hiddenReadClaims(card).gate
+        if (effect != null && issues.any { it.code == IssueCode.HIDDEN_CONDITION || it.code == IssueCode.HIDDEN_IN_FORCE }) {
+            val hidden = hiddenReadClaims(card)
+            hiddenGate += hidden.gate
+            hidden.force.forEach { g ->
+                val restrictions = g.effects.flatMap { effect.clauses[it].actions.filterIsInstance<RestrictAction>() }
+                if (restrictions.isNotEmpty()) hiddenForce += g to restrictions
+            }
+            // 永続の増減が全て「相手の手札・デッキの〜の枚数×n」（足す数0）なら、出どころがこのカードの永続の増減は、どれもそれ。
+            val stats = effect.clauses.filter { it.mode.isContinuous }.flatMap { it.actions.filterIsInstance<ModifyStatAction>() }
+            if (hidden.zeroCounts.isNotEmpty() && stats.all { m ->
+                    (m.amountSpec as? CountValue)?.let { it.base == 0 && it.scope.hiddenReach() == HiddenReach.ONLY } == true
+                }
+            ) hiddenZero = stats.flatMap { (it.amountSpec as CountValue).scope.hiddenZones() }.toSet()
+            hiddenUnreached = hidden.unreached
+        }
         // b11：自分では決して発動できない効果（注意と同じ調べ方：[ownActivationBlocks]）。
         if (effect != null && issues.any { it.code == IssueCode.EVENT_CARD_OUTSIDE_TRIGGER || it.code == IssueCode.ACTIVATE_SELF }) {
             val blocks = ownActivationBlocks(card)
@@ -222,7 +252,8 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
         get() = neverActivated.size + neverGiven.size + givenNeverActivated.size + (if (noReplacement) 1 else 0) +
             (if (fieldOrOwnOnly) 1 else 0) + neverActivatableAtRest.size + (if (neverResponds) 1 else 0) +
             (if (neverCardActivatableAtRest) 1 else 0) + neverActivatedUngiven.size + neverActivatableAtRestUngiven.size +
-            (if (activatesNothingItself) 1 else 0) + (if (controlActivatesNothing) 1 else 0) + hiddenGate.size
+            (if (activatesNothingItself) 1 else 0) + (if (controlActivatesNothing) 1 else 0) + hiddenGate.size +
+            hiddenForce.size + (if (hiddenZero != null) 1 else 0) + (if (hiddenUnreached) 1 else 0)
 
     private companion object {
         /**
@@ -235,7 +266,7 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
         )
 
         /** 「決して」ではないが、対戦で確かめる言い分を持つ添え書き。 */
-        val NOTE_CODES = setOf(IssueCode.EVENT_CARD_OUTSIDE_TRIGGER, IssueCode.HIDDEN_CONDITION)
+        val NOTE_CODES = setOf(IssueCode.EVENT_CARD_OUTSIDE_TRIGGER, IssueCode.HIDDEN_CONDITION, IssueCode.HIDDEN_IN_FORCE)
 
         val ON_ACTIVATION_DEAD_CODES = setOf(
             IssueCode.OFF_FIELD_TARGET, IssueCode.ACTIVATE_OTHERS_CARD,
@@ -359,7 +390,9 @@ internal fun runNeverWorksSoundness(
                 "never activates itself ${count { it.activatesNothingItself }}")
             appendLine("b13 claims (cards): hidden-card condition ${count { it.hiddenGate.isNotEmpty() }} " +
                 "(not negated ${count { c -> c.hiddenGate.any { !it.negated } }}, negated ${count { c -> c.hiddenGate.any { it.negated } }}, " +
-                "card activation ${count { c -> c.hiddenGate.any { CARD_ACTIVATION in it.effects } }})")
+                "card activation ${count { c -> c.hiddenGate.any { CARD_ACTIVATION in it.effects } }}), " +
+                "in force: condition ${count { it.hiddenForce.isNotEmpty() }}, zero count ${count { it.hiddenZero != null }}, " +
+                "unreached ${count { it.hiddenUnreached }}")
             appendLine("games that ended in an engine exception (not a claim failure): $exceptions; turns played: $turnsPlayed; activation records seen: $activations")
             appendLine("issue codes over all generated cards: $codeCounts")
             appendLine()
@@ -438,6 +471,9 @@ private class SoundnessGame(
     val exception: String?,
     val turns: Int
 )
+
+/** 永続の効果の範囲が届いたことを表す状態の種類（[NeverWorksClaims.hiddenUnreached] の見張り）。 */
+private val HIDDEN_SCOPE_KINDS = setOf(StatusKind.PROTECTION, StatusKind.ATTACK_LOCK, StatusKind.STAT, StatusKind.REPLACEMENT, StatusKind.GRANTED_EFFECT)
 
 private class SoundnessMove(val label: String, val weight: Int, val run: suspend (GameEngine) -> Any?)
 
@@ -619,6 +655,41 @@ private fun playSoundnessGame(
     engine = GameEngine(state, watched, kotlin.random.Random(seed * 31 + 7))
     val ai = aiIndex?.let { AiController(engine, it) }
 
+    /** b13（決定 D2）：[c]（[p] の領域にある）の働いている効果の言い分を、いまの盤面で確かめる。 */
+    fun checkHiddenInForce(where: String, c: CardInstance, p: PlayerState, claim: NeverWorksClaims) {
+        val other = state.players[1 - p.index]
+        fun allHidden(zones: Set<ZoneType>) = zones.all { z -> opposing(p.index, z).none { state.mayKnow(it, p.index) } }
+        for ((g, restrictions) in claim.hiddenForce) {
+            if (!allHidden(g.zones)) continue
+            for (q in state.players) {
+                val expected = restrictions.filter { r ->
+                    when (r.who) { PlayerRef.SELF -> q === p; PlayerRef.OPPONENT -> q === other; PlayerRef.BOTH -> true }
+                }.map { com.cardforge.text.EffectTextRenderer.restrictionSentence(q.name, it.kind, it.filters, it.except, state.master) }
+                val lines = runCatching { engine.playerStatus(q) }.getOrNull().orEmpty()
+                    .filter { it.source === c && it.duration == StatusDuration.WHILE_SOURCE && it.text in expected }
+                if (lines.isNotEmpty()) found += "$where: 「${c.card.name}」 restricts ${q.name} (${lines.first().text}) while the opponent's ${g.zones} cards are hidden (warned ${claim.codes})"
+            }
+        }
+        // 盤面の値（[GameEngine.atkOf]・[GameEngine.statBreakdown]：同じ計算）で見る。状態の一覧（statusOf）の増減の行は、量を
+        // 本物のカードで読んでいる（エンジンへの依頼：requests/coordinator.md「From b13-validation-4」）。
+        claim.hiddenZero?.let { zones ->
+            if (allHidden(zones)) for (m in state.players.flatMap { it.monsters }) {
+                val parts = StatKind.entries.flatMap { stat -> runCatching { engine.statBreakdown(m, stat) }.getOrNull()?.parts.orEmpty() }
+                    .filter { it.kind == StatPartKind.CONTINUOUS && it.source === c && it.amount != 0 }
+                if (parts.isNotEmpty()) found += "$where: 「${c.card.name}」 changes 「${m.card.name}」 by ${parts.first().amount} while the opponent's $zones cards are hidden (warned ${claim.codes})"
+            }
+        }
+        if (claim.hiddenUnreached) {
+            for (h in other.hand + other.deck.take(5)) {
+                if (state.mayKnow(h, p.index)) continue
+                val lines = runCatching { engine.statusOf(h) }.getOrNull().orEmpty().filter {
+                    it.source === c && it.duration == StatusDuration.WHILE_SOURCE && it.kind in HIDDEN_SCOPE_KINDS
+                }
+                if (lines.isNotEmpty()) found += "$where: 「${c.card.name}」 reaches the hidden 「${h.card.name}」 (${lines.first().kind} ${lines.first().text}) (warned ${claim.codes})"
+            }
+        }
+    }
+
     fun atRest(where: String) {
         scanRecords()
         // 墓地・除外ゾーンのカードは破壊されない（[IssueCode.DESTROY_UNREACHABLE] が頼る決まり）。
@@ -650,6 +721,8 @@ private fun playSoundnessGame(
                         found += "$where: 「${c.card.name}」 can be activated as a card while the opponent's ${g.zones} cards are hidden (warned ${claim.codes})"
                     }
                 }
+                // b13（決定 D2）：働いている効果の言い分。効果を与えられたカードは、与えられた永続の効果も出どころがそのカードになるので見ない。
+                if (given(c) == false) checkHiddenInForce(where, c, p, claim)
                 // b11：カードの発動（【発動時】の効果・共通の欄で「その出来事の〜」が要る、または「このカードを発動する」しか道が無い）。
                 val cardDead = claim.neverCardActivatableAtRest ||
                     (CARD_ACTIVATION in claim.neverActivatableAtRestUngiven && given(c) == false)

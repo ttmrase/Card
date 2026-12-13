@@ -10,12 +10,16 @@ import java.io.File
 import kotlin.random.Random
 
 /**
- * b13 の注意（相手の手札・デッキのカードを中身で読む【条件】：[IssueCode.HIDDEN_CONDITION]）の言い分が、生成したカードの
+ * b13 の注意（相手の手札・デッキのカードを中身で読む【条件】・永続の効果：[IssueCode.HIDDEN_CONDITION]・[IssueCode.HIDDEN_IN_FORCE]）の言い分が、生成したカードの
  * 自己対戦で破られないかを確かめる（[runNeverWorksSoundness] の見張りを使う）。
  *
  * 言い分（[NeverWorksClaims.hiddenGate]、[hiddenReadClaims]）：効果の【条件】・共通の【条件】・全ての場合分けが、相手の手札・
  * デッキのカードを中身で読むなら、そのカードが1枚も公開されていない間（「無い」を求めるなら、公開されていないカードが1枚でも
  * ある間）、その効果（カードの発動）は、手と手の間に発動できる一覧に入らず、発動の記録も付かない。
+ * 決定 D2（[IssueCode.HIDDEN_IN_FORCE] と永続の効果の【条件】）：そのカードが1枚も公開されていない間、その【条件】の永続の効果の
+ * 「〜できない」は状態の一覧に出ず（[NeverWorksClaims.hiddenForce]）、「相手の手札・デッキの〜の枚数×n」だけの増減は0で
+ * （[NeverWorksClaims.hiddenZero]）、永続の効果の範囲は相手の手札・デッキの公開されていないカードに届かない
+ * （[NeverWorksClaims.hiddenUnreached]：状態の一覧 [com.cardforge.game.GameEngine.statusOf] に出どころとして出ない）。
  *
  * 生成器（[RgCardGen]）はこういう【条件】をあまり作らないので、[HiddenReadMutations] で約半分のカードを書き換え、注意が出る
  * カードと、その隣の働くカード（自分の手札・相手の墓地・中身を読まない枚数・当てはまりうるほかの場合分け）を両方作る。
@@ -45,9 +49,13 @@ class HiddenReadSoundnessTest {
                 if (claims.gate.any { !it.negated }) count("claim")
                 if (claims.gate.any { it.negated }) count("negated")
                 if (claims.gate.any { CARD_ACTIVATION in it.effects }) count("card")
+                if (claims.force.isNotEmpty()) count("force")
+                if (claims.zeroCounts.isNotEmpty()) count("zero")
+                if (claims.unreached) count("unreached")
+                if (found.any { it.code == IssueCode.HIDDEN_IN_FORCE }) count("inForce")
             }
         }
-        listOf("warned", "near", "claim", "negated", "card").forEach { assertTrue("$it: $counts", (counts[it] ?: 0) > 0) }
+        listOf("warned", "near", "claim", "negated", "card", "force", "zero", "unreached", "inForce").forEach { assertTrue("$it: $counts", (counts[it] ?: 0) > 0) }
     }
 
     @Test
@@ -78,6 +86,9 @@ class HiddenReadSoundnessTest {
             // 見張りが効くことの確かめ：隣のカード（注意の出ない書き方）に足した同じ言い分が破られる。
             assertTrue("activatable near cards were not seen", run.counterexamples.any { "is activatable while the opponent's" in it })
             assertTrue("activated near cards were not seen", run.counterexamples.any { "was activated while the opponent's" in it })
+            assertTrue("restrictions in force were not seen", run.counterexamples.any { " restricts " in it })
+            assertTrue("stat changes were not seen", run.counterexamples.any { " changes 「" in it })
+            assertTrue("hidden cards reached were not seen", run.counterexamples.any { " reaches the hidden " in it })
             return
         }
         assertEquals(run.counterexamples.joinToString("\n"), emptyList<String>(), run.counterexamples)
@@ -113,9 +124,55 @@ internal object HiddenReadMutations {
 
     private val gain = RecoverAction(PlayerRef.SELF, 300)
 
+    private val ownMonsters = CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL)
+
+    /** 相手の手札・デッキを中身で読む範囲（[near] なら中身を読まない隣）。 */
+    private fun hiddenScope(rng: Random, near: Boolean = false) = CardScope(
+        who = PlayerRef.OPPONENT, zones = zoneChoices[rng.nextInt(3)], filters = if (near) emptyList() else content(rng), selection = SelectionMode.ALL
+    )
+
+    /** 永続の効果を1つ足す（決定 D2 の注意が出る書き方と、その隣）。 */
+    private fun addContinuous(card: CardDef, rng: Random): CardDef {
+        val effect = card.effect ?: EffectText()
+        val isNear = rng.nextInt(4) == 0
+        fun add(clause: EffectClause, others: List<EffectClause> = effect.clauses) =
+            card.copy(effect = effect.copy(clauses = others + clause))
+        return when (rng.nextInt(3)) {
+            // 【条件】で読む。働いているかは「〜できない」が状態の一覧に出るかで見る。
+            0 -> add(EffectClause(
+                mode = ActivationMode.CONTINUOUS,
+                conditions = listOf(if (isNear) near(rng) else hidden(rng, negate = rng.nextInt(4) == 0)),
+                actions = listOf(RestrictAction(listOf(PlayerRef.OPPONENT, PlayerRef.SELF)[rng.nextInt(2)],
+                    listOf(RestrictionKind.DIRECT_ATTACK, RestrictionKind.CHANGE_POSITION, RestrictionKind.TRIBUTE)[rng.nextInt(3)]))
+            ))
+            // 攻撃力の増減の量で読む。ほかの永続の増減は外す（出どころで見分けるため）。
+            1 -> add(
+                EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(ModifyStatAction(ownMonsters, StatKind.ATK,
+                    deltaValue = CountValue(hiddenScope(rng, isNear), multiplier = 300)))),
+                effect.clauses.map { c ->
+                    if (!c.mode.isContinuous) c else c.copy(actions = c.actions.filterNot { it is ModifyStatAction }.ifEmpty { listOf(RecoverAction(PlayerRef.SELF, 100)) })
+                }
+            )
+            // 範囲で読む。
+            else -> {
+                val scope = hiddenScope(rng, isNear)
+                val step = when (rng.nextInt(5)) {
+                    0 -> ModifyStatAction(scope, StatKind.ATK, delta = -300)
+                    1 -> GrantProtectionAction(scope, ProtectionKind.EFFECT_DESTRUCTION)
+                    2 -> PreventAttackAction(scope)
+                    3 -> ReplaceDestinationAction(scope, MoveDestination.BANISHED)
+                    else -> GrantEffectAction(scope, EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1))))
+                }
+                add(EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(step)))
+            }
+        }
+    }
+
     fun mutate(card: CardDef, rng: Random): CardDef {
         val effect = card.effect ?: return card
         if (effect.clauses.isEmpty() || rng.nextDouble() >= 0.5) return card
+        // 4割は永続の効果（決定 D2）。
+        if (rng.nextDouble() < 0.4) return addContinuous(card, rng)
         val which = rng.nextInt(effect.clauses.size)
         val clause = effect.clauses[which]
         if (clause.mode.isContinuous || !clause.hasWork) return card
@@ -150,6 +207,31 @@ internal object HiddenReadMutations {
      */
     fun control(card: CardDef, issues: List<CardIssue>, claims: NeverWorksClaims) {
         val effect = card.effect ?: return
+        // 決定 D2 の隣：中身を読まない（または自分・墓地の）永続の効果にも、同じ言い分を足す。
+        effect.clauses.forEachIndexed { i, clause ->
+            if (!clause.mode.isContinuous || !clause.hasWork) return@forEachIndexed
+            val restrictions = clause.actions.filterIsInstance<RestrictAction>()
+            if (restrictions.isNotEmpty() && clause.conditions.any { it is CardExistsCondition && it.scope.hiddenReach() == HiddenReach.NONE }) {
+                claims.hiddenForce += HiddenGate(setOf(i), setOf(ZoneType.HAND), negated = false) to restrictions
+            }
+            clause.actions.forEach { a ->
+                val count = (a as? ModifyStatAction)?.amountSpec as? CountValue
+                if (count != null && count.scope.who == PlayerRef.OPPONENT && count.scope.hiddenReach() == HiddenReach.NONE &&
+                    count.scope.zoneList.any { it.isHidden }
+                ) claims.hiddenZero = count.scope.hiddenZones()
+                val scope = when (a) {
+                    is ModifyStatAction -> a.scope
+                    is GrantProtectionAction -> a.scope
+                    is PreventAttackAction -> a.scope
+                    is ReplaceDestinationAction -> a.scope
+                    is GrantEffectAction -> a.scope
+                    else -> null
+                }
+                if (scope != null && scope.who == PlayerRef.OPPONENT && scope.zoneList.any { it.isHidden } && scope.hiddenReach() == HiddenReach.NONE) {
+                    claims.hiddenUnreached = true
+                }
+            }
+        }
         effect.clauses.forEachIndexed { i, clause ->
             if (!clause.hasWork || !clause.mode.isStandalone) return@forEachIndexed
             if (clause.conditions.any { it is CardExistsCondition && it.scope.hiddenReach() == HiddenReach.NONE }) {

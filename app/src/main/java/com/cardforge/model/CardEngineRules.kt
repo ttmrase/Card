@@ -1216,8 +1216,15 @@ internal fun ownActivationBlocks(card: CardDef): OwnActivationBlocks {
 // 「当てはまるかもしれないカード」として数える（BlindRead.TARGET）。どちらも、相手のカードが何であっても答えが変わらない
 // ようにするため（遊ぶ人は、光るかどうかで相手の手札が分かってはいけない）。
 //
-// 効果を処理するとき（場合分けの【条件】・【発動時】の効果だけの【条件】）は本物を読むので、ここでは言わない。
-// カウンターの数の【条件】は、手札・デッキのカードにカウンターが乗らない（いつも0）ので、読み方で答えが変わらない。
+// 働き続けるもの（永続の効果の【条件】・範囲・攻撃力と守備力の増減の量）も同じ：エンジンは、その効果を操る人が知っている
+// カードの中身しか読まない（決定 D2、引き継ぎメモ y2 の 17.3：GameEngine inForce・unknownAnswer）。こちらは「無い」を求める
+// 【条件】でも、公開されていないカードを数えない（中身を読むフィルタに当てはまらない）。
+//
+// 効果を処理するとき（場合分けの【条件】・【発動時】の効果だけの【条件】）は本物を読むので、ここでは言わない（場合分けは、
+// 発動できるかの見積もりで「必ず当てはまる」ものを求めるところだけ：[HiddenReadChecker.branches]）。
+// カウンターの数は、手札・デッキのカードにカウンターが乗らない（いつも0）ので、読み方で答えが変わらない。
+// 制限・許可（「〜できない」「〜できる」）のフィルタは、行うカードそのものを読む（行う人は知っている：GameEngine allowedNow の
+// exempt）ので、ここには当たらない。
 // ---------------------------------------------------------------------------
 
 /** 対象の指定が、相手の手札・デッキのカードを中身で読むか（[hiddenReach]）。 */
@@ -1259,7 +1266,19 @@ internal fun readsCardContent(filters: List<CardFilter>): Boolean = filters.any 
  */
 internal class HiddenReadClaims(
     /** 発動できるかを決める【条件】（[HiddenGate]）。 */
-    val gate: List<HiddenGate>
+    val gate: List<HiddenGate>,
+    /**
+     * 永続の効果の【条件】：効果番号 [HiddenGate.effects] の永続の効果は、相手の [HiddenGate.zones] のカードが1枚も公開されていない
+     * 間、働かない（[HiddenGate.negated] はいつも false）。
+     */
+    val force: List<HiddenGate> = emptyList(),
+    /** 攻撃力・守備力の増減の量が「相手の手札・デッキの〜の枚数×n」（足す数0）だけの永続の効果の番号と、その領域。 */
+    val zeroCounts: Map<Int, Set<ZoneType>> = emptyMap(),
+    /**
+     * このカードの永続の効果（自前のもの）の範囲は、相手の手札・デッキの公開されていないカードに決して届かない：相手の手札・
+     * デッキに届きうる範囲が全て中身を読み、そのうち1つ以上に注意が出た。
+     */
+    val unreached: Boolean = false
 )
 
 /**
@@ -1272,7 +1291,7 @@ internal class HiddenGate(val effects: Set<Int>, val zones: Set<ZoneType>, val n
 internal fun hiddenReadClaims(card: CardDef): HiddenReadClaims {
     val effect = card.effect ?: return HiddenReadClaims(emptyList())
     val checker = HiddenReadChecker(card, effect, mutableListOf()).also { it.run() }
-    return HiddenReadClaims(checker.gateClaims.toList())
+    return HiddenReadClaims(checker.gateClaims.toList(), checker.forceClaims.toList(), checker.zeroCounts.toMap(), checker.unreached)
 }
 
 /**
@@ -1286,20 +1305,36 @@ internal class HiddenReadChecker(
 ) {
     /** 対戦で確かめられる言い分（[hiddenReadClaims]）。[run] のあとに読む。 */
     val gateClaims = ArrayList<HiddenGate>()
+    val forceClaims = ArrayList<HiddenGate>()
+    val zeroCounts = LinkedHashMap<Int, Set<ZoneType>>()
+    var unreached = false
+        private set
 
     /** 【条件】がどこに掛かるか。文の終わり（何が発動しないか）が変わる。 */
     private enum class Place { COMMON, CLAUSE, GRANTED, ON_ACTIVATION }
 
-    /** 【条件】を読む所：[gate] は発動できるかを決めるとき（[effects] がその効果番号）。 */
-    private class Site(val gate: Boolean, val effects: Set<Int>, val triggered: Boolean)
+    /**
+     * 【条件】を読む所：[gate] は発動できるかを決めるとき（[effects] がその効果番号）、[force] は永続の効果が働いているかを
+     * 決めるとき（[forceEffects] がその効果番号）。
+     */
+    private class Site(
+        val gate: Boolean,
+        val effects: Set<Int>,
+        val triggered: Boolean,
+        val force: Boolean = false,
+        val forceEffects: Set<Int> = emptySet()
+    )
 
     fun run() {
         val standalone = effect.clauses.indices.filter { effect.clauses[it].hasWork && effect.clauses[it].mode.isStandalone }
+        val continuous = effect.clauses.indices.filter { effect.clauses[it].hasWork && effect.clauses[it].mode.isContinuous }
         val cardActivation = card.kind != CardKind.MONSTER && effect.supportsCardActivation()
         val common = Site(
             gate = standalone.isNotEmpty() || cardActivation,
             effects = (standalone + listOfNotNull(ACTIVATE_SELF_CARD.takeIf { cardActivation })).toSet(),
-            triggered = false
+            triggered = false,
+            force = continuous.isNotEmpty(),
+            forceEffects = continuous.toSet()
         )
         effect.conditions.forEachIndexed { i, c -> condition(c, IssueTarget.Common(EffectPart.CONDITION, i), common, Place.COMMON) }
         effect.clauses.forEachIndexed { index, clause ->
@@ -1310,8 +1345,14 @@ internal class HiddenReadChecker(
                     clause.conditions.forEachIndexed { i, c -> condition(c, IssueTarget.Clause(index, EffectPart.CONDITION, i), site, Place.CLAUSE) }
                     branches(index, clause, site, Place.CLAUSE)
                 }
-                clause.mode.isContinuous -> clause.actions.forEachIndexed { i, action ->
-                    if (action is GrantEffectAction) granted(action.granted, IssueTarget.Clause(index, EffectPart.STEP, i))
+                clause.mode.isContinuous -> {
+                    val site = Site(gate = false, effects = emptySet(), triggered = false, force = true, forceEffects = setOf(index))
+                    clause.conditions.forEachIndexed { i, c -> condition(c, IssueTarget.Clause(index, EffectPart.CONDITION, i), site, Place.CLAUSE) }
+                    clause.actions.forEachIndexed { i, action ->
+                        val at = IssueTarget.Clause(index, EffectPart.STEP, i)
+                        inForceStep(action, at, head = "", clauseIndex = index)
+                        if (action is GrantEffectAction) granted(action.granted, at)
+                    }
                 }
                 // 【発動時】の効果だけの【条件】は、見積もりでは満たす・満たさないの両方で見て（GameEngine estimateUnits）、
                 // カードの発動を処理するときに本物を読む（runOnActivationClauses）ので言わない。場合分けは下のとおり。
@@ -1323,6 +1364,62 @@ internal class HiddenReadChecker(
                     }
                 }
             }
+        }
+        unreached = scopeNotes > 0 && continuous.all { i ->
+            effect.clauses[i].actions.all { a -> inForceScope(a)?.let { reachesHiddenUnread(it) } != true }
+        }
+    }
+
+    /** 永続の効果の範囲（[inForceStep]）に出した注意の数。 */
+    private var scopeNotes = 0
+
+    /** 永続の効果で、どのカードに働くかを読む範囲（GameEngine affects を通るもの）。 */
+    private fun inForceScope(action: Action): CardScope? = when (action) {
+        is ModifyStatAction -> action.scope
+        is GrantProtectionAction -> action.scope
+        is PreventAttackAction -> action.scope
+        is ReplaceDestinationAction -> action.scope
+        is GrantEffectAction -> action.scope
+        else -> null
+    }
+
+    /**
+     * 範囲 [scope] が、相手の手札・デッキの公開されていないカードに、中身を読まずに届きうるか：「その出来事の〜」「直前の効果で
+     * 扱ったカード」（何のカードか決まっていない）か、相手の手札・デッキを指して中身を読むフィルタが無い。
+     */
+    private fun reachesHiddenUnread(scope: CardScope): Boolean = !scope.selfOnly && (scope.triggerCard != null ||
+        (scope.who != PlayerRef.SELF && scope.zoneList.any { it.isHidden } && scope.hiddenReach() == HiddenReach.NONE))
+
+    /**
+     * 永続の効果の1つの処理（与える効果の中なら [head] がその呼び名）。範囲と、攻撃力・守備力の増減の量の「カードの枚数」を、
+     * 効果を操る人の知っているカードだけで読む（決定 D2：GameEngine affects・continuousStatParts）。
+     */
+    private fun inForceStep(action: Action, target: IssueTarget, head: String, clauseIndex: Int?) {
+        val inGranted = head.isNotEmpty()
+        fun note(scope: CardScope, body: String) {
+            issues += CardIssue(
+                IssueSeverity.WARNING, target, head + "${hiddenLabel(scope)}のカードの中身は、公開されている間しか分かりません。" + body,
+                IssueCode.HIDDEN_IN_FORCE, effectNeverRuns = false, inGrantedEffect = inGranted
+            )
+        }
+        inForceScope(action)?.let { scope ->
+            when (scope.hiddenReach()) {
+                HiddenReach.ONLY -> note(scope, "そのため、この処理は、公開されているカードにしか働きません。")
+                HiddenReach.PART -> note(scope, "そのため、この処理は、${hiddenLabel(scope)}のカードには、公開されているものにしか働きません。")
+                HiddenReach.NONE -> null
+            }?.let { if (!inGranted) scopeNotes++ }
+        }
+        val count = (action as? ModifyStatAction)?.amountSpec as? CountValue ?: return
+        if (count.multiplier == 0) return
+        when (count.scope.hiddenReach()) {
+            HiddenReach.ONLY -> {
+                note(count.scope, "そのため、この増減の量を決めるカードの枚数は、公開されているカードしか数えません。" +
+                    "当てはまるカードが公開されていなければ、0枚として数えます。")
+                if (!inGranted && clauseIndex != null && count.base == 0) zeroCounts[clauseIndex] = count.scope.hiddenZones()
+            }
+            HiddenReach.PART -> note(count.scope, "そのため、この増減の量を決めるカードの枚数は、${hiddenLabel(count.scope)}のカードを、" +
+                "公開されているものしか数えません。")
+            HiddenReach.NONE -> Unit
         }
     }
 
@@ -1354,6 +1451,9 @@ internal class HiddenReadChecker(
         }
         if (gating.any { it.second == null }) return
         val all = gating.map { it.second!!.value as CardExistsCondition }
+        // 「無い」を求める場合分けは、前の手順が相手の手札・デッキのカードを動かす（捨てさせる・引かせる・送るなど）と、見積もりの
+        // 盤面では公開されていないカードが無くなりうる。
+        if (all.any { it.negate } && steps.any { it.mayTakeHidden() }) return
         // 何が発動しないか：【発動時】ならカードの発動、誘発・フェイズの【強制】なら「発動しません」。
         val stops = when {
             place == Place.ON_ACTIVATION -> "このカードは、場合分けのどれかが当てはまると決まっているときにしか発動できません。"
@@ -1396,6 +1496,28 @@ internal class HiddenReadChecker(
         else -> false
     }
 
+    /** この手順が、相手の手札・デッキのカードを、そこから動かしうるか。 */
+    private fun Action.mayTakeHidden(): Boolean {
+        fun reaches(scope: CardScope) = !scope.selfOnly &&
+            (scope.triggerCard != null || (scope.who != PlayerRef.SELF && scope.zoneList.any { it.isHidden }))
+        return when (this) {
+            is DrawAction -> who != PlayerRef.SELF
+            is DiscardAction -> who != PlayerRef.SELF
+            is MillAction -> who != PlayerRef.SELF
+            is DestroyAction -> reaches(scope)
+            is BanishAction -> reaches(scope)
+            is ToHandAction -> reaches(scope)
+            is ToGraveAction -> reaches(scope)
+            is ToDeckAction -> reaches(scope)
+            is SpecialSummonAction -> reaches(scope)
+            is SetSpellTrapAction -> reaches(scope)
+            is PlaceSpellTrapAction -> reaches(scope)
+            is ActivateCardAction -> true
+            is MaterialSummonAction -> reaches(summon) || reaches(material)
+            else -> false
+        }
+    }
+
     /** このコストが、見えていたかもしれないカードを相手の手札・デッキへ動かしうるか（[mayMoveSeenIntoHidden] と同じ考え方）。 */
     private fun Cost.mayMoveSeenIntoHidden(): Boolean = when (this) {
         is MoveCost, is TributeCost, is DiscardSelfCost -> true
@@ -1415,9 +1537,18 @@ internal class HiddenReadChecker(
     private fun isPhaseMandatory(index: Int): Boolean =
         effect.clauses[index].mode == ActivationMode.MANDATORY && effect.phasesFor(index).isNotEmpty() && !effect.isTriggered(index)
 
-    /** 永続の効果が与える効果。受け取ったカードの効果として、その発動の【条件】を見る（受け取ったカードの共通の【条件】は分からない）。 */
+    /**
+     * 永続の効果が与える効果。受け取ったカードの効果として、その【条件】と（永続なら）処理を見る（受け取ったカードの共通の
+     * 【条件】は分からない）。
+     */
     private fun granted(given: EffectClause, target: IssueTarget) {
         if (!given.hasWork || given.actions.any { it is GrantEffectAction }) return
+        if (given.mode.isContinuous) {
+            val site = Site(gate = false, effects = emptySet(), triggered = false, force = true)
+            given.conditions.forEach { condition(it, target, site, Place.GRANTED) }
+            given.actions.forEachIndexed { i, a -> inForceStep(a, target, head = "与える効果の${i + 1}つ目の処理：", clauseIndex = null) }
+            return
+        }
         if (!given.mode.isStandalone) return
         val triggered = given.conditions.let { flatten(it) }.any { it is EventCondition && it.window == EventWindow.IMMEDIATE } ||
             given.timing == EffectTiming.ON_SUMMON || given.timing == EffectTiming.ON_DESTROYED || given.timing == EffectTiming.ON_ATTACK
@@ -1437,42 +1568,67 @@ internal class HiddenReadChecker(
     private fun exists(condition: CardExistsCondition, target: IssueTarget, site: Site, place: Place, nested: Boolean) {
         val scope = condition.scope
         val reach = scope.hiddenReach()
-        if (reach == HiddenReach.NONE || !site.gate) return
+        if (reach == HiddenReach.NONE) return
         // 「1枚以上」でない「ある」は、いつも満たす（数は0より小さくならない）。
         if (!condition.negate && condition.atLeast <= 0) return
-        // 「無い」を求める【条件】では、公開されていないカードは、中身を読むフィルタに「当てはまるかもしれない」と答え、
-        // 中身を読まないフィルタ（表示形式など）は本物を読む（GameEngine matchesAllIn）。数えると言い切れるのは、フィルタが
-        // どれも中身を読むときだけ。
-        if (condition.negate && !scope.filters.all { readsCardContent(listOf(it)) }) return
+        // 発動できるかを決めるとき、「無い」を求める【条件】では、公開されていないカードは中身を読むフィルタに「当てはまるかも
+        // しれない」と答え、中身を読まないフィルタ（表示形式など）は本物を読む（GameEngine matchesAllIn）。数えると言い切れるのは、
+        // フィルタがどれも中身を読むときだけ。働いている効果では、公開されていないカードは中身を読むフィルタに当てはまらない。
+        val gate = site.gate && (!condition.negate || scope.filters.all { readsCardContent(listOf(it)) })
+        val force = site.force
+        if (!gate && !force) return
         val zones = hiddenLabel(scope)
         val head = (if (place == Place.GRANTED) "与える効果の【条件】：" else "") +
             "${zones}のカードの中身は、公開されている間しか分かりません。"
         val which = if (nested) "「または」の中のこの条件" else "この【条件】"
         val body = when {
-            condition.negate ->
-                "そのため、「無い」を求める${which}は、${zones}に公開されていないカードが1枚でもあると満たされません。" +
-                    if (nested) "" else outcome(site, place, "そのときは、")
-            reach == HiddenReach.ONLY -> {
+            !condition.negate && reach == HiddenReach.ONLY ->
                 "そのため、${which}は、当てはまるカードが${atLeastText(condition)}公開されている間しか満たされません。" +
-                    if (nested) "「または」のほかの条件では満たせます。" else outcome(site, place, "それ以外のときは、")
+                    if (nested) "「または」のほかの条件では満たせます。" else outcome(place, gate, force, site.triggered, "それ以外のときは、")
+            !condition.negate -> "そのため、${which}は、${zones}のカードを、公開されているものしか数えません。"
+            else -> {
+                val noun = "「無い」を求める${which}"
+                val atGate = "${noun}は、${zones}に公開されていないカードが1枚でもあると満たされません。" +
+                    if (nested) "" else outcome(place, gate = true, force = false, triggered = site.triggered, lead = "そのときは、")
+                val inForce = "${noun}は、${zones}の公開されていないカードを数えません。" +
+                    if (reach == HiddenReach.ONLY && !nested) "当てはまるカードが公開されていなければ、いつも満たされます。" else ""
+                when {
+                    gate && force -> "そのため、発動できるかを決めるときは、$atGate" + "働いている効果では、$inForce"
+                    gate -> "そのため、$atGate"
+                    else -> "そのため、$inForce"
+                }
             }
-            else -> "そのため、${which}は、${zones}のカードを、公開されているものしか数えません。"
         }
         issues += CardIssue(
             IssueSeverity.WARNING, target, head + body, IssueCode.HIDDEN_CONDITION,
             effectNeverRuns = false, inGrantedEffect = place == Place.GRANTED
         )
         // 対戦で確かめる言い分：効果の【条件】の直下で、満たされないと言い切ったもの。
-        if (!nested && place != Place.GRANTED && site.effects.isNotEmpty() && (condition.negate || reach == HiddenReach.ONLY)) {
+        if (nested || place == Place.GRANTED) return
+        if (gate && site.effects.isNotEmpty() && (condition.negate || reach == HiddenReach.ONLY)) {
             gateClaims += HiddenGate(site.effects, scope.hiddenZones(), condition.negate)
+        }
+        if (force && site.forceEffects.isNotEmpty() && !condition.negate && reach == HiddenReach.ONLY) {
+            forceClaims += HiddenGate(site.forceEffects, scope.hiddenZones(), negated = false)
         }
     }
 
-    /** 満たされないとき（[lead]：「それ以外のときは、」など）に起きないこと（「〜。」まで）。 */
-    private fun outcome(site: Site, place: Place, lead: String): String = when (place) {
-        Place.COMMON -> "この【条件】は共通なので、${lead}このカードの効果はどれも発動しません。"
-        Place.GRANTED -> "${lead}与える効果は発動しません。"
-        Place.CLAUSE -> lead + if (site.triggered) "この効果は発動しません。" else "この効果は発動できません。"
+    /**
+     * 満たされないとき（[lead]：「それ以外のときは、」など）に起きないこと（「〜。」まで）。[gate] は発動できるかを決めるところ、
+     * [force] は働いている効果で読む【条件】か。
+     */
+    private fun outcome(place: Place, gate: Boolean, force: Boolean, triggered: Boolean, lead: String): String = when (place) {
+        Place.COMMON -> "この【条件】は共通なので、${lead}このカードの効果はどれも" + when {
+            gate && force -> "発動・適用されません。"
+            gate -> "発動しません。"
+            else -> "働きません。"
+        }
+        Place.GRANTED -> lead + if (gate) "与える効果は発動しません。" else "与える効果は働きません。"
+        Place.CLAUSE -> lead + when {
+            force -> "この効果は働きません。"
+            triggered -> "この効果は発動しません。"
+            else -> "この効果は発動できません。"
+        }
         Place.ON_ACTIVATION -> "${lead}このカードを発動できません。"
     }
 
