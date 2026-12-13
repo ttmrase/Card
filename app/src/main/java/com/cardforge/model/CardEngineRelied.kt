@@ -53,10 +53,11 @@ internal class EngineReliedChecker(
         val required = requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
         val checked = checkedSteps(clause.actions.size, clause.optionalSteps, clause.linkedSteps)
         val selfAt = selfOnlyInGraveOrBanished(index, clause)
+        val places = effect.locationsFor(index).ifEmpty { listOf(ActivationLocation.FIELD) }
         clause.actions.forEachIndexed { i, action ->
             checkStep(
                 action, IssueTarget.Clause(index, EffectPart.STEP, i), required = i in required, checked = i in checked,
-                own = true, prefix = "", inGranted = false, selfInGraveAt = selfAt
+                own = true, prefix = "", inGranted = false, selfInGraveAt = selfAt, places = places
             )
         }
         clause.branches.forEachIndexed { b, branch ->
@@ -64,7 +65,7 @@ internal class EngineReliedChecker(
                 // 場合分けの処理は、当てはまったときだけ行う。効果ごと発動できないとは言えないので、処理だけのことを言う。
                 checkStep(
                     action, IssueTarget.Clause(index, EffectPart.STEP, i, b), required = false, checked = false,
-                    own = true, prefix = "", inGranted = false, selfInGraveAt = null
+                    own = true, prefix = "", inGranted = false, selfInGraveAt = null, places = places
                 )
             }
         }
@@ -110,7 +111,7 @@ internal class EngineReliedChecker(
      * [required]：エンジンが「最後まで処理できるか」で対象を数える処理か（[requiredSteps]）。
      * [checked]：「〜することができる」のまとまりに入っていない処理か（ドロー・捨てる・デッキから送る枚数は、そういう処理なら
      * 必ず数える：GameEngine canResolveActionList）。
-     * [own] が false（与える効果の中）なら、「このカード」は受け取ったカード。
+     * [own] が false（与える効果の中）なら、「このカード」は受け取ったカード。[places] はその効果の【場所】（与える効果なら空）。
      */
     private fun checkStep(
         action: Action,
@@ -120,12 +121,15 @@ internal class EngineReliedChecker(
         own: Boolean,
         prefix: String,
         inGranted: Boolean,
-        selfInGraveAt: String?
+        selfInGraveAt: String?,
+        places: List<ActivationLocation> = emptyList()
     ) {
         when (action) {
             is DestroyAction -> checkDestroy(action.scope, target, required, own, prefix, inGranted, selfInGraveAt)
-            is SetSpellTrapAction -> checkSetMonster(action.scope, "「魔法・罠ゾーンにセットする」", target, required, own, prefix, inGranted)
-            is PlaceSpellTrapAction -> checkSetMonster(action.scope, "「魔法・罠ゾーンに表側で置く」", target, required, own, prefix, inGranted)
+            is SetSpellTrapAction ->
+                checkSetMonster(action.scope, "「魔法・罠ゾーンにセットする」", target, required, own, prefix, inGranted, places)
+            is PlaceSpellTrapAction ->
+                checkSetMonster(action.scope, "「魔法・罠ゾーンに表側で置く」", target, required, own, prefix, inGranted, places)
             is DrawAction -> if (checked) checkOverDeck(action.countSpec, target, prefix, inGranted) { n ->
                 "デッキは多くても${DeckRules.MAX_SIZE}枚なので、${n}枚をドローできることはありません。"
             }
@@ -179,6 +183,10 @@ internal class EngineReliedChecker(
     /**
      * 魔法・罠ゾーンにセットする・表で置けるのは、魔法・罠カードだけ（GameEngine canHandle は、モンスターを候補から外す）。
      * 対象がモンスターだけなら、当てはまるカードが無い。
+     *
+     * 直し方は、モンスターのいる場所で変える（[setMonsterAdvice]）。もうフィールドにいるモンスターを裏側にするのは
+     * 「表示形式を変更する」で、「特殊召喚する」ではない（「特殊召喚する」は自分の場に出すので、相手のモンスターなら
+     * 奪うことになる：SpecialSummonAction の controller は既定で自分）。
      */
     private fun checkSetMonster(
         scope: CardScope,
@@ -187,7 +195,8 @@ internal class EngineReliedChecker(
         required: Boolean,
         own: Boolean,
         prefix: String,
-        inGranted: Boolean
+        inGranted: Boolean,
+        places: List<ActivationLocation>
     ) {
         val why = when {
             scope.selfOnly -> if (own && card.kind == CardKind.MONSTER) "このカードはモンスターなので" else return
@@ -199,10 +208,36 @@ internal class EngineReliedChecker(
         val outcome = if (required) "当てはまるカードが無く、この効果は発動できません。" else "この処理は何もしません。"
         warn(
             target, IssueCode.SET_MONSTER,
-            prefix + "${what}で置けるのは、魔法・罠カードだけです。$why、$outcome" +
-                "モンスターを裏側で出すなら「特殊召喚する」（裏側守備表示）を、魔法・罠を置くなら対象を魔法・罠カードにしてください。",
+            prefix + "${what}で置けるのは、魔法・罠カードだけです。$why、$outcome" + setMonsterAdvice(scope, places),
             effectNeverRuns = required, inGranted = inGranted
         )
+    }
+
+    /**
+     * 「魔法・罠ゾーンにセットする」の対象がモンスターだったときの直し方。
+     * - フィールドのモンスター（対象の場所がモンスターゾーン・フィールドだけ、【場所】がフィールドだけの「このカード」）：
+     *   「表示形式を変更する」で裏側守備表示に（持ち主の場のまま）。
+     * - 手札・デッキ・墓地などの自分のモンスター、手札などから発動する「このカード」：「特殊召喚する」（裏側守備表示）。
+     * - 相手（お互い）の手札などのモンスター：「特殊召喚する」は勧めない（自分の場に出すので、相手のカードを奪う）。
+     */
+    private fun setMonsterAdvice(scope: CardScope, places: List<ActivationLocation>): String {
+        val position = "「表示形式を変更する」（裏側守備表示）"
+        val summon = "「特殊召喚する」（裏側守備表示）"
+        val toSpells = "魔法・罠を置くなら対象を魔法・罠カードにしてください。"
+        val onField = setOf(ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE, ZoneType.FIELD)
+        if (scope.selfOnly) {
+            return when {
+                places.all { it == ActivationLocation.FIELD } -> "このカードを裏側にするなら${position}を使ってください。"
+                places.none { it == ActivationLocation.FIELD } -> "このカードを裏側で出すなら${summon}を使ってください。"
+                else -> "このカードを裏側にするなら、フィールドにあるときは${position}を、手札などにあるときは${summon}を使ってください。"
+            }
+        }
+        val zones = scope.zoneList
+        return when {
+            zones.all { it in onField } -> "フィールドのモンスターを裏側にするなら${position}を、$toSpells"
+            zones.none { it in onField } && scope.who == PlayerRef.SELF -> "モンスターを裏側で出すなら${summon}を、$toSpells"
+            else -> toSpells
+        }
     }
 
     /**

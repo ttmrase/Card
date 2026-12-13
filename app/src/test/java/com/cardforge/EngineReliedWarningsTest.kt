@@ -751,6 +751,46 @@ class EngineReliedWarningsTest {
     }
 
     @Test
+    fun `setting the opponent's field monster is told to change its position, and that keeps the monster on their field`() = runBlocking {
+        val oppMonsters = CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, count = 1)
+        val warned = spellDef("月の書", effect(one(SetSpellTrapAction(oppMonsters))))
+        val message = coded(warned, IssueCode.SET_MONSTER).single().message
+        assertTrue(message, message.contains("「表示形式を変更する」（裏側守備表示）"))
+        // 「特殊召喚する」は自分の場に出すので、相手のモンスターを奪う。勧めない（レビュー b5 F4）。
+        assertFalse(message, message.contains("特殊召喚"))
+        val advised = warned.copy(effect = effect(one(ChangePositionAction(oppMonsters, Position.FACE_DOWN_DEFENSE))))
+        assertTrue(issues(advised).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        val target = plain("Bの兵")
+        b.monsterZones[0] = target
+        val card = inst(advised)
+        a.hand += card
+        assertTrue(engine.activateCard(card, a))
+        assertTrue("the monster stays on the opponent's field", b.monsters.any { it === target })
+        assertTrue(target.faceDown)
+        assertTrue(a.monsters.isEmpty())
+
+        // 相手の手札などのモンスターにも、「特殊召喚する」は勧めない。自分の手札のモンスターなら勧める。
+        val oppHand = spellDef("伏せの術", effect(one(SetSpellTrapAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND,
+            filters = listOf(KindFilter(CardKind.MONSTER)), count = 1)))))
+        val oppMessage = coded(oppHand, IssueCode.SET_MONSTER).single().message
+        assertFalse(oppMessage, oppMessage.contains("特殊召喚"))
+        val ownHand = spellDef("伏せの術", effect(one(SetSpellTrapAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND,
+            filters = listOf(KindFilter(CardKind.MONSTER)), count = 1)))))
+        val ownMessage = coded(ownHand, IssueCode.SET_MONSTER).single().message
+        assertTrue(ownMessage, ownMessage.contains("「特殊召喚する」（裏側守備表示）"))
+        // 「このカードをセットする」：フィールドで発動するなら表示形式、手札で発動するなら特殊召喚。
+        val selfOnField = monsterDef("伏せる兵", effect(one(SetSpellTrapAction(CardScope(selfOnly = true)))))
+        val selfInHand = monsterDef("伏せる兵", effect(one(SetSpellTrapAction(CardScope(selfOnly = true)), locations = listOf(ActivationLocation.HAND))))
+        val fieldMessage = coded(selfOnField, IssueCode.SET_MONSTER).single().message
+        val handMessage = coded(selfInHand, IssueCode.SET_MONSTER).single().message
+        assertTrue(fieldMessage, fieldMessage.contains("「表示形式を変更する」") && !fieldMessage.contains("特殊召喚"))
+        assertTrue(handMessage, handMessage.contains("「特殊召喚する」（裏側守備表示）") && !handMessage.contains("表示形式"))
+    }
+
+    @Test
     fun `setting a trap from the hand is not warned and works`() = runBlocking {
         val traps = CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.TRAP)), count = 1)
         val def = spellDef("伏せの術", effect(one(SetSpellTrapAction(traps))))
