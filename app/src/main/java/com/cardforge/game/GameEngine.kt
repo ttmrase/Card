@@ -1926,7 +1926,7 @@ class GameEngine(
         /** 後の効果の手順が使うカード（[wantedByEffect]）。選べるなら、コストではこれを取らない。 */
         wanted: Set<CardInstance> = emptySet(),
         then: () -> Boolean = { true }
-    ): Boolean = simulateCostsFrom(costs, 0, controller, excluding, reserved, move, wanted, then)
+    ): Boolean = simulateCostsFrom(costs, 0, controller, excluding, reserved, move, wanted, emptyList(), then)
 
     private fun simulateCostsFrom(
         costs: List<Cost>,
@@ -1936,10 +1936,17 @@ class GameEngine(
         reserved: List<CardInstance>,
         move: Boolean,
         wanted: Set<CardInstance>,
+        /** ここまでのコストで見せたカード。払い終えたら「直前に扱ったカード」になる（[payCostsShown]）。 */
+        shown: List<CardInstance>,
         then: () -> Boolean
     ): Boolean {
         for (position in from until costs.size) {
             val cost = costs[position]
+            if (cost is RevealCost && move) {
+                return simulateReveal(cost, controller, excluding) { more ->
+                    simulateCostsFrom(costs, position + 1, controller, excluding, reserved, true, wanted, shown + more, then)
+                }
+            }
             val step = costStep(cost, controller, excluding) ?: return false
             if (step === NO_STEP) continue
             val later = costs.subList(position + 1, costs.size)
@@ -1952,14 +1959,16 @@ class GameEngine(
 
                 is CostStep.Cards -> {
                     if (step.random && move && !step.keeps) {
-                        return simulateRandomCost(step, controller, reserved, { done ->
-                            simulateCostsFrom(costs, position + 1, controller, excluding, reserved, true, wanted, done)
+                        return simulateRandomCost(step, controller, excluding, reserved, { done ->
+                            simulateCostsFrom(costs, position + 1, controller, excluding, reserved, true, wanted, shown, done)
                         }, then)
                     }
                     val picked = pickForStep(step, controller, excluding, reserved, later, wanted) ?: return false
                     // デッキの上から取るカードと、何のカードか発動する人が知らないカードは、身代わりにして動かす（[estimateMoveCard]）。
                     if (move && picked.isNotEmpty()) {
-                        estimateMove { picked.forEach { estimateMoveCard(it, step.destination, controller, blind = step.inOrder) } }
+                        estimateMove {
+                            picked.forEach { estimateMoveCard(it, step.destination, controller, blind = step.inOrder, source = excluding) }
+                        }
                     }
                 }
 
@@ -1979,7 +1988,43 @@ class GameEngine(
                 }
             }
         }
+        // 見せたカードは、払い終えてから「直前に扱ったカード」になる。効果が「見せたカード」を指せるように（[payCostsShown]）。
+        if (move && shown.isNotEmpty()) lastHandled = shown
         return then()
+    }
+
+    /**
+     * 見せるコスト [cost] の見積もり。見せるカードを決めて、[rest] にそのカードを渡す。「全て」・自分自身はその全部。
+     * ランダムなら、どれを見せても続きが通ること（[randomOutcomes]）。選ぶなら、見せる人が選べるので、どれか1つで通ればよい
+     * （1枚ずつ、[MAX_ESTIMATED_CHOICES] 通りまで）。見せたカードの出来事（見せた）も、このターンの出来事に足す。
+     */
+    private fun simulateReveal(
+        cost: RevealCost,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        rest: (List<CardInstance>) -> Boolean
+    ): Boolean {
+        val scope = cost.scope
+        val pool = revealPool(scope, controller, excluding, forCost = true)
+        fun show(cards: List<CardInstance>): Boolean {
+            estimateEvents(cards.map { GameEvent(GameEventType.REVEALED, locate(it)?.player?.index ?: controller.index, it) }, controller, excluding)
+            return rest(cards)
+        }
+        if (scope.selfOnly || scope.selection == SelectionMode.ALL) return show(pool)
+        val want = effectiveCount(scope, controller, excluding)
+        if (!scope.upTo && pool.size < want) return false
+        val n = minOf(want, pool.size)
+        if (n <= 0) return rest(emptyList())
+        val options: List<List<CardInstance>> = when {
+            scope.selection == SelectionMode.RANDOM ->
+                return (randomOutcomes(pool, n, controller, excluding) ?: listOf(worstRandomPick(pool, n, controller))).let { outcomes ->
+                    if (outcomes.size == 1) show(outcomes[0]) else outcomes.all { picked -> whatIf { show(picked) } }
+                }
+            // 「〜まで」は1枚以上（[reveal]）。
+            scope.upTo || n == 1 -> estimateOrder(pool, controller).take(MAX_ESTIMATED_CHOICES).map { listOf(it) }
+            else -> listOf(estimateOrder(pool, controller).take(n))
+        }
+        return if (options.size == 1) show(options[0]) else options.any { picked -> whatIf { show(picked) } }
     }
 
     /**
@@ -1990,6 +2035,7 @@ class GameEngine(
     private fun simulateRandomCost(
         step: CostStep.Cards,
         controller: PlayerState,
+        excluding: CardInstance?,
         reserved: List<CardInstance>,
         rest: (() -> Boolean) -> Boolean,
         then: () -> Boolean
@@ -1997,11 +2043,13 @@ class GameEngine(
         val avail = step.pool.filter { c -> reserved.none { it === c } }
         val want = if (step.upTo) minOf(step.count, avail.size) else step.need
         if (avail.size < want) return false
-        val outcomes = randomOutcomes(avail, want, controller, null) ?: listOf(worstRandomPick(avail, want, controller))
+        val outcomes = randomOutcomes(avail, want, controller, excluding) ?: listOf(worstRandomPick(avail, want, controller))
         var payable = false
         for (picked in outcomes) {
             val result = whatIf {
-                estimateMove { picked.forEach { estimateMoveCard(it, step.destination, controller, blind = blindTo(it, controller)) } }
+                estimateMove {
+                    picked.forEach { estimateMoveCard(it, step.destination, controller, blind = blindTo(it, controller), source = excluding) }
+                }
                 // 後のコストを払えなくなる取り方は、払うときも取らない。
                 if (!whatIf { rest { true } }) null else rest(then)
             } ?: continue
@@ -2738,8 +2786,7 @@ class GameEngine(
 
     suspend fun recoverLife(player: PlayerState, amount: Int) {
         if (amount <= 0) return
-        // 何度も大きく回復しても桁あふれ（マイナスのライフ）にならないようにする。
-        player.life = (player.life.toLong() + amount).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        gainLife(player, amount)
         log("${player.name}はライフを${amount}回復した。（${player.life}）", LogKind.RECOVER, player)
         emit(GameEvent(GameEventType.LIFE_RECOVERED, player.index, amount = amount))
     }
@@ -2951,16 +2998,7 @@ class GameEngine(
                 val delta = resolveValue(action.amountSpec, controller, source)
                 val origin = originOf(source, controller)
                 targets.forEachLive(controller) { target ->
-                    // 1回の増減は ±[MAX_VALUE] に収めてあるが、重ねると桁あふれしていた（-1,000,000 を 2,148 回で、
-                    // 攻撃力が約 21 億に跳ねた）。増減の合計も [MAX_STAT_MOD] に収める。
-                    val before = if (action.stat == StatKind.ATK) target.atkMod else target.defMod
-                    val after = (before.toLong() + delta).coerceIn(-MAX_STAT_MOD.toLong(), MAX_STAT_MOD.toLong()).toInt()
-                    when (action.stat) {
-                        StatKind.ATK -> target.atkMod = after
-                        StatKind.DEF -> target.defMod = after
-                    }
-                    // どの効果でいくつ変わったかを残す（「いま何が効いているか」の出どころ）。収めた分を引いた、実際の増減。
-                    target.statChanges += StatChange(action.stat, after - before, origin)
+                    changeStat(target, action.stat, delta, origin)
                     log("${logName(target)}の${action.stat.label}が${delta}変化した。", LogKind.STAT, controller, target)
                 }
             }
@@ -3097,10 +3135,7 @@ class GameEngine(
                 }
                 val origin = originOf(source, controller)
                 targets.forEachLive(controller) {
-                    if (action.kind !in it.turnProtections) {
-                        it.turnProtections.add(action.kind)
-                        origin?.let { o -> it.turnProtectionOrigins[action.kind] = o }
-                    }
+                    grantTurnProtection(it, action.kind, origin)
                     log("${logName(it)}はこのターン${action.kind.label}。", LogKind.RULE, controller, it)
                 }
             }
@@ -3111,8 +3146,7 @@ class GameEngine(
                 }
                 val origin = originOf(source, controller)
                 targets.forEachLive(controller) {
-                    if (!it.attackLockedThisTurn) it.attackLockOrigin = origin
-                    it.attackLockedThisTurn = true
+                    lockAttack(it, origin)
                     log("${logName(it)}はこのターン攻撃できない。", LogKind.RULE, controller, it)
                 }
             }
@@ -3154,9 +3188,7 @@ class GameEngine(
 
             is ExtraSummonAction -> {
                 playersFor(action.who, controller).forEach { player ->
-                    player.normalSummonLimit = (player.normalSummonLimit + action.count.coerceIn(1, MAX_VALUE))
-                        .coerceAtMost(MAX_VALUE)
-                    originOf(source, controller)?.let { player.extraSummonOrigins += it }
+                    addNormalSummons(player, action.count, originOf(source, controller))
                     log("${player.name}はこのターン、通常召喚をもう${action.count}回できる。", LogKind.RULE, player)
                 }
             }
@@ -3169,8 +3201,7 @@ class GameEngine(
                 // 乗せる数は、この処理で扱ったカードを覚え直す前に決める。
                 val amount = resolveValue(action.amountSpec, controller, source).coerceAtLeast(0)
                 targets.forEachLive(controller) { target ->
-                    val key = action.counterId ?: DEFAULT_COUNTER
-                    if (amount > 0) target.counters[key] = (target.counterCount(key) + amount).coerceAtMost(MAX_VALUE)
+                    addCounters(target, action.counterId, amount)
                     log("${logName(target)}に${name}を${amount}個乗せた。", LogKind.COUNTER, controller, target)
                 }
                 lastAffected = targets.cards
@@ -3183,9 +3214,7 @@ class GameEngine(
                 val name = state.master.counterName(action.counterId)
                 val amount = resolveValue(action.amountSpec, controller, source).coerceAtLeast(0)
                 targets.forEachLive(controller) { target ->
-                    val key = action.counterId ?: DEFAULT_COUNTER
-                    val left = (target.counterCount(key) - amount).coerceAtLeast(0)
-                    if (left == 0) target.counters.remove(key) else target.counters[key] = left
+                    removeCounters(target, action.counterId, amount)
                     log("${logName(target)}から${name}を取り除いた。", LogKind.COUNTER, controller, target)
                 }
                 lastAffected = targets.cards
@@ -3218,6 +3247,62 @@ class GameEngine(
                 }
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 手順が盤面に残すもの（効果の処理 [applyAction] と見積もり [estimateStep] が同じ関数で変える）
+    // -----------------------------------------------------------------------
+
+    /** [target] の攻撃力・守備力を [delta] 変える（発動した効果による増減）。 */
+    private fun changeStat(target: CardInstance, stat: StatKind, delta: Int, origin: EffectOrigin?) {
+        // 1回の増減は ±[MAX_VALUE] に収めてあるが、重ねると桁あふれしていた（-1,000,000 を 2,148 回で、
+        // 攻撃力が約 21 億に跳ねた）。増減の合計も [MAX_STAT_MOD] に収める。
+        val before = if (stat == StatKind.ATK) target.atkMod else target.defMod
+        val after = (before.toLong() + delta).coerceIn(-MAX_STAT_MOD.toLong(), MAX_STAT_MOD.toLong()).toInt()
+        when (stat) {
+            StatKind.ATK -> target.atkMod = after
+            StatKind.DEF -> target.defMod = after
+        }
+        // どの効果でいくつ変わったかを残す（「いま何が効いているか」の出どころ）。収めた分を引いた、実際の増減。
+        target.statChanges += StatChange(stat, after - before, origin)
+    }
+
+    /** [target] に、そのターンだけの耐性 [kind] を与える。 */
+    private fun grantTurnProtection(target: CardInstance, kind: ProtectionKind, origin: EffectOrigin?) {
+        if (kind in target.turnProtections) return
+        target.turnProtections.add(kind)
+        origin?.let { target.turnProtectionOrigins[kind] = it }
+    }
+
+    /** [target] の攻撃を、そのターン封じる。 */
+    private fun lockAttack(target: CardInstance, origin: EffectOrigin?) {
+        if (!target.attackLockedThisTurn) target.attackLockOrigin = origin
+        target.attackLockedThisTurn = true
+    }
+
+    /** [target] にカウンター（[counterId]。null なら種類なし）を [amount] 個乗せる。 */
+    private fun addCounters(target: CardInstance, counterId: String?, amount: Int) {
+        val key = counterId ?: DEFAULT_COUNTER
+        if (amount > 0) target.counters[key] = (target.counterCount(key) + amount).coerceAtMost(MAX_VALUE)
+    }
+
+    /** [target] からカウンターを [amount] 個取り除く。 */
+    private fun removeCounters(target: CardInstance, counterId: String?, amount: Int) {
+        val key = counterId ?: DEFAULT_COUNTER
+        val left = (target.counterCount(key) - amount).coerceAtLeast(0)
+        if (left == 0) target.counters.remove(key) else target.counters[key] = left
+    }
+
+    /** [player] の、このターンの通常召喚の回数を [count] 回増やす。 */
+    private fun addNormalSummons(player: PlayerState, count: Int, origin: EffectOrigin?) {
+        player.normalSummonLimit = (player.normalSummonLimit + count.coerceIn(1, MAX_VALUE)).coerceAtMost(MAX_VALUE)
+        origin?.let { player.extraSummonOrigins += it }
+    }
+
+    /** [player] のライフを [amount] 回復する（桁あふれしない）。 */
+    private fun gainLife(player: PlayerState, amount: Int) {
+        // 何度も大きく回復しても桁あふれ（マイナスのライフ）にならないようにする。
+        player.life = (player.life.toLong() + amount).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     // =======================================================================
@@ -3935,30 +4020,52 @@ class GameEngine(
     }
 
     /**
-     * 見積もりの盤面で [card] を [to] へ動かす（[moveForCost]）。[controller] が何のカードか知らないカード（[blind] なら
-     * 必ず）は、身代わりにしてから動かす。動かしたカード（身代わりなら身代わり）を返す。
+     * 見積もりの盤面で [card] を [to] へ動かす（[relocate]）。[controller] が何のカードか知らないカード（[blind] なら
+     * 必ず）は、身代わりにしてから動かす。動いた出来事は、このターンの出来事に足す（[estimateEvents]）。動かしたカード
+     * （身代わりなら身代わり）を返す。
      */
-    private fun estimateMoveCard(card: CardInstance, to: MoveDestination, controller: PlayerState, blind: Boolean = false): CardInstance {
+    private fun estimateMoveCard(
+        card: CardInstance,
+        to: MoveDestination,
+        controller: PlayerState,
+        blind: Boolean = false,
+        source: CardInstance? = null
+    ): CardInstance {
         val moving = if (blind || !state.mayKnow(card, controller.index)) standInFor(card) else card
-        moveForCost(moving, to)
+        estimateEvents(relocate(moving, to), controller, source)
         return moving
     }
 
     /**
-     * 見積もりで、[player] のデッキの上から1枚を手札に加える（[takeTopToHand]）。デッキの上は誰にも見えないので、引く
-     * カードは身代わりにする。デッキから抜けるのは、決まった順（uid）の1枚。
+     * 見積もりの盤面で起きた出来事を、このターンの出来事（[GameState.eventsThisTurn]）に足す。後の手順・場合分けの
+     * 「〜したターン」の【条件】が読む（効果の処理では [emitEach] が足す）。原因は、その効果（[runClause] と同じ）。
+     * 「もしも」を出ると消える（[whatIf]）。
      */
-    private fun estimateDrawOne(player: PlayerState) {
-        val victim = player.deck.minByOrNull { it.uid } ?: return
+    private fun estimateEvents(events: List<GameEvent>, controller: PlayerState, source: CardInstance?) {
+        if (events.isEmpty()) return
+        state.eventsThisTurn += events.map {
+            if (it.cause != EventCause.UNKNOWN) it
+            else it.copy(cause = EventCause.EFFECT, causePlayer = controller.index, sourceCard = it.sourceCard ?: source)
+        }
+    }
+
+    /**
+     * 見積もりで、[player] のデッキの上から1枚を手札に加える（[takeTopToHand]）。デッキの上は誰にも見えないので、引く
+     * カードは身代わりにする。デッキから抜けるのは、決まった順（uid）の1枚。引いたカード（身代わり）を返す。
+     */
+    private fun estimateDrawOne(player: PlayerState): CardInstance? {
+        val victim = player.deck.minByOrNull { it.uid } ?: return null
         val stand = standInFor(victim)
         player.deck.remove(stand)
         player.deck.add(0, stand)
-        takeTopToHand(player)
+        return takeTopToHand(player)
     }
 
     /** 見積もりで、[player] のデッキの上から [n] 枚を墓地へ送る（中身は分からない。[estimateDrawOne] と同じ決まり）。 */
-    private fun estimateMill(player: PlayerState, n: Int, controller: PlayerState) {
-        player.deck.sortedBy { it.uid }.take(n).forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = true) }
+    private fun estimateMill(player: PlayerState, n: Int, controller: PlayerState, source: CardInstance?) {
+        player.deck.sortedBy { it.uid }.take(n).forEach {
+            estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = true, source = source)
+        }
     }
 
     /** コスト [costs] を払い、[units] を順に処理したら、最後まで処理できるか（「もしも」の盤面で見る）。 */
@@ -4025,9 +4132,13 @@ class GameEngine(
         controller: PlayerState,
         source: CardInstance?,
         then: () -> Boolean
-    ): Boolean = estimateSteps(
-        clause.actions, optionalPositions(clause.actions.size, clause.optionalSteps, clause.linkedSteps), 0, controller, source
-    ) { estimateBranches(clause, controller, source, then) }
+    ): Boolean {
+        // 「直前の処理で扱ったカード」は、効果ごとに数え直す（[runClauseInner] と同じ。いつも「もしも」の盤面の中）。
+        lastAffected = emptyList()
+        return estimateSteps(
+            clause.actions, optionalPositions(clause.actions.size, clause.optionalSteps, clause.linkedSteps), 0, controller, source
+        ) { estimateBranches(clause, controller, source, then) }
+    }
 
     /** 「〜することができる」と書かれた手順の番号。見積もりでは、しないものとして見る（足りなくても発動できる）。 */
     private fun optionalPositions(size: Int, optionalSteps: List<Int>, linkedSteps: List<Int>): Set<Int> =
@@ -4072,6 +4183,9 @@ class GameEngine(
 
         /** ランダムな取り方ごとの続け方（[randomOutcomes]）。 */
         class AllOf(val options: List<(() -> Boolean) -> Boolean>) : EstimateStep
+
+        /** 決着がつく（ライフが0になる）。残りの手順は処理しないので、そこで最後まで処理できたことになる。 */
+        object Finished : EstimateStep
     }
 
     // -----------------------------------------------------------------------
@@ -4177,6 +4291,7 @@ class GameEngine(
             when (val step = estimateStep(action, position, controller, source)) {
                 null -> return false
                 EstimateStep.Done -> Unit
+                EstimateStep.Finished -> return true
                 is EstimateStep.Choices -> {
                     val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
                     return if (step.options.size == 1) step.options[0](rest)
@@ -4218,7 +4333,12 @@ class GameEngine(
                 val n = count(action.countSpec) ?: return EstimateStep.Done
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
-                moved { players.forEach { p -> repeat(n) { estimateDrawOne(p) } } }
+                moved {
+                    players.forEach { p ->
+                        val drawn = (0 until n).mapNotNull { estimateDrawOne(p) }
+                        estimateEvents(listOf(GameEvent(GameEventType.CARD_DRAWN, p.index, amount = n, cards = drawn)), controller, source)
+                    }
+                }
                 return EstimateStep.Done
             }
 
@@ -4237,7 +4357,9 @@ class GameEngine(
                     for (outcomes in perPlayer) combos = combos.flatMap { taken -> outcomes.map { taken + it } }
                     if (combos.size > MAX_RANDOM_OUTCOMES) combos = listOf(players.flatMap { p -> worstRandomPick(p.hand.toList(), n, controller) })
                     fun discard(picked: List<CardInstance>): Boolean {
-                        estimateMove { picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = blindTo(it, controller)) } }
+                        estimateMove {
+                            picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = blindTo(it, controller), source = source) }
+                        }
                         return true
                     }
                     if (combos.size == 1) return if (discard(combos[0])) EstimateStep.Done else null
@@ -4249,7 +4371,7 @@ class GameEngine(
                     players.forEach { p ->
                         val order = if (p === controller) p.hand.filter { it !== source }.asReversed() + p.hand.filter { it === source }
                         else estimateOrder(p.hand.toList(), controller)
-                        order.take(n).forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller) }
+                        order.take(n).forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, source = source) }
                     }
                 }
                 return EstimateStep.Done
@@ -4260,7 +4382,7 @@ class GameEngine(
                 val n = count(action.countSpec) ?: return EstimateStep.Done
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
-                moved { players.forEach { p -> estimateMill(p, n, controller) } }
+                moved { players.forEach { p -> estimateMill(p, n, controller, source) } }
                 return EstimateStep.Done
             }
 
@@ -4297,10 +4419,17 @@ class GameEngine(
                 if (!move) return EstimateStep.Done
                 fun summon(picked: List<CardInstance>): Boolean {
                     estimateMove {
+                        val summoned = mutableListOf<CardInstance>()
                         picked.forEach { target ->
                             val zone = destination.freeMonsterZones().firstOrNull() ?: return@forEach
-                            putIntoMonsterZone(target, destination, zone, source)
+                            val from = putIntoMonsterZone(target, destination, zone, source)
+                            summoned += target
+                            estimateEvents(listOf(
+                                GameEvent(GameEventType.SPECIAL_SUMMONED, destination.index, target, from = from?.zone),
+                                GameEvent(GameEventType.SUMMONED, destination.index, target, from = from?.zone)
+                            ), controller, source)
                         }
+                        lastAffected = summoned
                     }
                     return true
                 }
@@ -4338,13 +4467,141 @@ class GameEngine(
                 return EstimateStep.Choices(listOf { rest: () -> Boolean -> activateFrom(0, rest) })
             }
 
+            // ここからは、カードを動かさない手順。後の手順の数・場合分けの【条件】は、これを済ませた盤面で読む（ライフ・
+            // カウンター・攻撃力・表示形式・耐性・制限・このターンの出来事・「直前に扱ったカード」）。カードを動かす手順しか
+            // 盤面に映していなかったので、「カウンターを2つ乗せ、その数だけドロー」「1000ダメージを受け、ライフ1000以下なら
+            // 3枚ドロー」が一覧に出てデッキが尽き、「見せたカードを特殊召喚する」は一覧に出なかった（レビュー b5 の F6-1）。
+            // 変え方は、効果の処理と同じ関数（[changeStat]・[addCounters] など）。
+
+            // ライフが0になれば、そこで決着がつき、残りの手順は処理しない（[dealDamage]）。
+            is DamageAction -> {
+                if (!move) return EstimateStep.Done
+                val amount = count(action.amountSpec) ?: return EstimateStep.Done
+                if (amount <= 0) return EstimateStep.Done
+                var ended = false
+                estimateMove {
+                    for (p in playersFor(action.who, controller)) {
+                        p.life -= amount
+                        if (p.life <= 0) {
+                            ended = true
+                            break
+                        }
+                        estimateEvents(listOf(GameEvent(GameEventType.DAMAGE_TAKEN, p.index, null, amount = amount)), controller, source)
+                    }
+                }
+                return if (ended) EstimateStep.Finished else EstimateStep.Done
+            }
+
+            is RecoverAction -> {
+                if (!move) return EstimateStep.Done
+                val amount = count(action.amountSpec) ?: return EstimateStep.Done
+                if (amount <= 0) return EstimateStep.Done
+                estimateMove {
+                    playersFor(action.who, controller).forEach { p ->
+                        gainLife(p, amount)
+                        estimateEvents(listOf(GameEvent(GameEventType.LIFE_RECOVERED, p.index, amount = amount)), controller, source)
+                    }
+                }
+                return EstimateStep.Done
+            }
+
+            // カウンターは、乗せる・取り除く相手がいなくても発動できる（対象の数は求めない）。
+            is AddCounterAction, is RemoveCounterAction -> {
+                if (!move) return EstimateStep.Done
+                val scope = if (action is AddCounterAction) action.scope else (action as RemoveCounterAction).scope
+                val pool = candidates(scope, controller, source).filter { canHandle(action, it, controller) }
+                val handled = handledCount(scope, pool.size, controller, source)
+                fun apply(picked: List<CardInstance>): Boolean {
+                    // 乗せる数は、この処理で扱ったカードを覚え直す前に決める（[applyAction] と同じ）。
+                    val amount = when (action) {
+                        is AddCounterAction -> count(action.amountSpec)
+                        is RemoveCounterAction -> count(action.amountSpec)
+                        else -> null
+                    } ?: return true
+                    estimateMove {
+                        picked.forEach {
+                            if (action is AddCounterAction) addCounters(it, action.counterId, amount)
+                            else removeCounters(it, (action as RemoveCounterAction).counterId, amount)
+                        }
+                    }
+                    lastAffected = picked
+                    return true
+                }
+                if (scope.selection == SelectionMode.RANDOM) return estimateRandom(pool, handled, controller, source, ::apply)
+                apply(estimateOrder(pool, controller).take(handled))
+                return EstimateStep.Done
+            }
+
+            is RevealAction -> {
+                if (!move) return EstimateStep.Done
+                val scope = action.scope
+                val pool = revealPool(scope, controller, source, forCost = false)
+                val all = scope.selfOnly || scope.selection == SelectionMode.ALL
+                val n = minOf(if (all) pool.size else effectiveCount(scope, controller, source), pool.size)
+                fun show(picked: List<CardInstance>): Boolean {
+                    // 見せるカードが無ければ、「直前に扱ったカード」は変わらない（[reveal]）。
+                    if (picked.isEmpty()) return true
+                    estimateMove {
+                        // 発動する人が今は知らないカード（相手の手札など）は、見せたあとも、見積もりでは中身を読まない。
+                        val shown = picked.map { if (state.mayKnow(it, controller.index)) it else standInFor(it) }
+                        when (action.duration) {
+                            RevealDuration.MOMENT -> Unit
+                            RevealDuration.TURN -> shown.forEach { it.revealedUntilTurn = maxOf(it.revealedUntilTurn, state.turn) }
+                            RevealDuration.PERMANENT -> shown.forEach { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
+                        }
+                        lastAffected = shown
+                        estimateEvents(shown.map { card ->
+                            GameEvent(GameEventType.REVEALED, locate(card)?.player?.index ?: controller.index, card)
+                        }, controller, source)
+                    }
+                    return true
+                }
+                when {
+                    all -> show(pool)
+                    n <= 0 -> Unit
+                    scope.selection == SelectionMode.RANDOM -> return estimateRandom(pool, n, controller, source, ::show)
+                    else -> show(estimateOrder(pool, controller).take(n))
+                }
+                return EstimateStep.Done
+            }
+
+            is RestrictAction -> {
+                val until = when (action.duration) {
+                    RestrictionDuration.THIS_TURN -> state.turn
+                    RestrictionDuration.NEXT_TURN -> state.turn + 1
+                }
+                moved {
+                    playersFor(action.who, controller).forEach { player ->
+                        addRestriction(player, action.kind, action.filters, action.except, until, originOf(source, controller))
+                    }
+                }
+                return EstimateStep.Done
+            }
+
+            is PermitAction -> {
+                val until = when (action.duration) {
+                    RestrictionDuration.THIS_TURN -> state.turn
+                    RestrictionDuration.NEXT_TURN -> state.turn + 1
+                }
+                moved {
+                    playersFor(action.who, controller).forEach { player ->
+                        player.permissions.add(PlayPermission(action.kind, action.filters, action.except, until, originOf(source, controller)))
+                    }
+                }
+                return EstimateStep.Done
+            }
+
+            is ExtraSummonAction -> {
+                moved { playersFor(action.who, controller).forEach { addNormalSummons(it, action.count, originOf(source, controller)) } }
+                return EstimateStep.Done
+            }
+
             else -> Unit
         }
         val scope = scopeOf(action) ?: return EstimateStep.Done
         val needed = requiredCount(scope, controller, source)
         val pool = candidates(scope, controller, source).filter { canHandle(action, it, controller) }
         if (pool.size < needed) return null
-        if (!movesCards(action)) return EstimateStep.Done
         // セットする・表で置くなら、その数だけ自分の魔法・罠ゾーンの空きが要る。
         if ((action is SetSpellTrapAction || action is PlaceSpellTrapAction) && needed > controller.freeSpellTrapZones().size) return null
         if (!move) return EstimateStep.Done
@@ -4352,36 +4609,60 @@ class GameEngine(
         // ランダムに取るカードは、どれを取っても通ることを求める（[estimateRandom]）。取ったカードがデッキのものなら、
         // 何のカードかは分からない（着いた先で身代わり）。
         if (scope.selection == SelectionMode.RANDOM) {
-            return estimateRandom(pool, handled, controller, source) { picked -> estimatePicked(action, picked, controller, random = true) }
+            return estimateRandom(pool, handled, controller, source) { picked -> estimatePicked(action, picked, controller, source, random = true) }
         }
         // 選ぶ順は [estimateOrder]（デッキ・見えないカードは並びや中身で選ばない）。何のカードか分からないものは、
         // 着いた先で身代わりになる（[estimateMoveCard]）。
-        estimatePicked(action, estimateOrder(pool, controller).take(handled), controller, random = false)
+        estimatePicked(action, estimateOrder(pool, controller).take(handled), controller, source, random = false)
         return EstimateStep.Done
     }
 
     /**
-     * カードを動かす手順 [action] で取ったカード [picked] を、見積もりの盤面で動かす。何のカードか [controller] が知らない
-     * もの（[random] ならデッキのカードも）は、身代わりにして動かす（[estimateMoveCard]）。
+     * 対象を取る手順 [action] で取ったカード [picked] を、見積もりの盤面で処理する（[applyAction] と同じ変え方・同じ
+     * 「直前に扱ったカード」）。動かすカードのうち、何のカードか [controller] が知らないもの（[random] ならデッキの
+     * カードも）は、身代わりにして動かす（[estimateMoveCard]）。
      */
-    private fun estimatePicked(action: Action, picked: List<CardInstance>, controller: PlayerState, random: Boolean): Boolean {
+    private fun estimatePicked(
+        action: Action,
+        picked: List<CardInstance>,
+        controller: PlayerState,
+        source: CardInstance?,
+        random: Boolean
+    ): Boolean {
         fun blind(card: CardInstance) = random && blindTo(card, controller)
+        fun move(to: MoveDestination) {
+            lastAffected = picked.map { estimateMoveCard(it, to, controller, blind(it), source) }
+        }
         estimateMove {
             when (action) {
                 is SetSpellTrapAction, is PlaceSpellTrapAction -> picked.forEach { card ->
                     val zone = controller.freeSpellTrapZones().firstOrNull() ?: return@forEach
                     putIntoSpellTrapZone(card, controller, zone, faceDown = action is SetSpellTrapAction)
                 }
-                is DestroyAction -> picked.forEach {
+                is DestroyAction -> lastAffected = picked.map {
                     val card = if (state.mayKnow(it, controller.index) && !blind(it)) it else standInFor(it)
-                    if (!survivesDestruction(card, byBattle = false)) moveForCost(card, MoveDestination.GRAVEYARD)
+                    val loc = locate(card)
+                    if (loc != null && !survivesDestruction(card, byBattle = false)) {
+                        val wasOnField = loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE
+                        val hidden = isHidden(card)
+                        val moved = relocate(card, MoveDestination.GRAVEYARD)
+                        if (wasOnField || moved.isNotEmpty()) {
+                            estimateEvents(listOf(GameEvent(GameEventType.DESTROYED, loc.player.index, card, cardHidden = hidden, from = loc.zone)) + moved, controller, source)
+                        }
+                    }
+                    card
                 }
-                is BanishAction -> picked.forEach { estimateMoveCard(it, MoveDestination.BANISHED, controller, blind(it)) }
-                is ToHandAction -> picked.forEach { estimateMoveCard(it, MoveDestination.HAND, controller, blind(it)) }
-                is ToGraveAction -> picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind(it)) }
-                is ToDeckAction -> picked.forEach {
-                    estimateMoveCard(it, if (action.toBottom) MoveDestination.DECK_BOTTOM else MoveDestination.DECK_TOP, controller, blind(it))
+                is BanishAction -> move(MoveDestination.BANISHED)
+                is ToHandAction -> move(MoveDestination.HAND)
+                is ToGraveAction -> move(MoveDestination.GRAVEYARD)
+                is ToDeckAction -> move(if (action.toBottom) MoveDestination.DECK_BOTTOM else MoveDestination.DECK_TOP)
+                is ModifyStatAction -> {
+                    val delta = resolveValue(action.amountSpec, controller, source)
+                    picked.forEach { changeStat(it, action.stat, delta, originOf(source, controller)) }
                 }
+                is ChangePositionAction -> picked.forEach { applyPosition(it, action.position) }
+                is GrantProtectionAction -> picked.forEach { grantTurnProtection(it, action.kind, originOf(source, controller)) }
+                is PreventAttackAction -> picked.forEach { lockAttack(it, originOf(source, controller)) }
                 else -> Unit
             }
         }
@@ -4420,8 +4701,14 @@ class GameEngine(
         // 満たせなければ何も起きずに効果が続く（[runMaterialSummon]）。
         if (!meetsMaterial(action, chosen, need)) return true
         estimateMove {
-            chosen.forEach { moveForCost(it, action.destination) }
-            controller.freeMonsterZones().firstOrNull()?.let { putIntoMonsterZone(target, controller, it, source) }
+            chosen.forEach { estimateMoveCard(it, action.destination, controller, source = source) }
+            controller.freeMonsterZones().firstOrNull()?.let { zone ->
+                val from = putIntoMonsterZone(target, controller, zone, source)
+                estimateEvents(listOf(
+                    GameEvent(GameEventType.SPECIAL_SUMMONED, controller.index, target, from = from?.zone),
+                    GameEvent(GameEventType.SUMMONED, controller.index, target, from = from?.zone)
+                ), controller, source)
+            }
         }
         return true
     }
@@ -7368,19 +7655,27 @@ class GameEngine(
     /**
      * [block] を「もしも」の盤面で動かす。中で書き換えたカードや盤面の状態（Compose の状態）は、
      * 終わると全て元に戻る（入れ子のスナップショットに書き、反映せずに捨てる）。
-     * スナップショットの外にあるもの（このターンの出来事の記録など）は、[block] の側で戻すこと。
+     * スナップショットの外にあるもののうち、このターンの出来事の記録（[GameState.eventsThisTurn]。足した分を捨てる）と
+     * 「直前に扱ったカード」の覚え（[affected]・[lastHandled]）は、ここで戻す（見積もりが手順ごとに書き換える）。
+     * ほかのものは、[block] の側で戻すこと。
      *
      * 描画中のように読むだけのスナップショットの中からは入れ子の書き込みが作れないので、その場合は外へ出て行う。
      */
     private fun <R> whatIf(block: () -> R): R {
         if (Snapshot.current.readOnly) return Snapshot.global { whatIf(block) }
         val sandbox = Snapshot.takeMutableSnapshot()
+        val eventsBefore = state.eventsThisTurn.size
+        val outerAffected = affected
+        val outerHandled = lastHandled
         // 「もしも」の盤面は、外で覚えた永続効果と同じとは限らない。入るときも出るときも覚え直す。
         forgetQueryMemo()
         try {
             return sandbox.enter(block)
         } finally {
             sandbox.dispose()
+            while (state.eventsThisTurn.size > eventsBefore) state.eventsThisTurn.removeAt(state.eventsThisTurn.lastIndex)
+            affected = outerAffected
+            lastHandled = outerHandled
             forgetQueryMemo()
         }
     }
