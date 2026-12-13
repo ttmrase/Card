@@ -1911,8 +1911,11 @@ class GameEngine(
      * おくこと。後のコストの量と候補は、前のコストを払った盤面で読む（[payCostsInner] と同じ）。[move] が false なのは、
      * コストが1つだけのとき（後に読むものが無い）。
      *
-     * 自分で選ぶカードは「後のコストでも使えるカード」をなるべく残すように取る（[pickForStep]）。
-     * [reserved] は最初から使えないカード（特殊召喚するために選んであるモンスター）。
+     * 自分で選ぶカードは「後のコストでも使えるカード」をなるべく残すように取る（[pickForStep]）。ランダムに取るカードは
+     * 選べないので、どれを取っても（後のコストを払えなくなる取り方は、払うときも取らない：[randomCostCards]）続きが通る
+     * ことを求める（[simulateRandomCost]）。
+     * [reserved] は最初から使えないカード（特殊召喚するために選んであるモンスター）。払い終えたら [then]（続く効果の
+     * 見積もり）を見る。
      */
     private fun simulateCosts(
         costs: List<Cost>,
@@ -1921,9 +1924,22 @@ class GameEngine(
         reserved: List<CardInstance>,
         move: Boolean = true,
         /** 後の効果の手順が使うカード（[wantedByEffect]）。選べるなら、コストではこれを取らない。 */
-        wanted: Set<CardInstance> = emptySet()
+        wanted: Set<CardInstance> = emptySet(),
+        then: () -> Boolean = { true }
+    ): Boolean = simulateCostsFrom(costs, 0, controller, excluding, reserved, move, wanted, then)
+
+    private fun simulateCostsFrom(
+        costs: List<Cost>,
+        from: Int,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        reserved: List<CardInstance>,
+        move: Boolean,
+        wanted: Set<CardInstance>,
+        then: () -> Boolean
     ): Boolean {
-        for ((position, cost) in costs.withIndex()) {
+        for (position in from until costs.size) {
+            val cost = costs[position]
             val step = costStep(cost, controller, excluding) ?: return false
             if (step === NO_STEP) continue
             val later = costs.subList(position + 1, costs.size)
@@ -1935,6 +1951,11 @@ class GameEngine(
                 }
 
                 is CostStep.Cards -> {
+                    if (step.random && move && !step.keeps) {
+                        return simulateRandomCost(step, controller, reserved, { done ->
+                            simulateCostsFrom(costs, position + 1, controller, excluding, reserved, true, wanted, done)
+                        }, then)
+                    }
                     val picked = pickForStep(step, controller, excluding, reserved, later, wanted) ?: return false
                     // デッキの上から取るカードと、何のカードか発動する人が知らないカードは、身代わりにして動かす（[estimateMoveCard]）。
                     if (move && picked.isNotEmpty()) {
@@ -1958,7 +1979,36 @@ class GameEngine(
                 }
             }
         }
-        return true
+        return then()
+    }
+
+    /**
+     * ランダムに取るコスト [step] の見積もり。取り方（[randomOutcomes]）ごとに「もしも」の盤面で取り、後のコストを払えない
+     * 取り方は飛ばす（払うときも取らない：[randomCostCards]）。払える取り方が1つ以上あり、そのどれでも続き（[rest] に
+     * [then] を渡したもの：後のコストと効果）が通れば、払えて最後まで処理できる。
+     */
+    private fun simulateRandomCost(
+        step: CostStep.Cards,
+        controller: PlayerState,
+        reserved: List<CardInstance>,
+        rest: (() -> Boolean) -> Boolean,
+        then: () -> Boolean
+    ): Boolean {
+        val avail = step.pool.filter { c -> reserved.none { it === c } }
+        val want = if (step.upTo) minOf(step.count, avail.size) else step.need
+        if (avail.size < want) return false
+        val outcomes = randomOutcomes(avail, want, controller, null) ?: listOf(worstRandomPick(avail, want, controller))
+        var payable = false
+        for (picked in outcomes) {
+            val result = whatIf {
+                estimateMove { picked.forEach { estimateMoveCard(it, step.destination, controller, blind = blindTo(it, controller)) } }
+                // 後のコストを払えなくなる取り方は、払うときも取らない。
+                if (!whatIf { rest { true } }) null else rest(then)
+            } ?: continue
+            payable = true
+            if (!result) return false
+        }
+        return payable
     }
 
     /**
@@ -3850,7 +3900,8 @@ class GameEngine(
      * 終われば戻る）。持ち主は同じ。
      */
     private fun standInFor(card: CardInstance): CardInstance {
-        val loc = locate(card) ?: return card
+        // 覚えた場所（[locate]）は、同じ動かし方の中で前のカードが動くとずれるので、いまの場所を求める。
+        val loc = state.locationOf(card) ?: return card
         val stand = CardInstance("\u0000stand-in-${++standInCount}", STAND_IN)
         stand.ownerIndex = if (card.ownerIndex in state.players.indices) card.ownerIndex else loc.player.index
         when (loc.zone) {
@@ -3927,8 +3978,9 @@ class GameEngine(
         whatIf {
             val wanted = if (costs.isEmpty()) emptySet() else wantedByEffect(units, controller, source)
             // 出すモンスターを仮に決めて見積もっているなら、それはコストに使えない（[canPayCostsPlain] と同じ）。
-            simulateCosts(costs, controller, source, listOfNotNull(levelContext), wanted = wanted) &&
+            simulateCosts(costs, controller, source, listOfNotNull(levelContext), wanted = wanted) {
                 estimateUnits(units, 0, controller, source) { true }
+            }
         }
     }
 
@@ -3961,7 +4013,7 @@ class GameEngine(
             if (!conditionsMet(unit.conditions, controller, source)) return next()
             if (unit.costs.isNotEmpty()) {
                 if (!whatIf { simulateCosts(unit.costs, controller, source, emptyList()) }) return next()
-                simulateCosts(unit.costs, controller, source, emptyList())
+                return simulateCosts(unit.costs, controller, source, emptyList()) { estimateClause(unit.clause, controller, source, next) }
             }
         }
         return estimateClause(unit.clause, controller, source, next)
@@ -4008,12 +4060,104 @@ class GameEngine(
         }
     }
 
-    /** 手順を1つ見た結果：もう済ませた（[Done]）か、プレイヤーの選び方で分かれる（[Choices]：どれか1つで続きが通ればよい）。 */
+    /**
+     * 手順を1つ見た結果：もう済ませた（[Done]）か、プレイヤーの選び方で分かれる（[Choices]：どれか1つで続きが通ればよい）か、
+     * ランダムに分かれる（[AllOf]：どれになっても続きが通らなければならない）。
+     */
     private sealed interface EstimateStep {
         object Done : EstimateStep
 
         /** 選び方ごとの続け方。それぞれ、盤面を動かしてから、受け取った続き（後の手順）を見る。 */
         class Choices(val options: List<(() -> Boolean) -> Boolean>) : EstimateStep
+
+        /** ランダムな取り方ごとの続け方（[randomOutcomes]）。 */
+        class AllOf(val options: List<(() -> Boolean) -> Boolean>) : EstimateStep
+    }
+
+    // -----------------------------------------------------------------------
+    // ランダムに取るカードの見積もり
+    //
+    // ランダムに取る（コスト・手順・ランダムに捨てる）カードは、誰も選ばない。払う・処理するときは本当にランダムに取るので、
+    // 見積もりは「どれを取っても最後まで処理できる」ことを求める。それまでは、選ぶときと同じく都合のよい1つ（デッキ・手札を
+    // 残す取り方）で見ていたので、手札1枚・デッキ1枚で「手札・デッキからランダムに1枚墓地へ送り、1枚ドローする」が
+    // いつも一覧に出て、半分ほどデッキが尽きて負けていた（レビュー b5 の F6-2）。
+    // -----------------------------------------------------------------------
+
+    /** ランダムな取り方を、いくつまで1つずつ確かめるか。多ければ、いちばん悪そうな1つ（[worstRandomPick]）で見る。 */
+    private val MAX_RANDOM_OUTCOMES = 12
+
+    /**
+     * [pool] からランダムに [want] 枚を取る取り方（見積もりは、どれでも通ることを求める）。入れ替えても見積もりの変わらない
+     * カードは1つにまとめる：何のカードか分からないもの（[blindTo]：同じプレイヤーの同じ領域。着いた先で身代わりになる）と、
+     * 手札・墓地・除外ゾーンにある同じカード（カウンターも無く、「直前に扱ったカード」などで指されていないもの）。
+     * 取り方が [MAX_RANDOM_OUTCOMES] より多ければ null。
+     */
+    private fun randomOutcomes(pool: List<CardInstance>, want: Int, controller: PlayerState, source: CardInstance?): List<List<CardInstance>>? {
+        if (want <= 0) return listOf(emptyList())
+        if (want >= pool.size) return listOf(pool)
+        val named = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>()).also { set ->
+            set += lastHandled
+            set += affected
+            listOfNotNull(source, levelContext, summonReserve, currentTrigger?.card, currentTrigger?.sourceCard).forEach { set += it }
+        }
+        val classes = LinkedHashMap<Any, MutableList<CardInstance>>()
+        for (card in pool) {
+            val loc = locate(card)
+            val key: Any = when {
+                blindTo(card, controller) -> listOf("blind", loc?.player?.index, loc?.zone)
+                loc == null || card in named || card.counters.isNotEmpty() ||
+                    loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE -> card
+                else -> listOf("same", loc.player.index, loc.zone, card.card.id, card.card.name)
+            }
+            classes.getOrPut(key) { mutableListOf() } += card
+        }
+        val groups = classes.entries.map { (key, members) ->
+            if (key is List<*> && key.firstOrNull() == "blind") members.sortedBy { it.uid } else members
+        }
+        // 各まとまりから何枚取るか（合計 [want]）の組み合わせ。
+        val outcomes = mutableListOf<List<CardInstance>>()
+        fun walk(i: Int, left: Int, taken: List<CardInstance>): Boolean {
+            if (left == 0) {
+                outcomes += taken
+                return outcomes.size <= MAX_RANDOM_OUTCOMES
+            }
+            if (i == groups.size) return true
+            val room = groups.drop(i + 1).sumOf { it.size }
+            for (k in minOf(left, groups[i].size) downTo maxOf(0, left - room)) {
+                if (!walk(i + 1, left - k, taken + groups[i].take(k))) return false
+            }
+            return true
+        }
+        return if (walk(0, want, emptyList())) outcomes else null
+    }
+
+    /**
+     * 取り方が多すぎるときの、いちばん悪そうな取り方：デッキと何のカードか分からないものから、次に手札から取る（後のドロー・
+     * 捨てる分を残すとは見込まない）。
+     */
+    private fun worstRandomPick(pool: List<CardInstance>, want: Int, controller: PlayerState): List<CardInstance> {
+        fun rank(card: CardInstance) = when {
+            blindTo(card, controller) -> 0
+            locate(card)?.zone == ZoneType.HAND -> 1
+            else -> 2
+        }
+        return estimateOrder(pool, controller).sortedBy { rank(it) }.take(want)
+    }
+
+    /**
+     * ランダムに [want] 枚を [pool] から取る手順の見積もり。取り方が1つなら [apply] して [Done]、いくつもあれば
+     * それぞれを続きと一緒に見る [AllOf]。[apply] が false なら最後まで処理できない（null）。
+     */
+    private fun estimateRandom(
+        pool: List<CardInstance>,
+        want: Int,
+        controller: PlayerState,
+        source: CardInstance?,
+        apply: (List<CardInstance>) -> Boolean
+    ): EstimateStep? {
+        val outcomes = randomOutcomes(pool, want, controller, source) ?: listOf(worstRandomPick(pool, want, controller))
+        if (outcomes.size == 1) return if (apply(outcomes[0])) EstimateStep.Done else null
+        return EstimateStep.AllOf(outcomes.map { picked -> { rest: () -> Boolean -> apply(picked) && rest() } })
     }
 
     /** 手順 [actions] を [from] 番目から順に見積もり、済んだら [then] を見る。 */
@@ -4037,6 +4181,11 @@ class GameEngine(
                     val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
                     return if (step.options.size == 1) step.options[0](rest)
                     else step.options.any { option -> whatIf { option(rest) } }
+                }
+                is EstimateStep.AllOf -> {
+                    val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
+                    return if (step.options.size == 1) step.options[0](rest)
+                    else step.options.all { option -> whatIf { option(rest) } }
                 }
             }
         }
@@ -4077,8 +4226,25 @@ class GameEngine(
                 val n = count(action.countSpec) ?: return EstimateStep.Done
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.hand.size }) return null
-                // 捨てるのは選んだ・ランダムな手札。自分が選ぶなら、発動するカード自身は、ほかが無いときだけ。相手が選ぶ・
-                // 相手の手札なら、何を捨てたかは分からない（[estimateMoveCard]）。
+                if (!move) return EstimateStep.Done
+                // ランダムに捨てる手札は誰も選ばない：どれを捨てても通ることを求める（[randomOutcomes]）。2人とも捨てるなら、
+                // それぞれの取り方の組み合わせ。
+                if (action.random) {
+                    val perPlayer = players.map { p ->
+                        randomOutcomes(p.hand.toList(), n, controller, source) ?: listOf(worstRandomPick(p.hand.toList(), n, controller))
+                    }
+                    var combos: List<List<CardInstance>> = listOf(emptyList())
+                    for (outcomes in perPlayer) combos = combos.flatMap { taken -> outcomes.map { taken + it } }
+                    if (combos.size > MAX_RANDOM_OUTCOMES) combos = listOf(players.flatMap { p -> worstRandomPick(p.hand.toList(), n, controller) })
+                    fun discard(picked: List<CardInstance>): Boolean {
+                        estimateMove { picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = blindTo(it, controller)) } }
+                        return true
+                    }
+                    if (combos.size == 1) return if (discard(combos[0])) EstimateStep.Done else null
+                    return EstimateStep.AllOf(combos.map { picked -> { rest: () -> Boolean -> discard(picked) && rest() } })
+                }
+                // 選んで捨てる手札。自分が選ぶなら、発動するカード自身は、ほかが無いときだけ。相手が選ぶ・相手の手札なら、
+                // 何を捨てたかは分からない（[estimateMoveCard]）。
                 moved {
                     players.forEach { p ->
                         val order = if (p === controller) p.hand.filter { it !== source }.asReversed() + p.hand.filter { it === source }
@@ -4128,13 +4294,21 @@ class GameEngine(
                 if (pool.size < needed) return null
                 // 出す数だけ、出す側のモンスターゾーンの空きが要る（儀式で、空きが無いのにライフを払って何も出さない、を起こさない）。
                 if (needed > destination.freeMonsterZones().size) return null
-                moved {
-                    // デッキから選ぶモンスターは、デッキの並び（上から）ではなく決まった順で選ぶ（[estimateOrder]）。
-                    estimateOrder(pool, controller).take(handledCount(action.scope, pool.size, controller, source)).forEach { target ->
-                        val zone = destination.freeMonsterZones().firstOrNull() ?: return@forEach
-                        putIntoMonsterZone(target, destination, zone, source)
+                if (!move) return EstimateStep.Done
+                fun summon(picked: List<CardInstance>): Boolean {
+                    estimateMove {
+                        picked.forEach { target ->
+                            val zone = destination.freeMonsterZones().firstOrNull() ?: return@forEach
+                            putIntoMonsterZone(target, destination, zone, source)
+                        }
                     }
+                    return true
                 }
+                val handled = handledCount(action.scope, pool.size, controller, source)
+                // ランダムに出すモンスターは、どれを出しても通ることを求める（[estimateRandom]）。
+                if (action.scope.selection == SelectionMode.RANDOM) return estimateRandom(pool, handled, controller, source, ::summon)
+                // デッキから選ぶモンスターは、デッキの並び（上から）ではなく決まった順で選ぶ（[estimateOrder]）。
+                summon(estimateOrder(pool, controller).take(handled))
                 return EstimateStep.Done
             }
 
@@ -4171,37 +4345,47 @@ class GameEngine(
         val pool = candidates(scope, controller, source).filter { canHandle(action, it, controller) }
         if (pool.size < needed) return null
         if (!movesCards(action)) return EstimateStep.Done
+        // セットする・表で置くなら、その数だけ自分の魔法・罠ゾーンの空きが要る。
+        if ((action is SetSpellTrapAction || action is PlaceSpellTrapAction) && needed > controller.freeSpellTrapZones().size) return null
+        if (!move) return EstimateStep.Done
+        val handled = handledCount(scope, pool.size, controller, source)
+        // ランダムに取るカードは、どれを取っても通ることを求める（[estimateRandom]）。取ったカードがデッキのものなら、
+        // 何のカードかは分からない（着いた先で身代わり）。
+        if (scope.selection == SelectionMode.RANDOM) {
+            return estimateRandom(pool, handled, controller, source) { picked -> estimatePicked(action, picked, controller, random = true) }
+        }
         // 選ぶ順は [estimateOrder]（デッキ・見えないカードは並びや中身で選ばない）。何のカードか分からないものは、
         // 着いた先で身代わりになる（[estimateMoveCard]）。
-        val picked = estimateOrder(pool, controller).take(handledCount(scope, pool.size, controller, source))
-        when (action) {
-            // セットする・表で置くなら、その数だけ自分の魔法・罠ゾーンの空きが要る。
-            is SetSpellTrapAction, is PlaceSpellTrapAction -> {
-                if (needed > controller.freeSpellTrapZones().size) return null
-                moved {
-                    picked.forEach { card ->
-                        val zone = controller.freeSpellTrapZones().firstOrNull() ?: return@forEach
-                        putIntoSpellTrapZone(card, controller, zone, faceDown = action is SetSpellTrapAction)
-                    }
+        estimatePicked(action, estimateOrder(pool, controller).take(handled), controller, random = false)
+        return EstimateStep.Done
+    }
+
+    /**
+     * カードを動かす手順 [action] で取ったカード [picked] を、見積もりの盤面で動かす。何のカードか [controller] が知らない
+     * もの（[random] ならデッキのカードも）は、身代わりにして動かす（[estimateMoveCard]）。
+     */
+    private fun estimatePicked(action: Action, picked: List<CardInstance>, controller: PlayerState, random: Boolean): Boolean {
+        fun blind(card: CardInstance) = random && blindTo(card, controller)
+        estimateMove {
+            when (action) {
+                is SetSpellTrapAction, is PlaceSpellTrapAction -> picked.forEach { card ->
+                    val zone = controller.freeSpellTrapZones().firstOrNull() ?: return@forEach
+                    putIntoSpellTrapZone(card, controller, zone, faceDown = action is SetSpellTrapAction)
                 }
-            }
-            is DestroyAction -> moved {
-                picked.forEach {
-                    val card = if (state.mayKnow(it, controller.index)) it else standInFor(it)
+                is DestroyAction -> picked.forEach {
+                    val card = if (state.mayKnow(it, controller.index) && !blind(it)) it else standInFor(it)
                     if (!survivesDestruction(card, byBattle = false)) moveForCost(card, MoveDestination.GRAVEYARD)
                 }
-            }
-            is BanishAction -> moved { picked.forEach { estimateMoveCard(it, MoveDestination.BANISHED, controller) } }
-            is ToHandAction -> moved { picked.forEach { estimateMoveCard(it, MoveDestination.HAND, controller) } }
-            is ToGraveAction -> moved { picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller) } }
-            is ToDeckAction -> moved {
-                picked.forEach {
-                    estimateMoveCard(it, if (action.toBottom) MoveDestination.DECK_BOTTOM else MoveDestination.DECK_TOP, controller)
+                is BanishAction -> picked.forEach { estimateMoveCard(it, MoveDestination.BANISHED, controller, blind(it)) }
+                is ToHandAction -> picked.forEach { estimateMoveCard(it, MoveDestination.HAND, controller, blind(it)) }
+                is ToGraveAction -> picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind(it)) }
+                is ToDeckAction -> picked.forEach {
+                    estimateMoveCard(it, if (action.toBottom) MoveDestination.DECK_BOTTOM else MoveDestination.DECK_TOP, controller, blind(it))
                 }
+                else -> Unit
             }
-            else -> Unit
         }
-        return EstimateStep.Done
+        return true
     }
 
     /** 見積もりで、プレイヤーの選び方で分かれる手順の選び方を、いくつまで調べるか。 */
@@ -4298,15 +4482,16 @@ class GameEngine(
             val costs = if (choice == CARD_ACTIVATION) effect.costs else effect.costsFor(choice)
             // 払えなければ発動は断られ、カードは戻る（払っていない）。続きはそのまま。
             if (!whatIf { simulateCosts(costs, controller, card, emptyList()) }) return rest()
-            simulateCosts(costs, controller, card, emptyList())
             val onActivation = if (choice == CARD_ACTIVATION || asCard) effect.onActivationClauses().filter { it != choice } else emptyList()
             val units = onActivation.map { onActivationUnit(effect, it) } +
                 listOfNotNull(effect.clauses.getOrNull(choice)?.let { EstimateUnit(it) })
-            val movesBefore = card.timesMoved
-            return estimateUnits(units, 0, controller, card) {
-                // 効果自身がカードを動かしていなければ、【発動後】のとおりに片付ける（[disposeAfterActivation]）。
-                if (card.timesMoved == movesBefore) estimateDispose(card, effect, choice)
-                rest()
+            return simulateCosts(costs, controller, card, emptyList()) {
+                val movesBefore = card.timesMoved
+                estimateUnits(units, 0, controller, card) {
+                    // 効果自身がカードを動かしていなければ、【発動後】のとおりに片付ける（[disposeAfterActivation]）。
+                    if (card.timesMoved == movesBefore) estimateDispose(card, effect, choice)
+                    rest()
+                }
             }
         }
         return if (options.size == 1) option(options[0].first, options[0].second)
