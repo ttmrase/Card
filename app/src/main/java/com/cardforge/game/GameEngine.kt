@@ -4016,6 +4016,25 @@ class GameEngine(
      * どの効果を発動するかはプレイヤーが選ぶので、どれか1つで最後まで処理できればよい。
      */
     private fun estimateActivatedCard(card: CardInstance, controller: PlayerState, rest: () -> Boolean): Boolean {
+        // この中（選べるものを求める・発動したカードの効果を見る）では、さらに「カードを発動する」の先までは追わない
+        // （[estimateStep]）。追うと、互いを発動するカードどうしで見積もりが終わらなかった。続き（[rest]）は外の深さで見る。
+        val outer = {
+            nestedEstimateDepth--
+            try {
+                rest()
+            } finally {
+                nestedEstimateDepth++
+            }
+        }
+        nestedEstimateDepth++
+        try {
+            return estimateActivatedCardInner(card, controller, outer)
+        } finally {
+            nestedEstimateDepth--
+        }
+    }
+
+    private fun estimateActivatedCardInner(card: CardInstance, controller: PlayerState, rest: () -> Boolean): Boolean {
         val placed = !isOnField(card) && card.card.kind != CardKind.MONSTER && !activatableInPlace(card, controller)
         if (placed) {
             val zone = controller.freeSpellTrapZones().firstOrNull() ?: return rest()
@@ -4024,12 +4043,9 @@ class GameEngine(
         // 選べるもの（[tryActivate] と同じ）。置いたカードは、発動させるカードとして見る。
         if (placed) placedToActivate += card
         val choices: List<Pair<Int, Boolean>> = try {
-            val clauses = activatableClauses(card, controller)
             val effect = effectOf(card)
-            if (clauses.isEmpty()) {
-                if (canActivateCardItself(card, controller)) listOf(CARD_ACTIVATION to true) else emptyList()
-            } else {
-                clauses.map { it to (effect != null && activatesCard(card, effect, it)) }
+            activationChoices(card, controller, responding = false).map { choice ->
+                choice to (choice == CARD_ACTIVATION || (effect != null && activatesCard(card, effect, choice)))
             }
         } finally {
             if (placed) placedToActivate.removeAll { it === card }
@@ -4055,20 +4071,10 @@ class GameEngine(
             val units = onActivation.map { onActivationUnit(effect, it) } +
                 listOfNotNull(effect.clauses.getOrNull(choice)?.let { EstimateUnit(it) })
             val movesBefore = card.timesMoved
-            nestedEstimateDepth++
-            try {
-                return estimateUnits(units, 0, controller, card) {
-                    nestedEstimateDepth--
-                    try {
-                        // 効果自身がカードを動かしていなければ、【発動後】のとおりに片付ける（[disposeAfterActivation]）。
-                        if (card.timesMoved == movesBefore) estimateDispose(card, effect, choice)
-                        rest()
-                    } finally {
-                        nestedEstimateDepth++
-                    }
-                }
-            } finally {
-                nestedEstimateDepth--
+            return estimateUnits(units, 0, controller, card) {
+                // 効果自身がカードを動かしていなければ、【発動後】のとおりに片付ける（[disposeAfterActivation]）。
+                if (card.timesMoved == movesBefore) estimateDispose(card, effect, choice)
+                rest()
             }
         }
         return if (options.size == 1) option(options[0].first, options[0].second)
@@ -4861,25 +4867,20 @@ class GameEngine(
     private suspend fun tryActivate(
         inst: CardInstance,
         controller: PlayerState,
-        cancellable: Boolean
+        cancellable: Boolean,
+        /** 相手の行動への応答として発動するか（[offerResponse]）。選べるのは割り込める効果だけ（[activationChoices]）。 */
+        responding: Boolean = false
     ): Activation {
-        val clauses = activatableClauses(inst, controller)
-        // 番号の効果を発動できるなら、それがそのまま「カードの発動」になるので、
-        // 「このカードを発動する」を別に並べない。
-        val cardActivation = canActivateCardItself(inst, controller) && clauses.isEmpty()
+        // 「カードの発動」と、個々の起動効果を並べて選ばせる。
+        val choices = activationChoices(inst, controller, responding)
 
-        if (clauses.isEmpty() && !cardActivation) {
+        if (choices.isEmpty()) {
             val reason = activationProblem(inst, controller)?.text ?: "今は発動できない。"
             logFailedActivation(inst, controller, reason)
             tell(controller.index, "${state.nameFor(inst, controller.index)}：$reason")
             return Activation.REFUSED
         }
 
-        // 「カードの発動」と、個々の起動効果を並べて選ばせる。
-        val choices = buildList {
-            if (cardActivation) add(CARD_ACTIVATION)
-            addAll(clauses)
-        }
         val picked = if (choices.size == 1) {
             choices.first()
         } else {
@@ -4903,6 +4904,41 @@ class GameEngine(
 
         return if (picked == CARD_ACTIVATION) activateCardItself(inst, controller, cancellable)
         else activateClause(inst, picked, controller, cancellable)
+    }
+
+    /**
+     * [inst] を発動するときに選べるもの（[tryActivate] が並べる）：発動できる番号の効果と、カードの発動（[CARD_ACTIVATION]）。
+     * 番号の効果を発動できるなら、それがそのまま「カードの発動」になるので、「このカードを発動する」を別に並べない。
+     *
+     * [responding]（相手の行動への応答）なら、割り込める効果（[isQuickEffect]：罠・【誘発即時】・【強制】）と、罠のカードの
+     * 発動だけ。応答できるカードの一覧（[respondableCards]）も、ここが空でないカード。一覧は割り込める効果で選び、選んだ
+     * あとは全部の効果を並べていたので、自分のメインフェイズに相手の誘発へ応答すると、起動効果や手札の魔法の発動まで
+     * 応答として使えていた（レビュー b5 の F5-4）。
+     */
+    private fun activationChoices(inst: CardInstance, controller: PlayerState, responding: Boolean): List<Int> = query {
+        // 裏側のカードで応答できるのは、セットした次のターン以降の罠だけ（伏せた魔法は、自分のターンに自分から表にする）。
+        if (responding && isOnField(inst) && inst.faceDown &&
+            (inst.card.kind != CardKind.TRAP || inst.setOnTurn !in 0 until state.turn)
+        ) {
+            return@query emptyList()
+        }
+        val clauses = activatableClauses(inst, controller)
+        val effect = effectOf(inst)
+        val allowed = if (responding && effect != null) clauses.filter { isQuickEffect(inst, effect, it) } else clauses
+        val cardActivation = allowed.isEmpty() && canActivateCardItself(inst, controller) &&
+            (!responding || cardActivationIsQuick(inst))
+        buildList {
+            if (cardActivation) add(CARD_ACTIVATION)
+            addAll(allowed)
+        }
+    }
+
+    /** カードの発動が割り込めるか：罠か、【発動時】の効果が全部【誘発即時】の魔法。 */
+    private fun cardActivationIsQuick(inst: CardInstance): Boolean {
+        if (inst.card.kind == CardKind.TRAP) return true
+        val effect = inst.card.effect ?: return false
+        val onActivation = effect.onActivationClauses()
+        return onActivation.isNotEmpty() && onActivation.all { effect.isQuick(it) }
     }
 
     /**
@@ -5620,7 +5656,7 @@ class GameEngine(
                 respondingWith = card
                 negationRequested = false
                 val outcome = try {
-                    tryActivate(card, responder, cancellable = true)
+                    tryActivate(card, responder, cancellable = true, responding = true)
                 } finally {
                     responseDepth--
                     respondingWith = null
@@ -5651,18 +5687,8 @@ class GameEngine(
         val pool = responder.spellsAndTraps + responder.hand +
             responder.monsters + responder.graveyard + responder.banished
 
-        return pool.filter { inst ->
-            // 裏側のカードは、セットした次のターン以降の罠だけが応答できる。
-            if (isOnField(inst) && inst.faceDown) {
-                if (inst.card.kind != CardKind.TRAP) return@filter false
-                if (inst.setOnTurn !in 0 until state.turn) return@filter false
-            }
-            val effect = effectOf(inst) ?: return@filter false
-            val quick = activatableClauses(inst, responder).any {
-                isQuickEffect(inst, effect, it)
-            }
-            quick || canActivateCardItself(inst, responder)
-        }
+        // 選べるものは、応答として発動するときと同じ（[activationChoices]）。
+        return pool.filter { inst -> activationChoices(inst, responder, responding = true).isNotEmpty() }
     }
 
     // =======================================================================

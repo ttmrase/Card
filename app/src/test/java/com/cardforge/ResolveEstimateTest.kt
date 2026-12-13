@@ -94,6 +94,39 @@ class ResolveEstimateTest {
         assertEquals(7900, state.players[1].life)
     }
 
+    /** 生成したカードの自己対戦（regular 60048001）：互いを「カードを発動する」で発動する手札の魔法で、見積もりが終わらなかった。 */
+    @Test
+    fun `spells that activate each other from the hand are estimated without endless nesting`() = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += (0 until 5).map { monster("山札$it") }
+        fun chain(name: String) = spell(name, ActivateCardAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.SPELL)), count = 1)),
+            DrawAction(PlayerRef.SELF, 1), owner = a)
+        val x = chain("呼び合う一")
+        chain("呼び合う二")
+        chain("呼び合う三")
+        assertTrue(listedAndSafe(engine, state, x, a))
+    }
+
+    @Test
+    fun `graveyard spells that activate each other in place are estimated without endless nesting`() = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += (0 until 5).map { monster("山札$it") }
+        // 墓地で発動する魔法は、その場で発動するので動かない。互いを発動し合っても、見積もりは1段で止める。
+        fun inGrave(name: String) = testCard(name, CardKind.SPELL, EffectText(clauses = listOf(EffectClause(
+            locations = listOf(ActivationLocation.GRAVEYARD),
+            actions = listOf(
+                ActivateCardAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, filters = listOf(KindFilter(CardKind.SPELL)), count = 1, excludeSelf = true)),
+                DrawAction(PlayerRef.SELF, 1)
+            )
+        )))).also { it.ownerIndex = 0; a.graveyard += it }
+        inGrave("墓の一")
+        inGrave("墓の二")
+        val starter = spell("墓を起こす", ActivateCardAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, filters = listOf(KindFilter(CardKind.SPELL)), count = 1)), owner = a)
+        assertTrue(listedAndSafe(engine, state, starter, a))
+    }
+
     @Test
     fun `a monster material summoned from the deck leaves the deck before the draw`() = runBlocking {
         val (state, engine) = scriptedGame(Scripted())
