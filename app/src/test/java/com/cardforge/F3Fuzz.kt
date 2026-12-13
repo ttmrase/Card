@@ -286,6 +286,12 @@ internal fun runF3(kind: String, firstSet: Long, sets: Int, games: Int, out: Fil
 /** review b5 r-engine-fuzz-5: an extra check on option prompts (F5Fuzz.kt). */
 internal object F3Hook {
     var option: ((GameEngine?, FuzzInteraction, Int, List<String>, PromptInfo) -> Unit)? = null
+
+    /**
+     * Extra check at rest (batch 6: the blind-card swap probe, [BlindSwapProbe]): (engine, state, rest number, where, violate).
+     * Runs after the rest's own checks; must leave the game as it was.
+     */
+    var atRest: ((GameEngine, GameState, Int, String, (String, String) -> Unit) -> Unit)? = null
 }
 
 internal fun f3Report(kind: String, firstSet: Long, sets: Int, results: List<Pair<String, F3Game>>, start: Long, out: File) {
@@ -780,6 +786,7 @@ internal fun f3Play(seed: Long, library: Library, deckA: Deck, deckB: Deck, cfg:
                 query("playerStatus", { where }) { engine.playerStatus(p, p) }
             }
         }
+        F3Hook.atRest?.let { check -> if (!state.finished) check(engine, state, rests, where) { k, d -> fuzz.violate(k, d) } }
         hidden?.atRest(where)
     }
 
