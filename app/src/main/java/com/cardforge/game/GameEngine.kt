@@ -3511,11 +3511,9 @@ class GameEngine(
         // 番号ごとに1つの見積もり（写しの上限：[estimateScope]）。入れ子の確かめなら、外の見積もりの残りを使う。発動を宣言した
         // あとの盤面（[asIfPlaced]）の写しも、その見積もりの写しに入れる（[gate] と同じ。番号ごとに置き直す）。
         return passed.filter { index ->
-            estimateScope({ it }) {
-                asIfPlaced(inst, controller, gatePlaces(inst, effect, index, GateEntry.CLAUSE, null), { false }) {
-                    gateCosts(inst, effect, index, controller, GateEntry.CLAUSE, index in asCard) == null
-                }
-            }
+            costsVerdict(inst, index, controller, false, index in asCard, gatePlaces(inst, effect, index, GateEntry.CLAUSE, null)) {
+                gateCosts(inst, effect, index, controller, GateEntry.CLAUSE, index in asCard)
+            } == null
         }
     }
 
@@ -3565,7 +3563,7 @@ class GameEngine(
         entry: GateEntry,
         event: GameEvent? = null,
         wasFaceDown: Boolean = false
-    ): GateRefusal? = knownTo(controller) { estimateScope({ it == null }) { gateKnown(inst, index, controller, entry, event, wasFaceDown) } }
+    ): GateRefusal? = knownTo(controller) { gateKnown(inst, index, controller, entry, event, wasFaceDown) }
 
     /** [gate] の中身。発動する人 [controller]（か、外の問い合わせを尋ねた人）が知ってよいことだけで答える（[knownTo]）。 */
     private fun gateKnown(
@@ -3583,10 +3581,54 @@ class GameEngine(
         val effect = (if (entry == GateEntry.CARD) inst.card.effect else effectOf(inst)) ?: return GateRefusal.NO_EFFECT
         gateBefore(inst, effect, index, controller, entry, event, wasFaceDown)?.let { return it }
         val asCard = entry != GateEntry.CARD && activatesCard(inst, effect, index, lastKnown = gateLastKnown(inst, effect, index, entry, event))
-        // 入れ子の確かめで写しの上限（決まり B）に届いていれば、最後まで処理できるとは言わない。
-        return asIfPlaced(inst, controller, gatePlaces(inst, effect, index, entry, event), noCopy = { GateRefusal.UNRESOLVABLE }) {
+        return costsVerdict(inst, index, controller, entry == GateEntry.CARD, asCard, gatePlaces(inst, effect, index, entry, event)) {
             gateCosts(inst, effect, index, controller, entry, asCard)
         }
+    }
+
+    /**
+     * 発動を宣言したあとの盤面（[asIfPlaced]）で、コストと効果を最後まで通せるかの見積もり（[gateCosts]：1つの見積もり
+     * [estimateScope]）。入れ子の確かめで写しの上限（決まり B）に届いていれば、最後まで処理できるとは言わない。
+     *
+     * いちばん外側の問い合わせの中で、本物の盤面から見積もるときは、答えを覚えて使い回す（[Knowledge.verdicts]）：断る理由の
+     * 文（[activationRefusals]）は、発動できるかの確かめ（効果ごと）と、理由を探す確かめ（[GateEntry.REASON]）で同じ効果を
+     * 2度見積もり、1つの問い合わせの写しが [MAX_QUERY_COPIES] を超えていた（生成カードの対戦、与えられた効果の多い盤面で
+     * 1,543 枚・685 ms）。
+     */
+    private fun costsVerdict(
+        inst: CardInstance,
+        index: Int,
+        controller: PlayerState,
+        card: Boolean,
+        asCard: Boolean,
+        places: Boolean,
+        costs: () -> GateRefusal?
+    ): GateRefusal? {
+        val known = knowledge
+        val key = if (known == null || inEstimate || whatIfDepth > 0) null
+        else VerdictKey(inst, index, controller.index, card, asCard, places)
+        if (key != null && known!!.verdicts.containsKey(key)) return known.verdicts[key]
+        val verdict = estimateScope({ it == null }) {
+            asIfPlaced(inst, controller, places, noCopy = { GateRefusal.UNRESOLVABLE }) { costs() }
+        }
+        if (key != null) known!!.verdicts[key] = verdict
+        return verdict
+    }
+
+    /** [costsVerdict] の覚え書きの鍵。カードは同一性で比べる。 */
+    private class VerdictKey(
+        val inst: CardInstance,
+        val index: Int,
+        val controller: Int,
+        val card: Boolean,
+        val asCard: Boolean,
+        val places: Boolean
+    ) {
+        override fun equals(other: Any?): Boolean = other is VerdictKey && other.inst === inst && other.index == index &&
+            other.controller == controller && other.card == card && other.asCard == asCard && other.places == places
+
+        override fun hashCode(): Int = ((System.identityHashCode(inst) * 31 + index) * 31 + controller) * 8 +
+            (if (card) 4 else 0) + (if (asCard) 2 else 0) + (if (places) 1 else 0)
     }
 
     /** 【場所】の指定。カードの発動はカード全体のもの、番号の効果はその番号のもの（書かなければフィールド）。 */
@@ -4153,8 +4195,14 @@ class GameEngine(
         val deckLowest: Int,
         val eventsBefore: Int,
         val handInForce: java.util.IdentityHashMap<CardInstance, List<EffectClause>>,
-        val estimateCopies: Int
-    )
+        estimateCopies: () -> Int
+    ) {
+        /** 1つの見積もりの写しの上限。見積もりを始めるときに初めて求める（多くの問い合わせは見積もらずに終わる）。 */
+        val estimateCopies: Int by lazy(LazyThreadSafetyMode.NONE, estimateCopies)
+
+        /** この問い合わせの中で、本物の盤面から見積もった答え（[costsVerdict]）。 */
+        val verdicts = HashMap<VerdictKey, GateRefusal?>()
+    }
 
     private var knowledge: Knowledge? = null
 
@@ -4170,9 +4218,8 @@ class GameEngine(
         // 働いている効果は、見えないカードを決める前の盤面で求める（状態の一覧 [playerStatus] と同じ答え）。
         val inForce = blindEffectsInForce(blind)
         knowledge = Knowledge(
-            viewer.index, blind, deckLevels.maxOrNull() ?: 0, deckLevels.minOrNull() ?: 0, state.eventsThisTurn.size, inForce,
-            estimateCopiesFor(viewer)
-        )
+            viewer.index, blind, deckLevels.maxOrNull() ?: 0, deckLevels.minOrNull() ?: 0, state.eventsThisTurn.size, inForce
+        ) { estimateCopiesFor(viewer) }
         try {
             return block()
         } finally {
@@ -4408,6 +4455,9 @@ class GameEngine(
     // ので、一覧と1枚ずつの問い合わせ（isActivatable）と断る理由の文は同じ答えになる。
     // -----------------------------------------------------------------------
 
+    /** いま開いている「もしも」の写しの深さ（[whatIf]）。0 なら本物の盤面。 */
+    private var whatIfDepth = 0
+
     /** これまでに開いた「もしも」の写しの数（[whatIf]）。テストが、見積もりの手間の上限を確かめるのに読む。 */
     internal var whatIfCopies: Long = 0L
         private set
@@ -4469,12 +4519,12 @@ class GameEngine(
 
     /**
      * [player] の盤面で、読むだけの問い合わせが見積もりうる数：手札・場・墓地・除外ゾーンのカードの、いまの場所で発動できる
-     * 効果の数と、カードの発動（魔法・罠）の数。カードに書いてある効果で数える（与えられた効果は数えない）。
+     * 効果の数（与えられた効果も）と、カードの発動（魔法・罠）の数。
      */
     private fun estimatesOf(player: PlayerState): Int {
         var n = 0
         fun count(card: CardInstance?, zone: ZoneType) {
-            val effect = card?.card?.effect ?: return
+            val effect = card?.let { effectOf(it) } ?: return
             for (index in effect.clauses.indices) {
                 if (zoneIsIn(zone, effectiveLocations(effect, index)) || (zone == ZoneType.HAND && card.card.kind == CardKind.SPELL)) n++
             }
@@ -4726,27 +4776,46 @@ class GameEngine(
         rest: () -> Boolean
     ): Boolean {
         val reads = uncertainDeckReads
-        if (deckRemovals == DeckRemovals.FIXED) {
+        // 組み合わせごとに見直せるのは、1つの効果の道の上で最初の取り方だけ：「カードを発動する」で発動させたカードの中の
+        // 取り方、ほかの取り方の続きの中の取り方、組み合わせが [MAX_DECK_REMOVAL_WAYS] より多い取り方は見直さない（続きが重いと、
+        // 組み合わせが掛け算で増えて、1つの問い合わせが数百 ms になった：生成カードの対戦、デッキから送るコストのあとに
+        // デッキのカードを読む効果）。見直せない取り方のあとでデッキを読んだなら、確かめきれないので通さない。
+        val eachPossible = removalDepth == 0 && nestedEstimateDepth == 0 && activateByEffectChecks.isEmpty() &&
+            randomOutcomes(pool, count, controller, source, limit = MAX_DECK_REMOVAL_WAYS) != null
+        fun afterRemoval(): Boolean {
+            removalDepth++
+            try {
+                return rest()
+            } finally {
+                removalDepth--
+            }
+        }
+        if (deckRemovals == DeckRemovals.FIXED || !eachPossible) {
             take(null)
-            val ok = rest()
-            if (uncertainDeckReads != reads) deckRemovalMattered = true
+            val ok = afterRemoval()
+            if (uncertainDeckReads == reads) return ok
+            if (!eachPossible) return false
+            // 読んだ：組み合わせごとに見直す（[estimateScope]）。
+            deckRemovalMattered = true
             return ok
         }
         // 組み合わせごと：決まった順の分で見て、デッキを読まなければそれで決まる。読んだなら、組み合わせを1つずつ。
         if (!takeCopies(1)) {
             take(null)
-            return rest() && uncertainDeckReads == reads
+            return afterRemoval() && uncertainDeckReads == reads
         }
         var read = false
         val first = whatIf {
             take(null)
-            rest().also { read = uncertainDeckReads != reads }
+            afterRemoval().also { read = uncertainDeckReads != reads }
         }
         if (!first || !read) return first
-        // 抜けるカードの組み合わせは、写しの残りの分まで並べる（1枚なら、デッキの違うカードの数だけ）。
-        val outcomes = randomOutcomes(pool, count, controller, source, limit = copiesLeft) ?: return false
-        return branches(outcomes, all = true) { picked -> take(picked); rest() }
+        val outcomes = randomOutcomes(pool, count, controller, source, limit = minOf(copiesLeft, MAX_DECK_REMOVAL_WAYS)) ?: return false
+        return branches(outcomes, all = true) { picked -> take(picked); afterRemoval() }
     }
+
+    /** いま [ownDeckRemoval] の続きの中にいる深さ。続きの中の取り方は組み合わせごとには見直さない。 */
+    private var removalDepth = 0
 
     /**
      * 決まった道（決まり B：ランダムな取り方を確かめきれず、いちばん悪そうな取り方 [worst] を身代わりで見る）を見る。
@@ -4952,6 +5021,9 @@ class GameEngine(
 
     /** ランダムな取り方を、いくつまで1つずつ確かめるか。多ければ、いちばん悪そうな1つ（[worstRandomPick]）で見る。 */
     private val MAX_RANDOM_OUTCOMES = 12
+
+    /** 自分のデッキから抜けるどれか分からないカードの組み合わせを、いくつまで1つずつ確かめるか（[ownDeckRemoval]）。 */
+    private val MAX_DECK_REMOVAL_WAYS = 24
 
     /**
      * [pool] からランダムに [want] 枚を取る取り方（見積もりは、どれでも通ることを求める）。入れ替えても見積もりの変わらない
@@ -8587,6 +8659,7 @@ class GameEngine(
     private fun <R> whatIf(block: () -> R): R {
         if (Snapshot.current.readOnly) return Snapshot.global { whatIf(block) }
         whatIfCopies++
+        whatIfDepth++
         val sandbox = Snapshot.takeMutableSnapshot()
         val eventsBefore = state.eventsThisTurn.size
         val outerAffected = affected
@@ -8604,6 +8677,7 @@ class GameEngine(
             lastHandled = outerHandled
             maybeAffected = outerMaybe
             uncertainDecks = outerUncertain
+            whatIfDepth--
             forgetQueryMemo()
         }
     }
