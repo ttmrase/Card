@@ -731,6 +731,20 @@ class DuelController(
 
         override fun skipsResponses(playerIndex: Int): Boolean =
             this@DuelController.skipsResponses(playerIndex)
+
+        /**
+         * 選べるカードの無い応答の窓（[Interaction.noChoiceWindow]）。端末を受け渡すときだけ、選べるカードがあるときと同じ
+         * 問い合わせ（候補の無いカードの選択）を出す：渡す覆い（[waitingFor]）は、応答できるかどうかに関わらず、相手に
+         * 見えないカードを持つ人へ窓が来るたびに出る。出し分けると、覆いが出たことで相手の伏せたカードが応答できる罠だと
+         * 分かった（レビュー b6 の F8-5）。受け渡しの無いときは聞かずに進む（これまでどおり）。
+         */
+        override suspend fun noChoiceWindow(playerIndex: Int, prompt: String, info: PromptInfo) {
+            if (!handoverActive) return
+            currentCoroutineContext().ensureActive()
+            val deferred = CompletableDeferred<List<CardInstance>>()
+            pendingPrompt = DuelPrompt.CardSelection(playerIndex, prompt, emptyList(), 0, 1, deferred, info.subject, info)
+            deferred.await()
+        }
     }
 }
 
@@ -819,4 +833,7 @@ private class RoutingInteraction(
 
     override suspend fun notify(playerIndex: Int, message: String) =
         of(playerIndex).notify(playerIndex, message)
+
+    override suspend fun noChoiceWindow(playerIndex: Int, prompt: String, info: PromptInfo) =
+        of(playerIndex).noChoiceWindow(playerIndex, prompt, info)
 }

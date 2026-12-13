@@ -48,6 +48,7 @@ object DuelScenes {
             put("duel-response${size.suffix}") { responsePrompts("duel-response${size.suffix}", size) }
             put("duel-hidden${size.suffix}") { hiddenCards("duel-hidden${size.suffix}", size) }
             put("duel-endturn${size.suffix}") { endTurnConfirm("duel-endturn${size.suffix}", size) }
+            put("duel-empty-window${size.suffix}") { emptyWindow("duel-empty-window${size.suffix}", size) }
         }
         // 戻る（デスクトップでは Esc）の扱い。見た目ではなく振る舞いの確認なので、大きさは1つだけ。
         put("duel-back") { backPresses("duel-back", sizes.first()) }
@@ -605,6 +606,56 @@ object DuelScenes {
             s.log.drop(logFrom).forEach { notes += "  ログ: $it" }
             shot("3-no-more-questions")
             println("$name ok: foeLife=${foe.life} skips=${c.skipsResponses(1)}")
+        }
+        note(name, notes)
+    }
+
+    /**
+     * 2人で1台（端末の受け渡し）のとき、相手に見えないカードを持つ人には、応答できるカードが無くても応答の窓が来る
+     * （レビュー b6 の F8-5：覆いが応答できるときだけ出ると、伏せたカードが応答できる罠だと分かった）。窓は候補の無い
+     * カードの選択として出る（画面の覆いはまだ無いので、ここでは問い合わせの見た目だけを確かめる）。
+     */
+    private fun emptyWindow(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = false)
+        val s = c.state
+        val me = s.players[0]
+        val foe = s.players[1]
+        // 相手の伏せカードは、応答できない魔法（同じ文の罠なら応答できる）。相手の手札は見えない。
+        foe.spellTrapZones[2] = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "伏せた魔法", kind = CardKind.SPELL,
+                effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))
+            )
+        ).also { it.faceDown = true; it.setOnTurn = 1; it.ownerIndex = 1 }
+        val recruit = CardInstance(
+            newId(), CardDef(id = newId(), name = "新兵", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000)
+        ).also { it.ownerIndex = 0 }
+        me.hand.add(0, recruit)
+        val notes = mutableListOf<String>()
+        c.handoverEnabled = true
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            check(ui { c.confirmHandover() }) { "$name: 始めの受け渡しが無い" }
+            advance(300)
+            ui { c.act { normalSummon(recruit, me, asSet = false) } }
+            var guard = 0
+            while (c.pendingPrompt == null && guard++ < 40) advance(100)
+            val window = c.pendingPrompt as? DuelPrompt.CardSelection
+            check(window != null && window.info.purpose == PromptPurpose.RESPONSE && window.playerIndex == 1) {
+                "$name: 応答の窓が出ていない: ${c.pendingPrompt}"
+            }
+            notes += "応答の窓: 宛先=${s.players[window.playerIndex].name} 候補=${window.candidates.size} 待っている人=${c.waitingFor}"
+            check(c.waitingFor == 1) { "$name: 相手に渡すのを待っていない" }
+            check(ui { c.confirmHandover() }) { "$name: 受け渡しを受け付けない" }
+            advance(600)
+            shot("0-empty-response-window")
+            check(ui { c.resolveSelection(emptyList(), window) }) { "$name: 「発動しない」を受け付けない" }
+            guard = 0
+            while (c.busy && guard++ < 40) advance(100)
+            notes += "発動しないで進んだ: 処理中=${c.busy} 待っている人=${c.waitingFor}"
+            println("$name ok: waiting=${c.waitingFor}")
         }
         note(name, notes)
     }

@@ -6862,15 +6862,17 @@ class GameEngine(
         val outerAffected = affected
         currentTrigger = null
         try {
+            val prompt = "$description に対してカードを発動しますか？（発動しない場合はそのまま決定）"
             while (true) {
                 val cards = respondableCards(responder)
-                if (cards.isEmpty()) return false
+                if (cards.isEmpty()) {
+                    // 応答できるカードが無くても、相手から見て応答できたかもしれない（見えない手札・伏せたカードがある）なら、
+                    // 窓が来たことは知らせる（[Interaction.noChoiceWindow]）：2人で1台なら、応答できるときと同じく端末を渡す。
+                    if (reoffers == 0 && holdsHiddenFrom(responder, activator)) interaction.noChoiceWindow(responder.index, prompt, info)
+                    return false
+                }
 
-                val chosen = askCards(
-                    responder.index,
-                    "$description に対してカードを発動しますか？（発動しない場合はそのまま決定）",
-                    cards, 0, 1, info
-                )
+                val chosen = askCards(responder.index, prompt, cards, 0, 1, info)
                 val card = chosen.firstOrNull() ?: return false
 
                 // 無効にするかどうかは、カードに書いてあるかではなく、選ばれた効果が
@@ -6900,6 +6902,15 @@ class GameEngine(
             affected = outerAffected
         }
     }
+
+    /**
+     * [holder] が、[viewer] に中身の見えないカードを手札か場に持っているか（決定14）。持っていれば、[holder] が応答できるか
+     * どうかは [viewer] には分からない：応答の窓は、応答できるカードが無くても知らせる（[Interaction.noChoiceWindow]）。
+     * 持っていなければ、応答できるかは [viewer] にも見えているカード（墓地・除外・表側のカード）だけで決まる。
+     */
+    private fun holdsHiddenFrom(holder: PlayerState, viewer: PlayerState): Boolean =
+        holder.hand.any { !state.mayKnow(it, viewer.index) } ||
+            (holder.monsterZones + holder.spellTrapZones).any { it != null && !state.mayKnow(it, viewer.index) }
 
     /**
      * 相手の行動に割り込んで発動できるカードの一覧。
@@ -8431,26 +8442,30 @@ class GameEngine(
         for (player in order) {
             var guard = 0
             while (guard++ < 5 && samePhase()) {
-                val candidates = activatableCards(player).filter { declaresCurrentPhase(it) }
-                if (candidates.isEmpty()) break
                 // 相手のターン中の問い合わせは、応答と同じ扱い。「このターンは応答しない」なら聞かない。
                 // 自分のターンの分は、自分から使う場面なので聞く。
                 if (player !== state.turnPlayer && interaction.skipsResponses(player.index)) break
-
-                val chosen = askCards(
-                    player.index,
-                    "${state.phase.label}に発動できるカードがあります",
-                    candidates, 0, 1,
-                    PromptInfo(
-                        purpose = PromptPurpose.PHASE_ACTIVATION,
-                        trigger = PromptTrigger(
-                            kind = PromptTriggerKind.PHASE,
-                            playerIndex = state.turnPlayerIndex,
-                            phase = state.phase,
-                            summary = "${state.turnPlayer.name}の${state.phase.label}"
-                        )
+                val candidates = activatableCards(player).filter { declaresCurrentPhase(it) }
+                val prompt = "${state.phase.label}に発動できるカードがあります"
+                val info = PromptInfo(
+                    purpose = PromptPurpose.PHASE_ACTIVATION,
+                    trigger = PromptTrigger(
+                        kind = PromptTriggerKind.PHASE,
+                        playerIndex = state.turnPlayerIndex,
+                        phase = state.phase,
+                        summary = "${state.turnPlayer.name}の${state.phase.label}"
                     )
                 )
+                if (candidates.isEmpty()) {
+                    // 相手のターンの窓は、発動できるカードが無くても、ターンプレイヤーから見て発動できたかもしれない
+                    // （見えない手札・伏せたカードがある）なら知らせる（[offerResponse] と同じ：[Interaction.noChoiceWindow]）。
+                    if (guard == 1 && player !== state.turnPlayer && holdsHiddenFrom(player, state.turnPlayer)) {
+                        interaction.noChoiceWindow(player.index, prompt, info)
+                    }
+                    break
+                }
+
+                val chosen = askCards(player.index, prompt, candidates, 0, 1, info)
                 val card = chosen.firstOrNull() ?: break
                 activateCard(card, player)
             }

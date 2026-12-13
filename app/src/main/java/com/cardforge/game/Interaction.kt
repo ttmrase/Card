@@ -208,6 +208,17 @@ interface Interaction {
      */
     fun skipsResponses(playerIndex: Int): Boolean = false
 
+    /**
+     * [playerIndex] に応答の窓（相手の行動への応答・相手のターンのフェイズの問い合わせ）が来たが、選べるカードが無い。
+     * 相手から見ると、その人が応答できたかどうかは分からない（手札や伏せたカードがある：決定14）。選べるカードがあれば
+     * [chooseCards]（[PromptPurpose.RESPONSE] / [PromptPurpose.PHASE_ACTIVATION]）で聞くところ。[prompt] と [info] も同じもの。
+     *
+     * 2人で1台を使う画面は、選べるカードがあるときと同じように、その人に端末を渡してもらう（渡す覆いが選べるカードの
+     * あるときだけ出ると、相手の伏せたカードが応答できる罠だと分かる：レビュー b6 の F8-5）。既定では何もしない
+     * （AI・テスト・受け渡しの無い画面）。返ると、エンジンは「発動しない」と答えたものとして進む。
+     */
+    suspend fun noChoiceWindow(playerIndex: Int, prompt: String, info: PromptInfo) {}
+
     companion object {
         /** やめられる選択肢の問い合わせで「やめる」を選んだときの返り値。 */
         const val OPTION_CANCELLED = -1
