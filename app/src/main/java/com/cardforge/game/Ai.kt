@@ -231,11 +231,19 @@ class AiInteraction internal constructor(
     private fun worth(card: CardInstance, info: PromptInfo): Double =
         CpuEffectSense.cardWorth(card, state, aiIndex, info.hides(card))
 
+    /**
+     * 手放すカードを選ぶときの、自分のカードの値。手札のカードは、手札に残しておく値（[CpuHandRules.keepWorth]：出せない
+     * 上級モンスターは安く、相手のターンに手札から使う魔法は高い。レビュー b7 の D）。
+     */
+    private fun keepWorth(card: CardInstance, info: PromptInfo): Double =
+        if (state.locationOf(card)?.zone == com.cardforge.model.ZoneType.HAND) CpuHandRules.keepWorth(card, state, aiIndex)
+        else worth(card, info)
+
     private fun mine(card: CardInstance): Boolean = state.ownerIndexOf(card) == aiIndex
 
     /** 自分のカードは値の小さいものから。相手のカードはその後ろ（値の大きいものから）。 */
     private fun cheapestFirst(candidates: List<CardInstance>, info: PromptInfo): List<CardInstance> =
-        candidates.sortedWith(compareBy<CardInstance> { !mine(it) }.thenBy { if (mine(it)) worth(it, info) else -worth(it, info) })
+        candidates.sortedWith(compareBy<CardInstance> { !mine(it) }.thenBy { if (mine(it)) keepWorth(it, info) else -worth(it, info) })
 
     /**
      * 効果の対象などの選択（CPU-1・CPU-10）。選ぶことが CPU の得になる度合い（[benefit]）の大きい順に並べ、
@@ -1097,6 +1105,30 @@ internal object CpuHandRules {
      * ターンの終わりに伏せるカードか。罠は伏せる。魔法は、場から発動できて（[worksWhenSet]）、手札にあれば相手のターンに
      * 応答として使えるもの（[answersFromHand]）でなければ伏せる。モンスターは伏せない（モンスターのセットは通常召喚）。
      */
+    /**
+     * 自分の手札の [card] を手札に残しておく値（手札上限で捨てる・コストで捨てるカードを選ぶとき。レビュー b7 の D）。
+     * モンスターは攻撃力・守備力の値。ただし、いまの自分の場のモンスターではリリースが足りない上級モンスターは、すぐには
+     * 出せないので値を [UNSUMMONABLE_FACTOR] 倍にする。相手のターンに手札から応答に使える魔法（[answersFromHand]）は、
+     * 残すために手札に置いたものなので [ANSWER_WORTH]。ほかの魔法・罠は [PLAIN_WORTH]。
+     */
+    fun keepWorth(card: CardInstance, state: GameState, me: Int): Double = when (card.card.kind) {
+        CardKind.MONSTER -> {
+            val worth = CpuEffectSense.monsterWorth(card.atkValue, card.defValue)
+            if (card.card.tributesRequired > state.players[me].monsters.size) worth * UNSUMMONABLE_FACTOR else worth
+        }
+        CardKind.SPELL -> if (answersFromHand(card)) ANSWER_WORTH else PLAIN_WORTH
+        CardKind.TRAP -> PLAIN_WORTH
+    }
+
+    /** [keepWorth]：リリースが足りない上級モンスターの値の倍率。 */
+    const val UNSUMMONABLE_FACTOR = 0.3
+
+    /** [keepWorth]：相手のターンに手札から応答に使える魔法の値。 */
+    const val ANSWER_WORTH = 900.0
+
+    /** [keepWorth]：ほかの魔法・罠の値（[CpuEffectSense.cardWorth] と同じ）。 */
+    const val PLAIN_WORTH = 500.0
+
     fun setsAtTurnEnd(card: CardInstance): Boolean = when (card.card.kind) {
         CardKind.MONSTER -> false
         CardKind.TRAP -> true

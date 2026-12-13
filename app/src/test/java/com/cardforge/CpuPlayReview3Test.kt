@@ -177,6 +177,19 @@ class CpuPlayReview3Test {
     // D：相手のターンのために手札に残した【誘発即時】の魔法を、手札上限で真っ先に捨てていた。
     // -----------------------------------------------------------------------------------------------------------------
 
+    @Test
+    fun `D keeps the quick removal it held back and discards a monster it cannot summon`() {
+        val p = cpuTurn(deck = 10) {
+            repeat(3) { you.hand += vanilla("相手の手札$it", 1600, 1000, you) }
+            cpu.hand += spell("早業の雷", cpu, EffectClause(quick = true, actions = listOf(
+                DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, count = 1)))))
+            repeat(6) { cpu.hand += vanilla("上級$it", 2500, 2000, cpu, level = 7) }
+        }
+        p.playCpuTurn()
+        assertTrue("hand after the end phase: ${p.cpu.hand.map { it.card.name }}; graveyard ${p.cpu.graveyard.map { it.card.name }}\n  ${p.log()}",
+            p.cpu.hand.any { it.card.name == "早業の雷" })
+    }
+
     // -----------------------------------------------------------------------------------------------------------------
     // E：本物の発動の「発動する内容を選択」で、選択肢ごとの「もしも」を、手間の上限も画面への譲りも無く続けて試していた。
     // -----------------------------------------------------------------------------------------------------------------
