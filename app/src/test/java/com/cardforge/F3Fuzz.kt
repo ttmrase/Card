@@ -286,6 +286,12 @@ internal fun runF3(kind: String, firstSet: Long, sets: Int, games: Int, out: Fil
 /** review b5 r-engine-fuzz-5: an extra check on option prompts (F5Fuzz.kt). */
 internal object F3Hook {
     var option: ((GameEngine?, FuzzInteraction, Int, List<String>, PromptInfo) -> Unit)? = null
+
+    /**
+     * Extra check at rest (batch 6: the blind-card swap probe, [BlindSwapProbe]): (engine, state, rest number, where, violate).
+     * Runs after the rest's own checks; must leave the game as it was.
+     */
+    var atRest: ((GameEngine, GameState, Int, String, (String, String) -> Unit) -> Unit)? = null
 }
 
 internal fun f3Report(kind: String, firstSet: Long, sets: Int, results: List<Pair<String, F3Game>>, start: Long, out: File) {
@@ -303,6 +309,7 @@ internal fun f3Report(kind: String, firstSet: Long, sets: Int, results: List<Pai
         val queries = rs.flatMap { it.queryTimes }.sorted()
         fun p(list: List<Double>, q: Double) = if (list.isEmpty()) 0.0 else list[((list.size - 1) * q).toInt()]
         w.println("== time")
+        w.println(F3Copies.text())
         w.println("moves n=${moves.size} p50=%.2f p99=%.2f p999=%.2f max=%.2f over50=${moves.count { it > 50 }}".format(p(moves, .5), p(moves, .99), p(moves, .999), moves.lastOrNull() ?: 0.0))
         w.println("queries n=${queries.size} p50=%.3f p99=%.2f p999=%.2f max=%.2f over50=${queries.count { it > 50 }}".format(p(queries, .5), p(queries, .99), p(queries, .999), queries.lastOrNull() ?: 0.0))
         val mThr = p(moves, .999)
@@ -723,8 +730,10 @@ internal fun f3Play(seed: Long, library: Library, deckA: Deck, deckB: Deck, cfg:
     }
     fun <T> query(name: String, where: () -> String, block: () -> T): T {
         val t = System.nanoTime()
+        val c0 = engine.whatIfCopies
         val r = block()
         val ms = (System.nanoTime() - t) / 1e6
+        F3Copies.query(engine.whatIfCopies - c0) { "%.1f ms $name seed=$seed ${where()} board: ${board()}".format(ms) }
         queryTimes += ms
         if (ms > (slowest[name]?.first ?: -1.0)) slowest[name] = ms to where()
         keep(extra.slowQueries, ms) { "$name seed=$seed ${where()} board: ${board()}" }
@@ -780,6 +789,7 @@ internal fun f3Play(seed: Long, library: Library, deckA: Deck, deckB: Deck, cfg:
                 query("playerStatus", { where }) { engine.playerStatus(p, p) }
             }
         }
+        F3Hook.atRest?.let { check -> if (!state.finished) check(engine, state, rests, where) { k, d -> fuzz.violate(k, d) } }
         hidden?.atRest(where)
     }
 
@@ -920,4 +930,27 @@ internal fun f3Play(seed: Long, library: Library, deckA: Deck, deckB: Deck, cfg:
     val res = RgResult(seed, state.turn, actions, state.finished, state.outcome?.reason, fuzz.violations, fuzz.trace, slowest, moveTimes, queryTimes,
         growth, emptySet(), usedTypes, stagnant, state.log.takeLast(40))
     return F3Game(res, extra)
+}
+
+/**
+ * Batch 6 second pass (Rule B, F8-4): what-if copies per top-level query in the generated self-play (GameEngine.whatIfCopies
+ * around each timed query), from review b6 pass 8's R8Stats. Per JVM; printed in the report's time section.
+ */
+internal object F3Copies {
+    private val lock = Any()
+    private var queries = 0L
+    private var max = 0L
+    private var maxLabel = ""
+    private val hist = java.util.TreeMap<Long, Int>()
+
+    fun query(copies: Long, label: () -> String) = synchronized(lock) {
+        queries++
+        val bucket = if (copies <= 0) 0 else java.lang.Long.highestOneBit(copies)
+        hist[bucket] = (hist[bucket] ?: 0) + 1
+        if (copies > max) { max = copies; maxLabel = label() }
+    }
+
+    fun text(): String = synchronized(lock) {
+        "copies per query: n=$queries max=$max at $maxLabel\ncopies histogram (power-of-two lower bound): $hist"
+    }
 }

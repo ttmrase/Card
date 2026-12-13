@@ -79,6 +79,9 @@ class HandoverTest {
     fun `at the turn change the next player is awaited once the action is over`() = runBlocking {
         val c = hotseat()
         c.attach(this)
+        // 相手に見えない手札があると、相手のターンのフェイズの窓ごとにその人へ端末を渡す（レビュー b6 の F8-5：
+        // HandoverWindowTest）。ここではターンの替わり目だけを見るので、始めの手札を持たせない（ドローしたカードは持つ）。
+        c.state.players.forEach { it.hand.clear() }
         handOverTo(c, 0)
 
         assertTrue(c.act { endTurnImmediately() })
@@ -100,6 +103,11 @@ class HandoverTest {
             c.attach(this)
             val a = c.state.players[0]
             val b = c.state.players[1]
+            // 相手に見えないカードがあると、相手のターンのフェイズの窓ごとにその人へ端末を渡す（レビュー b6 の F8-5：
+            // HandoverWindowTest）。ここでは2つの問い合わせの宛先だけを見るので、見えないカードを持たせない：始めの手札は
+            // 捨て、A の見張りは見せておく。
+            a.hand.clear()
+            b.hand.clear()
             // A の手札：相手（B）のドローフェイズに発動できる。A への問い合わせは、A が持っている間に出る。
             a.hand += CardInstance(
                 newId(),
@@ -111,7 +119,7 @@ class HandoverTest {
                         clauses = listOf(EffectClause(actions = listOf(RecoverAction(PlayerRef.SELF, 300)), quick = true))
                     )
                 )
-            )
+            ).also { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
             // B の場：自分がドローしたとき「1枚引くか」を聞く【任意】の効果。B への問い合わせ。
             b.monsterZones[0] = CardInstance(
                 newId(),

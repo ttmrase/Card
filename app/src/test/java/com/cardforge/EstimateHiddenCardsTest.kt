@@ -51,13 +51,18 @@ class EstimateHiddenCardsTest {
         val withSpell = millThenBanishSpell(topIsSpell = true, opponentDeck = true)
         val withMonster = millThenBanishSpell(topIsSpell = false, opponentDeck = true)
         assertEquals(withSpell, withMonster)
-        // 送ったカードが魔法かは分からないので、「除外する魔法がある」とは見積もらない。
-        assertEquals(false, withSpell[0])
+        // バッチ6（決まり K）で変えた決まり：相手のデッキから送ったカードは、相手の見えないカード。相手の見えないカードを
+        // 見る効果は、それだけで使えなくはならない（何のカードでもありうる）。処理するときに本物が魔法でなければ、
+        // 除外する手順は何もしない。それまでは身代わり（何にも当てはまらない）にしていたので、一覧に出なかった。
+        assertEquals(true, withSpell[0])
     }
 
     @Test
     fun `the list does not tell whether my own top card is a spell`() {
-        assertEquals(millThenBanishSpell(topIsSpell = true, opponentDeck = false), millThenBanishSpell(topIsSpell = false, opponentDeck = false))
+        val withSpell = millThenBanishSpell(topIsSpell = true, opponentDeck = false)
+        assertEquals(withSpell, millThenBanishSpell(topIsSpell = false, opponentDeck = false))
+        // 自分のデッキの上から送ったカードは、どれか分からないカード：後の手順のフィルタには当てはまらない（14.2 の 1）。
+        assertEquals(false, withSpell[0])
     }
 
     /** よくある形「1枚ドローし、手札のモンスター1体を特殊召喚する」。光るかどうかで、次のドローがモンスターか分かっていた。 */
@@ -157,8 +162,8 @@ class EstimateHiddenCardsTest {
     }
 
     /**
-     * 「デッキの上から2枚を墓地へ送り、出すモンスターのレベル×100のライフを払う」：払うときは、上の2枚にあるモンスターを
-     * 出すモンスターとして選ばせない。発動できるかは並びで決めず、取られるかもしれない2体を引いて数える。
+     * 「デッキの上から2枚を墓地へ送り、出すモンスターのレベル×100のライフを払う」：発動できるかは並びで決めない。
+     * バッチ6（K-2）から、出すモンスターは取らずに飛ばすので、払える候補が1体いれば発動できる。
      */
     @Test
     fun `a mill cost with a level-priced summon is judged without the deck order`() {
@@ -178,13 +183,15 @@ class EstimateHiddenCardsTest {
             result
         }
         assertEquals(listed(true), listed(false))
-        // 3体のうち、上から取る2枚が全部モンスターでも1体は残る。
         assertTrue(listed(true))
     }
 
-    /** 2体のうち2体とも取られるかもしれない：並びに関係なく発動できない。 */
+    /**
+     * 2体とも上から取る2枚に入っているかもしれない。バッチ6（K-2）で変えた決まり：出すモンスターは取らずに飛ばし、次の
+     * カードを取るので、並びに関係なく発動できる（それまでは、並びに関係なく発動できなかった）。
+     */
     @Test
-    fun `a mill cost that may take every deck monster is not listed whatever the order`() {
+    fun `a mill cost that may take every deck monster is listed whatever the order`() {
         val monsters = (0 until 2).map { testCard("山札の兵$it", CardKind.MONSTER, level = 3) }
         val spells = (0 until 3).map { testCard("山札の魔法$it", CardKind.SPELL) }
 
@@ -200,7 +207,7 @@ class EstimateHiddenCardsTest {
             a.deck.clear()
             result
         }
-        assertFalse(listed(true))
-        assertFalse(listed(false))
+        assertTrue(listed(true))
+        assertTrue(listed(false))
     }
 }

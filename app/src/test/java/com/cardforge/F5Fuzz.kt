@@ -20,6 +20,7 @@ class F5FuzzRun {
     fun run() {
         assumeTrue("set F5_SETS", env("F5_SETS") != null)
         F5Hooks.install()
+        if (env("F7_HIDDEN") != null) BlindSwapProbe.install()
         val kind = env("F5_KIND") ?: "regular5"
         val out = File(env("RG_OUT") ?: "build/f5-report.txt")
         runF5(kind, (env("F5_FIRST") ?: "60001").toLong(), env("F5_SETS")!!.toInt(), (env("F5_GAMES") ?: "5").toInt(), out)
@@ -29,6 +30,7 @@ class F5FuzzRun {
     fun replay() {
         assumeTrue("set F5_SEED", env("F5_SEED") != null)
         F5Hooks.install()
+        if (env("F7_HIDDEN") != null) BlindSwapProbe.install()
         val seed = env("F5_SEED")!!.toLong()
         val kind = env("F5_KIND") ?: "regular5"
         val out = File(env("RG_OUT") ?: "build/f5-replay.txt")
