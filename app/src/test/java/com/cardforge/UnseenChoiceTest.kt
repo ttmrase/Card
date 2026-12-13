@@ -102,4 +102,50 @@ class UnseenChoiceTest {
         assertTrue("the spell stays in B's hand", b.hand.any { it.card.name == "Bの魔法" })
         assertTrue("nothing summoned", b.monsterZones.all { it == null })
     }
+
+    /** A の [action] を、B の手札 [bHand]・A の手札の [ownHand] で処理し、A への最初のカードの問い合わせの候補の名前。 */
+    private fun offered(action: Action, bHand: List<CardInstance>, ownHand: List<CardInstance> = emptyList(), setUp: (GameState) -> Unit = {}): List<String>? = runBlocking {
+        val s = Scripted()
+        val (state, engine) = scriptedGame(s)
+        val a = state.players[0]; val b = state.players[1]
+        repeat(5) { a.deck += mon("A山$it").also { c -> c.ownerIndex = 0 } }
+        repeat(5) { b.deck += mon("B山$it").also { c -> c.ownerIndex = 1 } }
+        bHand.forEach { it.ownerIndex = 1; b.hand += it }
+        ownHand.forEach { it.ownerIndex = 0; a.hand += it }
+        setUp(state)
+        // 後に回復を置く：選ぶ手順が何もしなくても、発動は断られない（「〜まで」の手順で、処理するときの候補を見る）。
+        val card = testSpell("呼び出し", action, RecoverAction(PlayerRef.SELF, 100)).also { it.ownerIndex = 0; a.hand += it }
+        assertTrue("activated", engine.activateCard(card, a))
+        s.asked.firstOrNull { it.playerIndex == 0 && it.candidates.isNotEmpty() }?.candidates?.map { it.card.name }
+    }
+
+    @Test
+    fun `hidden cards the step can never use for a public reason are not offered (R10-5)`() {
+        // 「自分か相手の手札のカード1枚を発動する」：発動できるのは自分のカードだけ。B の手札は、魔法でもモンスターでも出さない。
+        val activate = ActivateCardAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.HAND, count = 1))
+        val own = { listOf(testSpell("A回復", RecoverAction(PlayerRef.SELF, 100))) }
+        assertEquals(listOf("A回復"), offered(activate, List(3) { testSpell("B魔$it", RecoverAction(PlayerRef.SELF, 100)) }, own()))
+        assertEquals(listOf("A回復"), offered(activate, List(3) { mon("B兵$it") }, own()))
+        // 「自分か相手の手札・フィールドのカード1枚の攻撃力を500アップ」：攻撃力を変えられるのはモンスターゾーンのカードだけ。
+        val boost = ModifyStatAction(CardScope(who = PlayerRef.BOTH, zones = listOf(ZoneType.HAND, ZoneType.MONSTER_ZONE), count = 1), StatKind.ATK, delta = 500)
+        val field: (GameState) -> Unit = { st -> st.players[0].monsterZones[0] = mon("A場").also { it.ownerIndex = 0 } }
+        assertEquals(listOf("A場"), offered(boost, listOf(mon("B兵"), spl("B魔")), setUp = field))
+    }
+
+    @Test
+    fun `a public restriction on every special summon is read, a content restriction is not (R10-5)`() {
+        val summon = SpecialSummonAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.MONSTER)), count = 1, upTo = true), controller = PlayerRef.OPPONENT)
+        val hands = listOf(listOf(mon("B兵"), spl("B魔")), listOf(spl("B魔1"), spl("B魔2")))
+        // B に掛かっている「特殊召喚できない」（フィルタ無し）：どのカードも出せないので、何も聞かない。
+        val none: (GameState) -> Unit = { st -> st.players[1].restrictions.add(PlayRestriction(RestrictionKind.SPECIAL_SUMMON, emptyList(), false, st.turn)) }
+        for (hand in hands) assertEquals(null, offered(summon, hand, setUp = none))
+        // 「レベル5以上は特殊召喚できない」（中身を読む）：見えないカードは全部出す（手札によらない）。
+        val high: (GameState) -> Unit = { st -> st.players[1].restrictions.add(PlayRestriction(RestrictionKind.SPECIAL_SUMMON, listOf(LevelFilter(Cmp.GE, 5)), false, st.turn)) }
+        assertEquals(listOf(2, 2), hands.map { offered(summon, it.map { c -> testCard(c.card.name, c.card.kind, c.card.effect) }, setUp = high)?.size })
+        // 「闇属性以外は特殊召喚できない」（中身を読む「〜を除く」）：見えないカードが除かれるかは分からない。手札によらず同じ。
+        val attr = com.cardforge.data.DefaultData.seed().master.attributes.first().id
+        val except: (GameState) -> Unit = { st -> st.players[1].restrictions.add(PlayRestriction(RestrictionKind.SPECIAL_SUMMON, listOf(AttributeFilter(attr)), true, st.turn)) }
+        val dark = testCard("闇の兵", CardKind.MONSTER).let { CardInstance(newId(), it.card.copy(attributeId = attr)) }
+        assertEquals(offered(summon, listOf(dark, spl("B魔")), setUp = except), offered(summon, listOf(mon("B兵"), spl("B魔")), setUp = except))
+    }
 }

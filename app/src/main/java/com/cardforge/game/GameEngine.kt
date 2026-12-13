@@ -1382,6 +1382,8 @@ class GameEngine(
      * 手札・デッキのカード。フィルタで出し分けると、選ぶ一覧の枚数で相手の手札の中身が分かった（レビュー b6 第9回の F9-3 a）。
      * どれを選んでも、処理するときに本物を見る（[resolveTargets]）。裏側の場のカードは、これまでどおり中身を読むフィルタに
      * 当てはまらない（決定14：[filtersWouldReveal]）。
+     *
+     * 出すかどうかは [unseenUsable] で決める。
      */
     private fun unseenChoices(scope: CardScope, controller: PlayerState, source: CardInstance?): List<CardInstance> {
         if (scope.triggerCard != null || scope.zoneList.none { it == ZoneType.HAND || it == ZoneType.DECK }) return emptyList()
@@ -1390,6 +1392,22 @@ class GameEngine(
             (zone == ZoneType.HAND || zone == ZoneType.DECK) && !state.mayKnow(c, controller.index)
         }
     }
+
+    /**
+     * [unseen]（[unseenChoices]）のうち、処理できるかの見極め [usable] を、[controller] が知ってよいことだけで通るもの
+     * （[knownTo]：中身を読むところは「ありうる」[BlindRead.TARGET]）。見えている理由で決して処理できないカード（「カードを
+     * 発動する」の相手のカード、攻撃力を変える手札のカード、どのモンスターにも掛かる特殊召喚の制限）は出さない。本物で
+     * 見極めた候補（[resolveTargets] の pool）は、見えないカードについては使わない：使うと、出す一覧で本物が分かる。
+     * 見極めを全部外していたので、「自分か相手の手札のカード1枚を発動する」が、発動できない相手の手札を全部並べ、
+     * 選ぶと何もしなかった（レビュー b7 第10回の R10-5）。
+     */
+    private fun unseenUsable(
+        unseen: List<CardInstance>,
+        controller: PlayerState,
+        usable: (CardInstance) -> Boolean
+    ): List<CardInstance> =
+        if (unseen.isEmpty()) unseen
+        else query { knownTo(controller) { readingBlind(BlindRead.TARGET) { unseen.filter(usable) } } }
 
     /** [scope] から中身を読むフィルタを外した候補（[unseenChoices]）。 */
     private fun openCandidates(scope: CardScope, controller: PlayerState, source: CardInstance?): List<CardInstance> =
@@ -1504,10 +1522,14 @@ class GameEngine(
     ): Targets {
         val pool = candidates(scope, controller, source).filter(usable)
         if (scope.selfOnly) return Targets(pool)
-        // 選ぶ人が中身を知らない領域（相手の手札・デッキ）から選ぶなら、そこのカードは中身を読まずに全部を出す（決定 D1）。
+        // 選ぶ人が中身を知らない領域（相手の手札・デッキ）から選ぶなら、そこのカードは中身を読まずに出す（決定 D1）。
+        // 出すかどうかは、選ぶ人が知ってよいことだけで決める（[unseenUsable]）。ほかのカードは本物で見極めたもの。
         val unseen = if (scope.selection == SelectionMode.CHOOSE) unseenChoices(scope, controller, source) else emptyList()
-        val offered = if (unseen.isEmpty()) pool else openCandidates(scope, controller, source).filter { c ->
-            pool.any { it === c } || unseen.any { it === c }
+        val offered = if (unseen.isEmpty()) pool else {
+            val usableUnseen = unseenUsable(unseen, controller, usable)
+            openCandidates(scope, controller, source).filter { c ->
+                if (unseen.any { it === c }) usableUnseen.any { it === c } else pool.any { it === c }
+            }
         }
         if (offered.isEmpty()) return Targets(emptyList())
         val want = effectiveCount(scope, controller, source)
