@@ -502,7 +502,12 @@ class AiController(
     /** 1手ごとに、画面の演出が追いつくのを待つ。テストでは何もしない。 */
     private val pacer: suspend () -> Unit = {},
     /** 間を縮める倍率。設定の「演出の速さ」に合わせるためのもの。2 なら間は半分。 */
-    private val pauseScale: () -> Float = { 1f }
+    private val pauseScale: () -> Float = { 1f },
+    /**
+     * 1つの判断で、「もしも」の中のエンジンの見積もりに使ってよい手間。既定は [WHAT_IF_WORK_PER_DECISION]。
+     * テストが、盤面の重さに頼らずに「予算を超えたら試すのをやめる」ことを確かめるために渡す。
+     */
+    private val whatIfWorkPerDecision: Long = WHAT_IF_WORK_PER_DECISION
 ) {
 
     private val state get() = engine.state
@@ -692,7 +697,7 @@ class AiController(
             var bestGain = 0.0
             val workAtStart = sandbox.work
             for (move in pending) {
-                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= WHAT_IF_WORK_PER_DECISION) break
+                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision) break
                 if (pauseMillis > 0) {
                     yield()
                     if (!stillMine()) return MainDecision(null, aborted = true)

@@ -307,18 +307,33 @@ class CpuPlayReview2Test {
         val oneLook = box.work
         assertTrue("one look costs $oneLook", oneLook > 0)
 
+        // エンジンの見積もりに上限が入ってから（1つの問い合わせの写しは MAX_QUERY_COPIES まで）、この盤面の「もしも」1回は
+        // 既定の予算（WHAT_IF_WORK_PER_DECISION）より軽い。既定の予算では、1つの判断の手間は予算と「もしも」1回分の和まで。
+        val usual = heavyBoard()
+        val usualAi = AiController(usual.engine, 1)
+        usual.playCpuTurn(usualAi)
+        val usualDecisions = usualAi.work.perDecision.toList()
+        assertTrue(usualDecisions.isNotEmpty())
+        assertTrue("work per decision ${usualDecisions.map { it.whatIfWork }} (one look $oneLook)",
+            usualDecisions.all { it.whatIfWork <= WHAT_IF_WORK_PER_DECISION + 2 * oneLook })
+
+        // 予算を超えたら、次の「もしも」は試さない。盤面の重さに頼らないよう、この盤面の「もしも」1回分より小さい予算を渡す。
+        val budget = oneLook / 2
+        assertTrue("one look costs $oneLook", budget > 0)
         val p = heavyBoard()
-        val ai = AiController(p.engine, 1)
+        val ai = AiController(p.engine, 1, whatIfWorkPerDecision = budget)
         p.playCpuTurn(ai)
         val decisions = ai.work.perDecision.toList()
         assertTrue(decisions.isNotEmpty())
-        // 予算を超えたら、次の「もしも」は試さない：1つの判断の手間は、予算と「もしも」1回分の和まで。
-        // この盤面の「もしも」1回は、それだけで予算を超える（墓地 12 種類からランダムに2回選ぶコスト）。
-        assertTrue("one look costs $oneLook", oneLook >= WHAT_IF_WORK_PER_DECISION)
-        val bound = WHAT_IF_WORK_PER_DECISION + 2 * oneLook
+        val bound = budget + 2 * oneLook
         assertTrue("work per decision ${decisions.map { it.whatIfWork }} (one look $oneLook)", decisions.all { it.whatIfWork <= bound })
-        // 何もしない盤面を読む1回と、手を1つ試した1回で、その判断は終わる。
-        assertTrue("a heavy look ends the decision: ${decisions.map { it.sims }}", decisions.all { it.sims <= 2 })
+        // 重い「もしも」を1回試したら、その判断は終わる：何もしない盤面を読む1回と、手を1つ試した1回。軽い手（手間が予算に
+        // 届かない手）は、届くまで続けて試してよい。
+        assertTrue("a heavy look ends the decision: ${decisions.map { it.sims to it.whatIfWork }} (budget $budget)",
+            decisions.all { it.sims <= 2 || it.whatIfWork < budget + oneLook })
+        // 同じ盤面で、既定の予算なら1つの判断でもっと試す（小さい予算が判断を早く終わらせている）。
+        assertTrue("the small budget ends a decision earlier: ${decisions.map { it.sims }} vs ${usualDecisions.map { it.sims }}",
+            decisions.maxOf { it.sims } < usualDecisions.maxOf { it.sims })
     }
 
     /** 画面で打つとき（間を置くとき）は、「もしも」の合間に同じスレッドのほかの仕事（画面の描画）へ順番を譲る。 */
