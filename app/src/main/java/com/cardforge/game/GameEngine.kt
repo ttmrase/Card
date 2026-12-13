@@ -1828,30 +1828,10 @@ class GameEngine(
         excluding: CardInstance?,
         summonScope: CardScope?
     ): Boolean =
-        if (summonScope != null && needsSummonTarget(costs)) {
-            // デッキの上から取るコスト（[MillCost]）は、出すモンスターに選んだデッキのカードを一緒に取るかもしれない。
-            // 払うときは上から取る分にあるモンスターを選ばせない（[pickForStep]）が、発動できるかは、デッキの並び
-            // （誰にも見えない）で決めない：取る枚数の分だけ、デッキの候補が取られるものとして数える（レビュー b5 の F6-0）。
-            val affordable = millOrderBlind { affordableSummons(costs, controller, excluding, summonScope) }
-            val milled = costs.sumOf { (it as? MillCost)?.count?.coerceAtLeast(0) ?: 0 }
-            val inDeck = affordable.count { card -> controller.deck.any { it === card } }
-            affordable.size - minOf(inDeck, milled) > 0
-        } else {
-            canPayCostsPlain(costs, controller, excluding)
-        }
-
-    /** 発動できるかを見ている間（[canPayCosts]）。デッキの上から取るコストは、出すモンスターを取るかを並びで決めない。 */
-    private var millBlind = false
-
-    private inline fun <R> millOrderBlind(block: () -> R): R {
-        val outer = millBlind
-        millBlind = true
-        try {
-            return block()
-        } finally {
-            millBlind = outer
-        }
-    }
+        // 出すモンスターは、どのコストにも使わない：デッキの上から取るコスト（[MillCost]）も、それを飛ばして次のカードを取る
+        // （[payCostsInner]）。なので、払える候補が1体でもあれば発動できる（デッキの並びは見ない）。
+        if (summonScope != null && needsSummonTarget(costs)) affordableSummons(costs, controller, excluding, summonScope).isNotEmpty()
+        else canPayCostsPlain(costs, controller, excluding)
 
     private fun canPayCostsPlain(
         costs: List<Cost>,
@@ -2185,12 +2165,9 @@ class GameEngine(
         wanted: Set<CardInstance> = emptySet()
     ): List<CardInstance>? {
         if (step.inOrder) {
-            // デッキの上から、選ばずに取る。特殊召喚するために選んであるモンスターが上から取る分に入っていれば、一緒に
-            // 墓地へ送ってしまう。払うとき（出すモンスターを選ばせるとき）は、それは払えないものとして見積もる（出す
-            // モンスターを選び直させる）。発動できるかを見ている間（[millBlind]）は並びを見ない（[canPayCosts] が、取られる
-            // かもしれない分を数える）。取るカードも並びでは決めず、決まった順の分にする（何のカードかは分からない：
-            // [simulateCosts] が身代わりにして送る）。
-            if (!millBlind && step.pool.take(step.need).any { c -> reserved.any { it === c } }) return null
+            // デッキの上から、選ばずに取る。特殊召喚するために選んであるモンスターは取らずに飛ばす（[payCostsInner]）。
+            // 取るカードも並びでは決めず、決まった順の分にする（何のカードかは分からない：[simulateCosts] が身代わりにして
+            // 送る）。
             val others = step.pool.filter { c -> reserved.none { it === c } }
             if (others.size < step.need) return null
             return others.sortedBy { it.uid }.take(step.need)
@@ -2493,12 +2470,13 @@ class GameEngine(
                 }
 
                 is MillCost -> {
-                    if (controller.deck.size < cost.count) return CostOutcome.FAILED
-                    // 特殊召喚するために選んでおいたモンスターが上から取る分に入っていたら、払えない
-                    // （見積もり [costsFeasible] でそういうモンスターは選べないので、ふつうは起きない）。
-                    if (controller.deck.take(cost.count).any { c -> reserved.any { it === c } }) return CostOutcome.FAILED
+                    // 特殊召喚するために選んでおいたモンスターは、上から取る分に入っていても取らずに飛ばし、次のカードを取る
+                    // （出すモンスターは、どのコストにも使わない）。それまでは、上から取る分にあるモンスターを、選ぶ候補から
+                    // 外していた。候補に出ないモンスターで、デッキの上にどのモンスターがあるかが分かった（引き継ぎメモ 14.6、K-2）。
+                    val milled = controller.deck.filter { c -> reserved.none { it === c } }.take(cost.count)
+                    if (milled.size < cost.count) return CostOutcome.FAILED
                     untouched = false
-                    controller.deck.take(cost.count).forEach { moveAsCost(it, MoveDestination.GRAVEYARD) }
+                    milled.forEach { moveAsCost(it, MoveDestination.GRAVEYARD) }
                     log("${controller.name}はデッキの上から${cost.count}枚を墓地へ送った。", LogKind.COST, controller)
                 }
 
@@ -4035,14 +4013,14 @@ class GameEngine(
     ): Boolean {
         val onActivation = if (asCard) effect.onActivationClauses().filter { it != index } else emptyList()
         val units = onActivation.map { onActivationUnit(effect, it) } + EstimateUnit(effect.clauses[index])
-        return query { estimateResolution(effect.costsFor(index), units, controller, inst) }
+        return query { estimateResolution(effect.costsFor(index), units, controller, inst, summonScopeOf(effect, index)) }
     }
 
     /** カードの発動（[canActivateCardItselfNow]）で、【発動時】の効果を全部、順に最後まで処理できるか。 */
     private fun canResolveOnActivation(inst: CardInstance, effect: EffectText, controller: PlayerState): Boolean {
         val onActivation = effect.onActivationClauses()
         if (onActivation.isEmpty()) return true
-        return query { estimateResolution(effect.costs, onActivation.map { onActivationUnit(effect, it) }, controller, inst) }
+        return query { estimateResolution(effect.costs, onActivation.map { onActivationUnit(effect, it) }, controller, inst, cardSummonScopeOf(effect)) }
     }
 
     // -----------------------------------------------------------------------
@@ -4402,7 +4380,9 @@ class GameEngine(
         costs: List<Cost>,
         units: List<EstimateUnit>,
         controller: PlayerState,
-        source: CardInstance?
+        source: CardInstance?,
+        /** この効果で特殊召喚する対象指定。払う量が出すモンスターで決まるコストなら、払うときと同じく先に選ぶ。 */
+        summonScope: CardScope? = null
     ): Boolean = estimating {
         // 払うコストが無く、手順が1つだけの効果（多くのカード）は、動かさずに確かめるだけでよい。
         val single = units.singleOrNull()?.takeIf { costs.isEmpty() && !it.skippable && it.clause.branches.isEmpty() }?.clause
@@ -4415,9 +4395,28 @@ class GameEngine(
         if (!takeCopies(1)) return@estimating false
         whatIf {
             val wanted = if (costs.isEmpty()) emptySet() else wantedByEffect(units, controller, source)
-            // 出すモンスターを仮に決めて見積もっているなら、それはコストに使えない（[canPayCostsPlain] と同じ）。
-            simulateCosts(costs, controller, source, listOfNotNull(levelContext), wanted = wanted) {
-                estimateUnits(units, 0, controller, source) { true }
+            fun pay(reserved: CardInstance?) =
+                simulateCosts(costs, controller, source, listOfNotNull(reserved), wanted = wanted) {
+                    estimateUnits(units, 0, controller, source) { true }
+                }
+            // 払う量が出すモンスターで決まるなら、払うとき（[payCostsShown]）と同じく、先にそのモンスターを選んで取っておく：
+            // どのコストにも使わず（デッキの上から取るコストも飛ばす）、効果はそのモンスターを出す（[summonReserve]）。
+            // 選ぶのはプレイヤーなので、払える候補のどれか1つ（[MAX_ESTIMATED_CHOICES] まで）で通ればよい。取っておかずに
+            // 見積もると、デッキの上から取るコストが決まった順（uid）で出すモンスターを取ってしまい、カードの uid しだいで
+            // 一覧に出たり出なかったりした（K-2 を直すときに見つけた）。
+            // 外で選んでおいたモンスター（払っている最中・処理する前の誘発の見積もり）を、この見積もりの手順が出さないように、
+            // 見積もりの間は預かる。
+            val outerReserve = summonReserve
+            summonReserve = null
+            try {
+                if (summonScope == null || !needsSummonTarget(costs)) return@whatIf pay(levelContext)
+                val targets = estimateOrder(affordableSummons(costs, controller, source, summonScope), controller).take(MAX_ESTIMATED_CHOICES)
+                branches(targets, all = false) { target ->
+                    summonReserve = target
+                    pay(target)
+                }
+            } finally {
+                summonReserve = outerReserve
             }
         }
     }
@@ -4817,6 +4816,14 @@ class GameEngine(
                         lastAffected = summoned
                     }
                     return true
+                }
+                // コストを払うときに選んでおいたモンスターがいれば、それを出す（[applyAction] と同じ。見積もりでは
+                // [estimateResolution] が選んでおく）。
+                val reserved = summonReserve
+                if (reserved != null) {
+                    summonReserve = null
+                    if (pool.any { it === reserved }) summon(listOf(reserved))
+                    return EstimateStep.Done
                 }
                 val handled = handledCount(action.scope, pool.size, controller, source)
                 // ランダムに出すモンスターは、どれを出しても通ることを求める（[estimateRandom]）。

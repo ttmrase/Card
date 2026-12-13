@@ -162,8 +162,8 @@ class EstimateHiddenCardsTest {
     }
 
     /**
-     * 「デッキの上から2枚を墓地へ送り、出すモンスターのレベル×100のライフを払う」：払うときは、上の2枚にあるモンスターを
-     * 出すモンスターとして選ばせない。発動できるかは並びで決めず、取られるかもしれない2体を引いて数える。
+     * 「デッキの上から2枚を墓地へ送り、出すモンスターのレベル×100のライフを払う」：発動できるかは並びで決めない。
+     * バッチ6（K-2）から、出すモンスターは取らずに飛ばすので、払える候補が1体いれば発動できる。
      */
     @Test
     fun `a mill cost with a level-priced summon is judged without the deck order`() {
@@ -183,13 +183,15 @@ class EstimateHiddenCardsTest {
             result
         }
         assertEquals(listed(true), listed(false))
-        // 3体のうち、上から取る2枚が全部モンスターでも1体は残る。
         assertTrue(listed(true))
     }
 
-    /** 2体のうち2体とも取られるかもしれない：並びに関係なく発動できない。 */
+    /**
+     * 2体とも上から取る2枚に入っているかもしれない。バッチ6（K-2）で変えた決まり：出すモンスターは取らずに飛ばし、次の
+     * カードを取るので、並びに関係なく発動できる（それまでは、並びに関係なく発動できなかった）。
+     */
     @Test
-    fun `a mill cost that may take every deck monster is not listed whatever the order`() {
+    fun `a mill cost that may take every deck monster is listed whatever the order`() {
         val monsters = (0 until 2).map { testCard("山札の兵$it", CardKind.MONSTER, level = 3) }
         val spells = (0 until 3).map { testCard("山札の魔法$it", CardKind.SPELL) }
 
@@ -205,7 +207,7 @@ class EstimateHiddenCardsTest {
             a.deck.clear()
             result
         }
-        assertFalse(listed(true))
-        assertFalse(listed(false))
+        assertTrue(listed(true))
+        assertTrue(listed(false))
     }
 }

@@ -9,9 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Review b2 (R4-05): the monster chosen for a level-priced special summon is never used as a cost. A mill cost takes
- * the top of the deck without asking, so a deck monster among those top cards cannot be chosen: it would be milled and
- * the payment would be spent for nothing.
+ * Review b2 (R4-05): the monster chosen for a level-priced special summon is never used as a cost.
+ *
+ * Batch 6 (K-2) changed how a mill cost keeps that rule: it used to take the top of the deck without asking, so a deck
+ * monster among those top cards could not be chosen (it would be milled and the payment spent for nothing), and the
+ * prompt offered only the monsters outside the top cards: which deck monsters were on top could be read from it. Now the
+ * chosen monster is set aside: the mill skips it and takes the next cards. The prompt offers every affordable deck
+ * monster whatever the order.
  */
 class ReserveMillTest {
 
@@ -39,7 +43,7 @@ class ReserveMillTest {
     )
 
     @Test
-    fun `a deck monster among the cards a mill cost takes cannot be chosen for the summon`() = runBlocking {
+    fun `a deck monster on top can be chosen and the mill takes the cards after it`() = runBlocking {
         val (state, engine) = scriptedGame(script)
         val me = state.players[0]
         val spell = abyssCall()
@@ -59,23 +63,44 @@ class ReserveMillTest {
         val done = engine.activateCard(spell, me)
 
         val log = state.log.joinToString("\n")
-        // The top two (the dragon and the first soldier) go to the graveyard: they are not offered.
-        assertEquals(log, soldiers.drop(1), offered)
+        // Every deck monster is offered, the top ones included (the order is hidden).
+        assertEquals(log, listOf(dragon) + soldiers, offered)
         assertTrue(log, done)
         assertEquals(log, 8000 - 300, me.life)
         assertTrue(log, me.monsters.any { it === soldiers[1] })
-        assertTrue(log, me.graveyard.any { it === dragon })
+        // The chosen soldier was second: the mill skipped it and took the dragon and the first soldier.
+        assertEquals(log, listOf(dragon, soldiers[0]), me.graveyard.filter { it !== spell })
     }
 
+    /** Every deck monster sits in the top two: the chosen one is set aside, the mill takes the other two cards. */
     @Test
-    fun `the card cannot be activated when every deck monster sits in the milled cards`() = runBlocking {
+    fun `the card can be activated when every deck monster sits in the milled cards`() = runBlocking {
+        val (state, engine) = scriptedGame(script)
+        val me = state.players[0]
+        val spell = abyssCall()
+        me.hand.add(spell)
+        val dragon = testCard("山札の竜", CardKind.MONSTER, level = 7)
+        val soldier = testCard("山札の兵", CardKind.MONSTER, level = 3)
+        val magic = testCard("山札の魔法", CardKind.SPELL)
+        me.deck.addAll(listOf(dragon, soldier, magic))
+        script.cards = { asked -> if (asked.info.purpose == PromptPurpose.SUMMON_TARGET) listOf(dragon) else null }
+
+        assertTrue(engine.activatableCards(me).any { it === spell })
+        assertTrue(engine.activateCard(spell, me))
+        assertTrue(me.monsters.any { it === dragon })
+        assertEquals(listOf(soldier, magic), me.graveyard.filter { it !== spell })
+        assertEquals(8000 - 700, me.life)
+    }
+
+    /** Not enough other cards to mill once the chosen monster is set aside: not listed. */
+    @Test
+    fun `the card cannot be activated when the deck has no other cards to mill`() = runBlocking {
         val (state, engine) = scriptedGame(script)
         val me = state.players[0]
         val spell = abyssCall()
         me.hand.add(spell)
         me.deck.add(testCard("山札の竜", CardKind.MONSTER, level = 7))
         me.deck.add(testCard("山札の兵", CardKind.MONSTER, level = 3))
-        me.deck.add(testCard("山札の魔法", CardKind.SPELL))
 
         assertFalse(engine.activatableCards(me).any { it === spell })
     }
