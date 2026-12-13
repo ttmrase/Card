@@ -4125,14 +4125,16 @@ class GameEngine(
      * [CardInstance.timesMoved] と一緒に）。[deckLevel] は [viewer] の自分のデッキにあるモンスターのいちばん高いレベル
      * （デッキの上から取った身代わりのレベル）。[eventsBefore] は、始めたときにもう起きていたこのターンの出来事の数
      * （それより後ろは見積もりの盤面で起きたもの）。[handInForce] は、始めたときに手札で働いていた見えないカードの
-     * 自前の永続効果（[blindEffectsInForce]）。
+     * 自前の永続効果（[blindEffectsInForce]）。[estimateCopies] は、この問い合わせの中の1つの見積もりが開いてよい写しの数
+     * （決まり B：[estimateCopiesFor]）。
      */
     private class Knowledge(
         val viewer: Int,
         val blind: java.util.IdentityHashMap<CardInstance, Int>,
         val deckLevel: Int,
         val eventsBefore: Int,
-        val handInForce: java.util.IdentityHashMap<CardInstance, List<EffectClause>>
+        val handInForce: java.util.IdentityHashMap<CardInstance, List<EffectClause>>,
+        val estimateCopies: Int
     )
 
     private var knowledge: Knowledge? = null
@@ -4148,7 +4150,7 @@ class GameEngine(
         state.unknownTo(viewer.index).forEach { blind[it] = it.timesMoved }
         // 働いている効果は、見えないカードを決める前の盤面で求める（状態の一覧 [playerStatus] と同じ答え）。
         val inForce = blindEffectsInForce(blind)
-        knowledge = Knowledge(viewer.index, blind, deckLevel, state.eventsThisTurn.size, inForce)
+        knowledge = Knowledge(viewer.index, blind, deckLevel, state.eventsThisTurn.size, inForce, estimateCopiesFor(viewer))
         try {
             return block()
         } finally {
@@ -4284,7 +4286,16 @@ class GameEngine(
     // 道の分を先に取る。取れなければ写しを開かず、決まった1つの道だけを見る（[branches]）：ランダムな取り方なら
     // いちばん悪そうな取り方（[worstRandomPick]。自分のデッキから取るカードは身代わり）、プレイヤーが選ぶなら見積もりの
     // 順の最初の1つ、入れ子の確かめ（「カードを発動する」の候補）は「発動できない」。どれも、発動を出しすぎない側。
+    // 「全部の道で通る」ことを求める分かれ道に決まった1つの道が無ければ（見えないカードで分からない場合分けなど）、
+    // 最後まで処理できるとは言わない（[branches]：レビュー b6 の F8-6）。
     // 開いた写しの数は [whatIfCopies] で数える（テストが読む。時間で測るテストは、混んだ機械で落ちた：F6-6）。
+    //
+    // 1つの見積もりの上限だけでは、光るカードの一覧のような問い合わせ（カードごと・効果ごとに見積もる）の手間は、
+    // カードの数×効果の数×上限まで増えた：墓地に30枚・3つずつの効果で、1回の activatableCards が 10,800 枚の写しを
+    // 開いた（レビュー b6 の F8-4）。いちばん外側の問い合わせ（[knownTo]）は、尋ねた人の盤面で見積もりうる数
+    // （[estimatesOf]）で [MAX_QUERY_COPIES] を割った分を、1つの見積もりの上限にする（[Knowledge.estimateCopies]。
+    // [MAX_ESTIMATE_COPIES] より多くはしない）。割り当ては尋ねた人の盤面だけで決まり、ほかのカードの重さでは変わらない
+    // ので、一覧と1枚ずつの問い合わせ（isActivatable）と断る理由の文は同じ答えになる。
     // -----------------------------------------------------------------------
 
     /** これまでに開いた「もしも」の写しの数（[whatIf]）。テストが、見積もりの手間の上限を確かめるのに読む。 */
@@ -4297,17 +4308,45 @@ class GameEngine(
     /** いまの見積もりで、まだ開いてよい写しの数。 */
     private var copiesLeft = 0
 
-    /** 1つの見積もりとして [block] を動かす。中の写しは合わせて [MAX_ESTIMATE_COPIES] 枚まで。入れ子なら外の見積もりの残りを使う。 */
+    /**
+     * 1つの見積もりとして [block] を動かす。中の写しは合わせて、いまの問い合わせの1つの見積もりの上限
+     * （[Knowledge.estimateCopies]。問い合わせの外なら [MAX_ESTIMATE_COPIES]）まで。入れ子なら外の見積もりの残りを使う。
+     */
     private inline fun <R> estimateScope(block: () -> R): R {
         if (inEstimate) return block()
         inEstimate = true
-        copiesLeft = MAX_ESTIMATE_COPIES
+        copiesLeft = knowledge?.estimateCopies ?: MAX_ESTIMATE_COPIES
         try {
             return block()
         } finally {
             inEstimate = false
         }
     }
+
+    /**
+     * [player] の盤面で、読むだけの問い合わせが見積もりうる数：手札・場・墓地・除外ゾーンのカードの、いまの場所で発動できる
+     * 効果の数と、カードの発動（魔法・罠）の数。カードに書いてある効果で数える（与えられた効果は数えない）。
+     */
+    private fun estimatesOf(player: PlayerState): Int {
+        var n = 0
+        fun count(card: CardInstance?, zone: ZoneType) {
+            val effect = card?.card?.effect ?: return
+            for (index in effect.clauses.indices) {
+                if (zoneIsIn(zone, effectiveLocations(effect, index)) || (zone == ZoneType.HAND && card.card.kind == CardKind.SPELL)) n++
+            }
+            if (card.card.kind != CardKind.MONSTER && effect.supportsCardActivation()) n++
+        }
+        player.hand.forEach { count(it, ZoneType.HAND) }
+        player.monsterZones.forEach { count(it, ZoneType.MONSTER_ZONE) }
+        player.spellTrapZones.forEach { count(it, ZoneType.SPELL_TRAP_ZONE) }
+        player.graveyard.forEach { count(it, ZoneType.GRAVEYARD) }
+        player.banished.forEach { count(it, ZoneType.BANISHED) }
+        return n
+    }
+
+    /** [player] が尋ねる問い合わせの、1つの見積もりの写しの上限（[MAX_QUERY_COPIES] を見積もりうる数で割った分）。 */
+    private fun estimateCopiesFor(player: PlayerState): Int =
+        (MAX_QUERY_COPIES / estimatesOf(player).coerceAtLeast(1)).coerceIn(MIN_ESTIMATE_COPIES, MAX_ESTIMATE_COPIES)
 
     /** 写しを [n] 枚開いてよければ、その分を取って true。上限に届いていれば false（呼んだ側は写しを開かない）。 */
     private fun takeCopies(n: Int): Boolean {
@@ -4319,13 +4358,21 @@ class GameEngine(
 
     /**
      * 見積もりの分かれ道 [options] を、それぞれ「もしも」の写しで見る。[all] なら全部、そうでなければどれか1つで [run] が
-     * 通ればよい。写しの上限に届いていれば、写しを開かずに [fallback] の1つだけを見る（決まり B）。道が1つなら写しは
-     * 要らない。どれも、分かれ道が見積もりの最後（続きは [run] の中）であるところで使う。
+     * 通ればよい。道が1つなら写しは要らない。どれも、分かれ道が見積もりの最後（続きは [run] の中）であるところで使う。
+     *
+     * 写しの上限に届いていれば（決まり B）、写しを開かずに1つの道だけを見る。どれか1つでよい分かれ道（プレイヤーが選ぶ）は
+     * 最初の道（通れば、プレイヤーはそれを選べる）。全部で通ることを求める分かれ道は、決まった道 [fallback]（ランダムな
+     * 取り方の [worstRandomPick]）があるときだけそれを見て、無ければ最後まで処理できないとする。最初の道を見ていたので、
+     * 見えないカードで分からない場合分け（「相手の手札にモンスターがいれば100回復、いなければ2枚ドロー」）が、
+     * 写しを使い切った後では当てはまる側だけで一覧に出て、2枚ドローでデッキが尽きた（レビュー b6 の F8-6）。
      */
-    private fun <T> branches(options: List<T>, all: Boolean, fallback: T? = options.firstOrNull(), run: (T) -> Boolean): Boolean {
+    private fun <T> branches(options: List<T>, all: Boolean, fallback: T? = null, run: (T) -> Boolean): Boolean {
         if (options.isEmpty()) return all
         if (options.size == 1) return run(options[0])
-        if (!takeCopies(options.size)) return run(fallback ?: options[0])
+        if (!takeCopies(options.size)) {
+            if (!all) return run(options[0])
+            return if (fallback != null) run(fallback) else false
+        }
         return if (all) options.all { whatIf { run(it) } } else options.any { whatIf { run(it) } }
     }
 
@@ -4760,7 +4807,7 @@ class GameEngine(
                 }
                 is EstimateStep.AllOf -> {
                     val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
-                    return branches(step.options, all = true, fallback = step.fallback ?: step.options.firstOrNull()) { option -> option(rest) }
+                    return branches(step.options, all = true, fallback = step.fallback) { option -> option(rest) }
                 }
             }
         }
@@ -9387,6 +9434,17 @@ const val CARD_ACTIVATION = -1
  * なので、1つの見積もりは十数 ms までで終わる（上限が無かったときは、4つ続くランダムな取り方で 22,000 枚・3〜4 秒）。
  */
 internal const val MAX_ESTIMATE_COPIES = 128
+
+/**
+ * 1つの読むだけの問い合わせ（光るカードの一覧・使えるカード・断る理由の文・1枚の確かめ）が開いてよい「もしも」の写しの
+ * 合計の目安（決まり B：レビュー b6 の F8-4）。問い合わせは、尋ねた人の盤面で見積もりうる数でこれを割った分を、1つの
+ * 見積もりの上限にする（多くても [MAX_ESTIMATE_COPIES]、少なくても [MIN_ESTIMATE_COPIES]）。見積もりうる数が
+ * MAX_QUERY_COPIES / MIN_ESTIMATE_COPIES（512）を超える盤面だけ、合計は MIN_ESTIMATE_COPIES × その数までになる。
+ */
+internal const val MAX_QUERY_COPIES = 8 * MAX_ESTIMATE_COPIES
+
+/** 盤面が大きくても、1つの見積もりが開いてよい写しの数（効果の盤面に1枚と、置き直す・表にする1枚）。 */
+internal const val MIN_ESTIMATE_COPIES = 2
 
 /** ある行動ができない理由の、種類。画面は種類で見せ方（色や言い回し）を変えられる。 */
 enum class RefusalKind {
