@@ -84,12 +84,6 @@ internal object CpuJudge {
         if (CpuStandIns.isStandIn(m)) CpuEffectSense.GUESSED_MONSTER
         else CpuEffectSense.monsterWorth(engine.atkOf(m), engine.defOf(m))
 
-    /** 相手の見えている攻撃表示のいちばん強いモンスター（の攻撃力）。いなければ null。 */
-    fun visibleThreat(engine: GameEngine, me: Int): Int? =
-        engine.state.players[1 - me].monsters
-            .filter { !it.faceDown && it.position == Position.ATTACK && !CpuStandIns.isStandIn(it) }
-            .maxOfOrNull { engine.atkOf(it) }
-
     /**
      * 次の相手のターンに、相手の見えている攻撃表示のモンスターから受けそうな損：倒される自分のモンスターの値と、
      * 受ける戦闘ダメージ（ライフの値で。ライフが尽きるなら [LETHAL_BONUS] も）。相手の攻め手は強いものから順に、
