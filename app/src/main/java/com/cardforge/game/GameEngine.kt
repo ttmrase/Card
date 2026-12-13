@@ -3010,59 +3010,224 @@ class GameEngine(
 
     private fun activatableClausesNow(inst: CardInstance, controller: PlayerState): List<Int> {
         val effect = effectOf(inst) ?: return emptyList()
-        // 発動の処理中のカードは、その解決が終わるまで発動し直せない。
-        if (inst.uid in resolvingCards) return emptyList()
-        // 相手のカードは発動できない。
-        if (isOthersCard(inst, controller)) return emptyList()
-        // 伏せてあるカードの決まり（誘発効果と同じ）：裏側のモンスターの効果は発動できず、
-        // 伏せた罠は次のターンから。
-        if (isOnField(inst) && inst.faceDown) {
-            if (inst.card.kind == CardKind.MONSTER) return emptyList()
-            if (inst.card.kind == CardKind.TRAP && inst.setOnTurn !in 0 until state.turn) return emptyList()
-        }
-        // 効果で表側で置かれた罠も、置いた次のターンから。
-        if (trapPlacedThisTurn(inst)) return emptyList()
-        // 「魔法カードを発動できない」のような制限。
-        if (!activationAllowed(inst, controller)) return emptyList()
-
-        val passed = effect.clauses.indices.filter { index ->
-            val clause = effect.clauses[index]
-            if (!clause.hasWork) return@filter false
-
-            // 永続と発動時処理はそれ自体を発動できない。
-            // イベント条件を持つ効果は誘発効果なので手動では発動できない。
-            if (!clause.mode.isStandalone) return@filter false
-            if (effect.isTriggered(index)) return@filter false
-            // フェイズを書いた【強制】の効果は、そのフェイズになると聞かずに起きる。
-            // 自分から発動させると、断ったり何度も起こしたりできてしまう。
-            if (isPhaseMandatory(effect, index)) return@filter false
-
-            if (!canActivateFrom(inst, effectiveLocations(effect, index))) return@filter false
-            if (!phaseAllows(inst, effect, index, controller)) return@filter false
-            if (!limitsAllow(inst, index, controller)) return@filter false
-
-            // 手札から場に出して発動するなら、置ける空きが要る。
-            if (needsFieldPlacement(inst, effectiveLocations(effect, index)) &&
-                controller.freeSpellTrapZones().isEmpty()
-            ) {
-                return@filter false
-            }
-            // 「このカードを発動するターン、〜できない」は、発動する前にこのターンもうしたことにも当たる。
-            if (brokenPlayLock(effect.playLocksFor(index), controller) != null) return@filter false
-
-            conditionsMet(effect.conditionsFor(index), controller, inst)
-        }
-        // コストと処理は、発動を宣言したあとの盤面で払い・行う。手札の魔法を「フィールドで発動」するなら、そのときもう
-        // 魔法・罠ゾーンに出ている（[beginActivation]）。見積もりも、出した盤面で行う（[asIfPlaced]）。
-        // カードの発動になる番号（まだ表になっていない魔法・罠）は、【発動時】の効果も一緒に見る。表にする「もしも」の前に決める。
+        val passed = effect.clauses.indices.filter { gateBefore(inst, effect, it, controller, GateEntry.CLAUSE, null) == null }
+        // コストと処理の見積もりは、発動を宣言したあとの盤面で行う（[gate] と同じ）。「もしも」の盤面は、置き方ごとに1度だけ作る。
+        // カードの発動になる番号（まだ表になっていない魔法・罠）かどうかは、表にする「もしも」の前に決める。
         val asCard = passed.filter { activatesCard(inst, effect, it) }.toSet()
-        fun payable(index: Int) =
-            canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
-                canResolveClauseActivation(inst, effect, index, controller, index in asCard)
-        val (placed, inPlace) = passed.partition { needsFieldPlacement(inst, effectiveLocations(effect, it)) }
+        fun payable(index: Int) = gateCosts(inst, effect, index, controller, GateEntry.CLAUSE, index in asCard) == null
+        val (placed, inPlace) = passed.partition { gatePlaces(inst, effect, it, GateEntry.CLAUSE, null) }
         val ok = (if (inPlace.isEmpty()) emptyList() else asIfPlaced(inst, controller, false) { inPlace.filter { payable(it) } }) +
             (if (placed.isEmpty()) emptyList() else asIfPlaced(inst, controller, true) { placed.filter { payable(it) } })
         return passed.filter { it in ok }
+    }
+
+    // -----------------------------------------------------------------------
+    // 発動してよいか（4つの入口に共通の1つの決まり）
+    //
+    // 自分から発動する効果（[activatableClauses]）、誘発した効果（[isTriggeredBy]）、フェイズの【強制】の効果
+    // （[phaseMandatoryReady]）、カードの発動（[canActivateCardItself]）、発動できない理由の文（[activationProblem]）は、
+    // それぞれが同じ確かめを別々に書いていて、書き足すたびに1つずつ漏れていた：誘発は「モンスターの効果を発動できない」
+    // を見ず（発動できないと書いた次の行で発動した）、フェイズの【強制】は「このカードを発動するターン、〜できない」と
+    // 表側で置かれた罠の待ちを見なかった（レビュー b5 の F5-3）。確かめは全部 [gateBefore] と [gateCosts] の1か所に置き、
+    // 入口ごとに違うのは「どの効果か」（[GateEntry]）を決める部分と、出来事・置き方の扱いだけにする。
+    // -----------------------------------------------------------------------
+
+    /** 発動してよいかを見る入口。どの入口も [gate] の同じ確かめを通る。 */
+    private enum class GateEntry {
+        /** プレイヤーが自分から発動する番号の効果（起動効果・誘発即時効果）。 */
+        CLAUSE,
+
+        /** 出来事で誘発した効果。 */
+        TRIGGER,
+
+        /** フェイズを【条件】に書いた【強制】の効果。 */
+        PHASE,
+
+        /** カードの発動（番号は [CARD_ACTIVATION]）。カード全体の【場所】【条件】【コスト】で見る。 */
+        CARD,
+
+        /** 発動できない理由を探す（[activationProblem]）。[CLAUSE] から、効果の種類とフェイズ・ターンの決まりを除いたもの。 */
+        REASON
+    }
+
+    /** [gate] が発動を止めた理由。最初に当たったもの。 */
+    private enum class GateRefusal {
+        NO_EFFECT, NO_WORK, KIND, PHASE_MANDATORY, RESOLVING, OTHERS, FACE_DOWN, PLACED_TRAP, NOT_ALLOWED,
+        LOCATION, TIMING, LIMIT, PLAY_LOCK, CONDITIONS, ZONE_FULL, COSTS, UNRESOLVABLE
+    }
+
+    /**
+     * [inst] の効果 [index]（[GateEntry.CARD] なら [CARD_ACTIVATION]）を、入口 [entry] から、いま発動してよいか。
+     * よければ null、だめなら最初に当たった理由。誘発なら、その出来事 [event] を渡す。
+     */
+    private fun gate(
+        inst: CardInstance,
+        index: Int,
+        controller: PlayerState,
+        entry: GateEntry,
+        event: GameEvent? = null
+    ): GateRefusal? {
+        // カードの発動は、カードに書いてある効果だけで行う（与えられた効果では、カードの発動にならない）。
+        val effect = (if (entry == GateEntry.CARD) inst.card.effect else effectOf(inst)) ?: return GateRefusal.NO_EFFECT
+        gateBefore(inst, effect, index, controller, entry, event)?.let { return it }
+        val asCard = entry != GateEntry.CARD && activatesCard(inst, effect, index, lastKnown = gateLastKnown(inst, effect, index, entry, event))
+        return asIfPlaced(inst, controller, gatePlaces(inst, effect, index, entry, event)) {
+            gateCosts(inst, effect, index, controller, entry, asCard)
+        }
+    }
+
+    /** 【場所】の指定。カードの発動はカード全体のもの、番号の効果はその番号のもの（書かなければフィールド）。 */
+    private fun gateLocations(effect: EffectText, index: Int, entry: GateEntry): List<ActivationLocation> =
+        if (entry == GateEntry.CARD) effect.locations.ifEmpty { listOf(ActivationLocation.FIELD) }
+        else effectiveLocations(effect, index)
+
+    /** 誘発が、場を離れた・召喚されたカード自身のもので、離れた先で処理するか（[leftFrom]・[summonedSelf]）。 */
+    private fun gateLastKnown(inst: CardInstance, effect: EffectText, index: Int, entry: GateEntry, event: GameEvent?): Boolean {
+        if (entry != GateEntry.TRIGGER || event == null) return false
+        val locations = effectiveLocations(effect, index)
+        return leftFrom(inst, locations, event) || summonedSelf(inst, locations, event)
+    }
+
+    /** 発動を宣言すると、手札から魔法・罠ゾーンへ出るか（[beginActivation]）。場を離れたカード自身の誘発は、置き直さない。 */
+    private fun gatePlaces(inst: CardInstance, effect: EffectText, index: Int, entry: GateEntry, event: GameEvent?): Boolean {
+        val locations = gateLocations(effect, index, entry)
+        return needsFieldPlacement(inst, locations) &&
+            !(entry == GateEntry.TRIGGER && event != null && leftFrom(inst, locations, event))
+    }
+
+    /** [gate] のうち、コストと処理の見積もりより前の確かめ。軽いものから見る。 */
+    private fun gateBefore(
+        inst: CardInstance,
+        effect: EffectText,
+        index: Int,
+        controller: PlayerState,
+        entry: GateEntry,
+        event: GameEvent?
+    ): GateRefusal? {
+        // どの効果か。入口ごとに違うのはここだけ。
+        if (entry == GateEntry.CARD) {
+            // 永続魔法のように、【発動時】か永続の効果しか持たない魔法・罠を場に出す操作。表側で場に出ているカードは、もう
+            // 発動を終えている（「カードを発動する」効果が置いたばかりのカードと、効果で表側で置かれただけのカードは別）。
+            if (inst.card.kind == CardKind.MONSTER || !effect.supportsCardActivation()) return GateRefusal.KIND
+            if (isOnField(inst) && !inst.faceDown && !isPlacedToActivate(inst) && !placedFaceUpUnactivated(inst)) {
+                return GateRefusal.KIND
+            }
+        } else {
+            val clause = effect.clauses.getOrNull(index) ?: return GateRefusal.NO_WORK
+            if (!clause.hasWork) return GateRefusal.NO_WORK
+            when (entry) {
+                // 永続と【発動時】はそれ自体を発動できない。出来事の条件を持つ効果は誘発効果なので、自分からは発動できない。
+                GateEntry.CLAUSE -> if (!clause.mode.isStandalone || effect.isTriggered(index)) return GateRefusal.KIND
+                GateEntry.TRIGGER -> {
+                    if (!clause.mode.isStandalone || !effect.isTriggered(index) || event == null) return GateRefusal.KIND
+                    // 誘発するのは、【条件】の出来事（「〜した場合」）のどれかが、いま起きた出来事に当てはまるときだけ。
+                    // 「自分のライフが8000以下である、またはこのカードが除外された場合」のように、状態と出来事を「または」で
+                    // つないだ条件は、状態が当てはまるだけでは誘発しない（状態が続く間、どの出来事にも答えて発動し続ける）。
+                    if (effect.triggersFor(index).none { matchesEvent(it, event, inst, controller) }) return GateRefusal.KIND
+                    // 効果は、自分自身の発動には答えない（「カードが発動した場合」の効果が、その発動でまた誘発しない）。
+                    if (event.type == GameEventType.ACTIVATED && event.card === inst && event.clauseIndex == index) {
+                        return GateRefusal.KIND
+                    }
+                }
+                // 1つの効果は、1つのフェイズに1度だけ起きる（[phaseMandatoryFired]）。
+                GateEntry.PHASE -> if (!isPhaseMandatory(effect, index) || state.phase !in effect.phasesFor(index) ||
+                    phaseMandatoryKey(inst, index) in phaseMandatoryFired
+                ) {
+                    return GateRefusal.KIND
+                }
+                else -> Unit
+            }
+            // フェイズを書いた【強制】の効果は、そのフェイズになると聞かずに起きる。自分から発動させると、断ったり何度も
+            // 起こしたりできてしまう。
+            if ((entry == GateEntry.CLAUSE || entry == GateEntry.REASON) && isPhaseMandatory(effect, index)) {
+                return GateRefusal.PHASE_MANDATORY
+            }
+        }
+
+        // 発動の処理中のカードは、その解決が終わるまで発動し直せない。誘発は別（効果が効果を呼ぶ嵐は、操作ごとの上限で止める）。
+        if (entry != GateEntry.TRIGGER && inst.uid in resolvingCards) return GateRefusal.RESOLVING
+        // 相手のカードは発動できない。
+        if (isOthersCard(inst, controller)) return GateRefusal.OTHERS
+        // 伏せてあるカードの決まり：裏側のモンスターの効果は発動できず、伏せた罠は次のターンから。伏せた魔法は、自分から
+        // 表にして発動できるが、誘発・フェイズの【強制】では起きない。
+        if (isOnField(inst) && inst.faceDown) {
+            val waits = when (inst.card.kind) {
+                CardKind.MONSTER -> true
+                CardKind.TRAP -> inst.setOnTurn !in 0 until state.turn
+                CardKind.SPELL -> entry == GateEntry.TRIGGER || entry == GateEntry.PHASE
+            }
+            if (waits) return GateRefusal.FACE_DOWN
+        }
+        // 効果で表側で置かれた罠も、置いた次のターンから。
+        if (trapPlacedThisTurn(inst)) return GateRefusal.PLACED_TRAP
+        // 「相手はモンスターの効果を発動できない」「魔法カードを発動できない」のような制限と、フィールドに1枚だけのカード。
+        if (!activationAllowed(inst, controller)) return GateRefusal.NOT_ALLOWED
+
+        val locations = gateLocations(effect, index, entry)
+        val located = when (entry) {
+            // 場を離れた・召喚されたカード自身の出来事は、離れる前・召喚された場所で判定する。
+            GateEntry.TRIGGER -> canActivateFrom(inst, locations) || gateLastKnown(inst, effect, index, entry, event)
+            // フェイズの【強制】の効果は、カードが【場所】に実際にあるときだけ起きる（手札の魔法を場に出してまでは起こさない）。
+            GateEntry.PHASE -> isInLocation(inst, locations)
+            else -> canActivateFrom(inst, locations)
+        }
+        if (!located) return GateRefusal.LOCATION
+
+        // フェイズとターンの決まり。
+        when (entry) {
+            GateEntry.CLAUSE -> if (!phaseAllows(inst, effect, index, controller)) return GateRefusal.TIMING
+            GateEntry.CARD -> {
+                val declaredPhases = effect.clauses.indices
+                    .filter { effect.isOnActivation(it) || effect.isContinuous(it) }
+                    .flatMap { effect.phasesFor(it) }
+                val phaseOk = if (declaredPhases.isEmpty()) state.phase.isMain else state.phase in declaredPhases
+                when (inst.card.kind) {
+                    CardKind.SPELL -> if (state.turnPlayer !== controller || !phaseOk) return GateRefusal.TIMING
+                    CardKind.TRAP -> {
+                        // 罠は伏せた（表側で置かれた）次のターン以降。効果が発動させる罠は、伏せずに発動する。
+                        val setBefore = if (placedFaceUpUnactivated(inst)) inst.placedFaceUpOnTurn in 0 until state.turn
+                        else inst.faceDown && inst.setOnTurn in 0 until state.turn
+                        if (!isPlacedToActivate(inst) && !setBefore) return GateRefusal.TIMING
+                    }
+                    CardKind.MONSTER -> return GateRefusal.KIND
+                }
+            }
+            else -> Unit
+        }
+
+        if (!limitsAllow(inst, index, controller)) return GateRefusal.LIMIT
+        // 「このカードを発動するターン、〜できない」は、発動する前にこのターンもうしたことにも当たる。
+        val locks = if (entry == GateEntry.CARD) effect.playLocks else effect.playLocksFor(index)
+        if (brokenPlayLock(locks, controller) != null) return GateRefusal.PLAY_LOCK
+        // holder を渡さないと「このカードが〜」の条件が常に不成立になる。
+        val conditions = if (entry == GateEntry.CARD) effect.conditions else effect.conditionsFor(index)
+        if (!conditionsMet(conditions, controller, inst, event)) return GateRefusal.CONDITIONS
+        // 手札から場に出して発動するなら、置ける空きが要る（無ければ「魔法・罠ゾーンに空きが無い」で断られるだけ）。
+        if (gatePlaces(inst, effect, index, entry, event) && controller.freeSpellTrapZones().isEmpty()) return GateRefusal.ZONE_FULL
+        return null
+    }
+
+    /**
+     * [gate] のうち、コストを払えるかと、効果を最後まで処理できるか。発動を宣言したあとの盤面（[asIfPlaced] の中）で呼ぶ。
+     * [asCard] は、その発動がカードの発動になるか（[activatesCard]。表にする「もしも」の前に決めたもの）。
+     */
+    private fun gateCosts(
+        inst: CardInstance,
+        effect: EffectText,
+        index: Int,
+        controller: PlayerState,
+        entry: GateEntry,
+        asCard: Boolean
+    ): GateRefusal? {
+        if (entry == GateEntry.CARD) {
+            if (!canPayCosts(effect.costs, controller, inst, cardSummonScopeOf(effect))) return GateRefusal.COSTS
+            // 【発動時】の効果があるなら、それを全部、順に最後まで通せること。
+            if (!canResolveOnActivation(inst, effect, controller)) return GateRefusal.UNRESOLVABLE
+            return null
+        }
+        if (!canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))) return GateRefusal.COSTS
+        if (!canResolveClauseActivation(inst, effect, index, controller, asCard)) return GateRefusal.UNRESOLVABLE
+        return null
     }
 
     /**
@@ -3748,24 +3913,8 @@ class GameEngine(
 
     private fun phaseMandatoryKey(inst: CardInstance, index: Int) = "${inst.uid}#$index@${state.phase}"
 
-    private fun phaseMandatoryReady(inst: CardInstance, index: Int, controller: PlayerState): Boolean {
-        val effect = effectOf(inst) ?: return false
-        val clause = effect.clauses.getOrNull(index) ?: return false
-        if (!clause.hasWork || !isPhaseMandatory(effect, index)) return false
-        if (state.phase !in effect.phasesFor(index)) return false
-        if (phaseMandatoryKey(inst, index) in phaseMandatoryFired) return false
-        if (inst.uid in resolvingCards) return false
-        if (!activationAllowed(inst, controller)) return false
-        if (!isInLocation(inst, effectiveLocations(effect, index))) return false
-        if (isOnField(inst) && inst.faceDown) {
-            if (inst.card.kind != CardKind.TRAP) return false
-            if (inst.setOnTurn !in 0 until state.turn) return false
-        }
-        if (!limitsAllow(inst, index, controller)) return false
-        if (!conditionsMet(effect.conditionsFor(index), controller, inst)) return false
-        if (!canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))) return false
-        return canResolveClauseActivation(inst, effect, index, controller, activatesCard(inst, effect, index))
-    }
+    private fun phaseMandatoryReady(inst: CardInstance, index: Int, controller: PlayerState): Boolean =
+        query { gate(inst, index, controller, GateEntry.PHASE) == null }
 
     // -----------------------------------------------------------------------
     // 【制限】発動回数
@@ -3925,45 +4074,23 @@ class GameEngine(
         if (trapPlacedThisTurn(inst)) return notNow("表側で置かれたターンには発動できない。")
         if (isFaceDownMonster(inst)) return notNow(FACE_DOWN_MONSTER)
 
+        // 効果ごとの理由は、発動できる一覧と同じ確かめ（[gate]）の、最初に当たったもの。
         val reasons = effect.clauses.indices.mapNotNull { index ->
-            when {
-                !effect.clauses[index].hasWork -> null
-                isPhaseMandatory(effect, index) ->
-                    "【強制】の効果は、そのフェイズになると自動で発動する。"
-
-                !canActivateFrom(inst, effectiveLocations(effect, index)) ->
-                    "この場所からは発動できない。"
-
-                !limitsAllow(inst, index, controller) ->
-                    "【制限】により、このターンはもう発動できない。"
-
-                brokenPlayLock(effect.playLocksFor(index), controller) != null ->
-                    playLockText(brokenPlayLock(effect.playLocksFor(index), controller)!!, controller)
-
-                // holder を渡さないと「このカードが〜」の条件が常に不成立になる。
-                !conditionsMet(effect.conditionsFor(index), controller, inst) ->
-                    "【条件】を満たしていない。"
-
-                needsFieldPlacement(inst, effectiveLocations(effect, index)) &&
-                    controller.freeSpellTrapZones().isEmpty() ->
-                    "魔法・罠ゾーンに空きが無い。"
-
-                // コストと処理は、発動できる一覧と同じく、場に出した盤面で見る（[asIfPlaced]）。
-                else -> {
-                    val asCard = activatesCard(inst, effect, index)
-                    asIfPlaced(inst, controller, needsFieldPlacement(inst, effectiveLocations(effect, index))) {
-                        when {
-                            !canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) ->
-                                COST_UNPAYABLE +
-                                    costShortfall(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))
-
-                            !canResolveClauseActivation(inst, effect, index, controller, asCard) ->
-                                "効果を最後まで処理できる対象がそろっていない。"
-
-                            else -> null
-                        }
-                    }
+            when (gate(inst, index, controller, GateEntry.REASON)) {
+                GateRefusal.PHASE_MANDATORY -> "【強制】の効果は、そのフェイズになると自動で発動する。"
+                GateRefusal.LOCATION -> "この場所からは発動できない。"
+                GateRefusal.LIMIT -> "【制限】により、このターンはもう発動できない。"
+                GateRefusal.PLAY_LOCK ->
+                    brokenPlayLock(effect.playLocksFor(index), controller)?.let { playLockText(it, controller) }
+                GateRefusal.CONDITIONS -> "【条件】を満たしていない。"
+                GateRefusal.ZONE_FULL -> "魔法・罠ゾーンに空きが無い。"
+                // 足りないものの説明も、払うときと同じ、場に出した盤面で見る（[asIfPlaced]）。
+                GateRefusal.COSTS -> asIfPlaced(inst, controller, gatePlaces(inst, effect, index, GateEntry.REASON, null)) {
+                    COST_UNPAYABLE + costShortfall(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))
                 }
+                GateRefusal.UNRESOLVABLE -> "効果を最後まで処理できる対象がそろっていない。"
+                // 効果の無い番号、カード全体の決まり（上で理由にした）、発動できる番号。
+                else -> null
             }
         }
         // 場所・回数・条件・コスト・対象・空きは、どれも「今は」できないだけ。
@@ -4184,54 +4311,9 @@ class GameEngine(
         inst.card.kind == CardKind.TRAP && !inst.faceDown && inst.placedFaceUpOnTurn >= state.turn &&
             locate(inst)?.zone == ZoneType.SPELL_TRAP_ZONE && !isPlacedToActivate(inst)
 
-    private fun canActivateCardItselfNow(inst: CardInstance, controller: PlayerState): Boolean {
-        if (inst.card.kind == CardKind.MONSTER) return false
-        if (inst.uid in resolvingCards) return false
-        if (isOthersCard(inst, controller)) return false
-        if (!activationAllowed(inst, controller)) return false
-        val effect = inst.card.effect ?: return false
-        if (!effect.supportsCardActivation()) return false
-        // 表側で場に出ているカードは、既に発動を終えている。「カードを発動する」効果が置いたばかりのカードは別。
-        val placedByEffect = isPlacedToActivate(inst)
-        // 効果で表側で置かれ、まだ発動していないカード（表側でセットしたカードと同じ扱い）も別。永続の効果を持つカードは、
-        // 置かれた時からもう働いているので、発動は要らない。
-        val placedFaceUp = placedFaceUpUnactivated(inst)
-        if (isOnField(inst) && !inst.faceDown && !placedByEffect && !placedFaceUp) return false
-
-        val locations = effect.locations.ifEmpty { listOf(ActivationLocation.FIELD) }
-        if (!canActivateFrom(inst, locations)) return false
-        if (needsFieldPlacement(inst, locations) && controller.freeSpellTrapZones().isEmpty()) {
-            return false
-        }
-
-        val isOwnTurn = state.turnPlayer === controller
-        val declaredPhases = effect.clauses.indices
-            .filter { effect.isOnActivation(it) || effect.isContinuous(it) }
-            .flatMap { effect.phasesFor(it) }
-        val phaseOk =
-            if (declaredPhases.isEmpty()) state.phase.isMain else state.phase in declaredPhases
-        when (inst.card.kind) {
-            CardKind.SPELL -> if (!isOwnTurn || !phaseOk) return false
-            CardKind.TRAP -> {
-                // 罠は伏せた（表側で置かれた）次のターン以降。効果が発動させる罠は、伏せずに発動する。
-                val setBefore = if (placedFaceUp) inst.placedFaceUpOnTurn in 0 until state.turn
-                else inst.faceDown && inst.setOnTurn in 0 until state.turn
-                if (!placedByEffect && !setBefore) return false
-            }
-
-            CardKind.MONSTER -> return false
-        }
-
-        if (!limitsAllow(inst, CARD_ACTIVATION, controller)) return false
-        if (brokenPlayLock(effect.playLocks, controller) != null) return false
-        if (!conditionsMet(effect.conditions, controller, inst)) return false
-        // コストと発動時処理は、手札から場に出した盤面で見積もる（[asIfPlaced]。払うのも処理するのも出したあと）。
-        return asIfPlaced(inst, controller, needsFieldPlacement(inst, locations)) {
-            canPayCosts(effect.costs, controller, inst, cardSummonScopeOf(effect)) &&
-                // 発動時処理があるなら、それを全部、順に最後まで通せることを確かめる。
-                canResolveOnActivation(inst, effect, controller)
-        }
-    }
+    /** 決まりは [gate]（[GateEntry.CARD]）。コストと【発動時】の効果は、手札から場に出した盤面で見積もる。 */
+    private fun canActivateCardItselfNow(inst: CardInstance, controller: PlayerState): Boolean =
+        gate(inst, CARD_ACTIVATION, controller, GateEntry.CARD) == null
 
     /**
      * カードそのものを発動する。魔法・罠ゾーンに出し、【発動タイプ】が
@@ -5708,52 +5790,12 @@ class GameEngine(
         event: GameEvent
     ): Boolean = query { isTriggeredByNow(inst, index, controller, event) }
 
-    private fun isTriggeredByNow(inst: CardInstance, index: Int, controller: PlayerState, event: GameEvent): Boolean {
-        val effect = effectOf(inst) ?: return false
-        val clause = effect.clauses.getOrNull(index) ?: return false
-        if (!clause.hasWork) return false
-        if (!clause.mode.isStandalone) return false
-        if (!effect.isTriggered(index)) return false
-        // 誘発するのは、【条件】の出来事（「〜した場合」）のどれかが、いま起きた出来事に当てはまるときだけ。
-        // 「自分のライフが8000以下である、またはこのカードが除外された場合」のように、状態と出来事を「または」で
-        // つないだ条件は、状態が当てはまるだけでは誘発しない（そうしないと、状態が続く間は、召喚・ドロー・自分の発動の
-        // どの出来事にも答えて発動し続ける）。状態の側は、出来事が当てはまったときの「または」として働く。
-        if (effect.triggersFor(index).none { matchesEvent(it, event, inst, controller) }) return false
-        // 効果は、自分自身の発動には答えない（「カードが発動した場合」の効果が、その発動でまた誘発しない）。
-        if (event.type == GameEventType.ACTIVATED && event.card === inst && event.clauseIndex == index) return false
-        if (!canActivateFrom(inst, effectiveLocations(effect, index)) &&
-            !leftFrom(inst, effectiveLocations(effect, index), event) &&
-            !summonedSelf(inst, effectiveLocations(effect, index), event)
-        ) {
-            return false
-        }
-
-        // 伏せてあるカードの制約は誘発効果にも掛かる。
-        if (isOnField(inst) && inst.faceDown) {
-            // 罠は伏せた次のターン以降。裏側のモンスターは効果を発動しない。
-            if (inst.card.kind != CardKind.TRAP) return false
-            if (inst.setOnTurn !in 0 until state.turn) return false
-        }
-        // 効果で表側で置かれた罠も、伏せた罠と同じく置いた次のターンから（起動する効果と同じ：[trapPlacedThisTurn]）。
-        if (trapPlacedThisTurn(inst)) return false
-
-        if (!limitsAllow(inst, index, controller)) return false
-        // 「このカードを発動するターン、〜できない」は、このターンもうしたことにも当たる（起動する効果と同じ：[brokenPlayLock]）。
-        if (brokenPlayLock(effect.playLocksFor(index), controller) != null) return false
-        if (!conditionsMet(effect.conditionsFor(index), controller, inst, event)) return false
-        // 手札の魔法が「フィールドで」誘発するなら、場に出してから払い・処理する（[asIfPlaced]）。
-        val locations = effectiveLocations(effect, index)
-        val place = needsFieldPlacement(inst, locations) && !leftFrom(inst, locations, event)
-        // 出す空きが無ければ発動できない（発動しようとして「魔法・罠ゾーンに空きが無い」で断られるだけ）。
-        if (place && controller.freeSpellTrapZones().isEmpty()) return false
-        // 伏せた罠の誘発などは、カードの発動になる（【発動時】の効果も処理する：[activateClauseInner]）。
-        val lastKnown = leftFrom(inst, locations, event) || summonedSelf(inst, locations, event)
-        val asCard = activatesCard(inst, effect, index, lastKnown)
-        return asIfPlaced(inst, controller, place) {
-            canPayCosts(effect.costsFor(index), controller, inst, summonScopeOf(effect, index)) &&
-                canResolveClauseActivation(inst, effect, index, controller, asCard)
-        }
-    }
+    /**
+     * 決まりは [gate]（[GateEntry.TRIGGER]）：自分から発動する効果と同じ確かめに、出来事が【条件】に当てはまることを足したもの。
+     * 「相手はモンスターの効果を発動できない」のような制限も、誘発に掛かる（レビュー b5 の F5-3）。
+     */
+    private fun isTriggeredByNow(inst: CardInstance, index: Int, controller: PlayerState, event: GameEvent): Boolean =
+        gate(inst, index, controller, GateEntry.TRIGGER, event) == null
 
     // =======================================================================
     // 召喚とセット
