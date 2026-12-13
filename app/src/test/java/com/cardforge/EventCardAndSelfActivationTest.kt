@@ -382,6 +382,37 @@ class EventCardAndSelfActivationTest {
         assertTrue(activatedBy(state, card).isEmpty())
     }
 
+    /**
+     * レビュー b6 の W-1：①も②も「ドローし、このカードを発動する」。お互いを「ほかの発動の道」と数えると、どちらの注意も
+     * 「この処理は何もしません」になるが、エンジンは「カードを発動する」の見積もりの中で同じカードをもう一度は見積もらないので、
+     * どちらの効果も発動できない。②の「このカードを発動する」が「〜できる」なら、②は発動でき、①の道になる。
+     */
+    @Test
+    fun `two effects that both activate the card itself are no way for each other and neither can be activated`() = runBlocking {
+        fun twin() = one(DrawAction(PlayerRef.SELF, 1), ActivateCardAction(self))
+        val def = monsterDef("鏡の双子", effect(twin(), twin()))
+        for (index in 0..1) {
+            val issue = single(coded(def, IssueCode.ACTIVATE_SELF), IssueTarget.Clause(index, EffectPart.STEP, 1))
+            assertTrue(issue.message, issue.message.contains("ほかに自分から発動できる効果も無いので、この効果は発動できません。"))
+            assertTrue(issue.neverWorks)
+        }
+        assertEquals(setOf(0, 1), ownActivationBlocks(def).selfActivation)
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        deck(a)
+        val card = inst(def).also { a.monsterZones[0] = it }
+        assertFalse(engine.isActivatable(card, a))
+        assertEquals(emptyList<Int>(), engine.activatableClauses(card, a))
+
+        // ②の「このカードを発動する」は「〜できる」：②は発動でき、①の道になる。①の注意は「この処理は何もしません」。
+        val mixed = monsterDef("鏡の片割れ", effect(twin(), one(DrawAction(PlayerRef.SELF, 1), ActivateCardAction(self), optionalSteps = listOf(1))))
+        val first = single(coded(mixed, IssueCode.ACTIVATE_SELF), IssueTarget.Clause(0, EffectPart.STEP, 1))
+        assertTrue(first.message, first.message.contains("この処理は何もしません。") && !first.message.contains("発動できません。"))
+        assertEquals(emptySet<Int>(), ownActivationBlocks(mixed).selfActivation)
+        val other = inst(mixed).also { a.monsterZones[1] = it }
+        assertEquals(listOf(0, 1), engine.activatableClauses(other, a))
+    }
+
     @Test
     fun `a triggered, an optional, a branch and a given self-activation step are warned and never activate the card`() = runBlocking {
         val summonedSelf = EventCondition(GameEventType.NORMAL_SUMMONED, selfOnly = true)

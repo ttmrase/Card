@@ -413,14 +413,33 @@ internal class EngineRuleChecker(
      *   処理するので道にならない（同じ処理でまた断られる）。手札・伏せた場所から自分で発動する効果 [index] も、発動を宣言した
      *   「もしも」の盤面では表になっていて、カードの発動はもうできないが、【場所】によっては手札のまま見積もるので、道として数える。
      * どれも、その時の【条件】やコストで通らないことはあるが、「決して」と言えないものは道として数える（言い過ぎない側）。
+     *
+     * ただし、ほかの番号の効果でも、それ自身が必ず「このカードを発動する」を処理するもの（[requiresSelfActivation]）は道に
+     * しない（レビュー b6 の W-1）。エンジンは「カードを発動する」の見積もりの中で、同じカードの「カードを発動する」をもう一度は
+     * 見積もらない（GameEngine activateByEffectChecks。入れ子になると「発動できない」と数える）。①と②がどちらも
+     * 「このカードを発動する」なら、お互いを道として見ても、どちらも発動できない。
      */
     private fun selfActivationRoute(index: Int): Boolean {
         val other = effect.clauses.indices.any { j ->
-            j != index && effect.clauses[j].hasWork && effect.clauses[j].mode.isStandalone && !effect.isTriggered(j)
+            j != index && effect.clauses[j].hasWork && effect.clauses[j].mode.isStandalone && !effect.isTriggered(j) &&
+                !requiresSelfActivation(j)
         }
         val cardActivation = card.kind != CardKind.MONSTER && effect.clauses[index].mode.isStandalone &&
             effect.supportsCardActivation()
         return other || cardActivation
+    }
+
+    /**
+     * 効果 [index] が、必ず数える処理（[requiredSteps]）として「このカードを発動する」を持つか。持つなら、その効果を発動できるか
+     * の見積もりは、このカードの「カードを発動する」の見積もりを通る。
+     */
+    private fun requiresSelfActivation(index: Int): Boolean {
+        val clause = effect.clauses.getOrNull(index) ?: return false
+        if (effect.mayEndBefore(card.kind, index)) return false
+        val required = requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
+        return clause.actions.withIndex().any { (i, action) ->
+            i in required && action is ActivateCardAction && action.scope.selfOnly
+        }
     }
 
     /**
