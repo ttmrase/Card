@@ -1789,7 +1789,14 @@ class GameEngine(
         excluding: CardInstance? = null,
         /** この効果で特殊召喚する対象指定。レベルで量が決まるコストに使う。 */
         summonScope: CardScope? = null
-    ): Boolean = query {
+    ): Boolean = query { estimateScope { canPayCostsNow(costs, controller, excluding, summonScope) } }
+
+    private fun canPayCostsNow(
+        costs: List<Cost>,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        summonScope: CardScope?
+    ): Boolean =
         if (summonScope != null && needsSummonTarget(costs)) {
             // デッキの上から取るコスト（[MillCost]）は、出すモンスターに選んだデッキのカードを一緒に取るかもしれない。
             // 払うときは上から取る分にあるモンスターを選ばせない（[pickForStep]）が、発動できるかは、デッキの並び
@@ -1801,7 +1808,6 @@ class GameEngine(
         } else {
             canPayCostsPlain(costs, controller, excluding)
         }
-    }
 
     /** 発動できるかを見ている間（[canPayCosts]）。デッキの上から取るコストは、出すモンスターを取るかを並びで決めない。 */
     private var millBlind = false
@@ -1825,6 +1831,8 @@ class GameEngine(
         val reserved = listOfNotNull(levelContext)
         // 1つだけなら、いまの盤面で読めばよい（後に読むコストが無い）。2つ以上は、前のコストを払った「もしも」の盤面で次を読む。
         if (costs.size <= 1) return simulateCosts(costs, controller, excluding, reserved, move = false)
+        // 写しの上限（決まり B）に届いていれば、払えるとは言わない。
+        if (!takeCopies(1)) return false
         return estimating { whatIf { simulateCosts(costs, controller, excluding, reserved) } }
     }
 
@@ -2067,16 +2075,16 @@ class GameEngine(
         if (!scope.upTo && pool.size < want) return false
         val n = minOf(want, pool.size)
         if (n <= 0) return rest(emptyList())
-        val options: List<List<CardInstance>> = when {
-            scope.selection == SelectionMode.RANDOM ->
-                return (randomOutcomes(pool, n, controller, excluding) ?: listOf(worstRandomPick(pool, n, controller))).let { outcomes ->
-                    if (outcomes.size == 1) show(outcomes[0]) else outcomes.all { picked -> whatIf { show(picked) } }
-                }
-            // 「〜まで」は1枚以上（[reveal]）。
-            scope.upTo || n == 1 -> estimateOrder(pool, controller).take(MAX_ESTIMATED_CHOICES).map { listOf(it) }
-            else -> listOf(estimateOrder(pool, controller).take(n))
+        if (scope.selection == SelectionMode.RANDOM) {
+            val worst = worstRandomPick(pool, n, controller)
+            val outcomes = randomOutcomes(pool, n, controller, excluding) ?: listOf(worst)
+            return branches(outcomes, all = true, fallback = worst) { picked -> show(picked) }
         }
-        return if (options.size == 1) show(options[0]) else options.any { picked -> whatIf { show(picked) } }
+        val options: List<List<CardInstance>> =
+            // 「〜まで」は1枚以上（[reveal]）。
+            if (scope.upTo || n == 1) estimateOrder(pool, controller).take(MAX_ESTIMATED_CHOICES).map { listOf(it) }
+            else listOf(estimateOrder(pool, controller).take(n))
+        return branches(options, all = false) { picked -> show(picked) }
     }
 
     /**
@@ -2095,13 +2103,22 @@ class GameEngine(
         val avail = step.pool.filter { c -> reserved.none { it === c } }
         val want = if (step.upTo) minOf(step.count, avail.size) else step.need
         if (avail.size < want) return false
-        val outcomes = randomOutcomes(avail, want, controller, excluding) ?: listOf(worstRandomPick(avail, want, controller))
+        val worst = worstRandomPick(avail, want, controller)
+        val outcomes = randomOutcomes(avail, want, controller, excluding) ?: listOf(worst)
+        fun take(picked: List<CardInstance>) = estimateMove {
+            picked.forEach { estimateMoveCard(it, step.destination, controller, blind = pickedBlindly(it), source = excluding) }
+        }
+        // 取り方が1つなら、その盤面のまま続ける（後のコストを払えなければ、払えない）。いくつもあれば、取り方ごとに、取る
+        // 写しと、後のコストを払えるかを確かめる写し。開けなければ（決まり B）、いちばん悪そうな取り方だけを、確かめずに
+        // 取って見る（後のコストを払えなければ、払えないことになる：発動を出しすぎない側）。
+        if (outcomes.size == 1 || !takeCopies(2 * outcomes.size)) {
+            take(if (outcomes.size == 1) outcomes[0] else worst)
+            return rest(then)
+        }
         var payable = false
         for (picked in outcomes) {
             val result = whatIf {
-                estimateMove {
-                    picked.forEach { estimateMoveCard(it, step.destination, controller, blind = pickedBlindly(it), source = excluding) }
-                }
+                take(picked)
                 // 後のコストを払えなくなる取り方は、払うときも取らない。
                 if (!whatIf { rest { true } }) null else rest(then)
             } ?: continue
@@ -3431,7 +3448,8 @@ class GameEngine(
      * いま発動できる効果番号の一覧。
      * 【場所】【条件】【コスト】は共通指定と番号ごとの指定を合成して判定する。
      */
-    fun activatableClauses(inst: CardInstance, controller: PlayerState): List<Int> = query { activatableClausesNow(inst, controller) }
+    fun activatableClauses(inst: CardInstance, controller: PlayerState): List<Int> =
+        query { knownTo(controller) { activatableClausesNow(inst, controller) } }
 
     private fun activatableClausesNow(inst: CardInstance, controller: PlayerState): List<Int> {
         val effect = effectOf(inst) ?: return emptyList()
@@ -3439,10 +3457,11 @@ class GameEngine(
         // コストと処理の見積もりは、発動を宣言したあとの盤面で行う（[gate] と同じ）。「もしも」の盤面は、置き方ごとに1度だけ作る。
         // カードの発動になる番号（まだ表になっていない魔法・罠）かどうかは、表にする「もしも」の前に決める。
         val asCard = passed.filter { activatesCard(inst, effect, it) }.toSet()
-        fun payable(index: Int) = gateCosts(inst, effect, index, controller, GateEntry.CLAUSE, index in asCard) == null
+        // 番号ごとに1つの見積もり（写しの上限：[estimateScope]）。入れ子の確かめなら、外の見積もりの残りを使う。
+        fun payable(index: Int) = estimateScope { gateCosts(inst, effect, index, controller, GateEntry.CLAUSE, index in asCard) == null }
         val (placed, inPlace) = passed.partition { gatePlaces(inst, effect, it, GateEntry.CLAUSE, null) }
-        val ok = (if (inPlace.isEmpty()) emptyList() else asIfPlaced(inst, controller, false) { inPlace.filter { payable(it) } }) +
-            (if (placed.isEmpty()) emptyList() else asIfPlaced(inst, controller, true) { placed.filter { payable(it) } })
+        val ok = (if (inPlace.isEmpty()) emptyList() else asIfPlaced(inst, controller, false, { emptyList() }) { inPlace.filter { payable(it) } }) +
+            (if (placed.isEmpty()) emptyList() else asIfPlaced(inst, controller, true, { emptyList() }) { placed.filter { payable(it) } })
         return passed.filter { it in ok }
     }
 
@@ -3492,7 +3511,7 @@ class GameEngine(
         entry: GateEntry,
         event: GameEvent? = null,
         wasFaceDown: Boolean = false
-    ): GateRefusal? = knownTo(controller) { gateKnown(inst, index, controller, entry, event, wasFaceDown) }
+    ): GateRefusal? = knownTo(controller) { estimateScope { gateKnown(inst, index, controller, entry, event, wasFaceDown) } }
 
     /** [gate] の中身。発動する人 [controller]（か、外の問い合わせを尋ねた人）が知ってよいことだけで答える（[knownTo]）。 */
     private fun gateKnown(
@@ -3507,7 +3526,8 @@ class GameEngine(
         val effect = (if (entry == GateEntry.CARD) inst.card.effect else effectOf(inst)) ?: return GateRefusal.NO_EFFECT
         gateBefore(inst, effect, index, controller, entry, event, wasFaceDown)?.let { return it }
         val asCard = entry != GateEntry.CARD && activatesCard(inst, effect, index, lastKnown = gateLastKnown(inst, effect, index, entry, event))
-        return asIfPlaced(inst, controller, gatePlaces(inst, effect, index, entry, event)) {
+        // 入れ子の確かめで写しの上限（決まり B）に届いていれば、最後まで処理できるとは言わない。
+        return asIfPlaced(inst, controller, gatePlaces(inst, effect, index, entry, event), noCopy = { GateRefusal.UNRESOLVABLE }) {
             gateCosts(inst, effect, index, controller, entry, asCard)
         }
     }
@@ -3676,10 +3696,18 @@ class GameEngine(
      * 自分の永続の効果（「フィールドのカードは対象にならない」など）が働き出し、コストの候補が変わる。
      * 手札に無い・空きが無い・伏せてもいないなら、いまの盤面のまま。
      */
-    private fun <R> asIfPlaced(inst: CardInstance, controller: PlayerState, place: Boolean, block: () -> R): R {
+    private fun <R> asIfPlaced(
+        inst: CardInstance,
+        controller: PlayerState,
+        place: Boolean,
+        /** 「もしも」の写しを開けない（見積もりの上限：[takeCopies]）ときの答え。 */
+        noCopy: () -> R,
+        block: () -> R
+    ): R {
         val loc = locate(inst) ?: return block()
         if (place && loc.zone == ZoneType.HAND) {
             val zone = controller.freeSpellTrapZones().firstOrNull() ?: return block()
+            if (!takeCopies(1)) return noCopy()
             return whatIf {
                 loc.player.hand.remove(inst)
                 controller.spellTrapZones[zone] = inst
@@ -3690,6 +3718,7 @@ class GameEngine(
             }
         }
         if (loc.zone == ZoneType.SPELL_TRAP_ZONE && inst.faceDown && inst.card.kind != CardKind.MONSTER) {
+            if (!takeCopies(1)) return noCopy()
             return whatIf {
                 inst.faceDown = false
                 forgetQueryMemo()
@@ -3764,6 +3793,8 @@ class GameEngine(
             if (activatableInPlace(card, controller)) return true
             if (card.card.kind == CardKind.MONSTER || isOnField(card)) return false
             val zone = controller.freeSpellTrapZones().firstOrNull() ?: return false
+            // 写しの上限（決まり B）に届いていれば、発動できるとは言わない。
+            if (!takeCopies(1)) return false
             return whatIf {
                 // [placeIntoSpellTrapZone] と同じく置く（ログ・合図は出さない）。
                 removeFromCurrent(card)
@@ -3934,7 +3965,7 @@ class GameEngine(
         source: CardInstance?,
         /** その発動で先に払うコスト。リリースなどで空くモンスターゾーンを数えるのに使う。 */
         costs: List<Cost> = emptyList()
-    ): Boolean = query { estimateResolution(costs, listOf(EstimateUnit(clause)), controller, source) }
+    ): Boolean = query { knownTo(controller) { estimateScope { estimateResolution(costs, listOf(EstimateUnit(clause)), controller, source) } } }
 
     /**
      * 魔法・罠の効果番号 [index] を発動することが、そのままカードの発動になるか（[activateClauseInner] と同じ決まり）。
@@ -4337,6 +4368,8 @@ class GameEngine(
             if (optionalPositions(1, single.optionalSteps, single.linkedSteps).isNotEmpty()) return@estimating true
             return@estimating estimateStep(only, 0, controller, source, move = false) != null
         }
+        // 写しの上限（決まり B）に届いていれば（入れ子の確かめ）、最後まで処理できるとは言わない。
+        if (!takeCopies(1)) return@estimating false
         whatIf {
             val wanted = if (costs.isEmpty()) emptySet() else wantedByEffect(units, controller, source)
             // 出すモンスターを仮に決めて見積もっているなら、それはコストに使えない（[canPayCostsPlain] と同じ）。
@@ -4374,7 +4407,9 @@ class GameEngine(
         if (unit.skippable) {
             if (!conditionsMet(unit.conditions, controller, source)) return next()
             if (unit.costs.isNotEmpty()) {
-                if (!whatIf { simulateCosts(unit.costs, controller, source, emptyList()) }) return next()
+                // 払えなければ飛ばす（[runOnActivationClauses]）。払えるかを確かめる写しを開けなければ、確かめずに払って
+                // 見る（払えなければ、最後まで処理できないことになる：発動を出しすぎない側）。
+                if (takeCopies(1) && !whatIf { simulateCosts(unit.costs, controller, source, emptyList()) }) return next()
                 return simulateCosts(unit.costs, controller, source, emptyList()) { estimateClause(unit.clause, controller, source, next) }
             }
         }
@@ -4422,7 +4457,7 @@ class GameEngine(
         return when (clause.branchMode) {
             BranchMode.FIRST_MATCH -> matching.firstOrNull()?.let { run(it, then) } ?: false
             BranchMode.ALL_MATCHING -> matching.isNotEmpty() && runAll(0)
-            BranchMode.CHOOSE -> matching.any { branch -> whatIf { run(branch, then) } }
+            BranchMode.CHOOSE -> branches(matching, all = false) { branch -> run(branch, then) }
         }
     }
 
@@ -4436,8 +4471,11 @@ class GameEngine(
         /** 選び方ごとの続け方。それぞれ、盤面を動かしてから、受け取った続き（後の手順）を見る。 */
         class Choices(val options: List<(() -> Boolean) -> Boolean>) : EstimateStep
 
-        /** ランダムな取り方ごとの続け方（[randomOutcomes]）。 */
-        class AllOf(val options: List<(() -> Boolean) -> Boolean>) : EstimateStep
+        /**
+         * ランダムな取り方ごとの続け方（[randomOutcomes]）。写しの上限（決まり B）に届けば、[fallback]（いちばん悪そうな
+         * 取り方：[worstRandomPick]）だけを見る。
+         */
+        class AllOf(val options: List<(() -> Boolean) -> Boolean>, val fallback: ((() -> Boolean) -> Boolean)? = null) : EstimateStep
 
         /** 決着がつく（ライフが0になる）。残りの手順は処理しないので、そこで最後まで処理できたことになる。 */
         object Finished : EstimateStep
@@ -4530,9 +4568,13 @@ class GameEngine(
         source: CardInstance?,
         apply: (List<CardInstance>) -> Boolean
     ): EstimateStep? {
-        val outcomes = randomOutcomes(pool, want, controller, source) ?: listOf(worstRandomPick(pool, want, controller))
+        val worst = worstRandomPick(pool, want, controller)
+        val outcomes = randomOutcomes(pool, want, controller, source) ?: listOf(worst)
         if (outcomes.size == 1) return if (apply(outcomes[0])) EstimateStep.Done else null
-        return EstimateStep.AllOf(outcomes.map { picked -> { rest: () -> Boolean -> apply(picked) && rest() } })
+        return EstimateStep.AllOf(
+            outcomes.map { picked -> { rest: () -> Boolean -> apply(picked) && rest() } },
+            fallback = { rest -> apply(worst) && rest() }
+        )
     }
 
     /** 手順 [actions] を [from] 番目から順に見積もり、済んだら [then] を見る。 */
@@ -4555,13 +4597,11 @@ class GameEngine(
                 EstimateStep.Finished -> return true
                 is EstimateStep.Choices -> {
                     val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
-                    return if (step.options.size == 1) step.options[0](rest)
-                    else step.options.any { option -> whatIf { option(rest) } }
+                    return branches(step.options, all = false) { option -> option(rest) }
                 }
                 is EstimateStep.AllOf -> {
                     val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
-                    return if (step.options.size == 1) step.options[0](rest)
-                    else step.options.all { option -> whatIf { option(rest) } }
+                    return branches(step.options, all = true, fallback = step.fallback ?: step.options.firstOrNull()) { option -> option(rest) }
                 }
             }
         }
@@ -4620,7 +4660,8 @@ class GameEngine(
                     }
                     var combos: List<List<CardInstance>> = listOf(emptyList())
                     for (outcomes in perPlayer) combos = combos.flatMap { taken -> outcomes.map { taken + it } }
-                    if (combos.size > MAX_RANDOM_OUTCOMES) combos = listOf(players.flatMap { p -> worstRandomPick(p.hand.toList(), n, controller) })
+                    val worst = players.flatMap { p -> worstRandomPick(p.hand.toList(), n, controller) }
+                    if (combos.size > MAX_RANDOM_OUTCOMES) combos = listOf(worst)
                     fun discard(picked: List<CardInstance>): Boolean {
                         estimateMove {
                             picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, source = source) }
@@ -4628,7 +4669,10 @@ class GameEngine(
                         return true
                     }
                     if (combos.size == 1) return if (discard(combos[0])) EstimateStep.Done else null
-                    return EstimateStep.AllOf(combos.map { picked -> { rest: () -> Boolean -> discard(picked) && rest() } })
+                    return EstimateStep.AllOf(
+                        combos.map { picked -> { rest: () -> Boolean -> discard(picked) && rest() } },
+                        fallback = { rest -> discard(worst) && rest() }
+                    )
                 }
                 // 選んで捨てる手札。自分が選ぶなら、発動するカード自身は、ほかが無いときだけ。相手が選ぶ・相手の手札なら、
                 // 何を捨てたかは分からない（[estimateMoveCard]）。
@@ -5045,8 +5089,9 @@ class GameEngine(
             }
             if (isOnField(card) && card.faceDown) estimateMove { card.faceDown = false }
             val costs = if (choice == CARD_ACTIVATION) effect.costs else effect.costsFor(choice)
-            // 払えなければ発動は断られ、カードは戻る（払っていない）。続きはそのまま。
-            if (!whatIf { simulateCosts(costs, controller, card, emptyList()) }) return rest()
+            // 払えなければ発動は断られ、カードは戻る（払っていない）。続きはそのまま。確かめる写しを開けなければ（決まり B）、
+            // 確かめずに払って見る（払えなければ最後まで処理できないことになる）。
+            if (takeCopies(1) && !whatIf { simulateCosts(costs, controller, card, emptyList()) }) return rest()
             val onActivation = if (choice == CARD_ACTIVATION || asCard) effect.onActivationClauses().filter { it != choice } else emptyList()
             val units = onActivation.map { onActivationUnit(effect, it) } +
                 listOfNotNull(effect.clauses.getOrNull(choice)?.let { EstimateUnit(it) })
@@ -5059,8 +5104,7 @@ class GameEngine(
                 }
             }
         }
-        return if (options.size == 1) option(options[0].first, options[0].second)
-        else options.any { (choice, asCard) -> whatIf { option(choice, asCard) } }
+        return branches(options, all = false) { (choice, asCard) -> option(choice, asCard) }
     }
 
     /** 発動し終えたカードを、【発動後】のとおりに見積もりの盤面で片付ける（[disposeAfterActivation] の場・手札の場合）。 */
@@ -5336,8 +5380,10 @@ class GameEngine(
                 GateRefusal.CONDITIONS -> "【条件】を満たしていない。"
                 GateRefusal.ZONE_FULL -> "魔法・罠ゾーンに空きが無い。"
                 // 足りないものの説明も、払うときと同じ、場に出した盤面で見る（[asIfPlaced]）。
-                GateRefusal.COSTS -> asIfPlaced(inst, controller, gatePlaces(inst, effect, index, GateEntry.REASON, null)) {
-                    COST_UNPAYABLE + costShortfall(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))
+                GateRefusal.COSTS -> estimateScope {
+                    asIfPlaced(inst, controller, gatePlaces(inst, effect, index, GateEntry.REASON, null), noCopy = { COST_UNPAYABLE }) {
+                        COST_UNPAYABLE + costShortfall(effect.costsFor(index), controller, inst, summonScopeOf(effect, index))
+                    }
                 }
                 GateRefusal.UNRESOLVABLE -> "効果を最後まで処理できる対象がそろっていない。"
                 // 効果の無い番号、カード全体の決まり（上で理由にした）、発動できる番号。
@@ -9125,8 +9171,9 @@ const val CARD_ACTIVATION = -1
 
 /**
  * 1つの見積もり（発動できるかの確かめ1回と、その中の入れ子の確かめの全部）が開いてよい「もしも」の写しの数（決まり B：
- * [GameEngine.whatIfCopies]）。12通りのランダムな取り方が2つ続く分（12 + 12×12 に近い）を、ほぼ確かめられる数。
- * 1枚の写しは、残りの手順を動かす手間（デスクトップで 0.1 ms 前後）なので、1つの見積もりは十数 ms までで終わる。
+ * [GameEngine.whatIfCopies]）。12通りのランダムな取り方1つなら全部、2つ続けば（12 + 12×12 = 156 枚）その4分の3ほどを
+ * 1つずつ確かめ、残りはいちばん悪そうな取り方で見る。1枚の写しは、残りの手順を動かす手間（デスクトップで 0.1 ms 前後）
+ * なので、1つの見積もりは十数 ms までで終わる（上限が無かったときは、4つ続くランダムな取り方で 22,000 枚・3〜4 秒）。
  */
 internal const val MAX_ESTIMATE_COPIES = 128
 
