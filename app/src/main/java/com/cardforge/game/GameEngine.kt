@@ -3428,18 +3428,19 @@ class GameEngine(
 
     /**
      * [inst] の効果 [index]（[GateEntry.CARD] なら [CARD_ACTIVATION]）を、入口 [entry] から、いま発動してよいか。
-     * よければ null、だめなら最初に当たった理由。誘発なら、その出来事 [event] を渡す。
+     * よければ null、だめなら最初に当たった理由。誘発なら、その出来事 [event] と、出来事のとき場で裏側だったか（[wasFaceDown]）を渡す。
      */
     private fun gate(
         inst: CardInstance,
         index: Int,
         controller: PlayerState,
         entry: GateEntry,
-        event: GameEvent? = null
+        event: GameEvent? = null,
+        wasFaceDown: Boolean = false
     ): GateRefusal? {
         // カードの発動は、カードに書いてある効果だけで行う（与えられた効果では、カードの発動にならない）。
         val effect = (if (entry == GateEntry.CARD) inst.card.effect else effectOf(inst)) ?: return GateRefusal.NO_EFFECT
-        gateBefore(inst, effect, index, controller, entry, event)?.let { return it }
+        gateBefore(inst, effect, index, controller, entry, event, wasFaceDown)?.let { return it }
         val asCard = entry != GateEntry.CARD && activatesCard(inst, effect, index, lastKnown = gateLastKnown(inst, effect, index, entry, event))
         return asIfPlaced(inst, controller, gatePlaces(inst, effect, index, entry, event)) {
             gateCosts(inst, effect, index, controller, entry, asCard)
@@ -3472,7 +3473,9 @@ class GameEngine(
         index: Int,
         controller: PlayerState,
         entry: GateEntry,
-        event: GameEvent?
+        event: GameEvent?,
+        /** 誘発で、出来事のとき場で裏側だったか（その後に表になっていても、裏側のカードとして判定する）。 */
+        wasFaceDown: Boolean = false
     ): GateRefusal? {
         // どの効果か。入口ごとに違うのはここだけ。
         if (entry == GateEntry.CARD) {
@@ -3519,8 +3522,8 @@ class GameEngine(
         // 相手のカードは発動できない。
         if (isOthersCard(inst, controller)) return GateRefusal.OTHERS
         // 伏せてあるカードの決まり：裏側のモンスターの効果は発動できず、伏せた罠は次のターンから。伏せた魔法は、自分から
-        // 表にして発動できるが、誘発・フェイズの【強制】では起きない。
-        if (isOnField(inst) && inst.faceDown) {
+        // 表にして発動できるが、誘発・フェイズの【強制】では起きない。誘発は、出来事のときの向きでも判定する（[EventPlaces]）。
+        if (isOnField(inst) && (inst.faceDown || wasFaceDown)) {
             val waits = when (inst.card.kind) {
                 CardKind.MONSTER -> true
                 CardKind.TRAP -> inst.setOnTurn !in 0 until state.turn
@@ -6590,23 +6593,45 @@ class GameEngine(
         }
 
     /**
-     * いま、各カードがどこにあるかの印（そのときの [CardInstance.timesMoved]）。デッキは見ない（デッキのカードは自分自身の
-     * 出来事にしか答えない）。出来事が起きたときに取り、誘発の候補を、そのときにそこにあって、まだ動いていないカードに絞る
-     * （[dispatchInner]）。
+     * 出来事が起きたときの、各カードの場所の印（そのときの [CardInstance.timesMoved]）と、場で裏側だったカード。
+     * 誘発の候補を、そのときにそこにあって、まだ動いていないカードに絞り（[dispatchInner]）、裏側だったカードは、その後
+     * 表になっても、裏側のカードとして判定する（[gateBefore]）。
      */
-    private fun placesNow(): java.util.IdentityHashMap<CardInstance, Int> {
-        val places = java.util.IdentityHashMap<CardInstance, Int>()
-        for (player in state.players) {
-            for (card in player.monsterZones) if (card != null) places[card] = card.timesMoved
-            for (card in player.spellTrapZones) if (card != null) places[card] = card.timesMoved
-            for (card in player.hand) places[card] = card.timesMoved
-            for (card in player.graveyard) places[card] = card.timesMoved
-            for (card in player.banished) places[card] = card.timesMoved
-        }
-        return places
+    private class EventPlaces(
+        private val moves: java.util.IdentityHashMap<CardInstance, Int>,
+        private val faceDown: Set<CardInstance>
+    ) {
+        /** [card] が、出来事のときにいた場所に、動かずにまだあるか。 */
+        fun stillThere(card: CardInstance): Boolean = moves[card] == card.timesMoved
+
+        /** [card] が、出来事のとき場で裏側だったか。 */
+        fun wasFaceDown(card: CardInstance): Boolean = card in faceDown
     }
 
-    private suspend fun dispatch(event: GameEvent, places: java.util.IdentityHashMap<CardInstance, Int>) {
+    /**
+     * いま、各カードがどこにあるか・場で裏側か（[EventPlaces]）。デッキは見ない（デッキのカードは自分自身の出来事にしか
+     * 答えない）。出来事が起きたときに取る。
+     */
+    private fun placesNow(): EventPlaces {
+        val moves = java.util.IdentityHashMap<CardInstance, Int>()
+        val faceDown = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
+        for (player in state.players) {
+            for (card in player.monsterZones) if (card != null) {
+                moves[card] = card.timesMoved
+                if (card.faceDown) faceDown += card
+            }
+            for (card in player.spellTrapZones) if (card != null) {
+                moves[card] = card.timesMoved
+                if (card.faceDown) faceDown += card
+            }
+            for (card in player.hand) moves[card] = card.timesMoved
+            for (card in player.graveyard) moves[card] = card.timesMoved
+            for (card in player.banished) moves[card] = card.timesMoved
+        }
+        return EventPlaces(moves, faceDown)
+    }
+
+    private suspend fun dispatch(event: GameEvent, places: EventPlaces) {
         val previousTrigger = currentTrigger
         // 誘発した効果は、自分の「直前の処理で扱ったカード」を数え直す（[runClauseInner]）。誘発が終わったら、外側の分に
         // 戻す（それは「1つの効果の中だけで見る」もの）。戻さないと、「破壊し、破壊した数だけ〜」の途中で破壊されたカードの
@@ -6633,7 +6658,7 @@ class GameEngine(
      * 手札へ動かしたカードが、まだ場にいたときの出来事に、動いた先から答えていた（手札に戻された警告の妖精が、その特殊召喚に
      * 手札から答えて、召喚されたモンスターを破壊した。レビュー b5 の F5-5）。
      */
-    private suspend fun dispatchInner(event: GameEvent, places: java.util.IdentityHashMap<CardInstance, Int>) {
+    private suspend fun dispatchInner(event: GameEvent, places: EventPlaces) {
         // ターンプレイヤー側から順に見る。解決中に盤面が変わるので控えを取る。
         val order = listOf(state.turnPlayer, state.nonTurnPlayer)
         // 誘発の処理の中でターンが進んだら、その出来事への残りの誘発は聞かない（前のターンの出来事の誘発を、
@@ -6666,7 +6691,7 @@ class GameEngine(
             for (inst in candidates) {
                 // 自分自身の出来事でなければ、出来事のときにいた場所にまだあるカードだけ。
                 val selfEvent = ownEvent && event.card === inst
-                fun stillThere() = selfEvent || places[inst] == inst.timesMoved
+                fun stillThere() = selfEvent || places.stillThere(inst)
                 if (!stillThere()) continue
                 // 下調べ：書いてある中身だけで、この種類の出来事に誘発しようがないカードは調べない。1枚動くたびに
                 // 出来事が起きるので、デッキを墓地へ送るような大きな移動では、ここが重かった（カードごと・効果ごとに
@@ -6688,7 +6713,9 @@ class GameEngine(
                     // この操作の中で一度「発動しない」と答えた任意の効果は、もう聞かない（[declinedInOperation]）。
                     val optional = clause.mode == ActivationMode.OPTIONAL
                     if (optional && declineKey(inst, index) in declinedInOperation) continue
-                    if (!isTriggeredBy(inst, index, player, event)) continue
+                    // 出来事のとき場で裏側だったカードは、前の誘発で表になっていても、裏側のカードとして判定する（レビュー b5 の
+                    // F6-5：裏側で答えられなかったモンスターが、同じ出来事に答える前の誘発で表にされ、その出来事に答えていた）。
+                    if (!isTriggeredBy(inst, index, player, event, wasFaceDown = !selfEvent && places.wasFaceDown(inst))) continue
 
                     // この操作の中で誘発できる数を使い切った（[MAX_TRIGGERS_PER_OPERATION]）。聞きもしない。
                     if (!activationBudgetLeft(triggered = true)) return
@@ -6836,15 +6863,22 @@ class GameEngine(
         inst: CardInstance,
         index: Int,
         controller: PlayerState,
-        event: GameEvent
-    ): Boolean = query { isTriggeredByNow(inst, index, controller, event) }
+        event: GameEvent,
+        /** 出来事のとき場で裏側だったか（[EventPlaces.wasFaceDown]）。 */
+        wasFaceDown: Boolean = false
+    ): Boolean = query { isTriggeredByNow(inst, index, controller, event, wasFaceDown) }
 
     /**
      * 決まりは [gate]（[GateEntry.TRIGGER]）：自分から発動する効果と同じ確かめに、出来事が【条件】に当てはまることを足したもの。
      * 「相手はモンスターの効果を発動できない」のような制限も、誘発に掛かる（レビュー b5 の F5-3）。
      */
-    private fun isTriggeredByNow(inst: CardInstance, index: Int, controller: PlayerState, event: GameEvent): Boolean =
-        gate(inst, index, controller, GateEntry.TRIGGER, event) == null
+    private fun isTriggeredByNow(
+        inst: CardInstance,
+        index: Int,
+        controller: PlayerState,
+        event: GameEvent,
+        wasFaceDown: Boolean = false
+    ): Boolean = gate(inst, index, controller, GateEntry.TRIGGER, event, wasFaceDown) == null
 
     // =======================================================================
     // 召喚とセット
