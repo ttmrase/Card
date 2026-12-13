@@ -210,7 +210,7 @@ class GameEngine(
 
     /**
      * 1つの操作（カードの発動・召喚・攻撃・フェイズの移り変わりなど、外から始めた1つの処理）の中で、誘発して発動した
-     * 効果の数。深さの上限（[MAX_TRIGGER_DEPTH]）だけでは、同じ出来事に答える効果が N 枚あると、1つの操作で
+     * 効果と、効果が発動させたカードと、応答の発動の数（[activationBudgetLeft]）。深さの上限（[MAX_TRIGGER_DEPTH]）だけでは、同じ出来事に答える効果が N 枚あると、1つの操作で
      * N + N² + N³ + N⁴ 回の発動になり、画面が止まったように見え、プレイヤーに何百回も問い合わせていた。
      * 1つの操作の中では [MAX_TRIGGERS_PER_OPERATION] 回までにする。
      */
@@ -242,12 +242,23 @@ class GameEngine(
         }
     }
 
-    /** この操作で、まだ誘発の効果を発動できるか。できないなら、打ち切ったことを1度だけログに書く。 */
-    private fun triggerBudgetLeft(): Boolean {
+    /**
+     * この操作で、まだ効果を発動できるか。できないなら、打ち切ったことを1度だけログに書く。
+     *
+     * 数えるのは、操作の中で起きた発動の全部：誘発した効果（[triggered]）と、効果が発動させたカード（「カードを発動する」）と、
+     * 応答の発動。誘発だけを数えていたので、誘発した効果が「手札のカード3枚をランダムに発動する」と、発動したカードが手札に
+     * 戻ってはまた発動され、1手で86回の発動と42回の問い合わせ（2人対戦では端末の受け渡し）になり、数秒止まった
+     * （レビュー b5 の F5-10、生成したカードの対戦 61226003）。
+     */
+    private fun activationBudgetLeft(triggered: Boolean): Boolean {
         if (triggersInOperation < MAX_TRIGGERS_PER_OPERATION) return true
         if (!triggerBudgetNoted) {
             triggerBudgetNoted = true
-            log("誘発した効果が多すぎるため、この処理の中では、これ以上の誘発効果は発動しない。", LogKind.RULE)
+            log(
+                if (triggered) "誘発した効果が多すぎるため、この処理の中では、これ以上の誘発効果は発動しない。"
+                else "発動した効果が多すぎるため、この処理の中では、これ以上の効果は発動しない。",
+                LogKind.RULE
+            )
         }
         return false
     }
@@ -2879,6 +2890,9 @@ class GameEngine(
                     if (state.finished) break
                     // 選んだあとに動いたカードは、動いた先からは発動しない。
                     if (!targets.stillThere(i)) continue
+                    // 効果が発動させるカードも、この操作の発動の数に入れる（誘発と同じ上限：[activationBudgetLeft]）。
+                    if (!activationBudgetLeft(triggered = false)) break
+                    triggersInOperation++
                     // その場で発動できないカード（デッキの魔法・罠、伏せずに発動させる罠、【場所】が合わない墓地の魔法）は、
                     // 一度ゾーンに表で置いてから発動する。その場で発動できるカード（【場所】に墓地・除外ゾーン・手札と
                     // 書いた効果、手札の魔法）は置かない。墓地で使う魔法を場へ動かすと、「この場所からは発動できない」に
@@ -5634,6 +5648,9 @@ class GameEngine(
                 summary = description
             )
         )
+        // 応答の発動も、この操作の発動の数に入れる。上限まで発動したら、もう聞かない（[activationBudgetLeft]）。打ち切りの
+        // 1行は、次に発動しようとした誘発・効果が書く（いま発動している効果への応答だけを、黙って飛ばす）。
+        if (triggersInOperation >= MAX_TRIGGERS_PER_OPERATION) return false
         // コストの選択でやめたら、もう一度この問い合わせに戻る（別のカードを選び直せる）。
         // 同じ答えを返し続ける相手で回り続けないよう、戻る回数には上限を置く。
         var reoffers = 0
@@ -5663,6 +5680,7 @@ class GameEngine(
                 }
                 val negated = negationRequested
                 negationRequested = false
+                if (outcome != Activation.CANCELLED) triggersInOperation++
                 if (outcome == Activation.CANCELLED && reoffers++ < MAX_RESPONSE_REOFFERS) continue
                 // 発動しなかったのなら、相手の行動は無効にならない。
                 val result = outcome == Activation.DONE && negated
@@ -5948,7 +5966,7 @@ class GameEngine(
                     if (!isTriggeredBy(inst, index, player, event)) continue
 
                     // この操作の中で誘発できる数を使い切った（[MAX_TRIGGERS_PER_OPERATION]）。聞きもしない。
-                    if (!triggerBudgetLeft()) return
+                    if (!activationBudgetLeft(triggered = true)) return
                     if (optional) {
                         val label = "「${inst.card.name}」の" +
                             "${EffectNumbers.circled(index)}を発動しますか？"
