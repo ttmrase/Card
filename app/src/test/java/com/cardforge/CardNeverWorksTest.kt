@@ -634,7 +634,10 @@ class CardNeverWorksTest {
                 // b10（EngineReliedWarningsTest）：エンジンの最近の決まりで決して働かない書き方。
                 IssueCode.DESTROY_UNREACHABLE, IssueCode.SET_MONSTER, IssueCode.COUNT_OVER_DECK, IssueCode.NEGATE_OUTSIDE_RESPONSE,
                 // b10（NeverHappensTest）：決して満たされない【条件】。
-                IssueCode.EVENTS_NEVER_TOGETHER, IssueCode.SELF_EVENT_IMPOSSIBLE, IssueCode.CONDITION_NEVER_MET),
+                IssueCode.EVENTS_NEVER_TOGETHER, IssueCode.SELF_EVENT_IMPOSSIBLE, IssueCode.CONDITION_NEVER_MET,
+                // b11（EventCardAndSelfActivationTest）：「このカードを発動する」。「その出来事の〜」（EVENT_CARD_OUTSIDE_TRIGGER）は、
+                // ほかのカードの誘発が「カードを発動する」で発動すると働くので、ここには入らない（添え書き）。
+                IssueCode.ACTIVATE_SELF),
             IssueCode.entries.filter { it.neverWorks }.toSet()
         )
     }

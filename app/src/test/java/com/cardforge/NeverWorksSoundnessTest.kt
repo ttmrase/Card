@@ -93,7 +93,28 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
     /** 対戦では見分けられない注意の数（単体テストだけで確かめている）。 */
     var unobservable = 0
 
-    val codes = issues.filter { it.neverWorks }.map { it.code!! }
+    /**
+     * 応答の外では、カードの発動（[GameEngine.canActivateCardItself]）が決してできない（b11：【発動時】の効果か共通の欄で
+     * 「その出来事の〜」が要る：[IssueCode.EVENT_CARD_OUTSIDE_TRIGGER]）。
+     */
+    var neverCardActivatableAtRest = false
+
+    /**
+     * ほかのカードに効果を与えられていない間は、決して発動の記録が付かない効果番号（[CARD_ACTIVATION] も入る）。b11：
+     * 「このカードを発動する」しか道の無い効果（[IssueCode.ACTIVATE_SELF]、[ownActivationBlocks]）。
+     */
+    val neverActivatedUngiven = HashSet<Int>()
+
+    /** 同じく、効果を与えられていない間は、応答の外で発動できる一覧に入らない効果番号（[CARD_ACTIVATION] はカードの発動）。 */
+    val neverActivatableAtRestUngiven = HashSet<Int>()
+
+    /** 「このカードを発動する」がある（b11）：どのカードも、自分の効果の処理で自分を発動しない（全体の見張りで確かめる）。 */
+    var activatesNothingItself = false
+
+    /** 見張りが効くことの確かめ（わざと間違った言い分）：このカードの効果は、ほかのカードを決して発動させない。 */
+    var controlActivatesNothing = false
+
+    val codes = issues.filter { it.neverWorks || it.code == IssueCode.EVENT_CARD_OUTSIDE_TRIGGER }.map { it.code!! }
 
     init {
         val effect = card.effect
@@ -115,6 +136,7 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
                     issue.effectNeverRuns || issue.code == IssueCode.CONTINUOUS_ONE_SHOT || issue.code == IssueCode.CONTINUOUS_BRANCH ->
                         givenNeverActivated += granted
                     issue.code in WATCHED_STEP_CODES -> fieldOrOwnOnly = true
+                    issue.code == IssueCode.ACTIVATE_SELF -> activatesNothingItself = true
                     else -> unobservable++
                 }
                 continue
@@ -157,22 +179,42 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
                         when {
                             mode.isStandalone -> neverActivated += target.clause
                             // 発動時の効果で、最後まで処理できない処理があると、カードの発動ごとできない（canActivateCardItself）。
-                            mode.isOnActivation && issue.code in ON_ACTIVATION_DEAD_CODES ->
+                            // ただし、その効果だけの【条件】（古いデータの timing も）・コストがあると、エンジンはそれが満たせないときに
+                            // その効果を飛ばしてカードの発動を通す（runOnActivationClauses と、b5 の F5-1 からの見積もり）。注意の言う
+                            // 「その効果は処理されない」は変わらないが、「カードの発動が無い」とは言えないので、見張らない（b11 で直した）。
+                            mode.isOnActivation && issue.code in ON_ACTIVATION_DEAD_CODES &&
+                                effect.conditionsFor(target.clause).size == effect.conditions.size &&
+                                effect.clauses[target.clause].costs.isEmpty() ->
                                 neverActivated += CARD_ACTIVATION
                             else -> unobservable++
                         }
                     }
 
                     issue.code in WATCHED_STEP_CODES -> fieldOrOwnOnly = true
+                    // 処理は決して何もしない（全体の見張り）。効果ごと発動できないかは、下で [ownActivationBlocks] から。
+                    issue.code == IssueCode.ACTIVATE_SELF -> activatesNothingItself = true
                     else -> unobservable++
                 }
+            }
+        }
+        // b11：自分では決して発動できない効果（注意と同じ調べ方：[ownActivationBlocks]）。
+        if (effect != null && issues.any { it.code == IssueCode.EVENT_CARD_OUTSIDE_TRIGGER || it.code == IssueCode.ACTIVATE_SELF }) {
+            val blocks = ownActivationBlocks(card)
+            if (issues.any { it.code == IssueCode.EVENT_CARD_OUTSIDE_TRIGGER }) {
+                blocks.eventCard.forEach { if (it == CARD_ACTIVATION) neverCardActivatableAtRest = true else neverActivatableAtRest += it }
+            }
+            if (issues.any { it.code == IssueCode.ACTIVATE_SELF && !it.inGrantedEffect }) {
+                neverActivatedUngiven += blocks.selfActivation
+                neverActivatableAtRestUngiven += blocks.selfActivation
             }
         }
     }
 
     val claimCount: Int
         get() = neverActivated.size + neverGiven.size + givenNeverActivated.size + (if (noReplacement) 1 else 0) +
-            (if (fieldOrOwnOnly) 1 else 0) + neverActivatableAtRest.size + (if (neverResponds) 1 else 0)
+            (if (fieldOrOwnOnly) 1 else 0) + neverActivatableAtRest.size + (if (neverResponds) 1 else 0) +
+            (if (neverCardActivatableAtRest) 1 else 0) + neverActivatedUngiven.size + neverActivatableAtRestUngiven.size +
+            (if (activatesNothingItself) 1 else 0) + (if (controlActivatesNothing) 1 else 0)
 
     private companion object {
         /**
@@ -209,7 +251,9 @@ internal fun runNeverWorksSoundness(
      * 生成したカードを書き換える（注意が出る書き方を多めに作る：[EngineReliedMutations]）。保存を止める問題が出る書き換えは
      * 使わない（元のカードのまま）。null なら書き換えない。
      */
-    mutate: ((CardDef, kotlin.random.Random) -> CardDef)? = null
+    mutate: ((CardDef, kotlin.random.Random) -> CardDef)? = null,
+    /** [control] のとき、さらにわざと間違った言い分を足す（b11 の見張りの確かめ：[EventCardMutations.control]）。 */
+    extraControl: ((CardDef, List<CardIssue>, NeverWorksClaims) -> Unit)? = null
 ): NeverWorksRun {
     val base = RgCardGen.base()
     val counterexamples = ArrayList<String>()
@@ -254,6 +298,7 @@ internal fun runNeverWorksSoundness(
                     c.neverResponds = true
                     card.effect?.clauses?.indices?.filter { card.effect.clauses[it].mode.isStandalone }?.forEach { c.neverActivatableAtRest += it }
                 }
+                if (control) extraControl?.invoke(card, issues, c)
             }
         }
         claims.values.forEach { c ->
@@ -295,6 +340,12 @@ internal fun runNeverWorksSoundness(
                 }
             }
             appendLine("flagged cards by code (cards / of them exposed): $byCode")
+            // b11 の言い分の数（カード数）：応答の外で発動できない効果がある（「その出来事の〜」）・カードの発動ができない・
+            // 効果を与えられていない間は発動しない・自分で自分を発動しない。
+            fun count(p: (NeverWorksClaims) -> Boolean) = claimCards.values.count(p).let { n -> "$n (exposed ${claimCards.count { (k, c) -> p(c) && k in exposed }})" }
+            appendLine("b11 claims (cards): event card never activatable at rest ${count { c -> c.codes.contains(IssueCode.EVENT_CARD_OUTSIDE_TRIGGER) && c.neverActivatableAtRest.isNotEmpty() }}, " +
+                "card activation never at rest ${count { it.neverCardActivatableAtRest }}, never activated without given effects ${count { it.neverActivatedUngiven.isNotEmpty() }}, " +
+                "never activates itself ${count { it.activatesNothingItself }}")
             appendLine("games that ended in an engine exception (not a claim failure): $exceptions; turns played: $turnsPlayed; activation records seen: $activations")
             appendLine("issue codes over all generated cards: $codeCounts")
             appendLine()
@@ -408,6 +459,19 @@ private fun playSoundnessGame(
         p.deck + p.hand + p.monsters + p.spellsAndTraps + p.graveyard + p.banished
     }
 
+    // b11：効果を与えられていない間だけの言い分（[NeverWorksClaims.neverActivatedUngiven]）。見張るカードと、一度でも効果を
+    // 与えられたのを見たカード（発動を宣言したときに与えられていて、払う途中で与えるカードが消えることがあるので、記録を読む
+    // 時点だけでは決めない）。
+    val watchedUngiven = allCards().filter { c ->
+        claims[c.card.id]?.let { it.neverActivatedUngiven.isNotEmpty() || it.neverActivatableAtRestUngiven.isNotEmpty() } == true
+    }
+    val everGiven = HashSet<String>()
+    // 分からない（エンジンを作る前）なら null。言い分は、与えられていないと分かったときだけ当てはめる。
+    fun given(c: CardInstance): Boolean? = runCatching { engine.effectOf(c) !== c.card.effect }.getOrNull()
+
+    // 出来事も、ターンが変わって消える前に読む（b11：カードは、自分の効果の処理で自分を発動しない）。
+    var seenEvents = 0
+
     // 発動の記録を、ターンが変わって消える前に読む。
     var recordTurn = -1
     val seenRecords = IntArray(2)
@@ -415,7 +479,34 @@ private fun playSoundnessGame(
         if (state.turn != recordTurn) {
             recordTurn = state.turn
             seenRecords.fill(0)
+            seenEvents = 0
         }
+        watchedUngiven.forEach { if (given(it) == true) everGiven += it.uid }
+        val events = state.eventsThisTurn
+        if (events.size < seenEvents) seenEvents = 0
+        for (k in seenEvents until events.size) {
+            val e = events[k]
+            val card = e.card ?: continue
+            val source = e.sourceCard ?: continue
+            if (e.type != GameEventType.ACTIVATED || e.cause != EventCause.EFFECT) continue
+            if (card === source) {
+                // 自分の誘発は、自分の処理の途中でも起きてよい（「カードを発動する」は誘発させない）。誘発かどうかは、カードに
+                // 書いてある効果（番号は与えられた効果より前）で決める。与えられた効果の番号は見ない：処理の途中の呼び出しから
+                // effectOf を読むと、与えられた効果がいま発動したばかりでも並んでいないことがあった（set 9758 の RG16 ④）。
+                val index = e.clauseIndex ?: CARD_ACTIVATION
+                val own = card.card.effect
+                val ownCount = own?.clauses?.size ?: 0
+                val judged = index < ownCount
+                val triggered = index >= 0 && own?.isTriggered(index) == true
+                if (judged && !triggered) {
+                    found += "T${state.turn}: 「${card.card.name}」 activated itself (effect ${e.clauseIndex}) by its own effect" +
+                        (claims[card.card.id]?.let { " (warned ${it.codes})" } ?: "")
+                }
+            } else if (claims[source.card.id]?.controlActivatesNothing == true) {
+                found += "T${state.turn}: 「${source.card.name}」 activated 「${card.card.name}」 by its effect (control claim)"
+            }
+        }
+        seenEvents = events.size
         for (p in state.players) {
             val records = p.activationsThisTurn
             if (records.size < seenRecords[p.index]) seenRecords[p.index] = 0
@@ -426,6 +517,9 @@ private fun playSoundnessGame(
                 val claim = claims[inst.card.id]
                 if (claim != null && rec.clauseIndex in claim.neverActivated) {
                     found += "T${state.turn}: 「${inst.card.name}」 effect ${rec.clauseIndex} was activated (warned ${claim.codes})"
+                }
+                if (claim != null && rec.clauseIndex in claim.neverActivatedUngiven && inst.uid !in everGiven && given(inst) == false) {
+                    found += "T${state.turn}: 「${inst.card.name}」 effect ${rec.clauseIndex} was activated without given effects (warned ${claim.codes})"
                 }
                 if (rec.clauseIndex >= 0) {
                     val clause = runCatching { engine.effectOf(inst)?.clauses?.getOrNull(rec.clauseIndex) }.getOrNull()
@@ -499,9 +593,19 @@ private fun playSoundnessGame(
             }
             // 応答の外では、「無効にする」を必ず処理する効果を発動できない（[NeverWorksClaims.neverActivatableAtRest]）。
             for (c in p.hand + p.monsters + p.spellsAndTraps + p.graveyard + p.banished) {
-                val dead = claims[c.card.id]?.neverActivatableAtRest?.takeIf { it.isNotEmpty() } ?: continue
-                val open = runCatching { engine.activatableClauses(c, p) }.getOrNull().orEmpty().filter { it in dead }
-                if (open.isNotEmpty()) found += "$where: 「${c.card.name}」 effect $open is activatable outside a response (warned NEGATE_OUTSIDE_RESPONSE)"
+                val claim = claims[c.card.id] ?: continue
+                // b11：効果を与えられていなければ、「このカードを発動する」しか道の無い効果も入らない。
+                val dead = claim.neverActivatableAtRest + (if (given(c) == false) claim.neverActivatableAtRestUngiven else emptySet())
+                if (dead.isNotEmpty()) {
+                    val open = runCatching { engine.activatableClauses(c, p) }.getOrNull().orEmpty().filter { it in dead }
+                    if (open.isNotEmpty()) found += "$where: 「${c.card.name}」 effect $open is activatable outside a response (warned ${claim.codes})"
+                }
+                // b11：カードの発動（【発動時】の効果・共通の欄で「その出来事の〜」が要る、または「このカードを発動する」しか道が無い）。
+                val cardDead = claim.neverCardActivatableAtRest ||
+                    (CARD_ACTIVATION in claim.neverActivatableAtRestUngiven && given(c) == false)
+                if (cardDead && runCatching { engine.canActivateCardItself(c, p) }.getOrDefault(false)) {
+                    found += "$where: 「${c.card.name}」 can be activated as a card outside a response (warned ${claim.codes})"
+                }
             }
         }
         for (p in state.players) {

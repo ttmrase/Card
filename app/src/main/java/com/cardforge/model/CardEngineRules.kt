@@ -1,5 +1,7 @@
 package com.cardforge.model
 
+import com.cardforge.text.EffectTextRenderer
+
 // ---------------------------------------------------------------------------
 // エンジンが決して行わない書き方を見つける（validateCard の一部）。
 //
@@ -102,12 +104,13 @@ internal class EngineRuleChecker(
             return
         }
 
-        val required = requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
+        val required = if (effect.mayEndBefore(card.kind, index)) emptySet()
+        else requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
         val selfOffField = selfOffFieldWhenActivated(index, clause)
         clause.actions.forEachIndexed { i, action ->
             checkActivatedStep(
                 action, at(EffectPart.STEP, i), required = i in required, ownClause = true, grantedAt = null,
-                selfOffField = selfOffField
+                selfOffField = selfOffField, clauseIndex = index
             )
         }
         clause.branches.forEachIndexed { b, branch ->
@@ -120,11 +123,17 @@ internal class EngineRuleChecker(
             branch.actions.forEachIndexed { i, action ->
                 checkActivatedStep(
                     action, IssueTarget.Clause(index, EffectPart.STEP, i, b),
-                    required = false, ownClause = true, grantedAt = null
+                    required = false, ownClause = true, grantedAt = null, clauseIndex = index
                 )
             }
         }
     }
+
+    /**
+     * 「このカードを発動する」があるせいで、決して発動できない自前の効果の番号（[ACTIVATE_SELF_CARD] はカードの発動）。
+     * ほかのカードに効果を与えられていないときの話（[selfActivationRoute]）。[run] のあとに読む。
+     */
+    val selfActivationBlocked: MutableSet<Int> = linkedSetOf()
 
     /**
      * 永続の効果の処理。エンジンが永続の効果から読むのは、攻撃力・守備力の増減、耐性、攻撃の封じ、
@@ -162,6 +171,7 @@ internal class EngineRuleChecker(
      * [grantedAt] は、与える効果の中の処理なら、その処理の呼び名（「与える効果の2つ目の処理：」）。[target] は与える処理なので、
      * どの処理のことかは文の頭で言う。
      * [selfOffField] は、この効果を発動するときに、このカード自身が決してフィールドに無いなら、その【場所】（[selfOffFieldWhenActivated]）。
+     * [clauseIndex] は、自前の効果の処理なら、その効果の番号（与える効果の中なら null）。
      */
     private fun checkActivatedStep(
         action: Action,
@@ -169,7 +179,8 @@ internal class EngineRuleChecker(
         required: Boolean,
         ownClause: Boolean,
         grantedAt: String?,
-        selfOffField: String? = null
+        selfOffField: String? = null,
+        clauseIndex: Int? = null
     ) {
         val inGranted = grantedAt != null
         val prefix = grantedAt.orEmpty()
@@ -199,7 +210,7 @@ internal class EngineRuleChecker(
             is AddCounterAction, is RemoveCounterAction, is GrantProtectionAction ->
                 checkFieldOnly(action, target, required, ownClause, prefix, inGranted, selfOffField)
 
-            is ActivateCardAction -> checkActivateCard(action, target, required, prefix, inGranted)
+            is ActivateCardAction -> checkActivateCard(action, target, required, prefix, inGranted, clauseIndex)
 
             is ExtraSummonAction ->
                 if (action.who == PlayerRef.OPPONENT) {
@@ -329,10 +340,15 @@ internal class EngineRuleChecker(
         target: IssueTarget,
         required: Boolean,
         prefix: String,
-        inGranted: Boolean
+        inGranted: Boolean,
+        clauseIndex: Int?
     ) {
         val scope = action.scope
-        if (scope.selfOnly || scope.triggerCard != null) return
+        if (scope.selfOnly) {
+            checkSelfActivation(target, required, prefix, inGranted, clauseIndex)
+            return
+        }
+        if (scope.triggerCard != null) return
         when (scope.who) {
             PlayerRef.OPPONENT -> warn(
                 target, IssueCode.ACTIVATE_OTHERS_CARD,
@@ -351,6 +367,60 @@ internal class EngineRuleChecker(
 
             PlayerRef.SELF -> Unit
         }
+    }
+
+    /**
+     * 「このカードを発動する」。効果を発動すると、そのカードは処理が終わるまで「処理中のカード」になり（GameEngine
+     * resolvingCards）、自分から・応答で・「カードを発動する」で、もう一度は発動できない（誘発だけは別だが、「カードを発動する」は
+     * 誘発させない）。そのため、この処理はどんな盤面でも何もしない。与える効果の中の「このカード」は受け取ったカードで、
+     * それも与えられた効果を処理している最中なので同じ。
+     *
+     * 効果ごと発動できないかは、エンジンが「最後まで処理できるか」を見積もるときに、このカードを「その場で発動できる」と
+     * 数えるかで決まる。見積もりはこの処理の分を除いて、このカードにほかの発動の道（[selfActivationRoute]）があるかを見る。
+     * 道が無く、この処理が必ず対象を数える処理（[required]）なら、効果は発動できない。道があれば、効果は発動でき、この処理だけが
+     * 何もしない。ほかのカードに効果を与えられると道が増えるので、[CardIssue.effectNeverRuns] は付けず、文で言う。
+     */
+    private fun checkSelfActivation(target: IssueTarget, required: Boolean, prefix: String, inGranted: Boolean, clauseIndex: Int?) {
+        val blocked = required && clauseIndex != null && !selfActivationRoute(clauseIndex)
+        val onActivation = clauseIndex != null && effect.clauses[clauseIndex].mode.isOnActivation
+        val outcome = when {
+            !blocked -> "この処理は何もしません。"
+            onActivation -> "このカードには、ほかに自分から発動できる効果も無いので、カードを発動しても、この効果は処理されません。"
+            else -> "このカードには、ほかに自分から発動できる効果も無いので、この効果は発動できません。"
+        }
+        // 【発動時】の効果は、その効果だけの【条件】・コストを満たさなければ飛ばされ、カードの発動は通る（GameEngine
+        // runOnActivationClauses）。決して発動できないと言えるのは、それが無いときだけ。
+        if (blocked) {
+            val index = clauseIndex!!
+            if (!onActivation) selfActivationBlocked += index
+            else if (effect.conditionsFor(index).size == effect.conditions.size && effect.clauses[index].costs.isEmpty()) {
+                selfActivationBlocked += ACTIVATE_SELF_CARD
+            }
+        }
+        warn(
+            target, IssueCode.ACTIVATE_SELF,
+            prefix + "自分自身を「カードを発動する」ことはできません（効果を処理している間、そのカードはもう一度は発動できません）。" +
+                outcome + "この処理を外すか、発動するカードをほかのカードにしてください。",
+            inGranted = inGranted
+        )
+    }
+
+    /**
+     * 効果 [index] の「このカードを発動する」を見積もるとき、エンジンがこのカードを「その場で発動できる」と数えうるか
+     * （GameEngine activatableByEffect・activatableInPlace）。数えうるのは：
+     * - ほかの番号の、自分から発動する効果（任意・強制で、「〜した場合」の無いもの）。フェイズの【強制】も、念のため数える。
+     * - 魔法・罠のカードの発動（【発動時】か永続の効果がある）。ただし [index] が【発動時】の効果なら、カードの発動はこの効果も
+     *   処理するので道にならない（同じ処理でまた断られる）。手札・伏せた場所から自分で発動する効果 [index] も、発動を宣言した
+     *   「もしも」の盤面では表になっていて、カードの発動はもうできないが、【場所】によっては手札のまま見積もるので、道として数える。
+     * どれも、その時の【条件】やコストで通らないことはあるが、「決して」と言えないものは道として数える（言い過ぎない側）。
+     */
+    private fun selfActivationRoute(index: Int): Boolean {
+        val other = effect.clauses.indices.any { j ->
+            j != index && effect.clauses[j].hasWork && effect.clauses[j].mode.isStandalone && !effect.isTriggered(j)
+        }
+        val cardActivation = card.kind != CardKind.MONSTER && effect.clauses[index].mode.isStandalone &&
+            effect.supportsCardActivation()
+        return other || cardActivation
     }
 
     /**
@@ -618,19 +688,26 @@ internal class EngineRuleChecker(
     }
 }
 
+/** [EngineRuleChecker.selfActivationBlocked] などで、カードの発動（【発動時】の効果）を表す番号。 */
+internal const val ACTIVATE_SELF_CARD = -1
+
 /**
  * 「最後まで処理できるか」（GameEngine canResolveActionList）で、対象の数を必ず数える処理の番号。
  *
  * 数えないのは：「〜することができる」のまとまり、直前の処理の結果を見る指定（2つ目以降）、
  * 「〜まで」、数を別の値で決める指定（0 になりうる）、数が0以下。
+ * ダメージを与える処理より後ろの処理も数えない：見積もりは、ライフが0になって決着がつく手順で止まり、残りの手順を見ない
+ * （GameEngine estimateStep の DamageAction。b5 の F6-1 から「決着がつくダメージのあとのドロー」の効果も発動できる）。
+ * そのダメージで決着がつく盤面では、後ろの手順が処理できなくても発動できるので、「必ず」ではない。
  */
 internal fun requiredSteps(actions: List<Action>, optionalSteps: List<Int>, linkedSteps: List<Int>): Set<Int> {
     val skipped = stepUnits(actions.size, optionalSteps, linkedSteps)
         .filter { it.optional }
         .flatMap { it.indices }
         .toSet()
+    val firstEnding = actions.indices.firstOrNull { it !in skipped && actions[it].mayEndDuel() } ?: actions.size
     return actions.indices.filter { position ->
-        if (position in skipped) return@filter false
+        if (position in skipped || position > firstEnding) return@filter false
         val scope = countedScopeOf(actions[position]) ?: return@filter false
         if (position > 0 && readsPreviousStep(scope)) return@filter false
         when {
@@ -641,6 +718,26 @@ internal fun requiredSteps(actions: List<Action>, optionalSteps: List<Int>, link
             else -> scope.count > 0
         }
     }.toSet()
+}
+
+/** 決着をつけうる（ライフを0にしうる）処理か。見積もりはそこで止まる（[requiredSteps]）。決まった0以下のダメージは除く。 */
+internal fun Action.mayEndDuel(): Boolean =
+    this is DamageAction && (amountSpec as? FixedValue)?.let { it.value > 0 } != false
+
+/**
+ * [index] の効果を発動するとき、エンジンの見積もりが、その効果の手順より先に、ほかの効果の手順で（決着がついて）止まりうるか。
+ * 魔法・罠では、まだ表になっていないカードの効果を発動すると「カードの発動」になり、【発動時】の効果を先に処理する
+ * （GameEngine canResolveClauseActivation・canResolveOnActivation。【発動時】の効果どうしは番号の順）。そのどれかに
+ * ダメージを与える処理があれば、[index] の効果の手順は数えられないことがある。そのときは [requiredSteps] を使わない。
+ */
+internal fun EffectText.mayEndBefore(kind: CardKind, index: Int): Boolean {
+    if (kind == CardKind.MONSTER) return false
+    val standalone = clauses.getOrNull(index)?.mode?.isStandalone == true
+    return clauses.indices.any { j ->
+        val other = clauses[j]
+        j != index && other.mode.isOnActivation && (standalone || j < index) &&
+            (other.actions + other.branches.flatMap { it.actions }).any { it.mayEndDuel() }
+    }
 }
 
 /** エンジンが「最後まで処理できるか」で対象を数える処理の指定（GameEngine scopeOf と同じ）。 */
@@ -670,4 +767,402 @@ private fun readsPreviousStep(scope: CardScope): Boolean {
         it is AffectedNameFilter || (it is AnyFilter && uses(it.filters)) || (it is NotFilter && uses(listOf(it.filter)))
     }
     return uses(scope.filters)
+}
+
+// ---------------------------------------------------------------------------
+// 「その出来事のカード」を、出来事で誘発しない効果で使う（レビュー b5 の F5-9 のあとのエンジン）。
+//
+// 「その出来事の対象になったカード」「その出来事の相手側のカード」と、そのモンスターのレベルは、いま処理している誘発の
+// 出来事（GameEngine currentTrigger）から読む。エンジンは、応答に誘発の出来事を見せなくなった（F5-9）。自分から発動する
+// 効果・【発動時】の効果は、もともと出来事の無いところで発動するので、指すカードが無い。必ず対象を数える処理・払えなくなる
+// コスト・満たされなくなる【条件】なら、その効果は自分では発動できず（発動できる一覧に出ない）、それ以外なら、その処理は
+// 何もしない・その数は0になる。
+//
+// 例外が1つある：ほかのカードの誘発した効果が「カードを発動する」でこのカードを発動すると、エンジンはその誘発の出来事を
+// 見せたまま処理するので、指すカードがある（その誘発の出来事のカード）。そのため「決して働かない」とは言わず
+// （[IssueCode.EVENT_CARD_OUTSIDE_TRIGGER] は neverWorks = false）、文はいつも「自分で発動したときは」と言う。
+//
+// 誘発しているかは、エンジンと同じく、その効果に掛かる【条件】（共通の【条件】と、古いデータの timing も含む）に
+// 「〜した場合」があるかで決める（EffectText.triggersFor）。【発動時】の効果に「〜した場合」があるものは、出来事を待つ
+// つもりで書いた効果なので、ここでは言わない。与える効果は、受け取ったカードの共通の【条件】が分からないので、
+// 与える効果自身の【条件】で決める。
+// ---------------------------------------------------------------------------
+
+/**
+ * [card] の効果 [effect] のうち、出来事で誘発しない効果が「その出来事の〜」を使っているところを [issues] に足す。
+ * [validateCard] から呼ぶ。
+ */
+internal class EventCardChecker(
+    private val card: CardDef,
+    private val effect: EffectText,
+    private val issues: MutableList<CardIssue>
+) {
+    /**
+     * そのせいで、自分では決して発動できない効果の番号（[ACTIVATE_SELF_CARD] はカードの発動）。[run] のあとに読む。
+     * 「自分では」：発動できる一覧（GameEngine activatableClauses・canActivateCardItself）に、出来事の無いところでは出ない。
+     */
+    val blocked: MutableSet<Int> = linkedSetOf()
+
+    fun run() {
+        checkCommon()
+        effect.clauses.forEachIndexed { index, clause -> checkClause(index, clause) }
+    }
+
+    // ---- 指している所 ---------------------------------------------------------
+
+    /** 出来事を指す1か所。[label] は編集画面の呼び名。[level] ならそのモンスターのレベルを数える。 */
+    private class Ref(val label: String, val level: Boolean)
+
+    /**
+     * 1つの使い方。[own] なら、その項目が扱う対象そのもの（処理・コスト・【条件】の対象の指定）。false なら、数の決め方の中
+     * （「〜の数だけ」「そのレベル」）で、指すカードが無ければその数は0になる。
+     */
+    private class Use(val ref: Ref, val own: Boolean)
+
+    private fun scopeRef(scope: CardScope): Ref? {
+        if (scope.selfOnly) return null
+        val ref = scope.triggerCard ?: return null
+        return if (ref == TriggerCardRef.EVENT_CARD || ref == TriggerCardRef.SOURCE_CARD) Ref(ref.label, level = false) else null
+    }
+
+    private fun valueRefs(spec: ValueSpec?): List<Ref> = when (spec) {
+        is LevelValue ->
+            if (spec.source == LevelSource.EVENT_CARD || spec.source == LevelSource.EVENT_SOURCE) listOf(Ref(spec.source.label, level = true))
+            else emptyList()
+        is CountValue -> listOfNotNull(scopeRef(spec.scope)) + countRefs(spec.scope)
+        is CounterValue -> listOfNotNull(scopeRef(spec.scope)) + countRefs(spec.scope)
+        else -> emptyList()
+    }
+
+    /** 対象の数の決め方（「〜の数だけ」）の中。 */
+    private fun countRefs(scope: CardScope): List<Ref> = if (scope.selfOnly) emptyList() else valueRefs(scope.countSpec)
+
+    private fun scopeUses(scope: CardScope): List<Use> =
+        listOfNotNull(scopeRef(scope)?.let { Use(it, own = true) }) + countRefs(scope).map { Use(it, own = false) }
+
+    private fun valueUses(vararg specs: ValueSpec?): List<Use> = specs.flatMap { valueRefs(it) }.map { Use(it, own = false) }
+
+    private fun actionUses(action: Action): List<Use> = when (action) {
+        is DestroyAction -> scopeUses(action.scope)
+        is BanishAction -> scopeUses(action.scope)
+        is ToHandAction -> scopeUses(action.scope)
+        is ToGraveAction -> scopeUses(action.scope)
+        is ToDeckAction -> scopeUses(action.scope)
+        is SpecialSummonAction -> scopeUses(action.scope)
+        is ChangePositionAction -> scopeUses(action.scope)
+        is RevealAction -> scopeUses(action.scope)
+        is GrantProtectionAction -> scopeUses(action.scope)
+        is PreventAttackAction -> scopeUses(action.scope)
+        is SetSpellTrapAction -> scopeUses(action.scope)
+        is PlaceSpellTrapAction -> scopeUses(action.scope)
+        is ActivateCardAction -> scopeUses(action.scope)
+        is ReplaceDestinationAction -> scopeUses(action.scope)
+        is GrantEffectAction -> scopeUses(action.scope)
+        is ModifyStatAction -> scopeUses(action.scope) + valueUses(action.amountSpec)
+        is AddCounterAction -> scopeUses(action.scope) + valueUses(action.amountSpec)
+        is RemoveCounterAction -> scopeUses(action.scope) + valueUses(action.amountSpec)
+        // 素材召喚は、素材が無いときの決まり（数・レベル）が細かいので、何もしないとは言わない（[Kind.NO_CARD]）。
+        is MaterialSummonAction -> (scopeUses(action.summon) + scopeUses(action.material)).map { Use(it.ref, own = false) } +
+            valueUses(action.countValue)
+        is CreateTokenAction -> valueUses(action.countSpec)
+        is DamageAction -> valueUses(action.amountSpec)
+        is RecoverAction -> valueUses(action.amountSpec)
+        is DrawAction -> valueUses(action.countSpec)
+        is DiscardAction -> valueUses(action.countSpec)
+        is MillAction -> valueUses(action.countSpec)
+        is RestrictSummonAction, is RestrictAction, is PermitAction, is ExtraSummonAction, is AdvancePhaseAction, NegateAction -> emptyList()
+    }
+
+    private fun costUses(cost: Cost): List<Use> = when (cost) {
+        is PayLifeCost -> valueUses(cost.amountSpec)
+        is TributeCost -> valueUses(cost.countSpec)
+        is MoveCost -> scopeUses(cost.scope)
+        is CounterCost -> scopeUses(cost.scope) + valueUses(cost.amountSpec)
+        is RevealCost -> scopeUses(cost.scope)
+        is DiscardCost, is BanishFromGraveCost, is MillCost, is DiscardSelfCost -> emptyList()
+    }
+
+    /** 「または」の中も含めた、その【条件】の中の使い方（「または」の中のものは、その条件だけのこと）。 */
+    private fun conditionUses(condition: Condition): List<Use> = when (condition) {
+        is CardExistsCondition -> scopeUses(condition.scope)
+        is CounterCondition -> scopeUses(condition.scope)
+        is AnyOfCondition -> condition.conditions.flatMap { conditionUses(it) }
+        else -> emptyList()
+    }
+
+    // ---- 何が起きるか -----------------------------------------------------------
+
+    private enum class Kind {
+        /** その効果は自分では発動できない（必ず数える処理・払えないコスト・満たされない【条件】）。 */
+        BLOCKS,
+
+        /** その処理は何もしない（対象が無い）。 */
+        NOTHING,
+
+        /** その数は0として数える。 */
+        ZERO,
+
+        /** その【条件】は満たされない（「または」の中・場合分けなど、効果ごとは止めない所）。 */
+        NEVER_MET,
+
+        /** その【条件】はいつも満たされる。 */
+        ALWAYS_MET,
+
+        /** 「または」の中の、指すカードを使う条件は満たされない（ほかの条件でだけ満たせる）。 */
+        SIDE_NEVER_MET,
+
+        /** 指すカードが無い、とだけ言う（それで何が起きるかが、場合によって変わる）。 */
+        NO_CARD
+    }
+
+    /** [action]（効果の直下の処理なら [required] は数える処理か）で、自分で発動したときに起きること。 */
+    private fun actionKind(action: Action, uses: List<Use>, required: Boolean): Kind {
+        if (uses.none { it.own }) return if (action is MaterialSummonAction) Kind.NO_CARD else Kind.ZERO
+        // 必ず数える処理の対象そのものなら、最後まで処理できないので発動できない（GameEngine requiredCount）。
+        return if (required && countedScopeOf(action)?.let { scopeRef(it) } != null) Kind.BLOCKS else Kind.NOTHING
+    }
+
+    /** コストが、指すカードが無いせいで払えないか（GameEngine costStep）。 */
+    private fun costKind(cost: Cost, uses: List<Use>): Kind {
+        if (uses.none { it.own }) return Kind.ZERO
+        val unpayable = when (cost) {
+            // 決まった枚数を選ぶ・全て（「〜まで」でない）は、候補が無いと払えない。
+            is MoveCost -> !cost.scope.upTo && cost.scope.countSpec == null && cost.scope.count > 0
+            // 見せるのは、枚数を決めて選ぶ・ランダムのときだけ要る（「全て」「〜まで」はいつでも払える）。
+            is RevealCost -> !cost.scope.upTo && cost.scope.selection != SelectionMode.ALL &&
+                cost.scope.countSpec == null && cost.scope.count > 0
+            // 取り除くカウンターが決まった1個以上なら、乗っているカードが無いので払えない。
+            is CounterCost -> (cost.amountSpec as? FixedValue)?.let { it.value > 0 } == true
+            else -> false
+        }
+        return if (unpayable) Kind.BLOCKS else Kind.NO_CARD
+    }
+
+    /** 【条件】が、指すカードが無いときにいつも満たされる（true）か、決して満たされない（false）か。決まらなければ null。 */
+    private fun metWithoutCard(condition: Condition): Boolean? = when (condition) {
+        is CardExistsCondition -> if (scopeRef(condition.scope) == null) null
+        else if (condition.negate) true else condition.atLeast <= 0
+        is CounterCondition -> if (scopeRef(condition.scope) == null) null else condition.cmp.test(0, condition.value)
+        else -> null
+    }
+
+    /** 【条件】[condition]。[topLevel] なら、効果（共通なら、それが掛かる効果）の【条件】の直下。 */
+    private fun conditionKind(condition: Condition, uses: List<Use>, topLevel: Boolean): Kind {
+        if (condition is AnyOfCondition) {
+            // 「または」の中は、それぞれの条件のこと。指すカードの無い条件は、ほかの条件でだけ満たせる。
+            val inner = condition.conditions.filter { conditionUses(it).isNotEmpty() }
+            return if (inner.all { metWithoutCard(it) == false }) Kind.SIDE_NEVER_MET else Kind.NO_CARD
+        }
+        if (uses.none { it.own }) return Kind.ZERO
+        return when (metWithoutCard(condition)) {
+            false -> if (topLevel) Kind.BLOCKS else Kind.NEVER_MET
+            true -> Kind.ALWAYS_MET
+            null -> Kind.NO_CARD
+        }
+    }
+
+    // ---- 効果ごと ---------------------------------------------------------------
+
+    /** 効果がどこで使われるか（文の言い方が変わる）。 */
+    private enum class Place { OWN, ON_ACTIVATION, GRANTED, COMMON, CONTINUOUS }
+
+    private fun checkClause(index: Int, clause: EffectClause) {
+        if (!clause.hasWork) return
+        if (effect.triggersFor(index).isNotEmpty()) return
+        val at = { part: EffectPart, item: Int, branch: Int? -> IssueTarget.Clause(index, part, item, branch) }
+        if (clause.mode.isContinuous) {
+            clause.conditions.forEachIndexed { i, c -> report(at(EffectPart.CONDITION, i, null), conditionUses(c), Kind.NO_CARD, Place.CONTINUOUS) }
+            clause.actions.forEachIndexed { i, a ->
+                // 永続の効果で読まれる処理だけ（ほかは CONTINUOUS_ONE_SHOT が言う）。
+                if (a is ModifyStatAction || a is GrantProtectionAction || a is PreventAttackAction || a is GrantEffectAction ||
+                    a is ReplaceDestinationAction
+                ) {
+                    report(at(EffectPart.STEP, i, null), actionUses(a), Kind.NO_CARD, Place.CONTINUOUS)
+                }
+                if (a is GrantEffectAction) checkGranted(a.granted, at(EffectPart.STEP, i, null))
+            }
+            return
+        }
+        val place = if (clause.mode.isOnActivation) Place.ON_ACTIVATION else Place.OWN
+        // 【発動時】の効果は、その効果だけの【条件】・コストが満たせなければ飛ばされ、カードの発動は通る（GameEngine
+        // runOnActivationClauses）。カードの発動が断られるのは、飛ばされない効果の処理が最後まで処理できないときだけ。
+        val ownGate = effect.conditionsFor(index).size == effect.conditions.size && clause.costs.isEmpty()
+        clause.conditions.forEachIndexed { i, c ->
+            val uses = conditionUses(c)
+            val kind = conditionKind(c, uses, topLevel = true)
+            if (report(at(EffectPart.CONDITION, i, null), uses, kind, place) && kind == Kind.BLOCKS && place == Place.OWN) blocked += index
+        }
+        clause.costs.forEachIndexed { i, c ->
+            val uses = costUses(c)
+            val kind = costKind(c, uses)
+            if (report(at(EffectPart.COST, i, null), uses, kind, place) && kind == Kind.BLOCKS && place == Place.OWN) blocked += index
+        }
+        val required = if (effect.mayEndBefore(card.kind, index)) emptySet()
+        else requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
+        clause.actions.forEachIndexed { i, a ->
+            // 永続でない効果の「効果を与える」「代わりに」は、もともと何もしない（GRANT_NOT_CONTINUOUS などが言う）。
+            if (a is GrantEffectAction || a is ReplaceDestinationAction) return@forEachIndexed
+            val uses = actionUses(a)
+            val kind = actionKind(a, uses, required = i in required)
+            if (report(at(EffectPart.STEP, i, null), uses, kind, place) && kind == Kind.BLOCKS) {
+                if (place == Place.OWN) blocked += index else if (ownGate) blocked += ACTIVATE_SELF_CARD
+            }
+        }
+        clause.branches.forEachIndexed { b, branch ->
+            branch.conditions.forEachIndexed { i, c ->
+                val uses = conditionUses(c)
+                report(at(EffectPart.CONDITION, i, b), uses, conditionKind(c, uses, topLevel = false), place)
+            }
+            branch.actions.forEachIndexed { i, a ->
+                if (a is GrantEffectAction || a is ReplaceDestinationAction) return@forEachIndexed
+                val uses = actionUses(a)
+                report(at(EffectPart.STEP, i, b), uses, actionKind(a, uses, required = false), place)
+            }
+        }
+    }
+
+    /**
+     * 永続の効果が与える効果の中身（受け取ったカードの効果になる）。与える効果自身の【条件】に「〜した場合」が無いものだけを見る。
+     * どこかは与える処理 [target] で示し、どの欄かは文の頭で言う。
+     */
+    private fun checkGranted(given: EffectClause, target: IssueTarget) {
+        if (!given.hasWork || given.actions.any { it is GrantEffectAction }) return
+        val triggered = flatten(given.conditions).any { it is EventCondition && it.window == EventWindow.IMMEDIATE } ||
+            given.timing == EffectTiming.ON_SUMMON || given.timing == EffectTiming.ON_DESTROYED || given.timing == EffectTiming.ON_ATTACK
+        if (triggered) return
+        if (given.mode.isContinuous) {
+            given.actions.forEachIndexed { i, a ->
+                if (a is ModifyStatAction || a is GrantProtectionAction || a is PreventAttackAction || a is ReplaceDestinationAction) {
+                    report(target, actionUses(a), Kind.NO_CARD, Place.CONTINUOUS, head = "与える効果の${i + 1}つ目の処理：")
+                }
+            }
+            return
+        }
+        given.conditions.forEach { c ->
+            val uses = conditionUses(c)
+            report(target, uses, conditionKind(c, uses, topLevel = true), Place.GRANTED, head = "与える効果の【条件】：")
+        }
+        given.costs.forEach { c ->
+            val uses = costUses(c)
+            report(target, uses, costKind(c, uses), Place.GRANTED, head = "与える効果の【コスト】：")
+        }
+        val required = requiredSteps(given.actions, given.optionalSteps, given.linkedSteps)
+        given.actions.forEachIndexed { i, a ->
+            if (a is ReplaceDestinationAction) return@forEachIndexed
+            val uses = actionUses(a)
+            report(target, uses, actionKind(a, uses, required = i in required), Place.GRANTED, head = "与える効果の${i + 1}つ目の処理：")
+        }
+        given.branches.forEachIndexed { b, branch ->
+            branch.actions.forEachIndexed { i, a ->
+                if (a is ReplaceDestinationAction) return@forEachIndexed
+                val uses = actionUses(a)
+                report(
+                    target, uses, actionKind(a, uses, required = false), Place.GRANTED,
+                    head = "与える効果の場合分けの${b + 1}つ目の、${i + 1}つ目の処理："
+                )
+            }
+        }
+    }
+
+    /**
+     * 共通の【条件】【コスト】。「〜した場合」の無い効果（とカードの発動）に掛かるときだけ言う。共通の【条件】に「〜した場合」が
+     * あれば、どの効果も誘発するので、ここには来ない。
+     */
+    private fun checkCommon() {
+        val cardActivation = card.kind != CardKind.MONSTER && effect.supportsCardActivation()
+        val plain = effect.clauses.indices.filter { i ->
+            val clause = effect.clauses[i]
+            clause.hasWork && !clause.mode.isContinuous && !clause.mode.isOnActivation && effect.triggersFor(i).isEmpty()
+        }
+        if (plain.isEmpty() && !cardActivation) return
+        val names = plain.map { EffectTextRenderer.circledNumber(it) } + listOfNotNull("カードの発動".takeIf { cardActivation })
+        val which = names.joinToString("・")
+        // 「そのため、〜は自分では発動できません」の主語。1つなら、その効果（カードの発動）のこと。
+        val them = when {
+            names.size > 1 -> "それらは自分では発動できません。"
+            cardActivation -> "カードを自分で発動することはできません。"
+            else -> "その効果は自分では発動できません。"
+        }
+        val affected = plain + listOfNotNull(ACTIVATE_SELF_CARD.takeIf { cardActivation })
+        effect.conditions.forEachIndexed { i, c ->
+            val uses = conditionUses(c)
+            val kind = conditionKind(c, uses, topLevel = true)
+            if (report(IssueTarget.Common(EffectPart.CONDITION, i), uses, kind, Place.COMMON, which = which, them = them) && kind == Kind.BLOCKS) {
+                blocked += affected
+            }
+        }
+        effect.costs.forEachIndexed { i, c ->
+            val uses = costUses(c)
+            val kind = costKind(c, uses)
+            if (report(IssueTarget.Common(EffectPart.COST, i), uses, kind, Place.COMMON, which = which, them = them) && kind == Kind.BLOCKS) {
+                blocked += affected
+            }
+        }
+    }
+
+    // ---- 文 -------------------------------------------------------------------
+
+    /** [uses] があれば注意を1つ足し、true を返す。 */
+    private fun report(
+        target: IssueTarget,
+        uses: List<Use>,
+        kind: Kind,
+        place: Place,
+        head: String = "",
+        which: String = "",
+        them: String = ""
+    ): Boolean {
+        val ref = (uses.firstOrNull { it.own } ?: uses.firstOrNull())?.ref ?: return false
+        val what = if (ref.level) "「${ref.label}」のレベルは、出来事で誘発する効果（「〜した場合」）の中でだけ数えられます。"
+        else "「${ref.label}」は、出来事で誘発する効果（「〜した場合」）の中でだけ指せます。"
+        val subject = if (place == Place.GRANTED) "与える効果" else "この効果"
+        val why = when (place) {
+            Place.CONTINUOUS -> "永続の効果は出来事で発動しないので、" +
+                (if (ref.level && uses.none { it.own }) "ふだんはそのレベルを0として数えます。" else "ふだんは指すカードがありません。")
+            Place.COMMON -> "「〜した場合」の無い効果（$which）では、指すカードがありません。" + when (kind) {
+                Kind.BLOCKS -> "そのため、$them"
+                Kind.ZERO -> if (ref.level) "そのレベルは0として数えます。" else "その数は0として数えます。"
+                Kind.NEVER_MET -> "この条件は満たされません。"
+                Kind.ALWAYS_MET -> "この条件はいつも満たされます。"
+                Kind.SIDE_NEVER_MET -> "「または」の中のその条件は満たされません（ほかの条件でだけ満たせます）。"
+                Kind.NOTHING, Kind.NO_CARD -> ""
+            }
+            else -> "${subject}には「〜した場合」が無いので、" + when (kind) {
+                Kind.BLOCKS -> "指すカードがありません。そのため、" +
+                    if (place == Place.ON_ACTIVATION) "カードを自分で発動しても、この効果は処理されません。" else "${subject}は自分では発動できません。"
+                Kind.NOTHING -> "自分で発動したときは指すカードが無く、この処理は何もしません。"
+                Kind.ZERO -> if (ref.level) "自分で発動したときは、そのレベルを0として数えます。" else "自分で発動したときは、その数を0として数えます。"
+                Kind.NEVER_MET -> "自分で発動したときは指すカードが無く、この条件は満たされません。"
+                Kind.ALWAYS_MET -> "自分で発動したときは指すカードが無く、この条件はいつも満たされます。"
+                Kind.SIDE_NEVER_MET -> "自分で発動したときは指すカードが無く、「または」の中のその条件は満たされません（ほかの条件でだけ満たせます）。"
+                Kind.NO_CARD -> "自分で発動したときは、指すカードがありません。"
+            }
+        }
+        val fix = if (place == Place.CONTINUOUS) {
+            "出来事を受けて働かせるなら「〜した場合」を付けた「任意」か「強制」の効果にし、そうでなければ「${ref.label}」をほかの指定に替えてください。"
+        } else {
+            "出来事を受けて発動させるなら【条件】に「〜した場合」を足し、そうでなければ「${ref.label}」をほかの指定に替えてください。"
+        }
+        issues += CardIssue(
+            IssueSeverity.WARNING, target, head + what + why + fix, IssueCode.EVENT_CARD_OUTSIDE_TRIGGER,
+            effectNeverRuns = false, inGrantedEffect = place == Place.GRANTED || head.startsWith("与える効果")
+        )
+        return true
+    }
+}
+
+/**
+ * プレイヤーが自分では決して発動できない、と注意が言っている効果（[validateCard] と同じ調べ方）。生成したカードの対戦で、
+ * 注意の言い分を確かめる（NeverWorksSoundnessTest）のに使う。番号の [ACTIVATE_SELF_CARD] はカードの発動。
+ * - [eventCard]：「その出来事の〜」のせいで（[IssueCode.EVENT_CARD_OUTSIDE_TRIGGER]）。出来事の無いところでは発動できる一覧に出ない。
+ * - [selfActivation]：「このカードを発動する」のせいで（[IssueCode.ACTIVATE_SELF]）。ほかのカードに効果を与えられていない限り。
+ */
+internal class OwnActivationBlocks(val eventCard: Set<Int>, val selfActivation: Set<Int>)
+
+internal fun ownActivationBlocks(card: CardDef): OwnActivationBlocks {
+    val effect = card.effect ?: return OwnActivationBlocks(emptySet(), emptySet())
+    val scratch = mutableListOf<CardIssue>()
+    val rules = EngineRuleChecker(card, effect, scratch).also { it.run() }
+    val events = EventCardChecker(card, effect, scratch).also { it.run() }
+    return OwnActivationBlocks(events.blocked.toSet(), rules.selfActivationBlocked.toSet())
 }
