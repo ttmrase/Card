@@ -16,22 +16,32 @@ import kotlin.math.min
 // いる：点数は CPU の席が知ってよいことだけで決まる。
 //
 //   相手のライフ        −1 / ポイント
-//   自分のライフ        +1 / ポイント（4000 を超えた分は +0.5）
+//   自分のライフ        +1 / ポイント（4000 を超えた分は +0.5、初めのライフの2倍を超えた分は 0）
 //   場のモンスター      ±(300 + 攻撃力と守備力×0.8 の大きいほう × 0.5)。見えない裏側は 1500/1500 とみなす
 //   手札               ±350 / 枚。ただし自分のターンは、エンドフェイズに捨てることになる分（[handValue]）は 0
 //   魔法・罠ゾーン      ±350 / 枚（伏せたカード・残る魔法も、手札と同じ1枚）
-//   デッキから来たカード +40 / 枚：試した手で、自分のデッキから手札・場に来たカード（サーチ・ドロー・デッキからの特殊召喚）
-//   受けそうな損        次の相手のターンに受けそうな損 × 0.5（[incoming]）。相手の見えている攻撃表示のモンスターと、
-//                      相手が次のターンに出しそうなモンスター1体（攻撃力 1500 とみなす）から
-//   このターンの打点     自分のターンでバトルの前なら、このターンにまだ与えられそうなダメージ × 0.8。相手のライフに届くなら +4000
+//   デッキから来たカード ±40 / 枚：試した手で、デッキから手札・場に来たカード（サーチ・ドロー・デッキからの特殊召喚）。
+//                      自分の分は +40（エンドフェイズに捨てることになる分は 0）、相手の分は −40
+//   受けそうな損        次の相手のターンに受けそうな損 × 0.5（[incoming]）。相手の表のモンスター（守備表示でも、次のターンに
+//                      攻撃表示にできるもの）、裏側のモンスター（攻撃力 1500 とみなす）、相手が次のターンに出しそうな
+//                      モンスター1体（攻撃力 1500 とみなす）から。このターンに相手のライフを0にできる盤面なら × 0.1
+//   このターンの打点     自分のターンでバトルの前なら、このターンにまだ与えられそうなダメージ × 0.8（[turnDamage]）。
+//                      場のモンスターの分は全部、手札から通常召喚できるモンスターの分は半分。場のモンスターだけで相手の
+//                      ライフに届くなら +4000（手札のモンスターを足して届くなら +2000）と、届いて余る分 × 0.3
 //   デッキ切れ          自分のデッキが3枚より少なければ −800 / 足りない枚数
 //   決着               勝ち +1,000,000、負け −1,000,000
 //
 // 「このターンの打点」があるので、メインフェイズ1にターンを終える・フェイズを飛ばす効果は、召喚や攻撃で勝てる盤面では
 // 点数を下げる（メインフェイズ2に回る）。
 //
+// 手札のモンスターの打点を半分にしか数えないのは（レビュー b7 の A）、まだ出していないモンスターの分まで「何もしない」
+// 盤面に数えると、出す手そのものの得が見えなくなるため。全部を数えていたころは、「何もしない」盤面がもう相手のライフに
+// 届いていて、小さなモンスターを出す手は点数が下がり（出したモンスターが次のターンに倒されそうな分）、数えた打点を
+// 与えないままターンを終えていた。届いて余る分にも値を付けるのは、相手のライフを回復させる手（「お互いのライフを回復」）を、
+// 届くうちは得に見せないため。
+//
 // デッキに残っている枚数そのものには値を付けない（レビュー b6 の R2-1）。値を付けるのは、試した手で自分のデッキから手札・場へ
-// 来たカード（[CpuSandbox.fromDeck]）だけ：1枚使って1枚持ってくるサーチも、少しは得になる。デッキから墓地・除外へ送る
+// 来たカード（[CpuSandbox.flow]）だけ：1枚使って1枚持ってくるサーチも、少しは得になる。デッキから墓地・除外へ送る
 // だけの効果（自分のデッキを削る）に点を付けると、何度でも打ってデッキを削り切ってしまう。
 // ===========================================================================
 
@@ -41,7 +51,7 @@ internal object CpuJudge {
     const val HAND_CARD = CpuEffectSense.HAND_CARD
     const val ZONE_CARD = CpuEffectSense.HAND_CARD
 
-    /** 試した手で、自分のデッキから手札・場に来たカード1枚の値（[CpuSandbox.fromDeck]）。 */
+    /** 試した手で、自分のデッキから手札・場に来たカード1枚の値（[CpuSandbox.flow]）。 */
     const val DECK_CARD = 40.0
 
     /** エンドフェイズの手札の上限（GameEngine の runEndPhase：6枚を超えた分は捨てる）。 */
@@ -50,17 +60,38 @@ internal object CpuJudge {
     /** 次の相手のターンに受けそうな損（[incoming]）の重み。相手が攻めないこともあり、自分が先に倒すこともある。 */
     const val INCOMING_WEIGHT = 0.5
 
-    /** ライフの値。少ないほど1ポイントが重い（4000 を超えた分は半分）。 */
+    /**
+     * このターンに相手のライフを0にできそうな盤面で、その攻撃が通る見込み（このターンの打点の重み 0.8 と同じ）。
+     * 通れば相手の次のターンは来ないので、そのときの [incoming] は、通らなかったときの分（1 − これ）だけ数える。
+     */
+    const val LETHAL_CHANCE = 0.8
+
+    /** 手札のモンスター（まだ通常召喚していない）の打点を、場のモンスターの打点に比べてどれだけ数えるか（レビュー b7 の A）。 */
+    const val HAND_STRIKE_WEIGHT = 0.5
+
+    /** このターンの打点が相手のライフを超えて余る分（相手が守りの手を持っていても届く幅）の重み（レビュー b7 の A）。 */
+    const val LETHAL_MARGIN_WEIGHT = 0.3
+
+    /** これより多い自分のライフには値を付けない（初めのライフの2倍。レビュー b7 の H：回復を何度でも繰り返していた）。 */
+    const val LIFE_CEILING = 2 * com.cardforge.model.DeckRules.STARTING_LIFE
+
+    /** ライフの値。少ないほど1ポイントが重い（4000 を超えた分は半分、[LIFE_CEILING] を超えた分は 0）。 */
     fun lifeValue(life: Int): Double {
         val l = life.coerceAtLeast(0).toDouble()
-        return min(l, 4000.0) + 0.5 * max(0.0, l - 4000.0)
+        return min(l, 4000.0) + 0.5 * (min(l, LIFE_CEILING.toDouble()) - 4000.0).coerceAtLeast(0.0)
     }
 
     /**
-     * CPU（[me]）から見た、[engine]（写しのエンジン）の盤面の点数。[fromDeck] は、試した手で自分のデッキから手札・場に来た
-     * カードの枚数（[CpuSandbox.fromDeck]。何もしない盤面を読むときは 0）。
+     * CPU（[me]）から見た、[engine]（写しのエンジン）の盤面の点数。[flow] は、試した手でデッキから手札・場に来たカードの
+     * 枚数（[CpuSandbox.flow]。何もしない盤面を読むときは空）。[idle] のモンスターは、このターンの打点に数えない
+     * （攻撃表示にしても、得になる攻撃が無いと分かったモンスター。[AiController] が渡す）。
      */
-    fun score(engine: GameEngine, me: Int, fromDeck: Int = 0): Double {
+    fun score(
+        engine: GameEngine,
+        me: Int,
+        flow: CpuSandbox.DeckFlow = CpuSandbox.DeckFlow.NONE,
+        idle: Set<CardInstance> = emptySet()
+    ): Double {
         val state = engine.state
         if (state.finished) {
             return when (state.winnerIndex) {
@@ -79,36 +110,49 @@ internal object CpuJudge {
         for (m in opp.monsters) s -= now.worth(m)
         s += handValue(engine, me) - HAND_CARD * opp.hand.size
         s += ZONE_CARD * (my.spellsAndTraps.size - opp.spellsAndTraps.size)
-        s += DECK_CARD * fromDeck
+        // デッキから来たカード（レビュー b7 の G）：自分の分は、エンドフェイズに捨てることになる分を除く。相手の分は損。
+        val discarded = (my.hand.size - keepable(engine, me)).coerceAtLeast(0)
+        s += DECK_CARD * (flow.toMyField + (flow.toMyHand - discarded).coerceAtLeast(0))
+        s -= DECK_CARD * flow.toOpponent
         // 残りが少なければデッキ切れの損。
         if (my.deck.size < 3) s -= 800.0 * (3 - my.deck.size)
-        val damage = turnDamage(engine, me, now)
-        if (damage > 0) {
-            s += 0.8 * min(damage, opp.life)
-            if (damage >= opp.life) s += LETHAL_BONUS
+        val strikes = turnDamage(engine, me, now, idle)
+        val life = opp.life
+        val lethal = strikes.ready >= life
+        if (lethal) {
+            s += 0.8 * life + LETHAL_BONUS + LETHAL_MARGIN_WEIGHT * min(strikes.ready - life, life)
+        } else {
+            val reach = strikes.ready + HAND_STRIKE_WEIGHT * (strikes.withHand - strikes.ready)
+            s += 0.8 * min(reach, life.toDouble())
+            if (strikes.withHand >= life) s += HAND_STRIKE_WEIGHT * LETHAL_BONUS
         }
         // 次の相手のターンの見積もりは最後に（盤面を相手のターンに見立てて読み、読み終えたら戻す）。
-        s -= INCOMING_WEIGHT * incoming(engine, me)
+        s -= INCOMING_WEIGHT * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * incoming(engine, me)
         return s
     }
 
     /**
-     * 自分の手札の値（レビュー b6 の R2-1）。自分のターンなら、エンドフェイズに手札に残せる枚数（上限 [HAND_LIMIT] 枚と、
-     * このターンに手札から出ていけそうな枚数：ターンの終わりに伏せる魔法・罠と、まだできる通常召喚）を超えた分は、
+     * 自分の手札の値（レビュー b6 の R2-1）。自分のターンなら、エンドフェイズに手札に残せる枚数（[keepable]）を超えた分は、
      * 捨てることになるので値を付けない。上限を超えてまで引く・サーチする手（ライフを払って引く、など）を打たない。
      * 相手のターンには、自分の手札は捨てないので全部を数える。
      */
-    fun handValue(engine: GameEngine, me: Int): Double {
+    fun handValue(engine: GameEngine, me: Int): Double =
+        HAND_CARD * min(engine.state.players[me].hand.size, keepable(engine, me))
+
+    /**
+     * 自分のターンのエンドフェイズに手札に残せる枚数：上限 [HAND_LIMIT] 枚と、このターンに手札から出ていけそうな枚数
+     * （ターンの終わりに伏せる魔法・罠と、まだできる通常召喚）。相手のターン・決着のあとは上限なし。
+     */
+    fun keepable(engine: GameEngine, me: Int): Int {
         val state = engine.state
         val my = state.players[me]
-        val n = my.hand.size
-        if (state.finished || state.turnPlayerIndex != me) return HAND_CARD * n
+        if (state.finished || state.turnPlayerIndex != me) return Int.MAX_VALUE
         val sets = min(my.hand.count { CpuHandRules.setsAtTurnEnd(it) }, my.freeSpellTrapZones().size)
         val summons = min(
             (my.normalSummonLimit - my.normalSummonsUsed).coerceAtLeast(0),
             my.hand.count { it.card.kind == CardKind.MONSTER && it.card.tributesRequired <= my.monsters.size }
         )
-        return HAND_CARD * min(n, HAND_LIMIT + sets + summons)
+        return HAND_LIMIT + sets + summons
     }
 
     /** 場のモンスターの値。見えない裏側（代わりのカード）は決まった値。 */
@@ -129,15 +173,21 @@ internal object CpuJudge {
         fun worth(m: CardInstance): Double =
             if (CpuStandIns.isStandIn(m)) CpuEffectSense.GUESSED_MONSTER else CpuEffectSense.monsterWorth(atk(m), def(m))
 
-        /** [owner] のモンスター [m] を、打点 [atk] の攻め手として読む（直接攻撃・戦闘ダメージの決まり）。 */
+        /**
+         * [owner] のモンスター [m] を、打点 [atk] の攻め手として読む（直接攻撃・戦闘ダメージの決まり）。戦闘ダメージは、
+         * 攻める側の「戦闘ダメージを与えられない」と、守る側の「戦闘ダメージを受けない」の両方を見る（エンジンの戦闘と同じ。
+         * レビュー b7 の B：守る側を見ず、ダメージの入らない攻撃のために守備表示のモンスターを攻撃表示にしていた）。
+         */
         fun striker(owner: PlayerState, m: CardInstance, atk: Int): Striker {
             val r = rules.getOrPut(m) {
                 val mayDirect = engine.allowed(owner, RestrictionKind.DIRECT_ATTACK, m)
+                val defender = engine.state.players[1 - owner.index]
                 Striker(
                     0,
                     alwaysDirect = mayDirect && engine.permitted(owner, PermissionKind.DIRECT_ATTACK, m),
                     mayDirect = mayDirect,
-                    deals = engine.allowed(owner, RestrictionKind.DEAL_BATTLE_DAMAGE, m)
+                    deals = engine.allowed(owner, RestrictionKind.DEAL_BATTLE_DAMAGE, m) &&
+                        engine.allowed(defender, RestrictionKind.TAKE_BATTLE_DAMAGE, m)
                 )
             }
             return Striker(atk, r.alwaysDirect, r.mayDirect, r.deals)
@@ -149,13 +199,15 @@ internal object CpuJudge {
      * [LETHAL_BONUS] も）。相手の攻め手は強いものから順に、倒せる自分のモンスターのうち損の大きいものを攻撃し、自分の場が
      * 空なら直接攻撃するとみなす。倒せる相手がいなければ攻撃しない（壁で止まる）。
      *
-     * 攻め手は、相手の見えている表側攻撃表示のモンスターと、相手が次のターンに出しそうなモンスター1体（攻撃力
-     * [CpuStandIns.GUESSED_STAT]。相手に手札か引くカードがあり、モンスターゾーンが空いているとき。レビュー b6 の R2-3：
-     * 見えている攻め手だけを見ると、相手の場が空のとき攻撃力 0 の壁を攻撃表示で出しても損に見えない）。
+     * 攻め手は、相手の場のモンスターと、相手が次のターンに出しそうなモンスター1体（攻撃力 [CpuStandIns.GUESSED_STAT]。
+     * 相手に手札か引くカードがあり、モンスターゾーンが空いているとき。レビュー b6 の R2-3：見えている攻め手だけを見ると、
+     * 相手の場が空のとき攻撃力 0 の壁を攻撃表示で出しても損に見えない）。相手の場のモンスターは、表側攻撃表示のものに加えて、
+     * 次のターンに攻撃表示にできるもの（レビュー b7 の C）：表側守備表示のモンスターはその攻撃力で、裏側のモンスター
+     * （中身は見えない）は攻撃力 [CpuStandIns.GUESSED_STAT] で数える（表示形式を変えられない決まりが掛かっていれば数えない）。
      *
      * 決まり（レビュー b6 の R2-4）は次の相手のターンのもので読む（[asNextTurn]）：攻撃できない（制限・攻撃の封じ）攻め手は
-     * 数えない。直接攻撃できない攻め手は自分の場が空でも直接攻撃しない。戦闘ダメージを与えられない攻め手は、モンスターは
-     * 倒すがダメージは与えない。相手にモンスターがいても直接攻撃できる攻め手は、直接攻撃する。
+     * 数えない。直接攻撃できない攻め手は自分の場が空でも直接攻撃しない。戦闘ダメージを与えられない（自分が受けない）攻め手は、
+     * モンスターは倒すがダメージは与えない。相手にモンスターがいても直接攻撃できる攻め手は、直接攻撃する。
      */
     fun incoming(engine: GameEngine, me: Int): Double = asNextTurn(engine, me) {
         val next = Reads(engine)
@@ -164,11 +216,13 @@ internal object CpuJudge {
         val my = state.players[me]
         val attackers = ArrayList<Striker>()
         for (m in opp.monsters) {
-            if (m.faceDown || m.position != Position.ATTACK || CpuStandIns.isStandIn(m)) continue
+            val attackPosition = !m.faceDown && m.position == Position.ATTACK
+            if (!attackPosition && !engine.allowed(opp, RestrictionKind.CHANGE_POSITION, m)) continue
             if (!engine.allowed(opp, RestrictionKind.ATTACK, m) || engine.isAttackLocked(m)) continue
-            attackers += next.striker(opp, m, next.atk(m))
+            val atk = if (m.faceDown || CpuStandIns.isStandIn(m)) CpuStandIns.GUESSED_STAT else next.atk(m)
+            attackers += next.striker(opp, m, atk)
         }
-        guessedAttacker(engine, opp)?.let { attackers += it }
+        guessedAttacker(engine, opp, my)?.let { attackers += it }
         if (attackers.isEmpty()) return@asNextTurn 0.0
         val guards = my.monsters.map { m ->
             Guard(!m.faceDown && m.position == Position.ATTACK, next.atk(m), next.def(m), next.worth(m))
@@ -197,15 +251,17 @@ internal object CpuJudge {
      * 掛かる決まり（「相手は召喚できない」「相手モンスターは攻撃できない」など）だけを、中身の無い代わりのモンスターで読む。
      * 相手に手札も引くカードも無い、またはモンスターゾーンが空いていなければ null。
      */
-    private fun guessedAttacker(engine: GameEngine, opp: PlayerState): Striker? {
+    private fun guessedAttacker(engine: GameEngine, opp: PlayerState, my: PlayerState): Striker? {
         if (opp.hand.isEmpty() && opp.deck.isEmpty()) return null
         if (opp.freeMonsterZones().isEmpty()) return null
         val guess = CardInstance("cpu-guessed-attacker", CpuStandIns.faceDownMonster).also { it.ownerIndex = opp.index }
-        fun allowed(kind: RestrictionKind): Boolean = runCatching { engine.allowed(opp, kind, guess) }.getOrDefault(true)
-        if (!allowed(RestrictionKind.NORMAL_SUMMON) || !allowed(RestrictionKind.ATTACK)) return null
+        fun allowed(who: PlayerState, kind: RestrictionKind): Boolean =
+            runCatching { engine.allowed(who, kind, guess) }.getOrDefault(true)
+        if (!allowed(opp, RestrictionKind.NORMAL_SUMMON) || !allowed(opp, RestrictionKind.ATTACK)) return null
         return Striker(
             CpuStandIns.GUESSED_STAT, alwaysDirect = false,
-            mayDirect = allowed(RestrictionKind.DIRECT_ATTACK), deals = allowed(RestrictionKind.DEAL_BATTLE_DAMAGE)
+            mayDirect = allowed(opp, RestrictionKind.DIRECT_ATTACK),
+            deals = allowed(opp, RestrictionKind.DEAL_BATTLE_DAMAGE) && allowed(my, RestrictionKind.TAKE_BATTLE_DAMAGE)
         )
     }
 
@@ -245,27 +301,37 @@ internal object CpuJudge {
     private class Guard(val attackPosition: Boolean, val atk: Int, val def: Int, val worth: Double)
 
     /**
+     * このターンにまだ与えられそうな戦闘ダメージ（[turnDamage]）。[ready] は場のモンスターだけで、[withHand] はそれに
+     * 手札から通常召喚できるモンスターを足したもの。
+     */
+    class Strikes(val ready: Int, val withHand: Int)
+
+    /**
      * いまの盤面から、このターンにまだ与えられそうな戦闘ダメージ。自分のターンのドロー・メインフェイズ1なら、攻撃表示の
-     * モンスターと、まだ通常召喚できるならリリースの要らないいちばん強いモンスター。バトルフェイズなら、いま攻撃できる
-     * モンスター。それ以外（メインフェイズ2・エンド・相手のターン）は 0。
+     * モンスター（[Strikes.ready]）と、それにまだ通常召喚できる回数だけリリースの要らない強いモンスターを足したもの
+     * （[Strikes.withHand]）。バトルフェイズなら、いま攻撃できるモンスター。それ以外（メインフェイズ2・エンド・相手のターン）は 0。
+     * [idle] のモンスターは数えない。
      *
      * 相手のモンスターは、強い攻め手から順に、倒せるうちでいちばん値の大きいものを倒すとみなす（攻撃表示なら差がダメージ）。
      * 相手のモンスターがいなくなれば、残りは直接攻撃。見えない裏側は守備 1500 とみなす。
      *
-     * 戦闘ダメージを与えられないモンスター（レビュー b6 の R2-4）は、相手のモンスターは倒すがダメージには数えない。
-     * 直接攻撃できないモンスターは、相手の場が空でも直接攻撃しない。
+     * 戦闘ダメージを与えられない（相手が受けない）モンスター（レビュー b6 の R2-4、b7 の B）は、相手のモンスターは倒すが
+     * ダメージには数えない。直接攻撃できないモンスターは、相手の場が空でも直接攻撃しない。
      */
-    fun turnDamage(engine: GameEngine, me: Int): Int = turnDamage(engine, me, Reads(engine))
+    fun turnDamage(engine: GameEngine, me: Int): Strikes = turnDamage(engine, me, Reads(engine), emptySet())
 
-    private fun turnDamage(engine: GameEngine, me: Int, now: Reads): Int {
+    private val NO_STRIKES = Strikes(0, 0)
+
+    private fun turnDamage(engine: GameEngine, me: Int, now: Reads, idle: Set<CardInstance>): Strikes {
         val state = engine.state
-        if (state.finished || state.turnPlayerIndex != me || state.turn <= 1) return 0
+        if (state.finished || state.turnPlayerIndex != me || state.turn <= 1) return NO_STRIKES
         val beforeBattle = state.phase == Phase.DRAW || state.phase == Phase.MAIN1
         val inBattle = state.phase == Phase.BATTLE
-        if (!beforeBattle && !inBattle) return 0
+        if (!beforeBattle && !inBattle) return NO_STRIKES
         val my = state.players[me]
         val strikers = ArrayList<Striker>()
         for (m in my.monsters) {
+            if (m in idle) continue
             val ready = if (inBattle) engine.canAttack(m) else {
                 !m.faceDown && m.position == Position.ATTACK && !m.hasAttacked &&
                     !engine.isAttackLocked(m) && engine.allowed(my, RestrictionKind.ATTACK, m)
@@ -275,33 +341,40 @@ internal object CpuJudge {
         }
         // まだ通常召喚できる回数（効果で増えた分も）だけ、リリースの要らない強いモンスターを足す。
         val summonsLeft = min(my.normalSummonLimit - my.normalSummonsUsed, my.freeMonsterZones().size)
-        if (beforeBattle && summonsLeft > 0) {
+        val fromHand = if (beforeBattle && summonsLeft > 0) {
             my.hand
                 .filter { it.card.kind == CardKind.MONSTER && it.card.tributesRequired == 0 && engine.canNormalSummon(it, my) }
                 .map { now.striker(my, it, it.card.atk) }
                 // 戦闘ダメージを与えられるモンスターから出す。
                 .sortedByDescending { if (it.deals) it.atk else 0 }
                 .take(summonsLeft)
-                .forEach { strikers += it }
-        }
-        if (strikers.isEmpty()) return 0
+        } else emptyList()
+        if (strikers.isEmpty() && fromHand.isEmpty()) return NO_STRIKES
         val guards = state.players[1 - me].monsters.map { m ->
             if (CpuStandIns.isStandIn(m) || m.faceDown) {
                 Guard(false, CpuStandIns.GUESSED_STAT, CpuStandIns.GUESSED_STAT, CpuEffectSense.GUESSED_MONSTER)
             } else {
                 Guard(m.position == Position.ATTACK, now.atk(m), now.def(m), now.worth(m))
             }
-        }.toMutableList()
+        }
+        val ready = battleDamage(strikers, guards)
+        return Strikes(ready, if (fromHand.isEmpty()) ready else max(ready, battleDamage(strikers + fromHand, guards)))
+    }
+
+    /** 攻め手 [strikers] が守り手 [guards] を相手に与えそうな戦闘ダメージ（[turnDamage] の決まり）。 */
+    private fun battleDamage(strikers: List<Striker>, guards: List<Guard>): Int {
+        if (strikers.isEmpty()) return 0
+        val left = guards.toMutableList()
         var damage = 0
         for (s in strikers.sortedByDescending { it.atk }) {
-            if (s.alwaysDirect || guards.isEmpty()) {
+            if (s.alwaysDirect || left.isEmpty()) {
                 if (s.mayDirect && s.deals) damage += s.atk
                 continue
             }
-            val target = guards
+            val target = left
                 .filter { g -> if (g.attackPosition) s.atk > g.atk else s.atk > g.def }
                 .maxByOrNull { it.worth } ?: continue
-            guards.remove(target)
+            left.remove(target)
             if (target.attackPosition && s.deals) damage += s.atk - target.atk
         }
         return damage

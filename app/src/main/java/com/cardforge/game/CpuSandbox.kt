@@ -84,22 +84,37 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         read: GameEngine.() -> R
     ): R? = sandboxed {
         val engine = GameEngine(state, Seats(cpu(state), me), kotlin.random.Random(SEED))
-        val deck = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
-        deck.addAll(state.players[me].deck)
-        fromDeck = 0
+        fun deckOf(p: PlayerState) =
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>()).also { it.addAll(p.deck) }
+        val mineBefore = deckOf(state.players[me])
+        val theirsBefore = deckOf(state.players[1 - me])
+        flow = DeckFlow.NONE
         if (!runNow { engine.act() }) null else {
             val mine = state.players[me]
-            fromDeck = (mine.hand + mine.monsters + mine.spellsAndTraps).count { it in deck }
+            val theirs = state.players[1 - me]
+            flow = DeckFlow(
+                toMyHand = mine.hand.count { it in mineBefore },
+                toMyField = (mine.monsters + mine.spellsAndTraps).count { it in mineBefore },
+                // 相手のデッキのカードは中身の無い代わりのカードだが、同じ物のまま動くので、枚数は数えられる。
+                toOpponent = (theirs.hand + theirs.monsters + theirs.spellsAndTraps).count { it in theirsBefore }
+            )
             engine.read()
         }
     }
 
     /**
-     * いま読んでいる「もしも」（[look]）で、手を打ったあとに、打つ前は自分のデッキにあったカードのうち、手札・場に来た枚数
-     * （ドロー・サーチ・デッキからの特殊召喚やセット）。デッキから墓地・除外へ送っただけのカードは数えない（レビュー b6 の
-     * R2-1）。[look] の読む関数の中でだけ意味がある。
+     * 試した手で、デッキから手札・場に来たカードの枚数（ドロー・サーチ・デッキからの特殊召喚やセット）：自分のデッキから
+     * 自分の手札へ（[toMyHand]）・自分の場へ（[toMyField]）、相手のデッキから相手の手札・場へ（[toOpponent]）。
+     * デッキから墓地・除外へ送っただけのカードは数えない（レビュー b6 の R2-1）。
      */
-    var fromDeck = 0
+    class DeckFlow(val toMyHand: Int = 0, val toMyField: Int = 0, val toOpponent: Int = 0) {
+        companion object {
+            val NONE = DeckFlow()
+        }
+    }
+
+    /** いま読んでいる「もしも」（[look]）の [DeckFlow]。[look] の読む関数の中でだけ意味がある。 */
+    var flow = DeckFlow.NONE
         private set
 
     /** 写しの中の答え手の振り分け：CPU の席は [cpu]、相手の席は [CpuSandboxOpponent]。 */

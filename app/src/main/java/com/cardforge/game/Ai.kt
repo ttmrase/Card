@@ -438,7 +438,7 @@ class AiInteraction internal constructor(
                 sandbox.look(
                     { st -> AiInteraction(st, aiIndex, nested = true, forced = ForcedEffect(subject, label)) },
                     { activateCard(subject, state.players[aiIndex]) }
-                ) { CpuJudge.score(this, aiIndex, sandbox.fromDeck) }
+                ) { CpuJudge.score(this, aiIndex, sandbox.flow) }
             }
             if (scores.any { it != null }) {
                 return options.indices.maxByOrNull { scores[it] ?: Double.NEGATIVE_INFINITY } ?: 0
@@ -706,7 +706,7 @@ class AiController(
                 val result = sandbox.look(
                     { st -> AiInteraction(st, aiIndex, nested = true, forced = null) },
                     { move.act(this, state.players[aiIndex]) }
-                ) { CpuJudge.score(this, aiIndex, sandbox.fromDeck) to opponentLife() } ?: continue
+                ) { CpuJudge.score(this, aiIndex, sandbox.flow) to opponentLife() } ?: continue
                 val gain = result.first - baseScore
                 val drop = baseLife - result.second
                 var need = move.minGain
