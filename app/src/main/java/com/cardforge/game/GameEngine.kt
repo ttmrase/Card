@@ -3185,10 +3185,8 @@ class GameEngine(
                         else "${destination.name}は「${target.card.name}」を特殊召喚した。",
                         LogKind.SUMMON, destination, target, shown = if (target.faceDown) emptyList() else listOf(target)
                     )
-                    emit(
-                        GameEvent(GameEventType.SPECIAL_SUMMONED, destination.index, target, from = from?.zone),
-                        GameEvent(GameEventType.SUMMONED, destination.index, target, from = from?.zone)
-                    )
+                    // 裏側で出したなら、出来事のカードは見えないまま（[summonEvents]）。
+                    emit(*summonEvents(target, destination.index, from?.zone).toTypedArray())
                 }
                 if (movedAway && !state.finished) log("対象のカードが移動したため、処理できなかった。", LogKind.NOTE, controller)
                 lastAffected = summoned
@@ -3782,7 +3780,8 @@ class GameEngine(
         if (isOthersCard(inst, controller)) return GateRefusal.OTHERS
         // 伏せてあるカードの決まり：裏側のモンスターの効果は発動できず、伏せた罠は次のターンから。伏せた魔法は、自分から
         // 表にして発動できるが、誘発・フェイズの【強制】では起きない。誘発は、出来事のときの向きでも判定する（[EventPlaces]）。
-        if (isOnField(inst) && (inst.faceDown || wasFaceDown)) {
+        // 出来事のとき裏側だったカードは、その後に場を離れていても裏側のカードとして判定する（F9-8）。
+        if ((isOnField(inst) && inst.faceDown) || wasFaceDown) {
             val waits = when (inst.card.kind) {
                 CardKind.MONSTER -> true
                 CardKind.TRAP -> inst.setOnTurn !in 0 until state.turn
@@ -7159,11 +7158,20 @@ class GameEngine(
             // 名前を書くのは出したモンスターだけ。素材は、同じ名前でも行き先の決まりどおりに伏せる。
             shown = if (target.faceDown) emptyList() else listOf(target)
         )
-        emit(
-            *(materialEvents + listOf(
-                GameEvent(GameEventType.SPECIAL_SUMMONED, controller.index, target, from = from?.zone),
-                GameEvent(GameEventType.SUMMONED, controller.index, target, from = from?.zone)
-            )).toTypedArray()
+        emit(*(materialEvents + summonEvents(target, controller.index, from?.zone)).toTypedArray())
+    }
+
+    /**
+     * 特殊召喚した [target] の出来事（特殊召喚された・召喚された）。裏側で出したなら、出来事のカードは見えないまま
+     * （[GameEvent.cardHidden]）：同じ出来事の前の誘発（素材の「墓地へ送られた場合」など）がそのモンスターを手札・デッキへ
+     * 戻すと、場に無いので字幕が名前を出し、自分の「特殊召喚された場合」が戻った先から発動して名前が出た（レビュー b6
+     * 第9回の F9-8）。字幕は見えない出来事のカードを伏せ（[announce]）、誘発は裏側だったカードとして判定する（[dispatchInner]）。
+     */
+    private fun summonEvents(target: CardInstance, playerIndex: Int, from: ZoneType?): List<GameEvent> {
+        val hidden = target.faceDown
+        return listOf(
+            GameEvent(GameEventType.SPECIAL_SUMMONED, playerIndex, target, from = from, cardHidden = hidden),
+            GameEvent(GameEventType.SUMMONED, playerIndex, target, from = from, cardHidden = hidden)
         )
     }
 
@@ -7779,7 +7787,9 @@ class GameEngine(
                     if (optional && declineKey(inst, index) in declinedInOperation) continue
                     // 出来事のとき場で裏側だったカードは、前の誘発で表になっていても、裏側のカードとして判定する（レビュー b5 の
                     // F6-5：裏側で答えられなかったモンスターが、同じ出来事に答える前の誘発で表にされ、その出来事に答えていた）。
-                    if (!isTriggeredBy(inst, index, player, event, wasFaceDown = !selfEvent && places.wasFaceDown(inst))) continue
+                    // 裏側で出した自分自身の召喚の出来事も、裏側のカードとして判定する（場を離れていても：F9-8）。
+                    val faceDownThen = if (selfEvent) event.type in SUMMON_EVENTS && event.cardHidden else places.wasFaceDown(inst)
+                    if (!isTriggeredBy(inst, index, player, event, wasFaceDown = faceDownThen)) continue
 
                     // この操作の中で誘発できる数を使い切った（[MAX_TRIGGERS_PER_OPERATION]）。聞きもしない。
                     if (!activationBudgetLeft(triggered = true)) return
