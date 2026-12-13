@@ -1291,19 +1291,36 @@ class GameEngine(
         is AnyFilter ->
             filter.filters.isEmpty() || filter.filters.any { matches(inst, it) }
 
-        is NotFilter -> !matches(inst, filter.filter)
+        is NotFilter -> !matchesNegated(inst, filter.filter, negated = true)
 
-        // 「直前に扱ったカードと同じ名前」。直前に扱ったカードに中身の分からないもの（見えないカード・身代わり）があれば、
-        // その名前は読まず、見えないカードの決まり（[unknownAnswer]）で答える：対象として見るなら同じ名前でありうる
-        // （「ではない」も当てはまりうる）、【条件】・コストとして見るなら当てはまるとは言えない。読んでいたので、相手の
-        // 手札から除外したカードと同じ名前の自分の墓地のカードを数える効果の光り方で、相手の手札が分かった（F8-1 c）。
-        is AffectedNameFilter -> {
-            val unknownRefs = lastAffected.mapNotNull { refAnswer(it) }
-            if (readingAmount && unknownRefs.isNotEmpty()) amountDependsOnUnknown()
-            val names = lastAffected.filter { refAnswer(it) == null }.map { it.card.name }.toSet()
-            val same = inst.card.name in names
-            if (filter.exclude) !same && unknownRefs.all { it } else same || unknownRefs.any { it }
-        }
+        is AffectedNameFilter -> sameNameAsHandled(inst, filter, negated = false)
+    }
+
+    /** [matches] を「ではない」の中で読む（[negated]：[sameNameAsHandled] の答えの向き）。 */
+    private fun matchesNegated(inst: CardInstance, filter: CardFilter, negated: Boolean): Boolean = when (filter) {
+        is AnyFilter -> filter.filters.isEmpty() || filter.filters.any { matchesNegated(inst, it, negated) }
+        is NotFilter -> !matchesNegated(inst, filter.filter, !negated)
+        is AffectedNameFilter -> sameNameAsHandled(inst, filter, negated)
+        else -> matches(inst, filter)
+    }
+
+    /**
+     * 「直前に扱ったカードと同じ名前」。直前に扱ったカードに中身の分からないもの（見えないカード・身代わり）があれば、
+     * その名前は読まず、見えないカードの決まり（[unknownAnswer]）で答える：対象として見るなら同じ名前でありうる
+     * （「ではない」も当てはまりうる）、【条件】・コストとして見るなら当てはまるとは言えない。読んでいたので、相手の
+     * 手札から除外したカードと同じ名前の自分の墓地のカードを数える効果の光り方で、相手の手札が分かった（F8-1 c）。
+     *
+     * 決まりの答えは、フィルタ全体への答え。「ではない」（[NotFilter]）の中で読むなら（[negated]）、逆向きに答えて、
+     * 外の「ではない」が決まりの向きに戻す。そうしていなかったので、コストの候補（当てはまるとは言えない）で
+     * 「直前に扱ったカードと同名」が「同名ではない」とされ、「ではない」がそれを裏返して「どのカードも同名ではない」に
+     * なり、払うときに本物の名前で断られた（レビュー b7 第10回の R10-4）。
+     */
+    private fun sameNameAsHandled(inst: CardInstance, filter: AffectedNameFilter, negated: Boolean): Boolean {
+        val unknownRefs = lastAffected.mapNotNull { refAnswer(it)?.let { answer -> answer != negated } }
+        if (readingAmount && unknownRefs.isNotEmpty()) amountDependsOnUnknown()
+        val names = lastAffected.filter { refAnswer(it) == null }.map { it.card.name }.toSet()
+        val same = inst.card.name in names
+        return if (filter.exclude) !same && unknownRefs.all { it } else same || unknownRefs.any { it }
     }
 
     /**
@@ -1315,20 +1332,29 @@ class GameEngine(
         inst: CardInstance,
         filters: List<CardFilter>,
         source: CardInstance? = null
+    ): Boolean = matchesAllIn(inst, filters, source, negated = false)
+
+    /** [matchesAll]。[negated] なら「ではない」（[NotFilter]）の中で読んでいる（奇数回）：[sameNameAsHandled]。 */
+    private fun matchesAllIn(
+        inst: CardInstance,
+        filters: List<CardFilter>,
+        source: CardInstance?,
+        negated: Boolean
     ): Boolean {
-        val unknown = unknownAnswer(inst) ?: return matchesKnown(inst, filters, source)
+        val unknown = unknownAnswer(inst) ?: return matchesKnown(inst, filters, source, negated)
         // 種類は、モンスターゾーンにあればモンスターと分かる（[seenKind]）。身代わりは種類も分からない。
         val kindHidden = seenKind(inst) == null
         if (readingAmount && needsCardInfo(filters, kindHidden)) amountDependsOnUnknown()
-        if (!unknown) return !needsCardInfo(filters, kindHidden) && matchesKnown(inst, filters, source)
+        if (!unknown) return !needsCardInfo(filters, kindHidden) && matchesKnown(inst, filters, source, negated)
         // どんなカードでもありうる：中身を読むフィルタ（「ではない」も）には当てはまる。
-        return filters.all { needsCardInfo(listOf(it), kindHidden) || matchesKnown(inst, listOf(it), source) }
+        return filters.all { needsCardInfo(listOf(it), kindHidden) || matchesKnown(inst, listOf(it), source, negated) }
     }
 
     private fun matchesKnown(
         inst: CardInstance,
         filters: List<CardFilter>,
-        source: CardInstance?
+        source: CardInstance?,
+        negated: Boolean
     ): Boolean = filters.all { filter ->
         when (filter) {
             is SummonedByThisFilter -> {
@@ -1339,9 +1365,12 @@ class GameEngine(
 
             // 「または」は、どれか1つに当てはまればよい。
             is AnyFilter -> filter.filters.isEmpty() ||
-                filter.filters.any { matchesAll(inst, listOf(it), source) }
+                filter.filters.any { matchesAllIn(inst, listOf(it), source, negated) }
 
-            is NotFilter -> !matchesAll(inst, listOf(filter.filter), source)
+            // 中の「直前に扱ったカードと同名」は、決まりの答えを逆向きに読む（[sameNameAsHandled]）。
+            is NotFilter -> !matchesAllIn(inst, listOf(filter.filter), source, !negated)
+
+            is AffectedNameFilter -> sameNameAsHandled(inst, filter, negated)
 
             else -> matches(inst, filter)
         }

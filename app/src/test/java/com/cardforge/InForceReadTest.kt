@@ -147,14 +147,14 @@ class InForceReadTest {
     }
 
     /** B の表の「相手フィールドの、直前に扱ったカードと同名のモンスターの攻撃力は1000ダウン」。 */
-    private fun shownAtk(xName: String, hidden: Boolean = true): Int = runBlocking {
+    private fun shownAtk(xName: String, hidden: Boolean = true, filters: List<CardFilter> = listOf(AffectedNameFilter())): Int = runBlocking {
         val (state, engine) = scriptedGame(Scripted())
         val a = state.players[0]; val b = state.players[1]
         repeat(5) { a.deck += mon("A山$it").also { c -> c.ownerIndex = 0 } }
         repeat(5) { b.deck += mon("B山$it").also { c -> c.ownerIndex = 1 } }
         b.hand += mon(xName).also { it.ownerIndex = 1 }
         b.spellTrapZones[0] = testCard("同名弱化", CardKind.SPELL, EffectText(clauses = listOf(EffectClause(mode = ActivationMode.CONTINUOUS,
-            actions = listOf(ModifyStatAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, filters = listOf(AffectedNameFilter()), selection = SelectionMode.ALL), StatKind.ATK, delta = -1000)))))).also { it.ownerIndex = 1 }
+            actions = listOf(ModifyStatAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, filters = filters, selection = SelectionMode.ALL), StatKind.ATK, delta = -1000)))))).also { it.ownerIndex = 1 }
         val dragon = testCard("竜", CardKind.MONSTER, atk = 1200).also { it.ownerIndex = 0; a.monsterZones[0] = it }
         val to = if (hidden) ToDeckAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND, count = 1, selection = SelectionMode.ALL))
         else ToGraveAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND, count = 1, selection = SelectionMode.ALL))
@@ -168,6 +168,17 @@ class InForceReadTest {
         assertEquals(shownAtk("別の名"), shownAtk("竜"))
         assertEquals(1200, shownAtk("竜"))
         assertEquals("a card seen on its way to the graveyard is read by name", 200, shownAtk("竜", hidden = false))
+    }
+
+    @Test
+    fun `「同名ではない」 holds for nothing for B's hidden card, in both spellings (R10-4)`() {
+        // 「ではない」で囲んだ形（NotFilter）も、exclude の形と同じ：見えない名前とは、同名とも同名ではないとも言えない。
+        for (filters in listOf(listOf<CardFilter>(NotFilter(AffectedNameFilter())), listOf<CardFilter>(AffectedNameFilter(exclude = true)))) {
+            assertEquals("$filters", 1200, shownAtk("竜", filters = filters))
+            assertEquals("$filters", 1200, shownAtk("別の名", filters = filters))
+            assertEquals("$filters: seen and of the same name", 1200, shownAtk("竜", hidden = false, filters = filters))
+            assertEquals("$filters: seen and of another name", 200, shownAtk("別の名", hidden = false, filters = filters))
+        }
     }
 
     /** A の表の「自分のモンスターの攻撃力は、直前に扱ったカードのレベル×100アップ」。 */
