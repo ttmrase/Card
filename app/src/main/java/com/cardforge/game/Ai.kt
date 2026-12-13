@@ -583,6 +583,15 @@ class AiController(
     /** 判断ごとの手間（テストが上限を確かめる）。 */
     internal val work = CpuWork()
 
+    /**
+     * CPU が決めたことを、決めたときに受け取る口（テスト用。画面は使わない）。メインフェイズの1手（「main activate」
+     * 「main summon」「main set」「main position」、打つ手が無ければ「main none」）、攻撃（「strike」。相手が null なら直接
+     * 攻撃、得な攻撃が無ければ「strike none」）、ターンの終わりに伏せるカード（「set at end」）と、その手のカードを渡す。
+     * 入れ替えの確かめ（CpuFairnessSwapTest）が、「打つ」と「見送る」の違いを CPU の判断として比べるために読む
+     * （レビュー b7 の RF-2：見送ったほうの世界ではエンジンの「打てる手」の行が先に来て、エンジンの違いと数えていた）。
+     */
+    internal var onDecision: ((what: String, cards: List<CardInstance?>) -> Unit)? = null
+
     /** いま打っているターンの番号。 */
     private var myTurn = -1
 
@@ -684,10 +693,15 @@ class AiController(
         val card: CardInstance? = null,
         /** 「発動する内容を選択」で選ぶ答え（決めてあれば）。null なら、聞かれたときに効果の文から読んだ値で選ぶ。 */
         val label: String? = null,
+        /** 召喚・セットするモンスター（召喚の手のとき）。 */
+        val summons: CardInstance? = null,
         val act: suspend GameEngine.(PlayerState) -> Unit
     ) {
         /** [card] の、選択肢 [label] を選んで発動する手（レビュー b7 の E）。 */
-        fun choosing(label: String) = Move("$key@$label", kind, minGain, turns, winsTies, card, label, act)
+        fun choosing(label: String) = Move("$key@$label", kind, minGain, turns, winsTies, card, label, summons, act)
+
+        /** この手のカード（発動するカード・召喚するモンスター・表示形式を変えるモンスター）。 */
+        val subject: CardInstance? get() = card ?: summons ?: turns
     }
 
     /**
@@ -742,6 +756,10 @@ class AiController(
             // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
             for (found in decision.discovered) if (all.none { it.key == found.key }) all += found
             val move = decision.move
+            onDecision?.invoke(
+                "main " + (move?.let { it.key.substringBefore(':') + (decision.label?.let { label -> " @$label" } ?: "") } ?: "none"),
+                listOfNotNull(move?.subject)
+            )
             if (move == null) {
                 // 試せる手が無かった（盤面を読めなかった）なら、このフェイズはここまで。
                 if (decision.tried.isEmpty()) break
@@ -903,14 +921,14 @@ class AiController(
         val chosen = plain.sortedByDescending { it.card.atk }.take(2) +
             tributed.sortedByDescending { it.card.atk }.take(1) + faceUp.filter { summonTrigger(it) }
         for (monster in chosen) {
-            add(Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN) { p -> normalSummon(monster, p, false) })
+            add(Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN, summons = monster) { p -> normalSummon(monster, p, false) })
         }
         monsters
             .filter { it.card.def > it.card.atk || (threat != null && threat > it.card.atk) || !ask { canNormalSummon(it, me, false) } }
             .filter { ask { canNormalSummon(it, me, true) } }
             .maxByOrNull { max(it.card.def, it.card.atk) }
             ?.let { monster ->
-                add(Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN, winsTies = monster.card.def > monster.card.atk) { p ->
+                add(Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN, winsTies = monster.card.def > monster.card.atk, summons = monster) { p ->
                     normalSummon(monster, p, true)
                 })
             }
@@ -987,11 +1005,13 @@ class AiController(
         val heldBack = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
         while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
             work.begin(sandbox)
-            val strike = try {
+            val chosen = try {
                 chooseStrike(heldBack)
             } finally {
                 work.end(sandbox)
-            } ?: break
+            }
+            onDecision?.invoke(if (chosen == null) "strike none" else "strike", chosen?.let { listOf(it.attacker, it.target) } ?: emptyList())
+            val strike = chosen ?: break
             step(AiStep.ATTACK) { engine.declareAttack(strike.attacker, strike.target) }
             // 宣言できなかった（攻撃の印が付かなかった）モンスターは、もう選ばない。
             if (!strike.attacker.hasAttacked) heldBack += strike.attacker
@@ -1064,6 +1084,7 @@ class AiController(
     /** 手札の魔法・罠のうち、伏せるもの（[CpuHandRules.setsAtTurnEnd]）を伏せる。 */
     private fun setSpellsAndTraps() {
         val settable = me.hand.filter { CpuHandRules.setsAtTurnEnd(it) }
+        onDecision?.invoke("set at end", settable)
         for (card in settable) {
             if (!ask { canSetSpellTrap(card, me) }) continue
             engine.setSpellTrap(card, me)
