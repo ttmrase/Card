@@ -1467,13 +1467,13 @@ class GameEngine(
             is FixedValue -> spec.value.toLong()
             // 中身の分からないカードは、数を読む側（[AmountWorld]）のとおりに数える（[amountRead]）。
             is CountValue ->
-                spec.base + amountRead { candidates(spec.scope, controller, source, respectProtection = false) }.size.toLong() *
+                spec.base + amountRead { withoutMaybeMoved(candidates(spec.scope, controller, source, respectProtection = false)) }.size.toLong() *
                     spec.multiplier
 
             is AffectedCountValue -> spec.base + affectedCount().toLong() * spec.multiplier
 
             is CounterValue ->
-                spec.base + amountRead { candidates(spec.scope, controller, source, respectProtection = false) }
+                spec.base + amountRead { withoutMaybeMoved(candidates(spec.scope, controller, source, respectProtection = false)) }
                     .sumOf { it.counterCount(spec.counterId).toLong() } * spec.multiplier
 
             is LevelValue ->
@@ -4386,6 +4386,23 @@ class GameEngine(
     private fun estimatedAffected(cards: List<CardInstance>, maybe: Set<CardInstance> = emptySet()) {
         lastAffected = cards
         maybeAffected = maybe
+        if (maybe.isNotEmpty()) maybeMoved = maybeMoved + maybe
+    }
+
+    /**
+     * この見積もりの道で、手順が中身を読むフィルタに見えないカードとして当てはまっただけで動かしたカード（[maybeOf] の
+     * 和。[whatIf] が戻す）。本物が当てはまらなければ、その手順はそのカードを動かさない。後の数（[CountValue]・
+     * [CounterValue]）は、少ない側（[AmountWorld.FEWEST]）ではこれを数えない：数えていたので、「相手の手札のモンスター
+     * 1体を相手の場に特殊召喚し、（6 − 場のモンスターの数）枚ドロー」が、出したカードを確かにモンスターとして数えて
+     * デッキ5枚で一覧に出て、相手がモンスターを持っていないと6枚引いて負けた（レビュー b6 第9回の F9-9）。
+     */
+    private var maybeMoved: Set<CardInstance> = emptySet()
+
+    /** 数として読む候補 [cards] から、少ない側では [maybeMoved] を外す。入っていれば、数は中身の分からないカードで変わる。 */
+    private fun withoutMaybeMoved(cards: List<CardInstance>): List<CardInstance> {
+        if (maybeMoved.isEmpty() || cards.none { it in maybeMoved }) return cards
+        amountDependsOnUnknown()
+        return if (amountWorld == AmountWorld.FEWEST) cards.filter { it !in maybeMoved } else cards
     }
 
     /** 「直前に扱った数」（[AffectedCountValue]）。少ない側では、当てはまったか分からないものを数えない。 */
@@ -8669,6 +8686,7 @@ class GameEngine(
         val outerAffected = affected
         val outerHandled = lastHandled
         val outerMaybe = maybeAffected
+        val outerMaybeMoved = maybeMoved
         val outerUncertain = uncertainDecks
         // 「もしも」の盤面は、外で覚えた永続効果と同じとは限らない。入るときも出るときも覚え直す。
         forgetQueryMemo()
@@ -8680,6 +8698,7 @@ class GameEngine(
             affected = outerAffected
             lastHandled = outerHandled
             maybeAffected = outerMaybe
+            maybeMoved = outerMaybeMoved
             uncertainDecks = outerUncertain
             whatIfDepth--
             forgetQueryMemo()
