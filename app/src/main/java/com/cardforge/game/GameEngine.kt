@@ -4331,15 +4331,19 @@ class GameEngine(
         fun moved(block: () -> Unit) {
             if (move) estimateMove(block)
         }
-        /** 手順の数。前の手順の結果を見る数（発動時点では分からない）なら null。 */
-        fun count(spec: ValueSpec): Int? =
-            if (position > 0 && usesPreviousStep(spec)) null else resolveValue(spec, controller, source).coerceAtLeast(0)
+        /**
+         * 手順の数。前の手順の結果を見る数（「破壊した数だけ」）も、前の手順を済ませた「もしも」の盤面の「直前に扱ったカード」
+         * で読む（見積もりも手順ごとに覚え直す：[estimatePicked]。選ぶ手順は見積もりの選び方、「〜まで」は0枚で数える）。
+         * 発動時点では分からないとして飛ばしていたので、「破壊し、破壊した数×500ダメージ。自分の効果でダメージを与えたターン
+         * なら2枚ドロー」が、ダメージの出来事を見ずに一覧に出て、デッキが尽きた（レビュー b5 の F6-1、86330001）。
+         */
+        fun count(spec: ValueSpec): Int = resolveValue(spec, controller, source).coerceAtLeast(0)
         when (action) {
             // 引く・捨てる・デッキから送る枚数は、そのプレイヤーのデッキ・手札に足りなければ最後まで処理できない
             // （デッキが1枚で「2枚ドローする」を発動して負ける、手札が無いのに「捨て、〜する」が発動できる、を起こさない）。
             // 引くカードは何のカードか分からない（[estimateDrawOne]）。
             is DrawAction -> {
-                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val n = count(action.countSpec)
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
                 moved {
@@ -4352,7 +4356,7 @@ class GameEngine(
             }
 
             is DiscardAction -> {
-                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val n = count(action.countSpec)
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.hand.size }) return null
                 if (!move) return EstimateStep.Done
@@ -4388,7 +4392,7 @@ class GameEngine(
 
             // デッキの上から送るカードも、何のカードか分からない（[estimateMill]）。
             is MillAction -> {
-                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val n = count(action.countSpec)
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
                 moved { players.forEach { p -> estimateMill(p, n, controller, source) } }
@@ -4399,7 +4403,7 @@ class GameEngine(
             // 無い・出せないのに発動して、何も出さずに終わる、を起こさない）。出せるだけ出して空きが無くなれば止める決まり
             // （[runCreateToken]）はそのまま。
             is CreateTokenAction -> {
-                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val n = count(action.countSpec)
                 if (n <= 0) return EstimateStep.Done
                 val destination = primaryPlayer(action.controller, controller)
                 if (destination.freeMonsterZones().isEmpty()) return null
@@ -4496,7 +4500,7 @@ class GameEngine(
             // ライフが0になれば、そこで決着がつき、残りの手順は処理しない（[dealDamage]）。
             is DamageAction -> {
                 if (!move) return EstimateStep.Done
-                val amount = count(action.amountSpec) ?: return EstimateStep.Done
+                val amount = count(action.amountSpec)
                 if (amount <= 0) return EstimateStep.Done
                 var ended = false
                 estimateMove {
@@ -4514,7 +4518,7 @@ class GameEngine(
 
             is RecoverAction -> {
                 if (!move) return EstimateStep.Done
-                val amount = count(action.amountSpec) ?: return EstimateStep.Done
+                val amount = count(action.amountSpec)
                 if (amount <= 0) return EstimateStep.Done
                 estimateMove {
                     playersFor(action.who, controller).forEach { p ->
@@ -4536,8 +4540,8 @@ class GameEngine(
                     val amount = when (action) {
                         is AddCounterAction -> count(action.amountSpec)
                         is RemoveCounterAction -> count(action.amountSpec)
-                        else -> null
-                    } ?: return true
+                        else -> return true
+                    }
                     estimateMove {
                         picked.forEach {
                             if (action is AddCounterAction) addCounters(it, action.counterId, amount)

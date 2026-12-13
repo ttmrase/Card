@@ -103,6 +103,53 @@ class EstimateBoardStateTest {
         assertTrue("the estimate's event is gone after the query", state.eventsThisTurn.none { it.type == GameEventType.DAMAGE_TAKEN })
     }
 
+    /**
+     * 前の手順の結果を読む数（「破壊した数だけ」）も、前の手順を済ませた盤面で読む。発動時点では分からないとして飛ばして
+     * いたので、ダメージの出来事が起きず、コントローラーの自己対戦 86330001 のカードが一覧に出て、デッキが尽きた。
+     */
+    @Test
+    fun `a count of the previous step is read after that step`() = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += monster("山札0")
+        onField(monster("相手の兵", 1), b, 0)
+        // 相手のモンスター1体を破壊し、破壊した数×500ダメージを与える。その後、自分の効果でダメージを与えたターンなら2枚ドロー。
+        val card = testCard("砕いて焼く", CardKind.SPELL, EffectText(clauses = listOf(EffectClause(
+            actions = listOf(
+                DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, count = 1)),
+                DamageAction(PlayerRef.OPPONENT, 0, amountValue = AffectedCountValue(multiplier = 500))
+            ),
+            branches = listOf(
+                EffectBranch(
+                    conditions = listOf(EventCondition(GameEventType.DAMAGE_TAKEN, who = PlayerRef.OPPONENT, cause = CauseFilter.BY_SELF_EFFECT, window = EventWindow.THIS_TURN)),
+                    actions = listOf(DrawAction(PlayerRef.SELF, 2))
+                ),
+                EffectBranch(conditions = emptyList(), actions = listOf(RecoverAction(PlayerRef.SELF, 100)))
+            )
+        )))).also { it.ownerIndex = 0; a.hand += it }
+        assertFalse(listedAndSafe(engine, state, card, a))
+    }
+
+    /** 「破壊し、破壊した数だけドローする」：デッキが足りなければ一覧に出ない（デッキが尽きて負けない）。 */
+    @Test
+    fun `a draw by the number destroyed needs that many cards in the deck`() = runBlocking {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += monster("山札0")
+        onField(monster("相手の兵0", 1), b, 0)
+        onField(monster("相手の兵1", 1), b, 1)
+        val card = testSpell("砕いて引く",
+            DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL)),
+            DrawAction(PlayerRef.SELF, countValue = AffectedCountValue(multiplier = 1))
+        ).also { it.ownerIndex = 0; a.hand += it }
+        assertFalse(listedAndSafe(engine, state, card, a))
+        // 相手のモンスターが1体なら、1枚引けばよい。
+        b.monsterZones[1] = null
+        assertTrue(listedAndSafe(engine, state, card, a))
+    }
+
     /** payCostsShown は見せたカードを「直前に扱ったカード」にする（効果が「見せたカード」を指せるように）。見積もりも同じ。 */
     @Test
     fun `an effect naming the card shown by its cost is listed and summons that card`() = runBlocking {
