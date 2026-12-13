@@ -163,6 +163,67 @@ class BlindCardRuleTest {
         assertTrue(listed(true) { emptyList() })
     }
 
+    /**
+     * 場合分けの【条件】が見えないカードで分からなければ、どちらになっても最後まで処理できることを求める（処理するときは
+     * 本物で決まる）。分からない場合を当てはまらないとだけ見ると、「相手の手札にモンスターがいれば2枚ドロー、いなければ
+     * 100回復」が、デッキ1枚で一覧に出て、本物の手札にモンスターがいれば2枚引いて負けた。
+     */
+    @Test
+    fun `a branch that depends on hidden cards must work either way`() {
+        val handHasMonster = CardExistsCondition(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.MONSTER))))
+        fun play(mode: BranchMode, holdsMonster: Boolean, deck: Int): Pair<Boolean, Boolean> = runBlocking {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            state.players[1].hand += if (holdsMonster) monster("相手の兵", 1) else spell("相手の魔法", 1)
+            a.deck += (0 until deck).map { monster("山札$it", 0) }
+            val card = testCard("賭けの儀", CardKind.SPELL, EffectText(clauses = listOf(EffectClause(
+                actions = listOf(RecoverAction(PlayerRef.SELF, 100)),
+                branches = listOf(
+                    EffectBranch(conditions = listOf(handHasMonster), actions = listOf(DrawAction(PlayerRef.SELF, 2))),
+                    EffectBranch(conditions = emptyList(), actions = listOf(RecoverAction(PlayerRef.SELF, 100)))
+                ),
+                branchMode = mode
+            )))).also { it.ownerIndex = 0; a.hand += it }
+            val listed = engine.isActivatable(card, a)
+            if (listed) engine.activateCard(card, a)
+            listed to (state.outcome?.reason == DuelEndReason.DECK_OUT)
+        }
+        for (mode in listOf(BranchMode.FIRST_MATCH, BranchMode.ALL_MATCHING)) {
+            // デッキ1枚：本物の手札にモンスターがいれば2枚引けない。手札の中身に関わらず出ない。
+            assertEquals("$mode", play(mode, true, 1).first, play(mode, false, 1).first)
+            assertFalse("$mode", play(mode, true, 1).first)
+            // デッキ2枚：どちらでも通る。
+            assertTrue("$mode", play(mode, true, 2).first)
+            assertTrue("$mode", play(mode, false, 2).first)
+            assertFalse("$mode never decks out", play(mode, true, 2).second)
+        }
+    }
+
+    /** カードの発動の【発動時】の効果も、【条件】が分からなければ、処理する場合と飛ばす場合の両方で通ることを求める。 */
+    @Test
+    fun `an on-activation effect whose condition depends on hidden cards must work either way`() {
+        fun listed(deck: Int): Boolean = runBlocking {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            state.players[1].hand += spell("相手の魔法", 1)
+            a.deck += (0 until deck).map { monster("山札$it", 0) }
+            val card = testCard("賭けの陣", CardKind.SPELL, EffectText(clauses = listOf(
+                EffectClause(mode = ActivationMode.ON_ACTIVATION, actions = listOf(RecoverAction(PlayerRef.SELF, 100))),
+                EffectClause(
+                    mode = ActivationMode.ON_ACTIVATION,
+                    conditions = listOf(CardExistsCondition(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.SPELL))))),
+                    actions = listOf(DrawAction(PlayerRef.SELF, 2))
+                ),
+                EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(
+                    ModifyStatAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL), StatKind.ATK, 100)
+                ))
+            ))).also { it.ownerIndex = 0; a.hand += it }
+            engine.isActivatable(card, a)
+        }
+        assertFalse(listed(1))
+        assertTrue(listed(2))
+    }
+
     /** 見えないカードを数える数（「相手の手札のモンスターの数だけドロー」）は、見えないカードも数えた多い方で読む。 */
     @Test
     fun `a count of the opponent's hidden cards is read at its largest`() {

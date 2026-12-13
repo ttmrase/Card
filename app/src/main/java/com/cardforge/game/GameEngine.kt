@@ -1665,8 +1665,9 @@ class GameEngine(
 
                 // 見えないカードは、【条件】を満たすと言えるときだけ数える（[BlindRead.ABSENT]）：「ある」は見えないカードを
                 // 数えずに、「無い」は数えて満たすときだけ。見えないカードが何であっても、満たすかどうかは変わらない。
+                // 「満たすかもしれないか」（[conditionsPossibly]）は、その逆の数え方。
                 is CardExistsCondition -> {
-                    val count = readingBlind(if (condition.negate) BlindRead.TARGET else BlindRead.ABSENT) {
+                    val count = readingBlind(if (condition.negate != conditionsPossibly) BlindRead.TARGET else BlindRead.ABSENT) {
                         candidates(condition.scope, controller, holder).size
                     }
                     if (condition.negate) count == 0 else count >= condition.atLeast
@@ -1693,8 +1694,11 @@ class GameEngine(
                     fun total() = candidates(condition.scope, controller, holder, false)
                         .sumOf { it.counterCount(condition.counterId ?: DEFAULT_COUNTER) }
                     if (knowledge == null) condition.cmp.test(total(), condition.value)
-                    else condition.cmp.test(readingBlind(BlindRead.ABSENT) { total() }, condition.value) &&
-                        condition.cmp.test(readingBlind(BlindRead.TARGET) { total() }, condition.value)
+                    else {
+                        val fewest = condition.cmp.test(readingBlind(BlindRead.ABSENT) { total() }, condition.value)
+                        val most = condition.cmp.test(readingBlind(BlindRead.TARGET) { total() }, condition.value)
+                        if (conditionsPossibly) fewest || most else fewest && most
+                    }
                 }
 
                 is ZoneCountCondition -> playersFor(condition.who, controller).all {
@@ -1702,6 +1706,27 @@ class GameEngine(
                 }
             }
         }
+
+    /**
+     * 【条件】を「見えないカードによっては満たすかもしれないか」で判定している最中（[conditionHolds]）。ふだんは
+     * 「見えないカードが何であっても満たすか」で判定する。
+     */
+    private var conditionsPossibly = false
+
+    /** 【条件】が、見えないカードが何であっても満たす（[Holds.SURE]）か、満たすかもしれない（[Holds.MAYBE]）か、満たさないか。 */
+    private enum class Holds { SURE, MAYBE, NO }
+
+    private fun conditionHolds(conditions: List<Condition>, controller: PlayerState, holder: CardInstance?): Holds {
+        if (conditionsMet(conditions, controller, holder)) return Holds.SURE
+        if (knowledge == null) return Holds.NO
+        val outer = conditionsPossibly
+        conditionsPossibly = true
+        try {
+            return if (conditionsMet(conditions, controller, holder)) Holds.MAYBE else Holds.NO
+        } finally {
+            conditionsPossibly = outer
+        }
+    }
 
     /** 指定の領域 [listed] に、カードのある領域 [located] が入るか。フィールドはモンスターゾーンと魔法・罠ゾーンの両方。 */
     private fun zoneCovers(listed: ZoneType, located: ZoneType): Boolean =
@@ -1722,7 +1747,13 @@ class GameEngine(
         controller: PlayerState,
         /** 見積もりの盤面で起きた出来事か。そうなら見えないカードは【条件】の決まり（[BlindRead.ABSENT]）で読む。 */
         estimated: Boolean = false
-    ): Boolean = readingBlind(if (estimated) BlindRead.ABSENT else BlindRead.EVENT) {
+    ): Boolean = readingBlind(
+        when {
+            !estimated -> BlindRead.EVENT
+            conditionsPossibly -> BlindRead.TARGET
+            else -> BlindRead.ABSENT
+        }
+    ) {
         matchesEventNow(condition, event, holder, controller)
     }
 
@@ -4416,16 +4447,20 @@ class GameEngine(
         if (from == units.size) return then()
         val unit = units[from]
         val next = { estimateUnits(units, from + 1, controller, source, then) }
-        if (unit.skippable) {
-            if (!conditionsMet(unit.conditions, controller, source)) return next()
-            if (unit.costs.isNotEmpty()) {
-                // 払えなければ飛ばす（[runOnActivationClauses]）。払えるかを確かめる写しを開けなければ、確かめずに払って
-                // 見る（払えなければ、最後まで処理できないことになる：発動を出しすぎない側）。
-                if (takeCopies(1) && !whatIf { simulateCosts(unit.costs, controller, source, emptyList()) }) return next()
-                return simulateCosts(unit.costs, controller, source, emptyList()) { estimateClause(unit.clause, controller, source, next) }
-            }
+        if (!unit.skippable) return estimateClause(unit.clause, controller, source, next)
+        fun runUnit(): Boolean {
+            if (unit.costs.isEmpty()) return estimateClause(unit.clause, controller, source, next)
+            // 払えなければ飛ばす（[runOnActivationClauses]）。払えるかを確かめる写しを開けなければ、確かめずに払って
+            // 見る（払えなければ、最後まで処理できないことになる：発動を出しすぎない側）。
+            if (takeCopies(1) && !whatIf { simulateCosts(unit.costs, controller, source, emptyList()) }) return next()
+            return simulateCosts(unit.costs, controller, source, emptyList()) { estimateClause(unit.clause, controller, source, next) }
         }
-        return estimateClause(unit.clause, controller, source, next)
+        // 【条件】が見えないカードで分からなければ、処理する場合と飛ばす場合のどちらでも通ることを求める（[estimateBranches]）。
+        return when (conditionHolds(unit.conditions, controller, source)) {
+            Holds.SURE -> runUnit()
+            Holds.NO -> next()
+            Holds.MAYBE -> branches(listOf(true, false), all = true) { runs -> if (runs) runUnit() else next() }
+        }
     }
 
     /** 1つの効果：手順を順に、それから場合分け（[runClauseInner] と同じ順）。 */
@@ -4450,6 +4485,13 @@ class GameEngine(
      * 場合分けを、処理するとおりに見る（[runClauseInner]）：前の手順を済ませた盤面で当てはまるものを選び、「最初に当てはまる
      * もの」はその1つ、「当てはまるものを全て」は全部を順に、「1つ選ぶ」は最後まで処理できるものが1つあればよい。
      * どれも当てはまらなければ、何もせずに終わる効果なので発動できない。
+     *
+     * 見えないカードを読む【条件】は、見積もりでは満たすかどうか分からないことがある（[conditionHolds]：MAYBE）。処理する
+     * ときは本物で決まるので、ランダムな取り方と同じく、どちらになっても最後まで処理できることを求める：「最初に
+     * 当てはまるもの」は、分からない場合ごとに「それになる」と、最後に「必ず当てはまる最初のもの」（無ければ発動できない）。
+     * 「全て」は、分からないものも全部と、必ず当てはまるものだけ、の両方。「1つ選ぶ」は、必ず当てはまるものから選ぶ。
+     * 分からない場合を当てはまらないとだけ見ると、「相手の手札にモンスターがいれば2枚ドロー、いなければ100回復」が、
+     * 2枚ドローでデッキが尽きる場合を見ずに一覧に出た。
      */
     private fun estimateBranches(
         clause: EffectClause,
@@ -4458,18 +4500,28 @@ class GameEngine(
         then: () -> Boolean
     ): Boolean {
         if (clause.branches.isEmpty()) return then()
-        val matching = clause.branches.filter { branch ->
-            branch.actions.isNotEmpty() && conditionsMet(branch.conditions, controller, source)
-        }
+        val judged = clause.branches.filter { it.actions.isNotEmpty() }
+            .map { it to conditionHolds(it.conditions, controller, source) }
+            .filter { it.second != Holds.NO }
+        val sure = judged.filter { it.second == Holds.SURE }.map { it.first }
         fun run(branch: EffectBranch, k: () -> Boolean) = estimateSteps(
             branch.actions, optionalPositions(branch.actions.size, branch.optionalSteps, branch.linkedSteps), 0,
             controller, source, k
         )
-        fun runAll(i: Int): Boolean = if (i == matching.size) then() else run(matching[i]) { runAll(i + 1) }
+        fun runAll(list: List<EffectBranch>, i: Int = 0): Boolean = if (i == list.size) then() else run(list[i]) { runAll(list, i + 1) }
         return when (clause.branchMode) {
-            BranchMode.FIRST_MATCH -> matching.firstOrNull()?.let { run(it, then) } ?: false
-            BranchMode.ALL_MATCHING -> matching.isNotEmpty() && runAll(0)
-            BranchMode.CHOOSE -> branches(matching, all = false) { branch -> run(branch, then) }
+            BranchMode.FIRST_MATCH -> {
+                val firstSure = judged.indexOfFirst { it.second == Holds.SURE }
+                if (firstSure < 0) return false
+                val ways = judged.take(firstSure + 1).map { it.first }
+                branches(ways, all = true) { branch -> run(branch, then) }
+            }
+            BranchMode.ALL_MATCHING -> {
+                if (sure.isEmpty()) return false
+                val ways = if (sure.size == judged.size) listOf(sure) else listOf(judged.map { it.first }, sure)
+                branches(ways, all = true) { list -> runAll(list) }
+            }
+            BranchMode.CHOOSE -> branches(sure, all = false) { branch -> run(branch, then) }
         }
     }
 
