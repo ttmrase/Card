@@ -6698,6 +6698,7 @@ class GameEngine(
                 // いま働く永続効果を求め直していた）。
                 val hint = grants ?: grantHint(event.type).also { grants = it }
                 if (!mayTriggerOn(inst, event.type, hint)) continue
+                listenersChecked++
                 val listed = effectOf(inst) ?: continue
                 // 与えられた効果は印で順に見る（[clauseKeyOf]）。前の効果が与える効果を増やしたり消したりすると、番号がずれる。
                 // 自前の効果は前に並ぶので、番号のまま。
@@ -6751,6 +6752,14 @@ class GameEngine(
             }
         }
     }
+
+    /**
+     * 出来事ごとに、下調べ（[mayTriggerOn]）を通って効果を1つずつ調べたカードの数の合計。このデュエルの始めから数える。
+     * 調べる量のものさし：テストが、下調べが働いているか（大きな移動で全部のカードを調べ直していないか）を、混み具合で揺れる
+     * 時計ではなく、これで確かめる（レビュー b5 の F6-6）。
+     */
+    internal var listenersChecked = 0L
+        private set
 
     /**
      * 効果を与える永続効果（[GrantEffectAction]）についての下調べ。いま効果を与えられているカード（[any]）と、そのうち
