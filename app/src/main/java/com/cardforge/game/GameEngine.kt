@@ -2079,8 +2079,8 @@ class GameEngine(
 
             else -> {
                 summonReserve = null
-                // 払った分を戻す。カードを見せたあとなど、出来事を起こしていたら戻せない。
-                if (state.eventsThisTurn.size == eventsBefore) {
+                // 払った分を戻す。出来事を起こしていたら、カードを見せたあとなら（見せたことは無かったことにできない）、戻せない。
+                if (state.eventsThisTurn.size == eventsBefore && shownHere.isEmpty()) {
                     before.restore()
                     CostOutcome.FAILED
                 } else {
@@ -2478,9 +2478,14 @@ class GameEngine(
                 RevealDuration.PERMANENT ->
                     shown.forEach { it.revealedUntilTurn = CardInstance.PERMANENT_REVEAL }
             }
+            // コストとして見せたなら、「見せた場合」の誘発は、ほかのコストの出来事と同じく払い終えてから起こす（[heldCostEvents]）。
+            // その場で起こしていたので、誘発がライフ・手札・場を変え、見積もりが数えていた次のコストを払えなくして、
+            // 誘発は済んだのに発動は断られていた（レビュー b5 の F5-8）。
             shown.forEach { card ->
                 val owner = locate(card)?.player?.index ?: controller.index
-                emit(GameEvent(GameEventType.REVEALED, owner, card))
+                val event = GameEvent(GameEventType.REVEALED, owner, card)
+                val held = heldCostEvents
+                if (forCost && held != null) held += event else emit(event)
             }
             tell(
                 state.opponentOf(controller).index,

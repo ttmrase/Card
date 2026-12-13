@@ -85,18 +85,46 @@ class ReviewBatch4RulesTest {
             limits = listOf(UsageLimit(LimitScope.THIS_CARD, 1)),
             conditions = listOf(EventCondition(GameEventType.REVEALED, who = PlayerRef.OPPONENT)),
             actions = listOf(DiscardAction(PlayerRef.OPPONENT, 1, random = true))))))
-        // 【コスト】手札を全て見せ（このターン公開）、手札を2枚捨てる。見せたことへの誘発が1枚捨てさせるので、払えなくなる。
+        // 【コスト】手札を全て見せ（このターン公開）、手札を3枚捨てる。手札は2枚しかないので、見せたあとで払えなくなる。
+        // レビュー b5（F5-8）から、見せたことへの誘発は払い終えてから起こすので、払っている途中で手札を減らして払えなくすることは
+        // もう無い。一覧に出ないこの発動を、一覧を見ない入口（番号の効果の発動）で払わせて、見せたあとで断る。
+        val spell = testSpell("見せて三枚捨て", DrawAction(PlayerRef.SELF, 1), costs = listOf(
+            RevealCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, selection = SelectionMode.ALL, excludeSelf = true), RevealDuration.TURN),
+            DiscardCost(3)
+        ))
+        a.hand += spell
+        assertFalse(engine.isActivatable(spell, a))
+        assertFalse(engine.activateClauseForTest(spell, 0, a))
+        assertTrue(state.log.toString(), state.log.any { it.contains("を相手に見せた") })
+        val marked = a.hand.filter { it.revealedUntilTurn != -1 }.map { it.card.name }
+        assertEquals("the refused activation left the hand revealed: $marked", emptyList<String>(), marked)
+        assertTrue("the spell is back in the hand", a.hand.any { it === spell })
+    }
+
+    @Test
+    fun `F5-8 a reveal trigger waits until the payment ends`() = runBlocking {
+        val ui = Scripted()
+        val (state, engine) = scriptedGame(ui)
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += monster("山札0")
+        a.hand += listOf(monster("手札0"), monster("手札1"), monster("手札2"))
+        // B：【強制】【制限】1ターンに1度：相手がカードを見せた場合、相手は手札を1枚捨てる。
+        b.monsterZones[0] = testCard("覗き見", CardKind.MONSTER, EffectText(clauses = listOf(EffectClause(mode = ActivationMode.MANDATORY,
+            limits = listOf(UsageLimit(LimitScope.THIS_CARD, 1)),
+            conditions = listOf(EventCondition(GameEventType.REVEALED, who = PlayerRef.OPPONENT)),
+            actions = listOf(DiscardAction(PlayerRef.OPPONENT, 1, random = true))))))
+        // 【コスト】手札を全て見せ、手札を2枚捨てる。見せたことへの誘発は払い終えてから起きる（残りの1枚を捨てさせる）ので、
+        // 払える（それまでは、誘発が先に1枚捨てさせ、手札が2枚なら払えずに断られていた）。
         val spell = testSpell("見せて二枚捨て", DrawAction(PlayerRef.SELF, 1), costs = listOf(
             RevealCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, selection = SelectionMode.ALL, excludeSelf = true), RevealDuration.TURN),
             DiscardCost(2)
         ))
         a.hand += spell
         assertTrue(engine.isActivatable(spell, a))
-        assertFalse(engine.activateCard(spell, a))
-        assertTrue(state.log.toString(), state.log.any { it.contains("を相手に見せた") })
-        val marked = a.hand.filter { it.revealedUntilTurn != -1 }.map { it.card.name }
-        assertEquals("the refused activation left the hand revealed: $marked", emptyList<String>(), marked)
-        assertTrue("the spell is back in the hand", a.hand.any { it === spell })
+        assertTrue("activated: ${state.log}", engine.activateCard(spell, a))
+        assertTrue("trigger: ${state.log}", state.log.any { it.startsWith("Bは「覗き見」の①を発動") })
+        assertTrue(a.graveyard.any { it === spell })
     }
 
     @Test

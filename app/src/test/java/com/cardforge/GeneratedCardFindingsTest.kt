@@ -488,10 +488,15 @@ class GeneratedCardFindingsTest {
         b.monsterZones[0] = monster("覗き魔", EffectText(clauses = listOf(EffectClause(mode = ActivationMode.MANDATORY,
             conditions = listOf(EventCondition(GameEventType.REVEALED, who = PlayerRef.OPPONENT)),
             actions = listOf(DamageAction(PlayerRef.OPPONENT, 8000)), limits = listOf(UsageLimit())))))
+        // Review b5 (F5-8): the 「見せた場合」 trigger of a reveal cost now resolves when the payment ends, so the discard is
+        // asked first (before the result) and the trigger then ends the duel. What this test keeps: no question after it.
+        val askedAfterResult = mutableListOf<String>()
+        ui.cards = { q -> if (state.finished && q.info.purpose == PromptPurpose.COST) askedAfterResult += q.prompt; null }
         engine.activateCard(card, a)
         assertTrue("the duel ended: ${state.log}", state.finished)
-        val asked = ui.asked.filter { it.playerIndex == 0 && it.info.purpose == PromptPurpose.COST }
-        assertEquals("cost prompts to A after the result: ${asked.map { it.prompt }}", 0, asked.size)
+        assertEquals("cost prompts to A after the result: $askedAfterResult", 0, askedAfterResult.size)
+        assertTrue("the trigger came after the payment: ${state.log}",
+            state.log.indexOfFirst { it.contains("手札を1枚捨てた") } < state.log.indexOfFirst { it.contains("覗き魔") })
     }
 
     // ---------------------------------------------------------------------------------------------------------------
