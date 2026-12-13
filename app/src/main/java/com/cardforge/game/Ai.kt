@@ -2,8 +2,11 @@ package com.cardforge.game
 
 import com.cardforge.model.CardKind
 import com.cardforge.model.Phase
+import com.cardforge.model.PlayerRef
 import com.cardforge.model.Position
 import com.cardforge.model.RestrictionKind
+import com.cardforge.model.SpecialSummonAction
+import com.cardforge.model.ToHandAction
 import com.cardforge.model.hasWork
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.yield
@@ -257,19 +260,28 @@ class AiInteraction internal constructor(
         most: Int,
         info: PromptInfo
     ): List<CardInstance> {
-        val source = info.subject ?: state.activating.lastOrNull()
-        val toOpponent = prompt.startsWith("特殊召喚する") && CpuEffectSense.summonsToOpponent(source)
+        // 何の処理かは、エンジンが添えた手順（[PromptInfo.action]）と効果のカード（[PromptInfo.source]）で読む。無ければ
+        // 問い合わせの文と、画面に出すカード・発動中のカードで読む（儀式召喚の2つの問い合わせは、手順が同じなので文で読む）。
+        val action = info.action
+        val source = info.source ?: info.subject ?: state.activating.lastOrNull()
+        val summoning = action is SpecialSummonAction || prompt.startsWith(CpuEffectSense.PROMPT_SPECIAL_SUMMON)
+        val toOpponent = when (action) {
+            is SpecialSummonAction -> action.controller == PlayerRef.OPPONENT
+            null -> summoning && CpuEffectSense.summonsToOpponent(source)
+            else -> false
+        }
+        val toHand = action is ToHandAction || (action == null && prompt.startsWith(CpuEffectSense.PROMPT_TO_HAND))
         fun benefit(card: CardInstance): Double? {
             var value = worth(card, info)
             // 手札に加えるモンスターは、すぐ出せるものほど役に立つ。リリースが足りない上級モンスターは値を下げる
             // （出せないまま手札に残ると、場が空のまま攻められる）。
-            if (prompt.startsWith("手札に加える") && mine(card) && card.card.kind == CardKind.MONSTER &&
+            if (toHand && mine(card) && card.card.kind == CardKind.MONSTER &&
                 card.card.tributesRequired > me.monsters.size
             ) value *= 0.4
-            return when (CpuEffectSense.aimOf(prompt, source, card, state)) {
+            return when (CpuEffectSense.aimOf(prompt, source, card, state, action)) {
                 // 特殊召喚は、出す先（ふつうは自分）の得。ほかは、そのカードの持ち主の得。
                 CpuEffectSense.Aim.HELP -> {
-                    val forMe = if (prompt.startsWith("特殊召喚する")) !toOpponent else mine(card)
+                    val forMe = if (summoning) !toOpponent else mine(card)
                     if (forMe) value else -value
                 }
                 CpuEffectSense.Aim.HARM -> if (mine(card)) -value else value
@@ -431,8 +443,10 @@ class AiInteraction internal constructor(
                 if (effect == null || index == null) null
                 else CpuEffectSense.clauseValue(effect, index, aiIndex, aiIndex, state)
             }
-            PromptPurpose.OPTIONAL_STEP ->
-                CpuEffectSense.optionalStepValue(prompt, info.subject ?: state.activating.lastOrNull(), aiIndex, state)
+            // どの「〜できる」のまとまりかは、エンジンが添えた最初の手順（[PromptInfo.action]）で見分ける（無ければ文で）。
+            PromptPurpose.OPTIONAL_STEP -> CpuEffectSense.optionalStepValue(
+                prompt, info.source ?: info.subject ?: state.activating.lastOrNull(), aiIndex, state, info.action
+            )
             else -> null
         }
         return value == null || value >= 0.0
@@ -457,7 +471,9 @@ class AiInteraction internal constructor(
             return when (info.purpose) {
                 PromptPurpose.CHOOSE_EFFECT -> chooseEffect(options, info)
                 PromptPurpose.CHOOSE_BRANCH -> {
-                    val values = CpuEffectSense.branchValues(info.optionTexts, info.subject ?: state.activating.lastOrNull(), aiIndex, state)
+                    val values = CpuEffectSense.branchValues(
+                        info.optionTexts, info.source ?: info.subject ?: state.activating.lastOrNull(), aiIndex, state, info.branchIndices
+                    )
                     options.indices.maxByOrNull { values.getOrNull(it) ?: 0.0 } ?: 0
                 }
                 PromptPurpose.CHOOSE_POSITION -> positionFor(info.subject, options)
