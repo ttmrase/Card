@@ -50,8 +50,10 @@ fun GameState.ownerIndexOf(inst: CardInstance): Int? {
 // 重さ：1つの判断（メインフェイズの1手、攻撃1回、問い合わせ1つ）で「もしも」を試すのは [MAX_SIMS_PER_DECISION] 回まで。
 // 回数は [CpuWork] が数える（テストは時間ではなく回数で上限を確かめる）。「もしも」の中でエンジンが見積もりに使った手間
 // （[CpuSandbox.work]）が [WHAT_IF_WORK_PER_DECISION] を超えたら、その判断ではもう試さない（レビュー b6 の R2-6：対戦の
-// 終わりのほうでは、カードによっては1回の「もしも」に 100 ms を超える）。手間も時間ではなく数で数えるので、同じ盤面なら
-// 同じ手になる。画面で打つときは、「もしも」の合間に画面へ順番を譲る（[AiController.decideMainMove]）。
+// 終わりのほうでは、カードによっては1回の「もしも」に 100 ms を超える）。点数がエンジンに尋ねた手間（[CpuReadMeter]：
+// 効果を与える永続効果の多い盤面では、問い合わせ1回が重い）が [SCORE_WORK_PER_DECISION] を超えたときも、その判断では
+// もう試さない（レビュー b7 の RF-1）。手間も時間ではなく数で数えるので、同じ盤面なら同じ手になる。画面で打つときは、
+// 「もしも」の合間と、エンジンにフェイズを進めさせる前に、画面へ順番を譲る（[AiController.decideMainMove]・breathe）。
 // ===========================================================================
 
 /** 1つの判断で「もしも」を試す回数の上限（何もしない盤面を読む1回は別）。 */
@@ -65,10 +67,29 @@ internal const val MAX_SIMS_PER_DECISION = 8
 internal const val WHAT_IF_WORK_PER_DECISION = 3000L
 
 /**
+ * 1つの判断で、点数（[CpuJudge.score]）がエンジンに尋ねてよい手間（[CpuReadMeter.units]：尋ねた回数 × 盤面の重さの2乗）。
+ * これを超えたら、残りの手はその判断では試さない（次の判断に回る。レビュー b7 の RF-1）。
+ *
+ * 効果を与える永続効果が何枚もある盤面では、エンジンへの問い合わせ1回が 1 ms ほどになり、点数1回（問い合わせ 30 回ほど）と
+ * 手1つの「もしも」で 60 ms ほどかかる。8手を試すと1つの判断が 0.5 秒になり、CPU の番が長くなっていた（スナップショットの番号で
+ * 数える [WHAT_IF_WORK_PER_DECISION] には、この重さが出ない）。この上限で、そういう盤面では1つの判断で2〜3手まで（パソコン上で
+ * 200 ms ほど）になる。ふつうの盤面（重さ 120 まで）の判断は、8手を試しても上限の半分に届かない。
+ */
+internal const val SCORE_WORK_PER_DECISION = 6_000_000L
+
+/**
  * 1つの判断に使った手間：「もしも」の盤面を作った回数、エンジンへの問い合わせの回数、かかった時間（マイクロ秒）、
  * 「もしも」の中のエンジンの見積もりの手間（[CpuSandbox.work]）。
  */
-internal data class CpuDecisionWork(val sims: Int, val queries: Int, val micros: Long, val whatIfWork: Long = 0)
+internal data class CpuDecisionWork(
+    val sims: Int,
+    val queries: Int,
+    val micros: Long,
+    val whatIfWork: Long = 0,
+    /** 点数がエンジンに尋ねた回数と、その重さの見積もり（[CpuReadMeter]。レビュー b7 の RF-1）。 */
+    val scoreReads: Long = 0,
+    val scoreUnits: Long = 0
+)
 
 /**
  * CPU が判断ごとに使った手間を数える。テストが「1つの判断でどれだけ使ったか」の上限を回数で確かめ（[perDecision]）、
@@ -82,6 +103,9 @@ internal class CpuWork {
     private var simsAtStart = 0L
     private var queriesAtStart = 0L
     private var workAtStart = 0L
+    private var readsAtStart = 0L
+    private var unitsAtStart = 0L
+    private var meter: CpuReadMeter? = null
     private var startedAt = 0L
     private var open = false
 
@@ -89,11 +113,14 @@ internal class CpuWork {
         queries++
     }
 
-    fun begin(sandbox: CpuSandbox) {
+    fun begin(sandbox: CpuSandbox, meter: CpuReadMeter? = null) {
         if (open) return
         open = true
         simsAtStart = sandbox.runs
         workAtStart = sandbox.work
+        this.meter = meter
+        readsAtStart = meter?.reads ?: 0L
+        unitsAtStart = meter?.units ?: 0L
         queriesAtStart = queries
         startedAt = System.nanoTime()
     }
@@ -104,7 +131,9 @@ internal class CpuWork {
         perDecision.addLast(
             CpuDecisionWork(
                 (sandbox.runs - simsAtStart).toInt(), (queries - queriesAtStart).toInt(), (System.nanoTime() - startedAt) / 1000,
-                sandbox.work - workAtStart
+                sandbox.work - workAtStart,
+                (meter?.reads ?: 0L) - readsAtStart,
+                (meter?.units ?: 0L) - unitsAtStart
             )
         )
         while (perDecision.size > 10_000) perDecision.removeFirst()
@@ -570,7 +599,9 @@ class AiController(
      * 1つの判断で、「もしも」の中のエンジンの見積もりに使ってよい手間。既定は [WHAT_IF_WORK_PER_DECISION]。
      * テストが、盤面の重さに頼らずに「予算を超えたら試すのをやめる」ことを確かめるために渡す。
      */
-    private val whatIfWorkPerDecision: Long = WHAT_IF_WORK_PER_DECISION
+    private val whatIfWorkPerDecision: Long = WHAT_IF_WORK_PER_DECISION,
+    /** 1つの判断で、点数がエンジンに尋ねてよい手間。既定は [SCORE_WORK_PER_DECISION]（テストが小さくして渡す）。 */
+    private val scoreWorkPerDecision: Long = SCORE_WORK_PER_DECISION
 ) {
 
     private val state get() = engine.state
@@ -582,6 +613,9 @@ class AiController(
 
     /** 判断ごとの手間（テストが上限を確かめる）。 */
     internal val work = CpuWork()
+
+    /** 点数がエンジンに尋ねた手間（[CpuReadMeter]）。判断の手間の上限に数える（レビュー b7 の RF-1）。 */
+    internal val meter = CpuReadMeter()
 
     /**
      * CPU が決めたことを、決めたときに受け取る口（テスト用。画面は使わない）。メインフェイズの1手（「main activate」
@@ -655,6 +689,7 @@ class AiController(
         if (state.turn > 1) {
             while (state.phase != Phase.BATTLE && stillMine()) {
                 if (state.phase == Phase.MAIN2 || state.phase == Phase.END) break
+                if (!breathe()) return
                 step(AiStep.PHASE) { engine.advancePhase() }
             }
             if (stillMine() && state.phase == Phase.BATTLE) playBattlePhase()
@@ -662,17 +697,32 @@ class AiController(
 
             // メインフェイズ2。戦闘の結果を見て、もう一度メインフェイズの手を打つ（バトルフェイズを終えるのは、
             // ターンの終わりの片付けと同じ種類の手として間を置く）。
-            if (state.phase == Phase.BATTLE) step(AiStep.SET_CARDS) { engine.advancePhase() }
+            if (state.phase == Phase.BATTLE) {
+                if (!breathe()) return
+                step(AiStep.SET_CARDS) { engine.advancePhase() }
+            }
             if (stillMine() && state.phase == Phase.MAIN2) playMainPhase(played)
         }
         if (!stillMine()) return
 
         // 残りの伏せカードを置いてターンを終える。
+        if (!breathe()) return
         step(AiStep.SET_CARDS) {
             if (state.phase == Phase.BATTLE) engine.advancePhase()
             if (stillMine()) setSpellsAndTraps()
         }
         if (stillMine()) engine.endTurnImmediately()
+    }
+
+    /**
+     * 画面で打つとき（間を置くとき）、エンジンにフェイズを進めさせる・ターンを終えさせる前に、画面へ順番を譲る（レビュー b7 の
+     * RF-1）。フェイズの切り替わりでは、エンジンがフェイズの【強制】の効果と発動できるカードを調べ、効果の多い盤面では 200 ms
+     * ほどかかる。譲らないと、直前の「もしも」（同じくらい重い）と1つの仕事になり、画面が 300 ms 以上止まっていた。
+     * 譲っている間に自分の番でなくなったら（降参など）false。テスト（間を置かない CPU）では譲らない。
+     */
+    private suspend fun breathe(): Boolean {
+        if (pauseMillis > 0) yield()
+        return stillMine()
     }
 
     // -----------------------------------------------------------------------
@@ -804,9 +854,15 @@ class AiController(
      * 画面で打つとき（間を置くとき）は、「もしも」を1回試すごとに画面へ順番を譲る。CPU の番の間も画面が固まらない。
      */
     private suspend fun decideMainMove(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int): MainDecision {
-        work.begin(sandbox)
+        work.begin(sandbox, meter)
         try {
-            val baseline = sandbox.read { CpuJudge.score(this, aiIndex) to opponentLife() } ?: return MainDecision(null)
+            // 候補の一覧（エンジンの発動できるカードの見積もり）と、何もしない盤面の点数を、別の仕事にする（レビュー b7 の RF-1）。
+            if (pauseMillis > 0) {
+                yield()
+                if (!stillMine()) return MainDecision(null, aborted = true)
+            }
+            val unitsAtStart = meter.units
+            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter) to opponentLife() } ?: return MainDecision(null)
             val (baseScore, baseLife) = baseline
             val tried = ArrayList<String>()
             val discovered = ArrayList<Move>()
@@ -816,7 +872,9 @@ class AiController(
             var bestGain = 0.0
             val workAtStart = sandbox.work
             while (queue.isNotEmpty()) {
-                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision) break
+                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision ||
+                    meter.units - unitsAtStart >= scoreWorkPerDecision
+                ) break
                 val move = queue.removeFirst()
                 if (pauseMillis > 0) {
                     yield()
@@ -830,7 +888,7 @@ class AiController(
                     { move.act(this, state.players[aiIndex]) }
                 ) {
                     val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
-                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet()) to opponentLife()
+                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter) to opponentLife()
                 }
                 if (log != null && log.options.size > 1) {
                     // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。

@@ -45,6 +45,27 @@ import kotlin.math.min
 // だけの効果（自分のデッキを削る）に点を付けると、何度でも打ってデッキを削り切ってしまう。
 // ===========================================================================
 
+/**
+ * 点数（[CpuJudge.score]）がエンジンに尋ねた手間（レビュー b7 の RF-1）。[reads] は尋ねた回数、[units] は1回ごとに盤面の
+ * 重さ（[CpuJudge.boardWeight]）の2乗を足したもの。メインフェイズの判断が、試すのをやめる目安にする
+ * （[SCORE_WORK_PER_DECISION]。時間ではなく数なので、同じ盤面なら同じ手）。
+ *
+ * 2乗にするのは、計った時間に合わせたため：生成カードの 240 局（判断 6,500 回）で、問い合わせ1回の時間は重さとともに
+ * 2乗ほどで増えた（効果を与える永続効果が盤面のカードごとに範囲を読み直すので、与えるカード × カードの数 × カードの数）。
+ * 重さ 300 の盤面では1回 1 ms ほど、重さ 20 なら 1 回 0.05 ms 以下。
+ */
+internal class CpuReadMeter {
+    var reads = 0L
+        private set
+    var units = 0L
+        private set
+
+    fun count(weight: Int) {
+        reads++
+        units += weight.toLong() * weight
+    }
+}
+
 internal object CpuJudge {
     const val WIN = 1_000_000.0
     const val LETHAL_BONUS = 4000.0
@@ -90,7 +111,8 @@ internal object CpuJudge {
         engine: GameEngine,
         me: Int,
         flow: CpuSandbox.DeckFlow = CpuSandbox.DeckFlow.NONE,
-        idle: Set<CardInstance> = emptySet()
+        idle: Set<CardInstance> = emptySet(),
+        meter: CpuReadMeter? = null
     ): Double {
         val state = engine.state
         if (state.finished) {
@@ -102,7 +124,8 @@ internal object CpuJudge {
         }
         val my = state.players[me]
         val opp = state.players[1 - me]
-        val now = Reads(engine)
+        val weight = meter?.let { boardWeight(state) } ?: 0
+        val now = Reads(engine, meter, weight)
         var s = 0.0
         s -= opp.life
         s += lifeValue(my.life)
@@ -127,7 +150,7 @@ internal object CpuJudge {
             if (strikes.withHand >= life) s += HAND_STRIKE_WEIGHT * LETHAL_BONUS
         }
         // 次の相手のターンの見積もりは最後に（盤面を相手のターンに見立てて読み、読み終えたら戻す）。
-        s -= INCOMING_WEIGHT * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * incoming(engine, me)
+        s -= INCOMING_WEIGHT * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * incoming(engine, me, meter, weight)
         return s
     }
 
@@ -159,17 +182,61 @@ internal object CpuJudge {
     fun worth(engine: GameEngine, m: CardInstance): Double = Reads(engine).worth(m)
 
     /**
+     * 盤面の永続効果の重さ（レビュー b7 の RF-1）：エンジンへの問い合わせ1回（攻撃力・「〜できない」など）の手間の見積もり。
+     * エンジンは問い合わせのたびに、働いている永続効果を全部集め直し（GameEngine activeContinuous）、効果を与える永続効果が
+     * あれば、カードごとに与えられた効果を探す（grantsFor）。そこで、永続の効果を持つカードの数と、効果を与えるカードの数 ×
+     * 盤面のカードの数で数える。時間ではなく盤面だけで決まるので、同じ盤面なら同じ値になる。
+     */
+    fun boardWeight(state: GameState): Int {
+        var sources = 0
+        var grants = 0
+        var cards = 0
+        for (player in state.players) {
+            fun scan(list: List<CardInstance?>, fieldZone: Boolean) {
+                for (inst in list) {
+                    if (inst == null) continue
+                    cards++
+                    if (fieldZone && inst.faceDown) continue
+                    val effect = inst.card.effect ?: continue
+                    val continuous = effect.clauses.filter { it.mode.isContinuous }
+                    if (continuous.isEmpty()) continue
+                    sources++
+                    if (continuous.any { c -> c.actions.any { it is com.cardforge.model.GrantEffectAction } }) grants++
+                }
+            }
+            scan(player.monsterZones, true)
+            scan(player.spellTrapZones, true)
+            scan(player.graveyard, false)
+            scan(player.hand, false)
+            scan(player.banished, false)
+        }
+        return 1 + sources * SOURCE_WEIGHT + grants * cards * GRANT_WEIGHT
+    }
+
+    /** [boardWeight] の、永続の効果を持つカード1枚の重さ。 */
+    const val SOURCE_WEIGHT = 1
+
+    /** [boardWeight] の、効果を与えるカード1枚 × 盤面のカード1枚の重さ。 */
+    const val GRANT_WEIGHT = 1
+
+    /**
      * 1つの見方（いまのターン、または次の相手のターン：[asNextTurn]）で読んだ、エンジンの答えの覚え。点数を1回打つ中で、
      * 同じモンスターの攻撃力・守備力・攻撃の決まりを何度も問い合わせない（問い合わせのたびにエンジンは永続効果を読み直す。
      * 効果を与える永続効果が多い盤面では、1回の問い合わせが数 ms になる。レビュー b6 の R2-6）。
      */
-    private class Reads(val engine: GameEngine) {
+    private class Reads(val engine: GameEngine, private val meter: CpuReadMeter? = null, private val weight: Int = 0) {
         private val atk = java.util.IdentityHashMap<CardInstance, Int>()
         private val def = java.util.IdentityHashMap<CardInstance, Int>()
         private val rules = java.util.IdentityHashMap<CardInstance, Striker>()
 
-        fun atk(m: CardInstance): Int = atk.getOrPut(m) { engine.atkOf(m) }
-        fun def(m: CardInstance): Int = def.getOrPut(m) { engine.defOf(m) }
+        /** エンジンへの問い合わせ1回（[meter] が数える）。 */
+        fun <T> ask(block: GameEngine.() -> T): T {
+            meter?.count(weight)
+            return engine.block()
+        }
+
+        fun atk(m: CardInstance): Int = atk.getOrPut(m) { ask { atkOf(m) } }
+        fun def(m: CardInstance): Int = def.getOrPut(m) { ask { defOf(m) } }
         fun worth(m: CardInstance): Double =
             if (CpuStandIns.isStandIn(m)) CpuEffectSense.GUESSED_MONSTER else CpuEffectSense.monsterWorth(atk(m), def(m))
 
@@ -180,14 +247,14 @@ internal object CpuJudge {
          */
         fun striker(owner: PlayerState, m: CardInstance, atk: Int): Striker {
             val r = rules.getOrPut(m) {
-                val mayDirect = engine.allowed(owner, RestrictionKind.DIRECT_ATTACK, m)
+                val mayDirect = ask { allowed(owner, RestrictionKind.DIRECT_ATTACK, m) }
                 val defender = engine.state.players[1 - owner.index]
                 Striker(
                     0,
-                    alwaysDirect = mayDirect && engine.permitted(owner, PermissionKind.DIRECT_ATTACK, m),
+                    alwaysDirect = mayDirect && ask { permitted(owner, PermissionKind.DIRECT_ATTACK, m) },
                     mayDirect = mayDirect,
-                    deals = engine.allowed(owner, RestrictionKind.DEAL_BATTLE_DAMAGE, m) &&
-                        engine.allowed(defender, RestrictionKind.TAKE_BATTLE_DAMAGE, m)
+                    deals = ask { allowed(owner, RestrictionKind.DEAL_BATTLE_DAMAGE, m) } &&
+                        ask { allowed(defender, RestrictionKind.TAKE_BATTLE_DAMAGE, m) }
                 )
             }
             return Striker(atk, r.alwaysDirect, r.mayDirect, r.deals)
@@ -209,20 +276,20 @@ internal object CpuJudge {
      * 数えない。直接攻撃できない攻め手は自分の場が空でも直接攻撃しない。戦闘ダメージを与えられない（自分が受けない）攻め手は、
      * モンスターは倒すがダメージは与えない。相手にモンスターがいても直接攻撃できる攻め手は、直接攻撃する。
      */
-    fun incoming(engine: GameEngine, me: Int): Double = asNextTurn(engine, me) {
-        val next = Reads(engine)
+    fun incoming(engine: GameEngine, me: Int, meter: CpuReadMeter? = null, weight: Int = 0): Double = asNextTurn(engine, me) {
+        val next = Reads(engine, meter, weight)
         val state = engine.state
         val opp = state.players[1 - me]
         val my = state.players[me]
         val attackers = ArrayList<Striker>()
         for (m in opp.monsters) {
             val attackPosition = !m.faceDown && m.position == Position.ATTACK
-            if (!attackPosition && !engine.allowed(opp, RestrictionKind.CHANGE_POSITION, m)) continue
-            if (!engine.allowed(opp, RestrictionKind.ATTACK, m) || engine.isAttackLocked(m)) continue
+            if (!attackPosition && !next.ask { allowed(opp, RestrictionKind.CHANGE_POSITION, m) }) continue
+            if (!next.ask { allowed(opp, RestrictionKind.ATTACK, m) } || next.ask { isAttackLocked(m) }) continue
             val atk = if (m.faceDown || CpuStandIns.isStandIn(m)) CpuStandIns.GUESSED_STAT else next.atk(m)
             attackers += next.striker(opp, m, atk)
         }
-        guessedAttacker(engine, opp, my)?.let { attackers += it }
+        guessedAttacker(next, opp, my)?.let { attackers += it }
         if (attackers.isEmpty()) return@asNextTurn 0.0
         val guards = my.monsters.map { m ->
             Guard(!m.faceDown && m.position == Position.ATTACK, next.atk(m), next.def(m), next.worth(m))
@@ -251,12 +318,12 @@ internal object CpuJudge {
      * 掛かる決まり（「相手は召喚できない」「相手モンスターは攻撃できない」など）だけを、中身の無い代わりのモンスターで読む。
      * 相手に手札も引くカードも無い、またはモンスターゾーンが空いていなければ null。
      */
-    private fun guessedAttacker(engine: GameEngine, opp: PlayerState, my: PlayerState): Striker? {
+    private fun guessedAttacker(reads: Reads, opp: PlayerState, my: PlayerState): Striker? {
         if (opp.hand.isEmpty() && opp.deck.isEmpty()) return null
         if (opp.freeMonsterZones().isEmpty()) return null
         val guess = CardInstance("cpu-guessed-attacker", CpuStandIns.faceDownMonster).also { it.ownerIndex = opp.index }
         fun allowed(who: PlayerState, kind: RestrictionKind): Boolean =
-            runCatching { engine.allowed(who, kind, guess) }.getOrDefault(true)
+            runCatching { reads.ask { allowed(who, kind, guess) } }.getOrDefault(true)
         if (!allowed(opp, RestrictionKind.NORMAL_SUMMON) || !allowed(opp, RestrictionKind.ATTACK)) return null
         return Striker(
             CpuStandIns.GUESSED_STAT, alwaysDirect = false,
@@ -332,9 +399,9 @@ internal object CpuJudge {
         val strikers = ArrayList<Striker>()
         for (m in my.monsters) {
             if (m in idle) continue
-            val ready = if (inBattle) engine.canAttack(m) else {
+            val ready = if (inBattle) now.ask { canAttack(m) } else {
                 !m.faceDown && m.position == Position.ATTACK && !m.hasAttacked &&
-                    !engine.isAttackLocked(m) && engine.allowed(my, RestrictionKind.ATTACK, m)
+                    !now.ask { isAttackLocked(m) } && now.ask { allowed(my, RestrictionKind.ATTACK, m) }
             }
             if (!ready) continue
             strikers += now.striker(my, m, now.atk(m))
@@ -343,7 +410,7 @@ internal object CpuJudge {
         val summonsLeft = min(my.normalSummonLimit - my.normalSummonsUsed, my.freeMonsterZones().size)
         val fromHand = if (beforeBattle && summonsLeft > 0) {
             my.hand
-                .filter { it.card.kind == CardKind.MONSTER && it.card.tributesRequired == 0 && engine.canNormalSummon(it, my) }
+                .filter { it.card.kind == CardKind.MONSTER && it.card.tributesRequired == 0 && now.ask { canNormalSummon(it, my) } }
                 .map { now.striker(my, it, it.card.atk) }
                 // 戦闘ダメージを与えられるモンスターから出す。
                 .sortedByDescending { if (it.deals) it.atk else 0 }
