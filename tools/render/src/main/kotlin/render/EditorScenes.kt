@@ -1392,7 +1392,14 @@ private object ValueBoundsScenes {
             Triple("マイナス", "-5", 5 to -5),
             Triple("全角", "１２", 12 to 12),
             Triple("貼り付けた長い数", "12345678901234567890", cap to cap),
-            Triple("貼り付けた長いマイナス", "-98765432109876543210", cap to -cap)
+            Triple("貼り付けた長いマイナス", "-98765432109876543210", cap to -cap),
+            // b10：全角・数学の記号・長音のマイナスも、マイナスを使う欄ではマイナス（以前は落ちて +500 になった）。
+            Triple("全角のマイナス", "－５００", 500 to -500),
+            Triple("数学のマイナス", "−500", 500 to -500),
+            Triple("長音のマイナス", "ー500", 500 to -500),
+            // 整数でない数を貼り付けたら、空と同じく値は変わらない（以前は「1.5」が 15、「1e9」が 19）。
+            Triple("小数", "1.5", null),
+            Triple("指数", "1e9", null)
         )
         numberCases().forEach { case ->
             inputs.forEach { (what, text, expected) ->
@@ -1414,7 +1421,7 @@ private object ValueBoundsScenes {
                     }
                     val got = case.read(result)
                     if (expected == null) {
-                        if (result == case.initial) null else "空にして決定したのに変わった: ${case.initial} → $result"
+                        if (result == case.initial) null else "値は変わらないはずなのに変わった（「$text」）: ${case.initial} → $result"
                     } else {
                         val typed = if (case.negative) expected.second!! else expected.first!!
                         val want = case.coerce(typed)
