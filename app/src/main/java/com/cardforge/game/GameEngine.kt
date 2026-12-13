@@ -1336,6 +1336,25 @@ class GameEngine(
         }
     }
 
+    /**
+     * [controller] が選ぶ手順 [scope] で、中身を知らない領域（相手の手札・デッキ）から、中身を読まずに出すカード（決定 D1）。
+     * 中身を読むフィルタと、処理できるかの見極め（種類などを読む）を外した候補のうち、[controller] が何のカードか知らない
+     * 手札・デッキのカード。フィルタで出し分けると、選ぶ一覧の枚数で相手の手札の中身が分かった（レビュー b6 第9回の F9-3 a）。
+     * どれを選んでも、処理するときに本物を見る（[resolveTargets]）。裏側の場のカードは、これまでどおり中身を読むフィルタに
+     * 当てはまらない（決定14：[filtersWouldReveal]）。
+     */
+    private fun unseenChoices(scope: CardScope, controller: PlayerState, source: CardInstance?): List<CardInstance> {
+        if (scope.triggerCard != null || scope.zoneList.none { it == ZoneType.HAND || it == ZoneType.DECK }) return emptyList()
+        return openCandidates(scope, controller, source).filter { c ->
+            val zone = locate(c)?.zone
+            (zone == ZoneType.HAND || zone == ZoneType.DECK) && !state.mayKnow(c, controller.index)
+        }
+    }
+
+    /** [scope] から中身を読むフィルタを外した候補（[unseenChoices]）。 */
+    private fun openCandidates(scope: CardScope, controller: PlayerState, source: CardInstance?): List<CardInstance> =
+        candidates(scope.copy(filters = scope.filters.filter { !needsCardInfo(listOf(it), kindHidden = true) }), controller, source)
+
     /** [scope] が指す候補カードを列挙する。裏側のカードは中身を見るフィルタでは選べない。 */
     fun candidates(
         scope: CardScope,
@@ -1440,22 +1459,38 @@ class GameEngine(
     ): Targets {
         val pool = candidates(scope, controller, source).filter(usable)
         if (scope.selfOnly) return Targets(pool)
-        if (pool.isEmpty()) return Targets(emptyList())
+        // 選ぶ人が中身を知らない領域（相手の手札・デッキ）から選ぶなら、そこのカードは中身を読まずに全部を出す（決定 D1）。
+        val unseen = if (scope.selection == SelectionMode.CHOOSE) unseenChoices(scope, controller, source) else emptyList()
+        val offered = if (unseen.isEmpty()) pool else openCandidates(scope, controller, source).filter { c ->
+            pool.any { it === c } || unseen.any { it === c }
+        }
+        if (offered.isEmpty()) return Targets(emptyList())
         val want = effectiveCount(scope, controller, source)
-        val chosen = when (scope.selection) {
+        var chosen = when (scope.selection) {
             SelectionMode.ALL -> pool
             SelectionMode.RANDOM -> pool.shuffled(random).take(want)
             SelectionMode.CHOOSE -> {
-                val n = min(want, pool.size)
+                val n = min(want, offered.size)
                 if (n <= 0) return Targets(emptyList())
                 // 「〜まで」なら選ばない選択も許す。
                 val least = if (scope.upTo) 0 else n
                 // 候補に無いカードや、同じカードを2度返されても、候補の中の別々のカードだけを使う。
-                askCards(controller.index, prompt, pool, least, n)
-                    .filter { picked -> pool.any { it === picked } }
+                askCards(controller.index, prompt, offered, least, n)
+                    .filter { picked -> offered.any { it === picked } }
                     .distinct()
                     .take(n)
             }
+        }
+        // 中身を読まずに出したカードは、選んだあとで本物を見る。当てはまらなければ、そのカードには何もしない（そこに残る）。
+        // どのカードかは書かない（決定 D1）。
+        val misfit = chosen.filter { c -> pool.none { it === c } }
+        if (misfit.isNotEmpty()) {
+            chosen = chosen.filter { c -> pool.any { it === c } }
+            log(
+                if (misfit.size == 1) "選んだカードは条件に合わなかったため、そのカードには何もしなかった。"
+                else "選んだカードのうち${misfit.size}枚は条件に合わなかったため、それらには何もしなかった。",
+                LogKind.NOTE, controller
+            )
         }
         // 場所は、対象に取ったことを知らせる（誘発が動かすかもしれない）前に覚える。
         val targets = Targets(chosen)
