@@ -9,9 +9,10 @@ import java.io.File
 import kotlin.random.Random
 
 /**
- * エンジンの最近の決まりに頼る注意（model/CardEngineRelied.kt）のうち「決して働かない」もの（墓地・除外ゾーンの破壊、
- * モンスターを魔法・罠ゾーンに置く、デッキより多い枚数、応答に使えない「無効にする」）が、生成したカードの自己対戦で
- * 破られないかを確かめる（[runNeverWorksSoundness] の見張りを使う）。
+ * エンジンの最近の決まりに頼る注意（model/CardEngineRelied.kt）と決して満たされない【条件】（model/CardNeverHappens.kt）の
+ * うち「決して働かない」もの（墓地・除外ゾーンの破壊、モンスターを魔法・罠ゾーンに置く、デッキより多い枚数、応答に使えない
+ * 「無効にする」、「かつ」で並んだ種類の違う出来事、魔法・罠自身の召喚・攻撃の出来事、ありえない数）が、生成したカードの
+ * 自己対戦で破られないかを確かめる（[runNeverWorksSoundness] の見張りを使う）。
  *
  * 生成器（[RgCardGen]）だけでは、こういう書き方はほとんど出ない（破壊の場所は場と手札だけ、など）。そこで、生成した
  * カードの一部を [EngineReliedMutations] で書き換え、注意が出るカードと、その隣の働くカードを両方作る。
@@ -24,7 +25,8 @@ import kotlin.random.Random
 class EngineReliedSoundnessTest {
 
     private val newCodes = setOf(
-        IssueCode.DESTROY_UNREACHABLE, IssueCode.SET_MONSTER, IssueCode.COUNT_OVER_DECK, IssueCode.NEGATE_OUTSIDE_RESPONSE
+        IssueCode.DESTROY_UNREACHABLE, IssueCode.SET_MONSTER, IssueCode.COUNT_OVER_DECK, IssueCode.NEGATE_OUTSIDE_RESPONSE,
+        IssueCode.EVENTS_NEVER_TOGETHER, IssueCode.SELF_EVENT_IMPOSSIBLE, IssueCode.CONDITION_NEVER_MET
     )
 
     @Test
@@ -86,7 +88,7 @@ internal object EngineReliedMutations {
         val which = rng.nextInt(effect.clauses.size)
         val clause = effect.clauses[which]
         if (clause.mode.isContinuous) return card
-        val changed: EffectClause = when (rng.nextInt(6)) {
+        val changed: EffectClause = when (rng.nextInt(9)) {
             // 破壊の対象の場所を、墓地・除外ゾーン（またはそれと場）にする。
             0 -> clause.copy(actions = clause.actions.map { a ->
                 if (a is DestroyAction && !a.scope.selfOnly && a.scope.triggerCard == null) {
@@ -136,6 +138,25 @@ internal object EngineReliedMutations {
                 conditions = listOf(EventCondition(GameEventType.LIFE_RECOVERED, who = PlayerRef.SELF)),
                 actions = clause.actions + RecoverAction(PlayerRef.SELF, 100)
             ) else clause
+
+            // b10 の 2.：種類の違う「〜した場合」を「かつ」で足す（またはそれを「または」でつないだ隣）。
+            6 -> if (clause.mode.isStandalone) {
+                val events = listOf(EventCondition(GameEventType.CARD_DRAWN, who = PlayerRef.BOTH), EventCondition(GameEventType.LIFE_RECOVERED, who = PlayerRef.BOTH))
+                clause.copy(conditions = clause.conditions + if (rng.nextBoolean()) events else listOf(AnyOfCondition(events)))
+            } else clause
+
+            // 「このカードが特殊召喚された・攻撃対象になった場合」（魔法・罠なら決して起きない。モンスターなら働く隣）。
+            7 -> if (clause.mode.isStandalone) clause.copy(conditions = listOf(EventCondition(
+                if (rng.nextBoolean()) GameEventType.SPECIAL_SUMMONED else GameEventType.ATTACK_TARGETED, selfOnly = true
+            )) + clause.conditions.filter { it !is EventCondition }) else clause
+
+            // 決して満たされない数（または、ぎりぎり満たされうる数）。
+            8 -> clause.copy(conditions = clause.conditions + when (rng.nextInt(4)) {
+                0 -> CounterCondition(CardScope(selfOnly = true), cmp = Cmp.LT, value = 0)
+                1 -> ZoneCountCondition(PlayerRef.entries[rng.nextInt(3)], ZoneType.MONSTER_ZONE, Cmp.GT, 5)
+                2 -> ZoneCountCondition(PlayerRef.SELF, ZoneType.HAND, Cmp.LT, 0)
+                else -> ZoneCountCondition(PlayerRef.SELF, ZoneType.SPELL_TRAP_ZONE, Cmp.LE, 5)
+            })
 
             // 「または」で出来事と状態をつなぐ。
             else -> if (clause.mode.isStandalone) clause.copy(

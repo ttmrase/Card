@@ -173,7 +173,16 @@ enum class IssueCode(val neverWorks: Boolean) {
     SELF_FEEDING_TRIGGER(false),
 
     /** 「または」で出来事と状態をつないだ【条件】。出来事のときだけ発動し、状態だけでは発動しない。 */
-    EVENT_OR_STATE(false)
+    EVENT_OR_STATE(false),
+
+    /** 種類の違う「〜した場合」が「かつ」で並んでいる。1つの出来事は両方に当てはまらないので、決して誘発しない（CardNeverHappens.kt）。 */
+    EVENTS_NEVER_TOGETHER(true),
+
+    /** 魔法・罠カードの「このカードが召喚・特殊召喚された／攻撃宣言した／攻撃対象になった場合」。決して起きない。 */
+    SELF_EVENT_IMPOSSIBLE(true),
+
+    /** 数が0より小さい・ゾーンの数より多い、を求める【条件】（カウンターの数・カードの枚数）。決して満たされない。 */
+    CONDITION_NEVER_MET(true)
 }
 
 /** 確認で見つかった1つの問題。 */
@@ -282,6 +291,7 @@ private class CardChecker(
         card.effect?.let {
             EngineRuleChecker(card, it, issues).run()
             EngineReliedChecker(card, it, issues).run()
+            NeverHappensChecker(card, it, issues).run()
         }
         checkTextOverride()
     }
