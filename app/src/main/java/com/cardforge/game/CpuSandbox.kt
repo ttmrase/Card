@@ -53,11 +53,22 @@ internal object CpuStandIns {
  * CPU（[me] の席）の「もしも」の盤面。[look] で1手を試し、結果の盤面を読む。
  *
  * 試すたびに [runs] が1つ増える（1つの判断で何回試したかをテストが数える：時間ではなく回数で、重さの上限を確かめる）。
+ * 写しの中でエンジンが見積もりに使った手間は [work] に足す。
  */
 internal class CpuSandbox(private val state: GameState, private val me: Int) {
 
     /** これまでに試した回数（[look] と [read] の数）。 */
     var runs = 0L
+        private set
+
+    /**
+     * これまでの「もしも」の中で、エンジンが自分の「もしも」（発動できるかの見積もりなど）に使った手間の合計。
+     * 写しの中で進んだスナップショットの番号の数で数える：エンジンが写しの上に「もしも」を1回作るたびに、写しの番号は
+     * 2つ進む（入れ子のスナップショットの番号と、写し自身の新しい番号）。時間ではなく数なので、同じ盤面なら同じ値になる。
+     * 対戦の終わりのほうでは、墓地からランダムに選ぶコストのようなカードの見積もりが、1回の「もしも」で数千になる
+     * （レビュー b6 の R2-6）。
+     */
+    var work = 0L
         private set
 
     /**
@@ -73,8 +84,23 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         read: GameEngine.() -> R
     ): R? = sandboxed {
         val engine = GameEngine(state, Seats(cpu(state), me), kotlin.random.Random(SEED))
-        if (!runNow { engine.act() }) null else engine.read()
+        val deck = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
+        deck.addAll(state.players[me].deck)
+        fromDeck = 0
+        if (!runNow { engine.act() }) null else {
+            val mine = state.players[me]
+            fromDeck = (mine.hand + mine.monsters + mine.spellsAndTraps).count { it in deck }
+            engine.read()
+        }
     }
+
+    /**
+     * いま読んでいる「もしも」（[look]）で、手を打ったあとに、打つ前は自分のデッキにあったカードのうち、手札・場に来た枚数
+     * （ドロー・サーチ・デッキからの特殊召喚やセット）。デッキから墓地・除外へ送っただけのカードは数えない（レビュー b6 の
+     * R2-1）。[look] の読む関数の中でだけ意味がある。
+     */
+    var fromDeck = 0
+        private set
 
     /** 写しの中の答え手の振り分け：CPU の席は [cpu]、相手の席は [CpuSandboxOpponent]。 */
     private class Seats(private val cpu: Interaction, private val me: Int) : Interaction {
@@ -109,11 +135,16 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         val revealing = state.revealing.toList()
         val events = state.eventsThisTurn.toList()
         val sandbox = Snapshot.takeMutableSnapshot()
+        val firstId = sandbox.id
         state.listener = null
         try {
             return sandbox.enter {
                 blindOut()
-                block()
+                try {
+                    block()
+                } finally {
+                    work += (Snapshot.current.id - firstId).coerceAtLeast(0)
+                }
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
