@@ -1368,6 +1368,122 @@ internal class HiddenReadChecker(
         unreached = scopeNotes > 0 && continuous.all { i ->
             effect.clauses[i].actions.all { a -> inForceScope(a)?.let { reachesHiddenUnread(it) } != true }
         }
+        lastHandled(common.gate)
+    }
+
+    // ---- 「直前に扱ったカード」（決定 D2 の (b)、引き継ぎメモ y2 の 17.3） --------------------------------------------------
+    //
+    // 働いている効果（永続の効果の【条件】・範囲・増減の量、掛かっている「〜できない」「〜できる」）は、「直前に扱ったカード」が
+    // どちらかのプレイヤーに見えていなければ（GameState.unknownTo(0) ∪ unknownTo(1)：手札・デッキにあって公開されていない、
+    // 裏側で公開されていない。トークン・発動を処理している最中・見せている最中のカードは見えている）、その名前・レベル・中身を
+    // 読まない（GameEngine refAnswer・levelRead・hiddenRefContent）。何を指すかは直前に処理された効果で決まるが、読まない
+    // 決まりは言い切れる。発動できるかを決めるときに読むところ（【条件】・【制限】の縛りの「このカードを発動するターン」）は、
+    // 発動する人に見えていないものを読まない別の決まりなので、ここでは言わない。
+
+    /** 「直前に扱ったカード」の何を読むか。 */
+    private enum class RefRead { NAME, LEVEL, CONTENT }
+
+    /** 「直前に扱ったカードと同名（ではない）」があるか（「または」「ではない」の中も）。 */
+    private fun sameNameIn(filters: List<CardFilter>): Boolean = filters.any {
+        it is AffectedNameFilter || (it is AnyFilter && sameNameIn(it.filters)) || (it is NotFilter && sameNameIn(listOf(it.filter)))
+    }
+
+    /** 種類のほかの中身（属性・レベル・名前など）を読むフィルタがあるか。種類は、モンスターゾーンにあれば見えているので外す。 */
+    private fun readsNonKind(filters: List<CardFilter>): Boolean = filters.any {
+        it is AttributeFilter || it is RaceFilter || it is CategoryFilter || it is LevelFilter || it is AtkFilter ||
+            it is DefFilter || it is NameFilter || it is HasEffectFilter || it is AffectedNameFilter ||
+            (it is AnyFilter && readsNonKind(it.filters)) || (it is NotFilter && readsNonKind(listOf(it.filter)))
+    }
+
+    private fun scopeReads(scope: CardScope): Set<RefRead> {
+        if (scope.selfOnly) return emptySet()
+        val reads = LinkedHashSet<RefRead>()
+        if (sameNameIn(scope.filters)) reads += RefRead.NAME
+        if (scope.triggerCard == TriggerCardRef.LAST_HANDLED && readsNonKind(scope.filters)) reads += RefRead.CONTENT
+        return reads
+    }
+
+    private fun valueReads(spec: ValueSpec?): Set<RefRead> = when (spec) {
+        is LevelValue -> if (spec.source == LevelSource.LAST_HANDLED) setOf(RefRead.LEVEL) else emptySet()
+        is CountValue -> scopeReads(spec.scope)
+        is CounterValue -> scopeReads(spec.scope)
+        else -> emptySet()
+    }
+
+    private fun conditionReads(condition: Condition): Set<RefRead> = when (condition) {
+        is CardExistsCondition -> scopeReads(condition.scope)
+        is CounterCondition -> scopeReads(condition.scope)
+        is EventCondition -> if (sameNameIn(condition.filters + condition.sourceFilters)) setOf(RefRead.NAME) else emptySet()
+        is AnyOfCondition -> condition.conditions.flatMap { conditionReads(it) }.toSet()
+        else -> emptySet()
+    }
+
+    /** 永続の効果の1つの処理が読むもの（範囲・増減の量・「〜できない」「〜できる」のフィルタ）。 */
+    private fun inForceReads(action: Action): Set<RefRead> =
+        (inForceScope(action)?.let { scopeReads(it) }.orEmpty() + when (action) {
+            is ModifyStatAction -> valueReads(action.amountSpec)
+            is RestrictAction -> if (sameNameIn(action.filters)) setOf(RefRead.NAME) else emptySet()
+            is PermitAction -> if (sameNameIn(action.filters)) setOf(RefRead.NAME) else emptySet()
+            else -> emptySet()
+        }).toSet()
+
+    /** 「〜できない」「〜できる」は、発動した効果が残したものも、働いている間に読む（GameEngine allowedNow・permittedNow）。 */
+    private fun storedReads(action: Action): Set<RefRead> = when (action) {
+        is RestrictAction -> if (sameNameIn(action.filters)) setOf(RefRead.NAME) else emptySet()
+        is PermitAction -> if (sameNameIn(action.filters)) setOf(RefRead.NAME) else emptySet()
+        else -> emptySet()
+    }
+
+    private fun refNote(target: IssueTarget, reads: Set<RefRead>, head: String = "") {
+        if (reads.isEmpty()) return
+        val then = reads.joinToString("") {
+            when (it) {
+                RefRead.NAME -> "そのときは、「同名」はそのカードの名前に当てはまらず、「同名ではない」は何にも当てはまりません。"
+                RefRead.LEVEL -> "そのときは、そのレベルを0として数えます。"
+                RefRead.CONTENT -> "そのときは、そのカードはこの指定に当てはまりません。"
+            }
+        }
+        issues += CardIssue(
+            IssueSeverity.WARNING, target,
+            head + "「直前に扱ったカード」は、手札・デッキにあるときと裏側のとき（公開されているときと、トークンを除く）は、" +
+                "どちらかのプレイヤーに見えていないので、働いている効果はその名前・レベル・属性などを読みません。" + then,
+            IssueCode.HIDDEN_LAST_HANDLED, effectNeverRuns = false, inGrantedEffect = head.isNotEmpty()
+        )
+    }
+
+    /** [gateCommon]：共通の【条件】は発動できるかを決めるときにも読む（そのときは別の決まりなので、共通の【条件】は言わない）。 */
+    private fun lastHandled(gateCommon: Boolean) {
+        val anyContinuous = effect.clauses.any { it.hasWork && it.mode.isContinuous }
+        if (!gateCommon && anyContinuous) {
+            effect.conditions.forEachIndexed { i, c -> refNote(IssueTarget.Common(EffectPart.CONDITION, i), conditionReads(c)) }
+        }
+        effect.clauses.forEachIndexed { index, clause ->
+            if (!clause.hasWork) return@forEachIndexed
+            if (clause.mode.isContinuous) {
+                clause.conditions.forEachIndexed { i, c -> refNote(IssueTarget.Clause(index, EffectPart.CONDITION, i), conditionReads(c)) }
+                clause.actions.forEachIndexed { i, a ->
+                    val at = IssueTarget.Clause(index, EffectPart.STEP, i)
+                    refNote(at, inForceReads(a))
+                    if (a is GrantEffectAction) grantedRefs(a.granted, at)
+                }
+            } else {
+                clause.actions.forEachIndexed { i, a -> refNote(IssueTarget.Clause(index, EffectPart.STEP, i), storedReads(a)) }
+                clause.branches.forEachIndexed { b, branch ->
+                    branch.actions.forEachIndexed { i, a -> refNote(IssueTarget.Clause(index, EffectPart.STEP, i, b), storedReads(a)) }
+                }
+            }
+        }
+    }
+
+    /** 与える効果の中（受け取ったカードの効果として働く）。どれも与える処理 [target] で示す。 */
+    private fun grantedRefs(given: EffectClause, target: IssueTarget) {
+        if (!given.hasWork || given.actions.any { it is GrantEffectAction }) return
+        if (given.mode.isContinuous) {
+            given.conditions.forEach { refNote(target, conditionReads(it), "与える効果の【条件】：") }
+            given.actions.forEachIndexed { i, a -> refNote(target, inForceReads(a), "与える効果の${i + 1}つ目の処理：") }
+        } else {
+            given.actions.forEachIndexed { i, a -> refNote(target, storedReads(a), "与える効果の${i + 1}つ目の処理：") }
+        }
     }
 
     /** 永続の効果の範囲（[inForceStep]）に出した注意の数。 */
