@@ -58,7 +58,7 @@ internal class NeverHappensChecker(
             conflict(given.conditions)?.let { (a, b) ->
                 warn(
                     target, IssueCode.EVENTS_NEVER_TOGETHER,
-                    "与える効果の【条件】：" + conflictText(a, b) + "与える効果は決して発動しません。" + CONFLICT_FIX,
+                    "与える効果の【条件】：" + conflictText(a, b) + "与える効果は決して発動しません。" + conflictFix(a, b),
                     effectNeverRuns = true, inGranted = true
                 )
             }
@@ -123,6 +123,9 @@ internal class NeverHappensChecker(
                     !neverHolds(condition.cmp, condition.value, cap) -> null
                     neverHolds(condition.cmp, condition.value, cap = null) ->
                         "カードの枚数は0より少なくならないので、${what}は決して満たされません。"
+                    condition.zone == ZoneType.FIELD ->
+                        "フィールドに置けるカードは1人${cap}枚まで（モンスターゾーン${DeckRules.ZONE_COUNT}つと魔法・罠ゾーン" +
+                            "${DeckRules.ZONE_COUNT}つ）なので、${what}は決して満たされません。"
                     else -> "${condition.zone.label}は1人${cap}つなので、${what}は決して満たされません。"
                 }
             }
@@ -171,7 +174,7 @@ internal class NeverHappensChecker(
         val at = own.indexOfFirst { it === b }.takeIf { it >= 0 } ?: own.indexOfFirst { it === a }.takeIf { it >= 0 } ?: return
         warn(
             IssueTarget.Clause(index, EffectPart.CONDITION, at), IssueCode.EVENTS_NEVER_TOGETHER,
-            conflictText(a, b) + "この効果は決して発動しません。" + CONFLICT_FIX,
+            conflictText(a, b) + "この効果は決して発動しません。" + conflictFix(a, b),
             effectNeverRuns = true
         )
     }
@@ -184,7 +187,7 @@ internal class NeverHappensChecker(
         val at = effect.conditions.indexOfFirst { it === b }
         warn(
             IssueTarget.Common(EffectPart.CONDITION, at), IssueCode.EVENTS_NEVER_TOGETHER,
-            conflictText(a, b) + "この【条件】は共通なので、このカードの効果はどれも決して発動しません。" + CONFLICT_FIX,
+            conflictText(a, b) + "この【条件】は共通なので、このカードの効果はどれも決して発動しません。" + conflictFix(a, b),
             effectNeverRuns = true
         )
     }
@@ -216,9 +219,48 @@ internal class NeverHappensChecker(
         else -> null
     }
 
-    private fun conflictText(a: Condition, b: Condition): String =
-        "「〜した場合」が「かつ」で並んでいます（「${eventLabels(a)}」と「${eventLabels(b)}」）。" +
-            "1つの出来事が、種類の違う出来事に両方当てはまることは無いので、"
+    /**
+     * 食い違う2つの【条件】の理由の文（「〜ので、」で終わる）。召喚の出来事どうし（[summonPair]）は、遊ぶ人には特殊召喚も
+     * 「召喚・特殊召喚」なので、「種類の違う出来事」と言うと嘘に聞こえる。エンジンは、特殊召喚を「特殊召喚された」
+     * 「召喚・特殊召喚された」の2つの出来事として順に知らせ（GameEngine の特殊召喚・通常召喚の emit）、【条件】は1つの
+     * 出来事ずつ確かめる（matchesEvent は種類から比べる）ので、両方を「かつ」で求めると満たされない、と言う。
+     */
+    private fun conflictText(a: Condition, b: Condition): String {
+        val head = "「〜した場合」が「かつ」で並んでいます（「${eventLabels(a)}」と「${eventLabels(b)}」）。"
+        val parts = summonPair(a, b) ?: return head + "1つの出来事が、種類の違う出来事に両方当てはまることは無いので、"
+        val which = when (parts) {
+            setOf(GameEventType.SPECIAL_SUMMONED) -> "特殊召喚は「特殊召喚された」"
+            setOf(GameEventType.NORMAL_SUMMONED) -> "召喚は「召喚された」"
+            else -> "召喚・特殊召喚は「召喚された」か「特殊召喚された」"
+        }
+        return head + "${which}と「召喚・特殊召喚された」の2つの出来事として順に起き、効果は出来事を1つずつ確かめるので、" +
+            "両方を「かつ」で求めると、"
+    }
+
+    /** 食い違う2つの【条件】の直し方の文。 */
+    private fun conflictFix(a: Condition, b: Condition): String = when (summonPair(a, b)) {
+        null -> CONFLICT_FIX
+        setOf(GameEventType.SPECIAL_SUMMONED) ->
+            "特殊召喚のときだけなら「特殊召喚された場合」だけを、召喚のときも発動させるなら「召喚・特殊召喚された場合」だけを残してください。"
+        setOf(GameEventType.NORMAL_SUMMONED) ->
+            "召喚のときだけなら「召喚された場合」だけを、特殊召喚のときも発動させるなら「召喚・特殊召喚された場合」だけを残してください。"
+        else -> "「召喚・特殊召喚された場合」だけを残してください。"
+    }
+
+    /**
+     * 片方が「召喚・特殊召喚された」だけ、もう片方が「召喚された」「特殊召喚された」だけでできた【条件】なら、もう片方の
+     * 出来事の種類。そうでなければ null。
+     */
+    private fun summonPair(a: Condition, b: Condition): Set<GameEventType>? {
+        val ta = eventTypesOnly(a) ?: return null
+        val tb = eventTypesOnly(b) ?: return null
+        val parts = setOf(GameEventType.NORMAL_SUMMONED, GameEventType.SPECIAL_SUMMONED)
+        return when {
+            ta == setOf(GameEventType.SUMMONED) && tb.isNotEmpty() && tb.all { it in parts } -> tb
+            tb == setOf(GameEventType.SUMMONED) && ta.isNotEmpty() && ta.all { it in parts } -> ta
+            else -> null
+        }
+    }
 
     private fun eventLabels(condition: Condition): String =
         flatten(listOf(condition)).filterIsInstance<EventCondition>().joinToString("」か「") { it.event.label + "場合" }

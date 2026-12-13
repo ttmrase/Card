@@ -232,6 +232,66 @@ class NeverHappensTest {
     }
 
     @Test
+    fun `a summon trigger next to a special summon trigger says why in words a player knows, and the fix works`() = runBlocking {
+        // レビュー b5 F7：遊ぶ人には特殊召喚も「召喚・特殊召喚」なので、「種類の違う出来事」とだけ言うと嘘に聞こえる。
+        val both = monsterDef("二重の呼び声", EffectText(clauses = listOf(EffectClause(mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.SUMMONED, selfOnly = true), EventCondition(GameEventType.SPECIAL_SUMMONED, who = PlayerRef.BOTH)),
+            actions = listOf(hit)))))
+        val issue = assertWarns(coded(both, IssueCode.EVENTS_NEVER_TOGETHER), IssueTarget.Clause(0, EffectPart.CONDITION, 1), effectNeverRuns = true)
+        assertTrue(issue.message, issue.message.contains("特殊召喚は「特殊召喚された」と「召喚・特殊召喚された」の2つの出来事として順に起き"))
+        assertFalse(issue.message, issue.message.contains("種類の違う出来事"))
+        assertTrue(issue.message, issue.message.contains("「特殊召喚された場合」だけを"))
+        // 通常召喚の組み合わせも同じ言い方。召喚と特殊召喚の組み合わせ（本当に違う出来事）は、これまでどおり。
+        val normal = trigger("呼び声", EventCondition(GameEventType.SUMMONED, who = PlayerRef.SELF), EventCondition(GameEventType.NORMAL_SUMMONED, who = PlayerRef.SELF))
+        val normalMessage = coded(normal, IssueCode.EVENTS_NEVER_TOGETHER).single().message
+        assertTrue(normalMessage, normalMessage.contains("召喚は「召喚された」と「召喚・特殊召喚された」の2つの出来事"))
+        val apart = trigger("呼び声", EventCondition(GameEventType.NORMAL_SUMMONED, who = PlayerRef.SELF), EventCondition(GameEventType.SPECIAL_SUMMONED, who = PlayerRef.SELF))
+        val apartMessage = coded(apart, IssueCode.EVENTS_NEVER_TOGETHER).single().message
+        assertTrue(apartMessage, apartMessage.contains("種類の違う出来事"))
+
+        // エンジン：特殊召喚されても、2つを「かつ」で求める効果は発動しない。文のとおり「特殊召喚された」だけを残すと発動する。
+        val fixed = monsterDef("二重の呼び声", EffectText(clauses = listOf(EffectClause(mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.SPECIAL_SUMMONED, selfOnly = true)), actions = listOf(hit)))))
+        assertTrue(issues(fixed).none { it.code != null })
+        for ((def, expected) in listOf(both to 8000, fixed to 7900)) {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val b = state.players[1]
+            val card = inst(def)
+            a.hand += card
+            val call = inst(spellDef("呼び出し", EffectText(clauses = listOf(EffectClause(
+                actions = listOf(SpecialSummonAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, count = 1))))))))
+            a.hand += call
+            assertTrue(engine.activateCard(call, a))
+            assertTrue(a.monsters.any { it === card })
+            assertEquals(def.name, expected, b.life)
+        }
+    }
+
+    @Test
+    fun `a count over the field is told in cards a player can place, not 10 things`() = runBlocking {
+        // レビュー b5 F6：「フィールドは1人10つ」と読めていた。
+        val crowded = ignition(ZoneCountCondition(PlayerRef.SELF, ZoneType.FIELD, Cmp.GT, 10))
+        val issue = assertWarns(coded(crowded, IssueCode.CONDITION_NEVER_MET), IssueTarget.Clause(0, EffectPart.CONDITION, 0), effectNeverRuns = true)
+        assertFalse(issue.message, issue.message.contains("10つ"))
+        assertTrue(issue.message, issue.message.contains("フィールドに置けるカードは1人10枚まで（モンスターゾーン5つと魔法・罠ゾーン5つ）なので"))
+        // 10枚ちょうどは満たせる（注意しない）。11枚以上は、盤面を埋めても発動できない。
+        val full = ignition(ZoneCountCondition(PlayerRef.SELF, ZoneType.FIELD, Cmp.GE, 10))
+        assertTrue(issues(full).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(5) { plain("山札$it") }
+        val over = inst(crowded)
+        val exact = inst(full)
+        a.monsterZones[0] = over
+        a.monsterZones[1] = exact
+        repeat(3) { a.monsterZones[it + 2] = plain("兵$it") }
+        repeat(5) { setTrap(a, inst(spellDef("伏せ$it", EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1))))), CardKind.TRAP)), it) }
+        assertFalse(engine.isActivatable(over, a))
+        assertTrue(engine.activateCard(exact, a))
+    }
+
+    @Test
     fun `starter and golden library cards get none of these warnings`() {
         val seed = DefaultData.seed()
         val golden = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
