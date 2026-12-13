@@ -228,7 +228,7 @@ class GameEngine(
      */
     private val declinedInOperation = HashSet<String>()
 
-    private fun declineKey(inst: CardInstance, index: Int) = "${inst.uid}#$index"
+    private fun declineKey(inst: CardInstance, index: Int) = "${inst.uid}#${clauseKeyOf(inst, index)}"
 
     /**
      * いちばん外側の処理が始まるなら（発動の入れ子も誘発の途中でもない）、ここから新しい操作として数え直す。
@@ -964,15 +964,26 @@ class GameEngine(
         sources: List<Triple<CardInstance, PlayerState, EffectClause>>,
         target: CardInstance
     ): EffectText? {
-        val clauses = sources.flatMap { (source, owner, clause) ->
-            clause.actions
-                .filterIsInstance<GrantEffectAction>()
-                .filter { affects(it.scope, source, owner, target) }
-                .map { it.granted }
-                // 与えられた効果がさらに効果を与えることはできない。
-                .filter { given -> given.hasWork && given.actions.none { it is GrantEffectAction } }
-        }
+        val clauses = grantsWithKeys(sources, target).map { it.second }
         return if (clauses.isEmpty()) null else EffectText(clauses = clauses)
+    }
+
+    /**
+     * [sources] の永続効果によって [target] に与えられている効果と、それぞれの出どころの印（与えるカードの uid・その効果の
+     * 番号・付与の番号：[clauseKeyOf]）。並びは [effectOfNow] が自前の効果の後ろに足す順。
+     */
+    private fun grantsWithKeys(
+        sources: List<Triple<CardInstance, PlayerState, EffectClause>>,
+        target: CardInstance
+    ): List<Pair<String, EffectClause>> = sources.flatMap { (source, owner, clause) ->
+        val clauseIndex = source.card.effect?.clauses?.indexOfFirst { it === clause } ?: -1
+        clause.actions.mapIndexedNotNull { actionIndex, action ->
+            if (action !is GrantEffectAction || !affects(action.scope, source, owner, target)) return@mapIndexedNotNull null
+            val given = action.granted
+            // 与えられた効果がさらに効果を与えることはできない。
+            if (!given.hasWork || given.actions.any { it is GrantEffectAction }) return@mapIndexedNotNull null
+            "g:${source.uid}:$clauseIndex:$actionIndex" to given
+        }
     }
 
     /**
@@ -992,10 +1003,57 @@ class GameEngine(
     }
 
     /** [target] が今与えられている効果。 */
-    private fun grantedClauses(target: CardInstance): List<EffectClause> =
-        withoutRecursion(emptyList()) {
-            grantsFor(ownContinuous(), target)?.clauses.orEmpty()
+    private fun grantedClauses(target: CardInstance): List<EffectClause> = grantedWithKeys(target).map { it.second }
+
+    /** [target] が今与えられている効果と、その出どころの印（[grantsWithKeys]）。 */
+    private fun grantedWithKeys(target: CardInstance): List<Pair<String, EffectClause>> =
+        withoutRecursion(emptyList()) { grantsWithKeys(ownContinuous(), target) }
+
+    /**
+     * [inst] のいまの効果（[effectOf]）の [index] 番目を、与える効果が増えても消えても変わらない印で表したもの。自前の効果は
+     * その番号、与えられた効果は出どころ（与えるカード・その効果・付与の番号）。与えられた効果は自前の効果の後ろに並ぶので、
+     * 番号は与えるカードが場に出たり離れたりするとずれる。回数の【制限】・「発動しない」と答えた記録・フェイズの【強制】の
+     * 記録・誘発の順番は、番号ではなくこの印で覚える。番号で覚えていたので、先の与える効果が消えると、1ターンに1度の
+     * 与えられた効果がもう一度使え、与えられた誘発が、先の誘発が与えるカードを消したところで消えていた（レビュー b5 の F5-7）。
+     */
+    private fun clauseKeyOf(inst: CardInstance, index: Int): String {
+        val own = inst.card.effect?.clauses?.size ?: 0
+        if (index < own) return index.toString()
+        return grantedWithKeys(inst).getOrNull(index - own)?.first ?: index.toString()
+    }
+
+    /**
+     * [inst] の効果 [listed]（並べた時のもの）を順に見ていく間の、効果の番号の引き直し。並べた時の [slot] 番目の効果が、いまの
+     * 効果の何番目か（与える効果が消えていれば null）。自前の効果はそのまま、与えられた効果は印（[clauseKeyOf]）で引く。
+     * 印は、発動で盤面が変わったとき（[boardChanged]）だけ求め直す（1枚動くたびの出来事で、毎回求めると重い）。
+     */
+    private inner class ClauseSlots(private val inst: CardInstance, private val listed: EffectText) {
+        private var changed = false
+        private val own = inst.card.effect?.clauses?.size ?: 0
+        // 与えられた効果が1つまでなら、番号はずれない（消えれば、その番号に効果が無くなるだけ）。印は2つ以上のときだけ求める。
+        private val keys: List<String>? =
+            if (listed.clauses.size - own < 2) null else query { listed.clauses.indices.map { clauseKeyOf(inst, it) } }
+        private var current: List<String>? = keys
+
+        fun indexNow(slot: Int): Int? {
+            val listedKeys = keys ?: return slot
+            if (slot < own) return slot
+            val now = current ?: query {
+                effectOf(inst)?.clauses?.indices?.map { clauseKeyOf(inst, it) }.orEmpty()
+            }.also { current = it }
+            return now.indexOf(listedKeys[slot]).takeIf { it >= 0 }
         }
+
+        fun boardChanged() {
+            current = null
+            changed = true
+        }
+
+        /** いまの効果。並べてから何も発動していなければ、並べた時のもの（求め直さない：与えられた効果を求めるのは重い）。 */
+        fun effectNow(): EffectText? = if (changed) effectOf(inst) else listed
+    }
+
+
 
     /** 永続の効果の [scope] に [target] が入っているか。 */
     private fun affects(
@@ -4218,7 +4276,7 @@ class GameEngine(
      */
     private val phaseMandatoryFired = mutableSetOf<String>()
 
-    private fun phaseMandatoryKey(inst: CardInstance, index: Int) = "${inst.uid}#$index@${state.phase}"
+    private fun phaseMandatoryKey(inst: CardInstance, index: Int) = "${inst.uid}#${clauseKeyOf(inst, index)}@${state.phase}"
 
     private fun phaseMandatoryReady(inst: CardInstance, index: Int, controller: PlayerState): Boolean =
         query { gate(inst, index, controller, GateEntry.PHASE) == null }
@@ -4243,7 +4301,8 @@ class GameEngine(
                         ?: inst.card.categoryIds.sorted().joinToString("+")
                     )
         }
-        return if (clauseIndex == null) scopePart else "$scopePart#$clauseIndex"
+        // 効果ごとの枠は、効果の印で分ける（与えられた効果の番号は、与える効果が増減するとずれる：[clauseKeyOf]）。
+        return if (clauseIndex == null) scopePart else "$scopePart#${clauseKeyOf(inst, clauseIndex)}"
     }
 
     /** 効果番号より前に書いた制限の枠。適用範囲の指定によって分かれる。 */
@@ -4312,8 +4371,9 @@ class GameEngine(
             if (limit.applies != LimitApplies.ONLY_ONE_KIND) return@any false
             if (!limit.coversClause(clauseIndex)) return@any false
             val key = cardWideLimitKey(limit, inst, clauseIndex)
+            val mine = clauseKeyOf(inst, clauseIndex)
             controller.activationsThisTurn.any {
-                key in it.limitKeys && it.clauseIndex != clauseIndex
+                key in it.limitKeys && it.clauseKey != mine
             }
         }
     }
@@ -4329,7 +4389,8 @@ class GameEngine(
                 cardName = inst.card.name,
                 categoryIds = inst.card.categoryIds,
                 clauseIndex = clauseIndex,
-                limitKeys = applicableLimits(inst, clauseIndex).map { it.first }
+                limitKeys = applicableLimits(inst, clauseIndex).map { it.first },
+                clauseKey = clauseKeyOf(inst, clauseIndex)
             )
         )
     }
@@ -5994,12 +6055,18 @@ class GameEngine(
                 // いま働く永続効果を求め直していた）。
                 val hint = grants ?: grantHint(event.type).also { grants = it }
                 if (!mayTriggerOn(inst, event.type, hint)) continue
-                val effect = effectOf(inst) ?: continue
-                for (index in effect.clauses.indices) {
+                val listed = effectOf(inst) ?: continue
+                // 与えられた効果は印で順に見る（[clauseKeyOf]）。前の効果が与える効果を増やしたり消したりすると、番号がずれる。
+                // 自前の効果は前に並ぶので、番号のまま。
+                val slots = ClauseSlots(inst, listed)
+                for (slot in listed.clauses.indices) {
                     if (state.finished || state.turn != turn) return
                     // 前の効果（同じカードの別の番号も）が、このカードを動かしたなら、もう答えない。
                     if (!stillThere()) break
-                    val clause = effect.clauses[index]
+                    // 与える効果が消えていれば、その与えられた効果はもう無い。
+                    val index = slots.indexNow(slot) ?: continue
+                    val effect = slots.effectNow() ?: break
+                    val clause = effect.clauses.getOrNull(index) ?: continue
                     // この操作の中で一度「発動しない」と答えた任意の効果は、もう聞かない（[declinedInOperation]）。
                     val optional = clause.mode == ActivationMode.OPTIONAL
                     if (optional && declineKey(inst, index) in declinedInOperation) continue
@@ -6032,8 +6099,9 @@ class GameEngine(
                         lastKnown = leftFrom(inst, effectiveLocations(effect, index), event) ||
                             summonedSelf(inst, effectiveLocations(effect, index), event)
                     )
-                    // 発動で盤面が変わった（効果を与えるカードが出た・消えた）かもしれない。下調べを作り直す。
+                    // 発動で盤面が変わった（効果を与えるカードが出た・消えた）かもしれない。下調べと効果の番号を作り直す。
                     grants = null
+                    slots.boardChanged()
                 }
             }
         }
@@ -7198,14 +7266,18 @@ class GameEngine(
             player.monsters + player.spellsAndTraps + player.hand + player.graveyard + player.banished
             ).toList()
         for (inst in cards) {
-            val effect = effectOf(inst) ?: continue
-            for (index in effect.clauses.indices) {
+            val listed = effectOf(inst) ?: continue
+            // 与えられた効果は印で順に見る（[ClauseSlots]。前の効果が与える効果を増減させると、番号がずれる）。
+            val slots = ClauseSlots(inst, listed)
+            for (slot in listed.clauses.indices) {
                 if (!samePhase()) return
                 // 前の効果で動いたカードもあるので、1つずつその場で確かめる。
                 if (locate(inst)?.player !== player) break
+                val index = slots.indexNow(slot) ?: continue
                 if (!phaseMandatoryReady(inst, index, player)) continue
                 phaseMandatoryFired += phaseMandatoryKey(inst, index)
                 activateClause(inst, index, player, cancellable = false)
+                slots.boardChanged()
             }
         }
     }
