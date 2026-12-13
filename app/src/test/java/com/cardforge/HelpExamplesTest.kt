@@ -16,8 +16,20 @@ import com.cardforge.model.EffectText
 import com.cardforge.model.Phase
 import com.cardforge.model.PlayerRef
 import com.cardforge.model.newId
+import com.cardforge.model.ActivateCardAction
+import com.cardforge.model.CardScope
+import com.cardforge.model.EventCondition
+import com.cardforge.model.GameEventType
+import com.cardforge.model.KindFilter
+import com.cardforge.model.MillAction
+import com.cardforge.model.PhaseCondition
+import com.cardforge.model.SelectionMode
+import com.cardforge.model.SpecialSummonAction
+import com.cardforge.model.ZoneType
+import com.cardforge.game.PromptPurpose
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.HelpExamples
+import com.cardforge.ui.HelpRules
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -187,5 +199,144 @@ class HelpExamplesTest {
             sequential.contains(joint(HelpExamples.SEQUENTIAL_STEPS))
         )
         assertFalse("the linked form must not read as the sequential one", linked.contains(joint(HelpExamples.SEQUENTIAL_STEPS)))
+    }
+
+    // -- レビュー b6 の H-1〜H-3：遊び方の文（HelpRules）が言っている決まり ------------------------------------
+
+    private fun quickSpell(name: String) = CardInstance(
+        newId(),
+        CardDef(
+            id = newId(), name = name, kind = CardKind.SPELL,
+            effect = EffectText(clauses = listOf(EffectClause(quick = true, actions = listOf(DamageAction(PlayerRef.OPPONENT, 500)))))
+        )
+    ).also { it.ownerIndex = 0 }
+
+    @Test
+    fun aQuickSpellInTheHandAnswersInTheOpponentsTurnButASetOneDoesNot() {
+        // 「魔法と罠」と「発動できないときは」の文（H-2）。
+        assertTrue(HelpRules.SPELL_TIMING.startsWith("ふつうは"))
+        assertTrue(HelpRules.QUICK_SPELL_IN_HAND.contains("手札にあれば、相手のターンにも応答として発動できる"))
+        assertTrue(HelpRules.SET_SPELL_NO_RESPONSE.contains("伏せた魔法は、【誘発即時】の効果でも、相手の行動への応答には使えない"))
+        val (state, engine) = game()
+        val a = state.players[0]
+        val inHand = quickSpell("早撃ち").also { a.hand += it }
+        val set = quickSpell("伏せた早撃ち").also { it.faceDown = true; it.setOnTurn = 1; a.spellTrapZones[0] = it }
+        // B のメインフェイズ1。A は手札の魔法でだけ応答できる。
+        state.turnPlayerIndex = 1
+        val respondable = engine.respondableCards(a)
+        assertTrue("from the hand", inHand in respondable)
+        assertFalse("set", set in respondable)
+        // 自分のメインフェイズには、伏せた魔法も発動できる。
+        state.turnPlayerIndex = 0
+        assertTrue(engine.isActivatable(set, a))
+    }
+
+    @Test
+    fun aMonstersQuickEffectIsUsableInTheOpponentsTurnAndAPlainOneIsNot() {
+        // 「発動できないときは」：自分で発動する効果は自分のメインフェイズだけ。【誘発即時】は相手のターンにも（H-2）。
+        assertTrue(HelpRules.MAIN_PHASE_ONLY.contains("【誘発即時】の効果は、相手のターンにも使える"))
+        val (state, engine) = game()
+        val a = state.players[0]
+        val plain = drawer().also { a.monsterZones[0] = it }
+        val quick = CardInstance(newId(), plain.card.copy(id = newId(), name = "早い引き手",
+            effect = EffectText(clauses = listOf(EffectClause(quick = true, actions = listOf(DrawAction(PlayerRef.SELF, 1))))))).also { a.monsterZones[1] = it }
+        state.turnPlayerIndex = 1
+        assertTrue(engine.isActivatable(quick, a))
+        assertFalse(engine.isActivatable(plain, a))
+    }
+
+    @Test
+    fun aMandatoryEffectWithAPhaseConditionFiresByItselfAtEachMatchingPhaseAndIsNotUsedByHand() = runBlocking {
+        // 「効果がいつ働くか」のただし書きと、フェイズの【強制】（H-1）。
+        assertTrue(HelpRules.MANDATORY_NO_MARK.contains("【条件】に「〜した場合」もフェイズも書いていないもの"))
+        assertTrue(HelpRules.MANDATORY_PHASE.contains("【条件】に合うフェイズになるたびに、自動で1回発動する"))
+        assertTrue(HelpRules.MANDATORY_PHASE_NOT_BY_HAND.contains("自分からは発動できず、応答にも使えない"))
+        fun keeper(side: PlayerRef?) = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "時の番人", kind = CardKind.MONSTER, level = 4, atk = 1000, def = 1000,
+                effect = EffectText(clauses = listOf(EffectClause(
+                    mode = ActivationMode.MANDATORY,
+                    conditions = listOf(PhaseCondition(listOf(Phase.MAIN1, Phase.END), who = side)),
+                    actions = listOf(DamageAction(PlayerRef.OPPONENT, 300))
+                )))
+            )
+        ).also { it.ownerIndex = 0 }
+        val both = keeper(null)
+        val text = EffectTextRenderer.render(both.card, library.master)
+        assertTrue("no mark in [$text]", listOf("【強制】", "【任意】", "【誘発即時】").none { it in text })
+
+        for ((side, expected) in listOf<Pair<PlayerRef?, Int>>(null to 3, PlayerRef.SELF to 1)) {
+            val (state, engine) = game(Phase.MAIN1)
+            val a = state.players[0]
+            val b = state.players[1]
+            repeat(5) { b.deck += starter("岩石の門番") }
+            val card = keeper(side).also { a.monsterZones[0] = it }
+            // 自分のメインフェイズ1でも、手では発動できない。相手のメインフェイズ1でも、応答には出てこない。
+            assertTrue(engine.activatableClauses(card, a).isEmpty())
+            state.turnPlayerIndex = 1
+            assertFalse(card in engine.respondableCards(a))
+            state.turnPlayerIndex = 0
+            // A のエンドフェイズ、B のメインフェイズ1、B のエンドフェイズへ進める（【条件】が「自分のターン」なら A のだけ）。
+            var guard = 0
+            while (!(state.turnPlayerIndex == 1 && state.phase == Phase.END) && !state.finished && guard++ < 20) engine.advancePhase()
+            assertEquals("$side: fired ${(8000 - b.life) / 300} times", 8000 - 300 * expected, b.life)
+        }
+    }
+
+    @Test
+    fun cardsAnEarlierStepDrewAreNotCountedWhenDecidingWhetherAnEffectCanBeActivated() {
+        // 「効果の文の組み立て」（H-3、y2 契約 14.2 の1）。
+        assertTrue(HelpRules.HIDDEN_MOVES_NOT_COUNTED.contains("前の処理でデッキから引いたカードや、デッキから墓地へ送ったカードは"))
+        assertTrue(HelpRules.HIDDEN_MOVES_EXAMPLE.contains("引く前から手札にモンスターがいるときだけ発動できる"))
+        val (state, engine) = game()
+        val a = state.players[0]
+        // A のデッキの一番上はモンスター（岩石の門番）。
+        val call = CardInstance(newId(), CardDef(id = newId(), name = "呼び込み", kind = CardKind.SPELL, effect = EffectText(clauses = listOf(
+            EffectClause(linkedSteps = listOf(0, 1), actions = listOf(
+                DrawAction(PlayerRef.SELF, 1),
+                SpecialSummonAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.MONSTER)), count = 1))
+            ))
+        )))).also { it.ownerIndex = 0 }
+        a.hand += call
+        assertEquals(CardKind.MONSTER, a.deck.first().card.kind)
+        assertFalse("the monster it would draw does not count", call in engine.activatableCards(a))
+        a.hand += starter("岩石の門番")
+        assertTrue("a monster already in the hand does", call in engine.activatableCards(a))
+    }
+
+    @Test
+    fun anOptionalTriggerDeclinedOnceIsNotAskedAgainInTheSameOperation() = runBlocking {
+        // 「効果の種類」の【任意】（H-3、y2 契約 12.2 の4）。
+        assertTrue(HelpRules.OPTIONAL_DECLINED.contains("一度断ると、その操作の中ではもう聞かれない"))
+        val ui = Scripted().also { it.yes = { asked -> asked.info.purpose != PromptPurpose.OPTIONAL_TRIGGER } }
+        val (state, engine) = scriptedGame(ui)
+        val a = state.players[0]
+        repeat(5) { a.deck += testCard("山札$it", CardKind.MONSTER).also { c -> c.ownerIndex = 0 } }
+        val watcher = testCard("墓の見張り", CardKind.MONSTER, EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.OPTIONAL,
+            conditions = listOf(EventCondition(GameEventType.SENT_TO_GRAVEYARD, who = PlayerRef.SELF)),
+            actions = listOf(DrawAction(PlayerRef.SELF, 1))
+        )))).also { it.ownerIndex = 0; a.monsterZones[0] = it }
+        // 3枚を墓地へ送る魔法（魔法そのものも、あとで墓地へ行く）。墓地へ送られる出来事は何度も起きる。
+        val mill = testSpell("三枚落とし", MillAction(PlayerRef.SELF, 3)).also { it.ownerIndex = 0; a.hand += it }
+        assertTrue(engine.activateCard(mill, a))
+        assertTrue("cards went to the graveyard: ${a.graveyard.size}", a.graveyard.size >= 4)
+        assertEquals("asked once, declined, never asked again", 1, ui.of(PromptPurpose.OPTIONAL_TRIGGER).count { it.playerIndex == 0 })
+        assertTrue(watcher in a.monsters)
+    }
+
+    @Test
+    fun oneOperationActivatesAtMost32Effects() = runBlocking {
+        // 「発動できないときは」（H-3、y2 契約 11.2 の1・13.2 の5）。ActivationBudgetTest と同じ盤面。
+        assertTrue(HelpRules.PER_OPERATION.contains("合わせて32回まで"))
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        repeat(40) { a.hand += testSpell("小さな火$it", DamageAction(PlayerRef.OPPONENT, 1)).also { s -> s.ownerIndex = 0 } }
+        val all = testSpell("全部発動", ActivateCardAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND,
+            filters = listOf(KindFilter(CardKind.SPELL)), selection = SelectionMode.ALL))).also { it.ownerIndex = 0; a.hand += it }
+        assertTrue(engine.activateCard(all, a))
+        assertEquals(32, 8000 - b.life)
     }
 }
