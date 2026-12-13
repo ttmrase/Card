@@ -2076,9 +2076,12 @@ class GameEngine(
         val n = minOf(want, pool.size)
         if (n <= 0) return rest(emptyList())
         if (scope.selection == SelectionMode.RANDOM) {
-            val worst = worstRandomPick(pool, n, controller)
-            val outcomes = randomOutcomes(pool, n, controller, excluding) ?: listOf(worst)
-            return branches(outcomes, all = true, fallback = worst) { picked -> show(picked) }
+            // 1つずつ確かめられないときは、いちばん悪そうな取り方を、自分のデッキのカードを身代わりにして見る。
+            val worst = worstRandomPick(pool, n, controller) to true
+            val outcomes = randomOutcomes(pool, n, controller, excluding)?.map { it to false } ?: listOf(worst)
+            return branches(outcomes, all = true, fallback = worst) { (picked, blindly) ->
+                show(if (blindly) picked.map { if (pickedBlindly(it)) standInFor(it) else it } else picked)
+            }
         }
         val options: List<List<CardInstance>> =
             // 「〜まで」は1枚以上（[reveal]）。
@@ -2103,16 +2106,24 @@ class GameEngine(
         val avail = step.pool.filter { c -> reserved.none { it === c } }
         val want = if (step.upTo) minOf(step.count, avail.size) else step.need
         if (avail.size < want) return false
+        fun take(picked: List<CardInstance>, blindly: Boolean = false) = estimateMove {
+            picked.forEach { estimateMoveCard(it, step.destination, controller, blind = blindly && pickedBlindly(it), source = excluding) }
+        }
         val worst = worstRandomPick(avail, want, controller)
-        val outcomes = randomOutcomes(avail, want, controller, excluding) ?: listOf(worst)
-        fun take(picked: List<CardInstance>) = estimateMove {
-            picked.forEach { estimateMoveCard(it, step.destination, controller, blind = pickedBlindly(it), source = excluding) }
+        val outcomes = randomOutcomes(avail, want, controller, excluding)
+        if (outcomes == null) {
+            take(worst, blindly = true)
+            return rest(then)
         }
         // 取り方が1つなら、その盤面のまま続ける（後のコストを払えなければ、払えない）。いくつもあれば、取り方ごとに、取る
         // 写しと、後のコストを払えるかを確かめる写し。開けなければ（決まり B）、いちばん悪そうな取り方だけを、確かめずに
         // 取って見る（後のコストを払えなければ、払えないことになる：発動を出しすぎない側）。
-        if (outcomes.size == 1 || !takeCopies(2 * outcomes.size)) {
-            take(if (outcomes.size == 1) outcomes[0] else worst)
+        if (outcomes.size == 1) {
+            take(outcomes[0])
+            return rest(then)
+        }
+        if (!takeCopies(2 * outcomes.size)) {
+            take(worst, blindly = true)
             return rest(then)
         }
         var payable = false
@@ -4287,8 +4298,9 @@ class GameEngine(
     private fun inDeck(card: CardInstance): Boolean = locate(card)?.zone == ZoneType.DECK
 
     /**
-     * ランダムに取ったとき、身代わりにして動かすカード：自分のデッキのカード（どれになるか分からない）。見えないカードは
-     * 見えないカードのまま動かす。
+     * ランダムな取り方を1つずつ確かめられないとき（取り方が [MAX_RANDOM_OUTCOMES] より多い、写しの上限：決まり B）に、
+     * いちばん悪そうな取り方（[worstRandomPick]）で身代わりにして動かすカード：自分のデッキのカード（どれになるかを
+     * 確かめていない）。見えないカードは見えないカードのまま動かす。
      */
     private fun pickedBlindly(card: CardInstance): Boolean = inDeck(card) && !isBlind(card)
 
@@ -4494,15 +4506,12 @@ class GameEngine(
     private val MAX_RANDOM_OUTCOMES = 12
 
     /**
-     * ランダムに取るとき、どれを取るかを見積もりが区別しないカード：中身の分からないカード（[unknownCard]）と、デッキの
-     * カード（自分のデッキは、取ったカードを身代わりにする：[pickedBlindly]）。
-     */
-    private fun randomBlind(card: CardInstance): Boolean = unknownCard(card) || inDeck(card)
-
-    /**
      * [pool] からランダムに [want] 枚を取る取り方（見積もりは、どれでも通ることを求める）。入れ替えても見積もりの変わらない
-     * カードは1つにまとめる：何のカードか分からないもの（[randomBlind]：同じプレイヤーの同じ領域）と、
-     * 手札・墓地・除外ゾーンにある同じカード（カウンターも無く、「直前に扱ったカード」などで指されていないもの）。
+     * カードは1つにまとめる：何のカードか分からないもの（[unknownCard]：同じプレイヤーの同じ領域）と、
+     * 手札・デッキ・墓地・除外ゾーンにある同じカード（カウンターも無く、「直前に扱ったカード」などで指されていないもの）。
+     * 自分のデッキは、何が入っているかを知っている（並びだけ知らない）ので、違うカードごとに1つの取り方になる。
+     * それまでは自分のデッキの全部を1つにまとめ、決まった1枚で見ていたので、「デッキからランダムに1枚墓地へ送り、
+     * そのレベルの数だけドローする」が、レベルの高いカードでデッキが尽きる場合を見ずに一覧に出ていた（F7-2）。
      * 取り方が [MAX_RANDOM_OUTCOMES] より多ければ null。
      */
     private fun randomOutcomes(pool: List<CardInstance>, want: Int, controller: PlayerState, source: CardInstance?): List<List<CardInstance>>? {
@@ -4517,7 +4526,7 @@ class GameEngine(
         for (card in pool) {
             val loc = locate(card)
             val key: Any = when {
-                randomBlind(card) -> listOf("blind", loc?.player?.index, loc?.zone)
+                unknownCard(card) -> listOf("blind", loc?.player?.index, loc?.zone)
                 loc == null || card in named || card.counters.isNotEmpty() ||
                     loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE -> card
                 else -> listOf("same", loc.player.index, loc.zone, card.card.id, card.card.name)
@@ -4545,12 +4554,13 @@ class GameEngine(
     }
 
     /**
-     * 取り方が多すぎるときの、いちばん悪そうな取り方：デッキと何のカードか分からないものから、次に手札から取る（後のドロー・
-     * 捨てる分を残すとは見込まない）。
+     * 取り方が多すぎるとき（写しの上限に届いたときも）の、いちばん悪そうな取り方：デッキと何のカードか分からないものから、
+     * 次に手札から取る（後のドロー・捨てる分を残すとは見込まない）。自分のデッキから取るカードは身代わりにして動かす
+     * （[pickedBlindly]：何にも当てはまらず、レベルはデッキでいちばん高いもの）。
      */
     private fun worstRandomPick(pool: List<CardInstance>, want: Int, controller: PlayerState): List<CardInstance> {
         fun rank(card: CardInstance) = when {
-            randomBlind(card) -> 0
+            unknownCard(card) || inDeck(card) -> 0
             locate(card)?.zone == ZoneType.HAND -> 1
             else -> 2
         }
@@ -4559,21 +4569,23 @@ class GameEngine(
 
     /**
      * ランダムに [want] 枚を [pool] から取る手順の見積もり。取り方が1つなら [apply] して [Done]、いくつもあれば
-     * それぞれを続きと一緒に見る [AllOf]。[apply] が false なら最後まで処理できない（null）。
+     * それぞれを続きと一緒に見る [AllOf]。[apply] が false なら最後まで処理できない（null）。1つずつ確かめられない
+     * ときは、いちばん悪そうな取り方を、自分のデッキのカードを身代わりにして（[apply] の2つ目が true）見る。
      */
     private fun estimateRandom(
         pool: List<CardInstance>,
         want: Int,
         controller: PlayerState,
         source: CardInstance?,
-        apply: (List<CardInstance>) -> Boolean
+        apply: (picked: List<CardInstance>, blindly: Boolean) -> Boolean
     ): EstimateStep? {
         val worst = worstRandomPick(pool, want, controller)
-        val outcomes = randomOutcomes(pool, want, controller, source) ?: listOf(worst)
-        if (outcomes.size == 1) return if (apply(outcomes[0])) EstimateStep.Done else null
+        val outcomes = randomOutcomes(pool, want, controller, source)
+            ?: return if (apply(worst, true)) EstimateStep.Done else null
+        if (outcomes.size == 1) return if (apply(outcomes[0], false)) EstimateStep.Done else null
         return EstimateStep.AllOf(
-            outcomes.map { picked -> { rest: () -> Boolean -> apply(picked) && rest() } },
-            fallback = { rest -> apply(worst) && rest() }
+            outcomes.map { picked -> { rest: () -> Boolean -> apply(picked, false) && rest() } },
+            fallback = { rest -> apply(worst, true) && rest() }
         )
     }
 
@@ -4737,11 +4749,12 @@ class GameEngine(
                 // 出す数だけ、出す側のモンスターゾーンの空きが要る（儀式で、空きが無いのにライフを払って何も出さない、を起こさない）。
                 if (needed > destination.freeMonsterZones().size) return null
                 if (!move) return EstimateStep.Done
-                fun summon(picked: List<CardInstance>): Boolean {
+                fun summon(picked: List<CardInstance>, blindly: Boolean = false): Boolean {
                     estimateMove {
                         val summoned = mutableListOf<CardInstance>()
-                        picked.forEach { target ->
+                        picked.forEach { card ->
                             val zone = destination.freeMonsterZones().firstOrNull() ?: return@forEach
+                            val target = if (blindly && pickedBlindly(card)) standInFor(card) else card
                             val from = putIntoMonsterZone(target, destination, zone, source)
                             summoned += target
                             estimateEvents(listOf(
@@ -4831,7 +4844,8 @@ class GameEngine(
                 val scope = if (action is AddCounterAction) action.scope else (action as RemoveCounterAction).scope
                 val pool = candidates(scope, controller, source).filter { canHandle(action, it, controller) }
                 val handled = handledCount(scope, pool.size, controller, source)
-                fun apply(picked: List<CardInstance>): Boolean {
+                // 乗せる・取り除くのは場のカードだけ（[canHandle]）：デッキのカードを身代わりにすることは無い。
+                fun apply(picked: List<CardInstance>, @Suppress("UNUSED_PARAMETER") blindly: Boolean = false): Boolean {
                     // 乗せる数は、この処理で扱ったカードを覚え直す前に決める（[applyAction] と同じ）。
                     val amount = when (action) {
                         is AddCounterAction -> count(action.amountSpec)
@@ -4858,14 +4872,13 @@ class GameEngine(
                 val pool = revealPool(scope, controller, source, forCost = false)
                 val all = scope.selfOnly || scope.selection == SelectionMode.ALL
                 val n = minOf(if (all) pool.size else effectiveCount(scope, controller, source), pool.size)
-                val random = scope.selection == SelectionMode.RANDOM
-                fun show(picked: List<CardInstance>): Boolean {
+                fun show(picked: List<CardInstance>, blindly: Boolean = false): Boolean {
                     // 見せるカードが無ければ、「直前に扱ったカード」は変わらない（[reveal]）。
                     if (picked.isEmpty()) return true
                     estimateMove {
                         // 見えないカード（相手の手札など）は、見せたあとも見えないカードのまま（[Knowledge]）。ランダムに見せる
-                        // 自分のデッキのカードは、どれになるか分からないので身代わり（動かす手順と同じ：[estimatePicked]）。
-                        val shown = picked.map { if (random && pickedBlindly(it)) standInFor(it) else it }
+                        // 自分のデッキのカードは、違うカードごとに確かめる。確かめられないときだけ身代わり（動かす手順と同じ）。
+                        val shown = picked.map { if (blindly && pickedBlindly(it)) standInFor(it) else it }
                         when (action.duration) {
                             RevealDuration.MOMENT -> Unit
                             RevealDuration.TURN -> shown.forEach { it.revealedUntilTurn = maxOf(it.revealedUntilTurn, state.turn) }
@@ -4931,27 +4944,29 @@ class GameEngine(
         // ランダムに取るカードは、どれを取っても通ることを求める（[estimateRandom]）。取ったカードがデッキのものなら、
         // 何のカードかは分からない（着いた先で身代わり）。
         if (scope.selection == SelectionMode.RANDOM) {
-            return estimateRandom(pool, handled, controller, source) { picked -> estimatePicked(action, picked, controller, source, random = true) }
+            return estimateRandom(pool, handled, controller, source) { picked, blindly ->
+                estimatePicked(action, picked, controller, source, blindly = blindly)
+            }
         }
         // 選ぶ順は [estimateOrder]（デッキ・見えないカードは並びや中身で選ばない）。何のカードか分からないものは、
         // 着いた先で身代わりになる（[estimateMoveCard]）。
-        estimatePicked(action, estimateOrder(pool, controller).take(handled), controller, source, random = false)
+        estimatePicked(action, estimateOrder(pool, controller).take(handled), controller, source, blindly = false)
         return EstimateStep.Done
     }
 
     /**
      * 対象を取る手順 [action] で取ったカード [picked] を、見積もりの盤面で処理する（[applyAction] と同じ変え方・同じ
-     * 「直前に扱ったカード」）。[random] なら、自分のデッキのカードは身代わりにして動かす（[pickedBlindly]）。見えない
-     * カードは、表にしても動かしても見えないカードのまま（[Knowledge]）。
+     * 「直前に扱ったカード」）。[blindly] なら（ランダムな取り方を1つずつ確かめられなかった）、自分のデッキのカードは
+     * 身代わりにして動かす（[pickedBlindly]）。見えないカードは、表にしても動かしても見えないカードのまま（[Knowledge]）。
      */
     private fun estimatePicked(
         action: Action,
         picked: List<CardInstance>,
         controller: PlayerState,
         source: CardInstance?,
-        random: Boolean
+        blindly: Boolean
     ): Boolean {
-        fun blind(card: CardInstance) = random && pickedBlindly(card)
+        fun blind(card: CardInstance) = blindly && pickedBlindly(card)
         fun move(to: MoveDestination) {
             lastAffected = picked.map { estimateMoveCard(it, to, controller, blind(it), source) }
         }
