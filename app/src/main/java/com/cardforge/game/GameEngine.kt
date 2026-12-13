@@ -2170,7 +2170,13 @@ class GameEngine(
             if (outer != null) outer += held else held.forEach { it() }
             // コストの出来事の原因は、そのコストを払った効果。
             if (heldEvents.isNotEmpty()) {
+                // 払えたなら、次に処理するのはこの効果。コストの出来事への誘発（「見せた場合」「捨てられた場合」）が扱ったカードで、
+                // この効果の「直前に扱ったカード」（見せたカード：[payCostsShown]）を書き換えない。払っている最中の出来事は
+                // [dispatch] が守っていたが、見せた出来事も払い終えてから起こすようにした（F5-8）ので、守られずに書き換わり、
+                // 「見せたカードを特殊召喚する」が、誘発の破壊した相手のモンスターを相手の墓地から出していた（レビュー b5 の F6-4）。
+                val handled = lastHandled
                 withCause(EventCause.EFFECT, controller.index, excluding) { emit(*heldEvents.toTypedArray()) }
+                if (outcome == CostOutcome.PAID) lastHandled = handled
             }
         }
         return outcome
