@@ -199,7 +199,15 @@ enum class IssueCode(val neverWorks: Boolean) {
      * （GameEngine resolvingCards）ので、この処理は決して何もしない。ほかのカードに効果を与えられると発動できる道が増えるので、
      * [CardIssue.effectNeverRuns] は付けない（ほかに発動できる効果が無いなら、文で「発動できません」と言う）。
      */
-    ACTIVATE_SELF(true)
+    ACTIVATE_SELF(true),
+
+    /**
+     * 【条件】の「〜が存在する」が、相手の手札・デッキのカードを中身（種類・属性・レベル・名前など）で数える
+     * （CardEngineRules.kt の HiddenReadChecker）。発動できるかを決めるとき（決まり K）、エンジンは相手の手札・デッキの
+     * カードの中身を、公開されているものしか読まない。公開されれば満たせるので、[neverWorks] は false（何が起きるかは
+     * 文で言う）。
+     */
+    HIDDEN_CONDITION(false)
 }
 
 /** 確認で見つかった1つの問題。 */
@@ -310,6 +318,7 @@ private class CardChecker(
             EngineReliedChecker(card, it, issues).run()
             NeverHappensChecker(card, it, issues).run()
             EventCardChecker(card, it, issues).run()
+            HiddenReadChecker(card, it, issues).run()
         }
         checkTextOverride()
     }

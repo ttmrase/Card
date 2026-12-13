@@ -114,7 +114,13 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
     /** 見張りが効くことの確かめ（わざと間違った言い分）：このカードの効果は、ほかのカードを決して発動させない。 */
     var controlActivatesNothing = false
 
-    val codes = issues.filter { it.neverWorks || it.code == IssueCode.EVENT_CARD_OUTSIDE_TRIGGER }.map { it.code!! }
+    /**
+     * b13：相手の手札・デッキのカードを中身で読む【条件】（[IssueCode.HIDDEN_CONDITION]、[hiddenReadClaims]）。そのカードが
+     * 公開されていない間（「無い」なら、公開されていないカードがある間）、その効果は発動できる一覧に入らず、発動の記録も付かない。
+     */
+    val hiddenGate = ArrayList<HiddenGate>()
+
+    val codes = issues.filter { it.neverWorks || it.code in NOTE_CODES }.map { it.code!! }
 
     init {
         val effect = card.effect
@@ -197,6 +203,8 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
                 }
             }
         }
+        // b13：相手の手札・デッキのカードを中身で読む【条件】（注意と同じ調べ方：[hiddenReadClaims]）。
+        if (issues.any { it.code == IssueCode.HIDDEN_CONDITION }) hiddenGate += hiddenReadClaims(card).gate
         // b11：自分では決して発動できない効果（注意と同じ調べ方：[ownActivationBlocks]）。
         if (effect != null && issues.any { it.code == IssueCode.EVENT_CARD_OUTSIDE_TRIGGER || it.code == IssueCode.ACTIVATE_SELF }) {
             val blocks = ownActivationBlocks(card)
@@ -214,7 +222,7 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
         get() = neverActivated.size + neverGiven.size + givenNeverActivated.size + (if (noReplacement) 1 else 0) +
             (if (fieldOrOwnOnly) 1 else 0) + neverActivatableAtRest.size + (if (neverResponds) 1 else 0) +
             (if (neverCardActivatableAtRest) 1 else 0) + neverActivatedUngiven.size + neverActivatableAtRestUngiven.size +
-            (if (activatesNothingItself) 1 else 0) + (if (controlActivatesNothing) 1 else 0)
+            (if (activatesNothingItself) 1 else 0) + (if (controlActivatesNothing) 1 else 0) + hiddenGate.size
 
     private companion object {
         /**
@@ -225,6 +233,9 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
         val WATCHED_STEP_CODES = setOf(
             IssueCode.OFF_FIELD_TARGET, IssueCode.ACTIVATE_OTHERS_CARD, IssueCode.DESTROY_UNREACHABLE, IssueCode.SET_MONSTER
         )
+
+        /** 「決して」ではないが、対戦で確かめる言い分を持つ添え書き。 */
+        val NOTE_CODES = setOf(IssueCode.EVENT_CARD_OUTSIDE_TRIGGER, IssueCode.HIDDEN_CONDITION)
 
         val ON_ACTIVATION_DEAD_CODES = setOf(
             IssueCode.OFF_FIELD_TARGET, IssueCode.ACTIVATE_OTHERS_CARD,
@@ -346,6 +357,9 @@ internal fun runNeverWorksSoundness(
             appendLine("b11 claims (cards): event card never activatable at rest ${count { c -> c.codes.contains(IssueCode.EVENT_CARD_OUTSIDE_TRIGGER) && c.neverActivatableAtRest.isNotEmpty() }}, " +
                 "card activation never at rest ${count { it.neverCardActivatableAtRest }}, never activated without given effects ${count { it.neverActivatedUngiven.isNotEmpty() }}, " +
                 "never activates itself ${count { it.activatesNothingItself }}")
+            appendLine("b13 claims (cards): hidden-card condition ${count { it.hiddenGate.isNotEmpty() }} " +
+                "(not negated ${count { c -> c.hiddenGate.any { !it.negated } }}, negated ${count { c -> c.hiddenGate.any { it.negated } }}, " +
+                "card activation ${count { c -> c.hiddenGate.any { CARD_ACTIVATION in it.effects } }})")
             appendLine("games that ended in an engine exception (not a claim failure): $exceptions; turns played: $turnsPlayed; activation records seen: $activations")
             appendLine("issue codes over all generated cards: $codeCounts")
             appendLine()
@@ -472,6 +486,25 @@ private fun playSoundnessGame(
     // 出来事も、ターンが変わって消える前に読む（b11：カードは、自分の効果の処理で自分を発動しない）。
     var seenEvents = 0
 
+    // b13：相手の手札・デッキのカードを中身で読む【条件】の言い分（[NeverWorksClaims.hiddenGate]）。言い分は「公開されていない間は
+    // 発動しない」なので、このターンに一度でも見張りが「公開されている（「無い」なら、公開されていないカードが無い）」を見た
+    // プレイヤーと領域では、発動の記録を責めない（発動を決めた時点と、記録を読む時点の間に、公開が終わることがある）。
+    val hiddenSeenOpen = HashSet<String>()
+    fun opposing(p: Int, zone: ZoneType): List<CardInstance> = state.players[1 - p].let { if (zone == ZoneType.HAND) it.hand else it.deck }
+    /** [g] の言い分のとおり、いま [p] から見て「公開されていない間」か。 */
+    fun hiddenNow(g: HiddenGate, p: Int): Boolean =
+        if (!g.negated) g.zones.all { z -> opposing(p, z).none { state.mayKnow(it, p) } }
+        else g.zones.any { z -> opposing(p, z).any { !state.mayKnow(it, p) } }
+    fun noteHiddenOpen() {
+        for (p in 0..1) for (z in listOf(ZoneType.HAND, ZoneType.DECK)) {
+            val cards = opposing(p, z)
+            if (cards.any { state.mayKnow(it, p) }) hiddenSeenOpen += "$p:$z:open"
+            if (cards.none { !state.mayKnow(it, p) }) hiddenSeenOpen += "$p:$z:none"
+        }
+    }
+    fun excused(g: HiddenGate, p: Int): Boolean =
+        if (!g.negated) g.zones.any { "$p:$it:open" in hiddenSeenOpen } else g.zones.all { "$p:$it:none" in hiddenSeenOpen }
+
     // 発動の記録を、ターンが変わって消える前に読む。
     var recordTurn = -1
     val seenRecords = IntArray(2)
@@ -480,7 +513,9 @@ private fun playSoundnessGame(
             recordTurn = state.turn
             seenRecords.fill(0)
             seenEvents = 0
+            hiddenSeenOpen.clear()
         }
+        noteHiddenOpen()
         watchedUngiven.forEach { if (given(it) == true) everGiven += it.uid }
         val events = state.eventsThisTurn
         if (events.size < seenEvents) seenEvents = 0
@@ -517,6 +552,12 @@ private fun playSoundnessGame(
                 val claim = claims[inst.card.id]
                 if (claim != null && rec.clauseIndex in claim.neverActivated) {
                     found += "T${state.turn}: 「${inst.card.name}」 effect ${rec.clauseIndex} was activated (warned ${claim.codes})"
+                }
+                claim?.hiddenGate?.filter { rec.clauseIndex in it.effects }?.forEach { g ->
+                    if (!excused(g, p.index) && hiddenNow(g, p.index)) {
+                        found += "T${state.turn}: 「${inst.card.name}」 effect ${rec.clauseIndex} was activated while the opponent's " +
+                            "${g.zones} cards were ${if (g.negated) "partly hidden" else "all hidden"} (warned ${claim.codes})"
+                    }
                 }
                 if (claim != null && rec.clauseIndex in claim.neverActivatedUngiven && inst.uid !in everGiven && given(inst) == false) {
                     found += "T${state.turn}: 「${inst.card.name}」 effect ${rec.clauseIndex} was activated without given effects (warned ${claim.codes})"
@@ -599,6 +640,15 @@ private fun playSoundnessGame(
                 if (dead.isNotEmpty()) {
                     val open = runCatching { engine.activatableClauses(c, p) }.getOrNull().orEmpty().filter { it in dead }
                     if (open.isNotEmpty()) found += "$where: 「${c.card.name}」 effect $open is activatable outside a response (warned ${claim.codes})"
+                }
+                // b13：相手の手札・デッキのカードが公開されていない間は、中身で読む【条件】の効果は発動できる一覧に入らない。
+                for (g in claim.hiddenGate) {
+                    if (!hiddenNow(g, p.index)) continue
+                    val open = runCatching { engine.activatableClauses(c, p) }.getOrNull().orEmpty().filter { it in g.effects }
+                    if (open.isNotEmpty()) found += "$where: 「${c.card.name}」 effect $open is activatable while the opponent's ${g.zones} cards are hidden (warned ${claim.codes})"
+                    if (CARD_ACTIVATION in g.effects && runCatching { engine.canActivateCardItself(c, p) }.getOrDefault(false)) {
+                        found += "$where: 「${c.card.name}」 can be activated as a card while the opponent's ${g.zones} cards are hidden (warned ${claim.codes})"
+                    }
                 }
                 // b11：カードの発動（【発動時】の効果・共通の欄で「その出来事の〜」が要る、または「このカードを発動する」しか道が無い）。
                 val cardDead = claim.neverCardActivatableAtRest ||
