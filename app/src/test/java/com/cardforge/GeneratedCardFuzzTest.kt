@@ -112,6 +112,51 @@ class GeneratedCardFuzzTest {
     }
 
     /**
+     * レビュー b5（r-engine-fuzz-5）の、原因を狙って作ったカード（[f5Pool]：F5Fuzz.kt の F5Kit）での自己対戦を、不具合を見つけた
+     * 種で回す。応答で割り込めない効果を選ばせていないかの見張り（[F5Hooks]：response-non-quick）も付ける。どれも b1a4290 では
+     * 決まりを破っていた：
+     * - 60062001・60331001（F5-1：「カードを発動する」で発動したカード・儀式召喚・トークンの行き先を数えず、デッキ切れ）、
+     * - 60040002・60074004・60130001・60517003・60542002・60566001・70071006・70072003・70106000（F5-2：前のコストで増える
+     *   後のコストの量を、払う前に読んで一覧に出し、払うときに断った）、70165004・70165006（F5-2：除外するコストのあとの
+     *   「除外されている数だけドロー」でデッキ切れ）、
+     * - 60434002・60484003・60526000（F5-4：応答で起動効果を選ばせた）、60285002（F5-8：見せたことへの誘発が払っている
+     *   途中で盤面を変え、一覧に出た発動が断られた）、61226003（F5-10：1手で86回の発動。上限まで、を確かめる）、
+     * - この修正の途中の自己対戦で見つけた 60048001・60048003・60061000（互いを発動し合うカードの見積もりが終わらない）。
+     * 70165000（レビューは F5-2 に数えた）は、いまは自分の【強制】の誘発の嵐がデッキを送り切ったあとに相手の効果のドローが
+     * 来る、決まりどおりのデッキ切れなので入れない。効果でのデッキ切れ（deck-out-by-effect）も、ここでは決まり破りに数える。
+     */
+    @Test
+    fun `fifth-pass self-play on the seeds that found review b5 bugs`() {
+        val seeds = listOf(
+            "regular5" to 60062001L, "regular5" to 60331001L,
+            "regular5" to 60040002L, "regular5" to 60074004L, "regular5" to 60130001L, "regular5" to 60517003L,
+            "regular5" to 60542002L, "regular5" to 60566001L,
+            "wider5" to 70071006L, "wider5" to 70072003L, "wider5" to 70106000L, "wider5" to 70165004L, "wider5" to 70165006L,
+            "regular5" to 60434002L, "regular5" to 60484003L, "regular5" to 60526000L, "regular5" to 60285002L,
+            "regular5" to 61226003L,
+            "regular5" to 60048001L, "regular5" to 60048003L, "regular5" to 60061000L
+        )
+        val soft = tolerated + setOf("activate-card-put-back", "state-off-field", "stat-over-cap", "notice-after-finish")
+        val base = F3Kit.base()
+        F5Hooks.install()
+        try {
+            val broken = seeds.flatMap { (kind, seed) ->
+                val set = seed / 1000
+                val (label, game) = f3Game(if (kind == "regular5") "regular" else "wider", set, (seed % 1000).toInt(), f5Pool(kind, set, base))
+                val violations = game.res.violations.filter { it.kind !in soft }.map { "$label seed=$seed: ${it.kind}: ${it.detail.take(400)}" }
+                // 1手の発動は、操作ごとの上限（誘発・効果が発動させたカード・応答を合わせて32）に、手そのものの発動を足した程度まで。
+                val bound = if (game.extra.maxActivationsInMove > 2 * 32) {
+                    listOf("$label seed=$seed: ${game.extra.maxActivationsInMove} activations in one move")
+                } else emptyList()
+                violations + bound
+            }
+            assertEquals(broken.joinToString("\n"), emptyList<String>(), broken)
+        } finally {
+            F3Hook.option = null
+        }
+    }
+
+    /**
      * 画面の入口（DuelController）を通した自己対戦（[ctrlGame]）を、レビュー b4 の4回目が見つけた種で回す。
      * 47300000（CPU 戦、見張りつき）：裏側でリリースされて墓地で公開になったカードが、同じ1歩の中で相手の効果のコストで
      * デッキへ戻り、見張りがリリースの行を漏れに数えた（F4-W。見張りの誤り、エンジンは正しい）。

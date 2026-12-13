@@ -280,6 +280,15 @@ internal fun runF3(kind: String, firstSet: Long, sets: Int, games: Int, out: Fil
         val pool = f3Pool(kind, set, base)
         for (g in 0 until games) results += f3Game(kind, set, g, pool)
     }
+    f3Report(kind, firstSet, sets, results, start, out)
+}
+
+/** review b5 r-engine-fuzz-5: an extra check on option prompts (F5Fuzz.kt). */
+internal object F3Hook {
+    var option: ((GameEngine?, FuzzInteraction, Int, List<String>, PromptInfo) -> Unit)? = null
+}
+
+internal fun f3Report(kind: String, firstSet: Long, sets: Int, results: List<Pair<String, F3Game>>, start: Long, out: File) {
     val elapsed = (System.currentTimeMillis() - start) / 1000
     out.parentFile?.mkdirs()
     out.printWriter().use { w ->
@@ -589,6 +598,7 @@ internal fun f3Play(seed: Long, library: Library, deckA: Deck, deckB: Deck, cfg:
     )
     val inner = hidden?.wrap(watched) ?: watched
     var promptNanos = 0L
+    val engineRef = arrayOfNulls<GameEngine>(1)
     val timed = object : Interaction {
         private inline fun <T> t(block: () -> T): T { val s = System.nanoTime(); try { return block() } finally { promptNanos += System.nanoTime() - s } }
         override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int) = chooseCards(playerIndex, prompt, candidates, min, max, PromptInfo())
@@ -597,12 +607,11 @@ internal fun f3Play(seed: Long, library: Library, deckA: Deck, deckB: Deck, cfg:
         override suspend fun confirm(playerIndex: Int, prompt: String) = confirm(playerIndex, prompt, PromptInfo())
         override suspend fun confirm(playerIndex: Int, prompt: String, info: PromptInfo) = t { inner.confirm(playerIndex, prompt, info) }
         override suspend fun chooseOption(playerIndex: Int, prompt: String, options: List<String>) = chooseOption(playerIndex, prompt, options, PromptInfo())
-        override suspend fun chooseOption(playerIndex: Int, prompt: String, options: List<String>, info: PromptInfo) = t { inner.chooseOption(playerIndex, prompt, options, info) }
+        override suspend fun chooseOption(playerIndex: Int, prompt: String, options: List<String>, info: PromptInfo) = t { F3Hook.option?.invoke(engineRef[0], fuzz, playerIndex, options, info); inner.chooseOption(playerIndex, prompt, options, info) }
         override suspend fun notify(playerIndex: Int, message: String) = t { inner.notify(playerIndex, message) }
         override fun skipsResponses(playerIndex: Int) = inner.skipsResponses(playerIndex)
     }
 
-    val engineRef = arrayOfNulls<GameEngine>(1)
     val revealedAt = IdentityHashMap<CardInstance, Pair<Int, ZoneType>>()
     val revealLoggedThisMove = IdentityHashMap<CardInstance, Boolean>()
     var logLinesThisMove = 0
