@@ -359,28 +359,40 @@ class DuelController(
     // 画面が出していた問い合わせを [of] に渡すと、それがもう別の問い合わせに
     // 入れ替わっていたときに、古い答えを新しい問い合わせへ入れてしまうのを防げる。
 
-    fun resolveSelection(selected: List<CardInstance>, of: DuelPrompt? = null) {
-        val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return
-        if (of != null && of !== prompt) return
-        if (waitingFor != null) return
+    // 答えを受け取ったら true、受け取らなかった（もう別の問い合わせ・端末の受け渡し待ち・ありえない答え）なら false。
+
+    fun resolveSelection(selected: List<CardInstance>, of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return false
+        if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         pendingPrompt = null
         prompt.deferred.complete(selected)
+        return true
     }
 
-    fun resolveConfirm(answer: Boolean, of: DuelPrompt? = null) {
-        val prompt = pendingPrompt as? DuelPrompt.Confirm ?: return
-        if (of != null && of !== prompt) return
-        if (waitingFor != null) return
+    fun resolveConfirm(answer: Boolean, of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt as? DuelPrompt.Confirm ?: return false
+        if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         pendingPrompt = null
         prompt.deferred.complete(answer)
+        return true
     }
 
-    fun resolveOption(index: Int, of: DuelPrompt? = null) {
-        val prompt = pendingPrompt as? DuelPrompt.Options ?: return
-        if (of != null && of !== prompt) return
-        if (waitingFor != null) return
+    /**
+     * 選択肢の [index] 番目を答える。選択肢に無い番号は受け取らない（false）。やめる（[Interaction.OPTION_CANCELLED]）は、
+     * やめられる問い合わせのときだけ（[cancelPrompt] と同じ）。エンジンは範囲の外の答えを端に寄せるので、受け取ると
+     * -1 が1つ目、7 が最後の選択肢になり、選んでいない効果（「1枚ドローする」など）が黙って処理されていた（レビュー b5 の RC-4）。
+     */
+    fun resolveOption(index: Int, of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt as? DuelPrompt.Options ?: return false
+        if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
+        val valid = index in prompt.options.indices || (index == Interaction.OPTION_CANCELLED && prompt.cancellable)
+        if (!valid) return false
         pendingPrompt = null
         prompt.deferred.complete(index)
+        return true
     }
 
     /**
