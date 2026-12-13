@@ -704,11 +704,11 @@ class AiController(
     )
 
     /**
-     * 同じ手を何回打ったかを数える鍵（レビュー b7 の F・H）。発動は、カードの効果の中身と選んだ選択肢で数える：同じ効果の
-     * カードが2枚あっても、1枚ずつ数えると2倍打ってしまう。ほかの手はその手そのもの。
+     * 同じ手を何回打ったかを数える鍵（レビュー b7 の F・H）。発動は、カードの効果の中身で数える：同じ効果のカードが2枚
+     * あっても、1枚ずつ数えると2倍打ってしまう。選んだ選択肢（①・②…）も分けない：分けると、効果を8つ持つカードは
+     * 1ターンに選択肢の数の何倍も打て、1回ごとに画面で間を置くことになる。ほかの手はその手そのもの。
      */
-    private fun repeatKey(move: Move, label: String?): Any =
-        move.card?.card?.effect?.let { it to label } ?: move.key
+    private fun repeatKey(move: Move): Any = move.card?.card?.effect ?: move.key
 
     /**
      * いまのメインフェイズで、点数の上がる手を、上がらなくなるまで1つずつ打つ。手を打つたびに盤面を見直すので、召喚で
@@ -718,9 +718,11 @@ class AiController(
      *   盤面が変わるまで外して、残りの候補を次の判断で試す（レビュー b6 の R2-2：手札に発動できるカードが5枚あると、表示形式の
      *   変更が一度も試されなかった）。候補の一覧は、盤面が変わるまで作り直さない（エンジンへの問い合わせを繰り返さない）。
      * - 同じ手（同じ効果。[repeatKey]）は、このターンに [REPEAT_FREE] 回までは点数が上がれば打つ。それより多くは、上がり幅が
-     *   [REPEAT_GAIN] 以上のとき、[REPEAT_MAX] 回まで。繰り返せば残りの手数のうちに相手のライフを0にできる手は、いつでも
-     *   （レビュー b6 の R2-1：何度でも発動できる効果を、100 回復のような小さな得のために、1フェイズの上限まで繰り返していた。
-     *   b7 の F・H：数えるのがカードごと・フェイズごとだったので、同じ効果のカード2枚・メインフェイズ1と2で4倍打っていた）。
+     *   [REPEAT_GAIN] 以上のとき、[REPEAT_MAX] 回まで。繰り返せばこのターンの残りの手数（メインフェイズ1なら、メインフェイズ2の
+     *   分も）のうちに相手のライフを0にできる手は、いつでも（レビュー b6 の R2-1：何度でも発動できる効果を、100 回復のような
+     *   小さな得のために、1フェイズの上限まで繰り返していた。b7 の F・H：数えるのがカードごと・フェイズごとだったので、同じ効果の
+     *   カード2枚・メインフェイズ1と2で4倍打っていた。数えるのをターンごとにしたので、相手のライフを0にできるかも、ターンの
+     *   残りの手数で見る）。
      */
     private suspend fun playMainPhase(played: MutableMap<Any, Int>) {
         val phase = state.phase
@@ -733,7 +735,9 @@ class AiController(
             val all = candidates ?: mainMoves(spent).toMutableList().also { candidates = it }
             val pending = all.filter { it.key !in spent && it.key !in tried }
             if (pending.isEmpty()) break
-            val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves)
+            // このターンの残りの手数：メインフェイズ1なら、このあとのメインフェイズ2の分も。
+            val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
+            val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves + later)
             if (decision.aborted) return
             // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
             for (found in decision.discovered) if (all.none { it.key == found.key }) all += found
@@ -761,7 +765,7 @@ class AiController(
             // 盤面が変わった。候補を作り直し、試して上がらなかった手ももう一度試す。
             candidates = null
             tried.clear()
-            val key = repeatKey(move, decision.label)
+            val key = repeatKey(move)
             played[key] = (played[key] ?: 0) + 1
         }
     }
@@ -822,7 +826,7 @@ class AiController(
                 val gain = result.first - baseScore
                 val drop = baseLife - result.second
                 var need = move.minGain
-                val times = played[repeatKey(move, label)] ?: 0
+                val times = played[repeatKey(move)] ?: 0
                 if (times >= REPEAT_FREE) {
                     val finishes = drop > 0 && ceil(baseLife.toDouble() / drop) <= movesLeft
                     if (!finishes) need = if (times >= REPEAT_MAX) Double.POSITIVE_INFINITY else max(need, REPEAT_GAIN)

@@ -277,6 +277,41 @@ class CpuPlayReview3Test {
         assertTrue("activated $n times (LP ${p.cpu.life})\n  ${p.log()}", n <= 4)
     }
 
+    /**
+     * 効果を8つ持つカード（どれも小さなダメージ）。選択肢ごとに数えると、1ターンに選択肢の数の何倍も打てる（効果の選択を
+     * メインフェイズの判断の中で試すようにしてから、選択肢ごとの手が別々に数えられていた）。数えるのはカードの効果の中身。
+     * 相手のライフは、このターンにいくら繰り返しても0にできない高さ（0にできるなら、繰り返すのが正しい：次のテスト）。
+     */
+    @Test
+    fun `F a card with eight small effects is not played once per option`() {
+        val p = cpuTurn {
+            you.life = 20000
+            field(you, vanilla("相手の巨人", 3000, 3000, you), on = 1)
+            field(cpu, vanilla("八つの口", 1000, 1000, cpu, effect = EffectText(clauses = List(8) {
+                EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, 200 + 10 * it)))
+            })))
+        }
+        p.playCpuTurn()
+        val n = p.cpuActivations("八つの口")
+        assertTrue("activated $n times (opponent LP ${p.you.life})\n  ${p.log()}", n in 1..4)
+    }
+
+    /**
+     * 繰り返せば相手のライフを0にできる小さなダメージは、メインフェイズ1と2を合わせて最後まで使う（相手は 2000、1回 100。
+     * 1つのフェイズの手数（16）では届かないが、ターンの残りの手数なら届く。繰り返しをターンで数えるので、0にできるかもターンで見る）。
+     */
+    @Test
+    fun `F a small repeatable burn that finishes the opponent over both main phases is used to the end`() {
+        val p = cpuTurn {
+            you.life = 2000
+            field(you, vanilla("相手の巨人", 3000, 3000, you), on = 1)
+            field(cpu, vanilla("火付け役", 1000, 1000, cpu, effect = EffectText(clauses = listOf(
+                EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, 100)))))))
+        }
+        p.playCpuTurn()
+        assertTrue("LP=${p.you.life} after ${p.cpuActivations("火付け役")} activations\n  ${p.log()}", p.you.life <= 0)
+    }
+
     @Test
     fun `H does not repeat a large recovery to the moves-per-phase cap when its life is already huge`() {
         val p = cpuTurn {
