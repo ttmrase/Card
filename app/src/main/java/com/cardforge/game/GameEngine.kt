@@ -5662,6 +5662,13 @@ class GameEngine(
         // 同じ答えを返し続ける相手で回り続けないよう、戻る回数には上限を置く。
         var reoffers = 0
         offeringResponse++
+        // 応答は誘発ではないので、いま処理している誘発の出来事（[currentTrigger]）は見せない。応答できるカードの一覧も、
+        // 応答の発動も、出来事の無い盤面で見る。見せていたので、ふだんは発動できない「その出来事のカードを破壊する」罠が、
+        // 相手の誘発への応答のときだけ発動でき、その誘発の出来事のカード（召喚されたばかりのモンスター）を破壊していた
+        // （レビュー b5 の F5-9）。外の効果の「直前の処理で扱ったカード」も、応答の処理で変えさせない。
+        val outerTrigger = currentTrigger
+        val outerAffected = affected
+        currentTrigger = null
         try {
             while (true) {
                 val cards = respondableCards(responder)
@@ -5697,6 +5704,8 @@ class GameEngine(
             }
         } finally {
             offeringResponse--
+            currentTrigger = outerTrigger
+            affected = outerAffected
         }
     }
 
