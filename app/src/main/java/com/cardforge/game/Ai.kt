@@ -112,6 +112,42 @@ internal class CpuWork {
 internal class ForcedEffect(val card: CardInstance, val label: String)
 
 /**
+ * 写しの中で [card] を発動したときに聞かれた「発動する内容を選択」の選択肢（[options]）と、答えた選択肢（[picked]）。
+ * メインフェイズの判断（[AiController.decideMainMove]）が、選択肢ごとの手を作るために読む（レビュー b7 の E）。
+ */
+internal class EffectChoiceLog(val card: CardInstance) {
+    var options: List<String> = emptyList()
+    var picked: String? = null
+}
+
+/**
+ * CPU のターンの手（[AiController]）が、これから本物の盤面で発動するカードについて決めた「発動する内容を選択」の答え。
+ * 本物の答え手（[AiInteraction]。画面のコントローラが別に作る）は、同じ盤面（[GameState]）の分をここから読む
+ * （レビュー b7 の E：本物の発動の途中で、選択肢ごとの「もしも」を、手間の上限も画面への譲りも無く試していた）。
+ */
+internal object CpuIntents {
+    private val pending = java.util.WeakHashMap<GameState, ForcedEffect>()
+
+    /** [state] の盤面で [effect] を決めた答えとして、[block]（本物の発動）を打つ。 */
+    suspend fun <T> with(state: GameState, effect: ForcedEffect?, block: suspend () -> T): T {
+        if (effect == null) return block()
+        synchronized(pending) { pending[state] = effect }
+        try {
+            return block()
+        } finally {
+            synchronized(pending) { if (pending[state] === effect) pending.remove(state) }
+        }
+    }
+
+    /** [state] の盤面で、[card] の「発動する内容を選択」に決めてある答え。1度読んだら消える。 */
+    fun take(state: GameState, card: CardInstance): String? = synchronized(pending) {
+        val effect = pending[state]?.takeIf { it.card === card } ?: return null
+        pending.remove(state)
+        effect.label
+    }
+}
+
+/**
  * AI 側の選択を自動で行う [Interaction]。
  *
  * カードを選ぶ問い合わせでは、その処理が選んだカードの得になるか（特殊召喚・サーチ・攻撃力アップ・耐性）、損になるか
@@ -125,7 +161,9 @@ class AiInteraction internal constructor(
     /** 「もしも」の盤面の中で答えているか。中では、さらに「もしも」は作らない。 */
     private val nested: Boolean,
     /** 写しの中で、決めた選択肢を答える「発動する内容を選択」。 */
-    private val forced: ForcedEffect?
+    private val forced: ForcedEffect?,
+    /** 写しの中で、このカードの「発動する内容を選択」を聞かれたら、選択肢と答えを残す。 */
+    private val choices: EffectChoiceLog? = null
 ) : Interaction {
 
     constructor(state: GameState, aiIndex: Int) : this(state, aiIndex, false, null)
@@ -423,31 +461,31 @@ class AiInteraction internal constructor(
     }
 
     /**
-     * 「発動する内容を選択」。自分のメインフェイズに自分から発動するとき（何も処理していない盤面）は、それぞれの選択肢を
-     * 「もしも」で試し、点数のいちばん高いものを選ぶ。それ以外（効果の途中・応答）は、効果の文から読んだ値で選ぶ。
+     * 「発動する内容を選択」。自分のメインフェイズに自分から発動するカードなら、メインフェイズの判断が選択肢ごとに「もしも」で
+     * 試して決めた答え（[CpuIntents]。写しの中では [forced]）を返す。ここでは「もしも」を試さない（レビュー b7 の E：本物の
+     * 発動の途中で選択肢の数だけ試すと、判断の手間の上限にも、画面への譲りにも掛からなかった）。決めた答えが無い（効果の
+     * 途中・応答・テストがエンジンを直に呼んだ）なら、効果の文から読んだ値で選ぶ。
      */
     private fun chooseEffect(options: List<String>, info: PromptInfo): Int {
         val subject = info.subject ?: return 0
-        if (forced != null && forced.card === subject) {
-            options.indexOf(forced.label).takeIf { it >= 0 }?.let { return it }
-        }
-        val ownMain = state.turnPlayerIndex == aiIndex &&
-            (state.phase == Phase.MAIN1 || state.phase == Phase.MAIN2) && state.activating.isEmpty()
-        if (!nested && info.cancellable && ownMain && options.size <= MAX_SIMS_PER_DECISION) {
-            val scores = options.map { label ->
-                sandbox.look(
-                    { st -> AiInteraction(st, aiIndex, nested = true, forced = ForcedEffect(subject, label)) },
-                    { activateCard(subject, state.players[aiIndex]) }
-                ) { CpuJudge.score(this, aiIndex, sandbox.flow) }
-            }
-            if (scores.any { it != null }) {
-                return options.indices.maxByOrNull { scores[it] ?: Double.NEGATIVE_INFINITY } ?: 0
-            }
-        }
-        val effect = subject.card.effect ?: return 0
-        return options.indices.maxByOrNull {
+        val decided = if (forced != null && forced.card === subject) forced.label
+        else if (!nested) CpuIntents.take(state, subject) else null
+        decided?.let { label -> options.indexOf(label).takeIf { it >= 0 }?.let { return record(subject, options, it) } }
+        val effect = subject.card.effect ?: return record(subject, options, 0)
+        val best = options.indices.maxByOrNull {
             CpuEffectSense.choiceValue(effect, options[it], aiIndex, aiIndex, state) ?: 0.0
         } ?: 0
+        return record(subject, options, best)
+    }
+
+    /** 写しの中で、メインフェイズの判断が試しているカード（[choices]）の選択肢と答えを残す。 */
+    private fun record(subject: CardInstance, options: List<String>, picked: Int): Int {
+        val log = choices
+        if (log != null && log.card === subject && log.options.isEmpty()) {
+            log.options = options
+            log.picked = options.getOrNull(picked)
+        }
+        return picked
     }
 
     /**
@@ -620,24 +658,33 @@ class AiController(
         val winsTies: Boolean = false,
         /** 発動するカード（発動の手のとき）。 */
         val card: CardInstance? = null,
+        /** 「発動する内容を選択」で選ぶ答え（決めてあれば）。null なら、聞かれたときに効果の文から読んだ値で選ぶ。 */
+        val label: String? = null,
         val act: suspend GameEngine.(PlayerState) -> Unit
-    )
+    ) {
+        /** [card] の、選択肢 [label] を選んで発動する手（レビュー b7 の E）。 */
+        fun choosing(label: String) = Move("$key@$label", kind, minGain, turns, winsTies, card, label, act)
+    }
 
     /**
-     * 1つの判断の結果：打つ手（無ければ null）と、試した手。[aborted] は、画面に順番を譲っている間に自分の番でなくなった
-     * （降参など）。
+     * 1つの判断の結果：打つ手（無ければ null）、その手で選ぶ「発動する内容を選択」の答え（[label]）、試した手。
+     * [discovered] は、試した発動で初めて分かった選択肢ごとの手（同じ盤面の次の判断でも試す）。[aborted] は、画面に順番を
+     * 譲っている間に自分の番でなくなった（降参など）。
      */
     private class MainDecision(
         val move: Move?,
+        val label: String? = null,
         val tried: List<String> = emptyList(),
+        val discovered: List<Move> = emptyList(),
         val aborted: Boolean = false
     )
 
     /**
-     * 同じ手を何回打ったかを数える鍵（レビュー b7 の F・H）。発動は、カードの効果の中身で数える：同じ効果のカードが2枚
-     * あっても、1枚ずつ数えると2倍打ってしまう。ほかの手はその手そのもの。
+     * 同じ手を何回打ったかを数える鍵（レビュー b7 の F・H）。発動は、カードの効果の中身と選んだ選択肢で数える：同じ効果の
+     * カードが2枚あっても、1枚ずつ数えると2倍打ってしまう。ほかの手はその手そのもの。
      */
-    private fun repeatKey(move: Move): Any = move.card?.card?.effect ?: move.key
+    private fun repeatKey(move: Move, label: String?): Any =
+        move.card?.card?.effect?.let { it to label } ?: move.key
 
     /**
      * いまのメインフェイズで、点数の上がる手を、上がらなくなるまで1つずつ打つ。手を打つたびに盤面を見直すので、召喚で
@@ -655,15 +702,17 @@ class AiController(
         val phase = state.phase
         val spent = HashSet<String>()
         val tried = HashSet<String>()
-        var candidates: List<Move>? = null
+        var candidates: MutableList<Move>? = null
         var moves = 0
         var decisions = 0
         while (stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions++ < MAX_MAIN_DECISIONS) {
-            val all = candidates ?: mainMoves(spent).also { candidates = it }
+            val all = candidates ?: mainMoves(spent).toMutableList().also { candidates = it }
             val pending = all.filter { it.key !in spent && it.key !in tried }
             if (pending.isEmpty()) break
             val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves)
             if (decision.aborted) return
+            // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
+            for (found in decision.discovered) if (all.none { it.key == found.key }) all += found
             val move = decision.move
             if (move == null) {
                 // 試せる手が無かった（盤面を読めなかった）なら、このフェイズはここまで。
@@ -674,7 +723,8 @@ class AiController(
             moves++
             val turned = move.turns
             val before = turned?.let { it.position to it.faceDown }
-            val outcome = step(move.kind) { move.act(engine, me) }
+            val intent = move.card?.let { card -> decision.label?.let { ForcedEffect(card, it) } }
+            val outcome = step(move.kind) { CpuIntents.with(state, intent) { move.act(engine, me) } }
             val changed = outcome.visible || (turned != null && (turned.position to turned.faceDown) != before)
             if (!changed) {
                 spent += move.key
@@ -687,7 +737,7 @@ class AiController(
             // 盤面が変わった。候補を作り直し、試して上がらなかった手ももう一度試す。
             candidates = null
             tried.clear()
-            val key = repeatKey(move)
+            val key = repeatKey(move, decision.label)
             played[key] = (played[key] ?: 0) + 1
         }
     }
@@ -696,6 +746,10 @@ class AiController(
      * [pending] を前から試して、いちばん点数の上がる手を選ぶ。試すのは [MAX_SIMS_PER_DECISION] 回まで、「もしも」の中の
      * エンジンの手間が [WHAT_IF_WORK_PER_DECISION] を超えるまで。このターンに [REPEAT_FREE] 回打った手（[played]）は、
      * 上がり幅が [REPEAT_GAIN] 以上のとき [REPEAT_MAX] 回まで、残りの手数（[movesLeft]）で相手のライフを0にできるならいつでも選ぶ。
+     *
+     * 発動を試して「発動する内容を選択」を聞かれたら（[EffectChoiceLog]）、ほかの選択肢を選ぶ手を、この判断の続きで試す
+     * （レビュー b7 の E：選択肢ごとの「もしも」は、本物の発動の途中ではなく、この判断の中で、同じ上限と譲りのもとで試す）。
+     * 選んだ手を本物で打つときは、試したときと同じ選択肢を答える（[MainDecision.label]、[CpuIntents]）。
      *
      * メインフェイズ1に攻撃表示にする手は、そのモンスターに得になる攻撃が無ければ（攻撃の見通しで読む）、そのモンスターの打点を
      * 数えずに比べる（レビュー b7 の B：点数の打点と本物の戦闘が食い違うと、攻撃しないのに攻撃表示にし、メインフェイズ2に
@@ -709,28 +763,42 @@ class AiController(
             val baseline = sandbox.read { CpuJudge.score(this, aiIndex) to opponentLife() } ?: return MainDecision(null)
             val (baseScore, baseLife) = baseline
             val tried = ArrayList<String>()
+            val discovered = ArrayList<Move>()
+            val queue = ArrayDeque(pending)
             var best: Move? = null
+            var bestLabel: String? = null
             var bestGain = 0.0
             val workAtStart = sandbox.work
-            for (move in pending) {
+            while (queue.isNotEmpty()) {
                 if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision) break
+                val move = queue.removeFirst()
                 if (pauseMillis > 0) {
                     yield()
                     if (!stillMine()) return MainDecision(null, aborted = true)
                 }
                 tried += move.key
+                val log = move.card?.takeIf { move.label == null }?.let { EffectChoiceLog(it) }
                 val toAttack = move.turns?.takeIf { state.phase == Phase.MAIN1 }
                 val result = sandbox.look(
-                    { st -> AiInteraction(st, aiIndex, nested = true, forced = null) },
+                    { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log) },
                     { move.act(this, state.players[aiIndex]) }
                 ) {
                     val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
                     CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet()) to opponentLife()
-                } ?: continue
+                }
+                if (log != null && log.options.size > 1) {
+                    // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。
+                    val others = log.options.filter { it != log.picked }.map { move.choosing(it) }
+                        .filter { found -> pending.none { it.key == found.key } && discovered.none { it.key == found.key } }
+                    discovered += others
+                    others.asReversed().forEach { queue.addFirst(it) }
+                }
+                if (result == null) continue
+                val label = move.label ?: log?.picked
                 val gain = result.first - baseScore
                 val drop = baseLife - result.second
                 var need = move.minGain
-                val times = played[repeatKey(move)] ?: 0
+                val times = played[repeatKey(move, label)] ?: 0
                 if (times >= REPEAT_FREE) {
                     val finishes = drop > 0 && ceil(baseLife.toDouble() / drop) <= movesLeft
                     if (!finishes) need = if (times >= REPEAT_MAX) Double.POSITIVE_INFINITY else max(need, REPEAT_GAIN)
@@ -740,10 +808,11 @@ class AiController(
                     (gain >= bestGain - TIE && move.winsTies && !best.winsTies)
                 if (better) {
                     best = move
+                    bestLabel = label
                     bestGain = gain
                 }
             }
-            return MainDecision(best, tried)
+            return MainDecision(best, bestLabel, tried, discovered)
         } finally {
             work.end(sandbox)
         }

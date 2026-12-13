@@ -229,6 +229,23 @@ class CpuPlayReview3Test {
         return Triple(p, worstLooks, inner)
     }
 
+    @Test
+    fun `E the effect choice of a real activation is bounded and yields like a main-phase decision`() {
+        val (p, worstLooks, inner) = effectChoiceRun(effects = 8, costs = 2)
+        assertTrue("activated ${p.cpuActivations("多くの口")} times\n  ${p.log()}", p.cpuActivations("多くの口") >= 1)
+        assertTrue("$worstLooks what-ifs ran without a frame in between", worstLooks <= 2)
+        // 本物の発動の途中（答え手）では「もしも」を試さない。
+        assertEquals("what-ifs in the effect choice: ${inner.work.perDecision.map { it.sims }}", 0, inner.work.perDecision.sumOf { it.sims })
+    }
+
+    @Test
+    fun `E three effects - the effect choice runs no what-if of its own`() {
+        val (p, worstLooks, inner) = effectChoiceRun(effects = 3, costs = 1)
+        assertTrue("activated ${p.cpuActivations("多くの口")} times\n  ${p.log()}", p.cpuActivations("多くの口") >= 1)
+        assertTrue("$worstLooks what-ifs ran without a frame in between", worstLooks <= 2)
+        assertEquals("what-ifs in the effect choice: ${inner.work.perDecision.map { it.sims }}", 0, inner.work.perDecision.sumOf { it.sims })
+    }
+
     // -----------------------------------------------------------------------------------------------------------------
     // F・H：同じ効果を繰り返す数を、カードごと・フェイズごとに数えていた。ライフの値にも上限が無かった。
     // -----------------------------------------------------------------------------------------------------------------
