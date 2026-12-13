@@ -4,6 +4,7 @@ import com.cardforge.game.*
 import com.cardforge.model.*
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import java.io.File
 
 /**
@@ -16,10 +17,19 @@ import java.io.File
  * uid で）を、人の見えないカードのどれかを CPU が知ってよくなる瞬間（state.mayKnow）まで比べる。
  *
  * 判断の前には、エンジンが CPU に見せた「打てる手」（発動できるカード・召喚できるモンスター・表示形式を変えられるモンスター・
- * 攻撃の見通し）も記録する。最初の食い違いが「打てる手」なら、違いはエンジンの答え（見積もり・人の手札で働く永続効果。
- * エンジンの係の範囲）から来ている。判断のほうで食い違えば、CPU 自身が見えないものを読んだことになり、テストは落ちる。
+ * 攻撃の見通し）も記録する。問い合わせも、エンジンが出した候補（offer）と CPU の答え（answer）を分けて記録する。最初の食い違いが
+ * 「打てる手」・候補・人の行動・ログなら、違いはエンジンの答え（見積もり・人の手札で働く永続効果・問い合わせの候補。エンジンの係の
+ * 範囲）か人の側から来ている。CPU の答えのほうで食い違えば、CPU 自身が見えないものを読んだことになり、テストは落ちる。
  *
- * 大きく回すとき：CPU_SWAP_N=600 CPU_SWAP_OUT=… ./gradlew :app:testDebugUnitTest --tests 'com.cardforge.CpuFairnessSwapTest' --rerun
+ * CPU が決めたこと（メインフェイズの1手・攻撃・見送り・ターンの終わりの伏せ。[AiController.onDecision]）も、決めたときに
+ * 「cpu …」の行として記録する。食い違いをエンジンの側と数えるのは、両方の世界の最初の食い違う行がどちらもエンジンの行の
+ * ときだけ（レビュー b7 の RF-2：見えないカードを読んで攻撃を見送る CPU は、攻撃した世界の「log ATTACK」と、見送った世界の
+ * 「legal MAIN2」で食い違い、片方の行だけでエンジンの違いと数えていた）。そのずるを入れた対照（control）がテストにある。
+ *
+ * 相手（人）のターンも確かめる（レビュー b7 の r-cpu-play-3 の R5SwapTest を移したもの）：人の見えている攻撃表示のモンスターが
+ * CPU のモンスター（いなければ CPU）を攻撃し、CPU は応答・問い合わせに答える。
+ *
+ * 大きく回すとき：CPU_SWAP_N=600 CPU_SWAP_OUT=…（ほかの種で：CPU_SWAP_OWN_FIRST=600001 CPU_SWAP_OPP_FIRST=600601） ./gradlew :app:testDebugUnitTest --tests 'com.cardforge.CpuFairnessSwapTest' --rerun
  */
 class CpuFairnessSwapTest {
 
@@ -46,19 +56,26 @@ class CpuFairnessSwapTest {
         private fun ids(l: List<CardInstance>) = l.joinToString(",") { if (it.card.isToken) "token:" + it.card.name else it.uid }
         override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int) =
             chooseCards(playerIndex, prompt, candidates, min, max, PromptInfo())
+        // エンジンが出したもの（offer：問い合わせの文と候補）と、CPU の答え（answer）を分けて記録する。
         override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int, info: PromptInfo): List<CardInstance> {
+            rec.add("offer cards ${info.purpose} '$prompt' $min..$max [${ids(candidates)}]")
             val a = inner.chooseCards(playerIndex, prompt, candidates, min, max, info)
-            rec.add("cards ${info.purpose} [${ids(candidates)}] -> [${ids(a)}]")
+            rec.add("answer cards -> [${ids(a)}]")
             return a
         }
-        override suspend fun chooseZone(playerIndex: Int, prompt: String, freeZones: List<Int>) = inner.chooseZone(playerIndex, prompt, freeZones)
+        override suspend fun chooseZone(playerIndex: Int, prompt: String, freeZones: List<Int>): Int? {
+            rec.add("offer zone '$prompt' $freeZones")
+            val a = inner.chooseZone(playerIndex, prompt, freeZones); rec.add("answer zone -> $a"); return a
+        }
         override suspend fun confirm(playerIndex: Int, prompt: String) = confirm(playerIndex, prompt, PromptInfo())
         override suspend fun confirm(playerIndex: Int, prompt: String, info: PromptInfo): Boolean {
-            val a = inner.confirm(playerIndex, prompt, info); rec.add("confirm ${info.purpose} -> $a"); return a
+            rec.add("offer confirm ${info.purpose} '$prompt'")
+            val a = inner.confirm(playerIndex, prompt, info); rec.add("answer confirm -> $a"); return a
         }
         override suspend fun chooseOption(playerIndex: Int, prompt: String, options: List<String>) = chooseOption(playerIndex, prompt, options, PromptInfo())
         override suspend fun chooseOption(playerIndex: Int, prompt: String, options: List<String>, info: PromptInfo): Int {
-            val a = inner.chooseOption(playerIndex, prompt, options, info); rec.add("option ${info.purpose} n=${options.size} -> $a"); return a
+            rec.add("offer option ${info.purpose} '$prompt' $options")
+            val a = inner.chooseOption(playerIndex, prompt, options, info); rec.add("answer option -> $a"); return a
         }
     }
 
@@ -109,7 +126,14 @@ class CpuFairnessSwapTest {
         return "legal ${state.phase} " + parts.joinToString(" ")
     }
 
-    private fun play(lib: Library, lay: Layout, hidden: List<List<CardDef>>, seed: Long): Run {
+    /**
+     * 対照のための、わざと不公平な CPU（レビュー b7 の RF-2 の control 1・2 を、CPU の席の側で再現したもの）。CPU の席の
+     * 間の置き方（pacer）が、人の手札に罠があるかを覗き、あればフェイズを進めてしまう：[SKIP_MAIN1] はメインフェイズ1を
+     * 何もせずに、[SKIP_BATTLE] はバトルフェイズを攻撃せずに終える。
+     */
+    private enum class Cheat { SKIP_MAIN1, SKIP_BATTLE }
+
+    private fun play(lib: Library, lay: Layout, hidden: List<List<CardDef>>, seed: Long, oppTurn: Boolean = false, cheat: Cheat? = null): Run {
         val state = GameState(listOf(PlayerState(0, "あなた"), PlayerState(1, "CPU")), lib.master)
         state.tokenDefs = lib.cards.filter { it.isToken }
         state.turnPlayerIndex = 1; state.turn = 4; state.phase = Phase.DRAW
@@ -134,6 +158,7 @@ class CpuFairnessSwapTest {
         val rec = Recorder(state, hiddenInst, trace)
         val cpuSide = CpuSide(AiInteraction(state, 1), rec)
         val engine = GameEngine(state, Routed(Decline(), cpuSide), kotlin.random.Random(seed))
+        if (oppTurn) return playOpponentTurn(state, engine, rec, trace)
         state.listener = object : GameStateListener {
             override fun logged(entry: LogEntry) {
                 if (entry.turn != 4) return
@@ -150,7 +175,24 @@ class CpuFairnessSwapTest {
             rec.add(legal(engine, state))
             try {
                 // 見える手のあとごとに（フェイズを進めたあとも）、エンジンが見せている打てる手を記録する。
-                AiController(engine, 1, pacer = { rec.add(legal(engine, state)) }).playTurn()
+                var firstPause = true
+                val ai = AiController(engine, 1, pacer = {
+                    rec.add(legal(engine, state))
+                    // 対照のずる：フェイズを終えるのは CPU の1手と同じく見える手なので、そのあとの打てる手も記録する。
+                    val peeked = cheat != null && you.hand.any { it.card.kind == CardKind.TRAP }
+                    if (peeked && ((cheat == Cheat.SKIP_MAIN1 && firstPause && state.phase == Phase.MAIN1) ||
+                            (cheat == Cheat.SKIP_BATTLE && state.phase == Phase.BATTLE))
+                    ) {
+                        engine.advancePhase()
+                        rec.add(legal(engine, state))
+                    }
+                    firstPause = false
+                })
+                // CPU が決めたこと（打つ手・攻撃・見送り）を、決めたときに記録する。
+                ai.onDecision = { what, cards ->
+                    rec.add("cpu $what " + cards.joinToString(",") { c -> c?.let { if (it.card.isToken) "token:" + it.card.name else it.uid } ?: "direct" })
+                }
+                ai.playTurn()
             } catch (t: Throwable) {
                 trace += "exception ${t::class.simpleName}"
             }
@@ -159,11 +201,47 @@ class CpuFairnessSwapTest {
         return Run(trace, rec.stopped)
     }
 
-    private class Tally(val compared: Int, val same: Int, val engineDiff: Int, val aiDiff: Int, val truncated: Int, val reports: List<String>)
+    /**
+     * 人のターン（ターン5）：人の見えている攻撃表示のモンスターが、攻撃できるものから順に CPU のモンスター（攻撃できる相手の
+     * 最初のもの。いなければ直接攻撃）を攻撃する。人はほかに何もしない（[Decline]）。CPU は応答と問い合わせに答える。
+     */
+    private fun playOpponentTurn(state: GameState, engine: GameEngine, rec: Recorder, trace: MutableList<String>): Run {
+        val you = state.players[0]
+        state.turnPlayerIndex = 0; state.turn = 5; state.phase = Phase.DRAW
+        state.listener = object : GameStateListener {
+            override fun logged(entry: LogEntry) {
+                if (entry.turn != 5) return
+                if (entry.actor == 1) rec.add("log ${entry.kind} ${entry.cards.joinToString(",") { if (it.card.card.isToken) "token:" + it.card.card.name else it.card.uid }}")
+                else rec.check("log of the human")
+            }
+        }
+        runBlocking {
+            try {
+                engine.advancePhase() // DRAW -> MAIN1
+                while (state.phase != Phase.BATTLE && !state.finished && state.turnPlayerIndex == 0) engine.advancePhase()
+                var guard = 0
+                while (!state.finished && state.phase == Phase.BATTLE && state.turnPlayerIndex == 0 && guard++ < 6) {
+                    val a = you.monsters.firstOrNull { engine.canStartAttack(it) } ?: break
+                    val t = engine.attackTargets().firstOrNull { state.ownerIndexOf(it) == 1 }
+                    if (t == null && !engine.canAttackDirectlyWith(a)) break
+                    rec.add("human attacks ${a.uid} -> ${t?.uid}")
+                    engine.declareAttack(a, t)
+                }
+                if (!state.finished && state.turnPlayerIndex == 0) engine.endTurnImmediately()
+            } catch (t: Throwable) {
+                trace += "exception ${t::class.simpleName}"
+            }
+        }
+        state.listener = null
+        return Run(trace, rec.stopped)
+    }
 
-    private fun runSwap(n: Int, firstSeed: Long): Tally {
+    /** [mixed]：[aiDiff] のうち、片方の世界ではエンジンの行、もう片方では CPU の行で食い違ったもの（打つ・見送るの違い）。 */
+    private class Tally(val compared: Int, val same: Int, val engineDiff: Int, val aiDiff: Int, val mixed: Int, val truncated: Int, val reports: List<String>)
+
+    private fun runSwap(n: Int, firstSeed: Long, oppTurn: Boolean = false, cheat: Cheat? = null): Tally {
         val base = RgCardGen.base()
-        var same = 0; var engineDiff = 0; var aiDiff = 0; var truncated = 0; var compared = 0
+        var same = 0; var engineDiff = 0; var aiDiff = 0; var mixed = 0; var truncated = 0; var compared = 0
         val reports = ArrayList<String>()
         var poolSet = -1L
         var pool: Pair<Library, List<CardDef>>? = null
@@ -184,7 +262,7 @@ class CpuFairnessSwapTest {
                 cpuSet = List(rng.nextInt(0, 3)) { st() },
                 cpuDeck = List(8) { any() },
                 cpuGrave = List(rng.nextInt(0, 4)) { any() },
-                youFaceUp = List(rng.nextInt(0, 2)) { monster() to Position.ATTACK },
+                youFaceUp = List(if (oppTurn) rng.nextInt(1, 4) else rng.nextInt(0, 2)) { monster() to Position.ATTACK },
                 youGrave = List(rng.nextInt(0, 3)) { any() },
                 youLife = listOf(8000, 4000, 2000, 1000)[rng.nextInt(4)],
                 cpuLife = listOf(8000, 4000, 1000)[rng.nextInt(3)],
@@ -196,8 +274,8 @@ class CpuFairnessSwapTest {
                 List(lay.hiddenCounts[2]) { all.filter { it.kind != CardKind.MONSTER }.let { m -> m[r.nextInt(m.size)] } },
                 List(lay.hiddenCounts[3]) { all[r.nextInt(all.size)] }
             )
-            val a = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 1)), seed)
-            val b = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 2)), seed)
+            val a = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 1)), seed, oppTurn, cheat)
+            val b = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 2)), seed, oppTurn, cheat)
             if (System.getenv("CPU_SWAP_DEBUG")?.toLongOrNull() == seed) {
                 println("A:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
             }
@@ -210,12 +288,24 @@ class CpuFairnessSwapTest {
             if (firstDiff == null) { same++; continue }
             val atA = a.trace.getOrNull(firstDiff).orEmpty()
             val atB = b.trace.getOrNull(firstDiff).orEmpty()
-            val byEngine = atA.startsWith("legal") || atB.startsWith("legal")
+            // エンジンか人の側から来る食い違い：打てる手・問い合わせの候補・人の攻撃。CPU のログの行は、自分のターンなら CPU の手
+            // （メインフェイズの手は問い合わせを通らず、ログの行で見える）なので CPU の側。人のターンの CPU は問い合わせに答える
+            // だけなので、そこまでの答えが同じならログの違いはエンジン（戦闘の結果など）か人の側。「cpu …」（決めたこと）と
+            // 「answer …」は CPU の側。
+            fun engineSide(line: String) = line.startsWith("legal") || line.startsWith("offer") || line.startsWith("human") ||
+                (oppTurn && line.startsWith("log"))
+            // エンジンの側と数えるのは、両方の行がエンジンの行のときだけ（片方の記録が終わっていれば、続くほうの行で決める）。
+            // 片方だけで決めると、見えないカードを読んで打つのをやめた CPU の世界ではエンジンの行が先に来て、ずるを見逃す（RF-2）。
+            val engineA = atA.isEmpty() || engineSide(atA)
+            val engineB = atB.isEmpty() || engineSide(atB)
+            val byEngine = engineA && engineB
+            val oneSided = !byEngine && (engineA || engineB)
             if (byEngine) engineDiff++ else aiDiff++
-            if (reports.size < 40) reports += "seed=$seed ${if (byEngine) "ENGINE answer differs" else "AI decision differs"} at #$firstDiff:\n" +
+            if (oneSided) mixed++
+            if (reports.size < 40) reports += "seed=$seed ${if (byEngine) "ENGINE answer differs" else if (oneSided) "AI decision differs (engine line vs cpu line)" else "AI decision differs"} at #$firstDiff:\n" +
                 "   A: $atA\n   B: $atB\n   truncated A=${a.truncatedAt} B=${b.truncatedAt}"
         }
-        return Tally(compared, same, engineDiff, aiDiff, truncated, reports)
+        return Tally(compared, same, engineDiff, aiDiff, mixed, truncated, reports)
     }
 
     /**
@@ -225,10 +315,65 @@ class CpuFairnessSwapTest {
     @org.junit.Test
     fun `the cpu's own decisions do not depend on the human's hidden cards`() {
         val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 150
-        val t = runSwap(n, 300001L)
-        val text = "positions=${t.compared} same=${t.same} differences: engine-answer=${t.engineDiff} ai-only=${t.aiDiff} " +
+        val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L)
+        val text = "positions=${t.compared} same=${t.same} differences: engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
             "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
         System.getenv("CPU_SWAP_OUT")?.let { File(it).writeText(text) }
         assertEquals(text, 0, t.aiDiff)
+    }
+
+    /**
+     * 決めた種の 150 局面の、人のターン。人の見えているモンスターが攻撃し、CPU が応答・問い合わせに答える。CPU の答えは、
+     * 人の見えないカードで変わらない（問い合わせの候補の違いは、エンジンの答えとして数える）。
+     */
+    @org.junit.Test
+    fun `the cpu's answers in the human's turn do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 150
+        val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true)
+        val text = "positions=${t.compared} same=${t.same} differences: engine-or-human=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
+            "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
+        System.getenv("CPU_SWAP_OUT")?.let { File("$it.opp").writeText(text) }
+        assertEquals(text, 0, t.aiDiff)
+    }
+
+    /**
+     * 対照（レビュー b7 の RF-2 の control 2）：人の手札に罠があると攻撃せずにバトルフェイズを終える、ずるい CPU。違いの多くは
+     * 「攻撃した世界」と「見送った世界」の食い違いで、CPU の違いと数えなければならない（前の数え方では、見送った世界の
+     * 「legal MAIN2」でエンジンの違いと数え、ずるを1つも見つけなかった）。
+     */
+    @org.junit.Test
+    fun `control - a cpu that skips its attacks when the human holds a trap is counted as the cpu's difference`() {
+        val t = runSwap(CONTROL_N, 300001L, cheat = Cheat.SKIP_BATTLE)
+        val text = "control SKIP_BATTLE: positions=${t.compared} same=${t.same} engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed})\n" +
+            t.reports.joinToString("\n")
+        println(text)
+        assertCaught(t, text)
+    }
+
+    /** 対照（control 1）：人の手札に罠があると、メインフェイズ1で何もしない CPU。 */
+    @org.junit.Test
+    fun `control - a cpu that skips its main phase 1 when the human holds a trap is counted as the cpu's difference`() {
+        val t = runSwap(CONTROL_N, 300001L, cheat = Cheat.SKIP_MAIN1)
+        val text = "control SKIP_MAIN1: positions=${t.compared} same=${t.same} engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed})\n" +
+            t.reports.joinToString("\n")
+        println(text)
+        assertCaught(t, text)
+    }
+
+    /**
+     * 対照のずるは、人の手札の罠が片方の世界にだけあるとき（50 局面のうち 20 ほど）に表に出る。そのほとんどが CPU の違いと
+     * 数えられ（前の数え方では 0）、エンジンの違いに紛れるのは、もともとエンジンの答えが違う局面ほどの少しだけ。
+     */
+    private fun assertCaught(t: Tally, text: String) {
+        assertTrue(text, t.aiDiff >= CONTROL_CAUGHT)
+        assertTrue(text, t.engineDiff * 4 <= t.aiDiff)
+    }
+
+    private companion object {
+        /** 対照で並べる局面の数。 */
+        const val CONTROL_N = 50
+
+        /** 対照で、CPU の違いとして見つからなければならない数。 */
+        const val CONTROL_CAUGHT = 10
     }
 }

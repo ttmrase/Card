@@ -2,8 +2,11 @@ package com.cardforge.game
 
 import com.cardforge.model.CardKind
 import com.cardforge.model.Phase
+import com.cardforge.model.PlayerRef
 import com.cardforge.model.Position
 import com.cardforge.model.RestrictionKind
+import com.cardforge.model.SpecialSummonAction
+import com.cardforge.model.ToHandAction
 import com.cardforge.model.hasWork
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.yield
@@ -47,8 +50,10 @@ fun GameState.ownerIndexOf(inst: CardInstance): Int? {
 // 重さ：1つの判断（メインフェイズの1手、攻撃1回、問い合わせ1つ）で「もしも」を試すのは [MAX_SIMS_PER_DECISION] 回まで。
 // 回数は [CpuWork] が数える（テストは時間ではなく回数で上限を確かめる）。「もしも」の中でエンジンが見積もりに使った手間
 // （[CpuSandbox.work]）が [WHAT_IF_WORK_PER_DECISION] を超えたら、その判断ではもう試さない（レビュー b6 の R2-6：対戦の
-// 終わりのほうでは、カードによっては1回の「もしも」に 100 ms を超える）。手間も時間ではなく数で数えるので、同じ盤面なら
-// 同じ手になる。画面で打つときは、「もしも」の合間に画面へ順番を譲る（[AiController.decideMainMove]）。
+// 終わりのほうでは、カードによっては1回の「もしも」に 100 ms を超える）。点数がエンジンに尋ねた手間（[CpuReadMeter]：
+// 効果を与える永続効果の多い盤面では、問い合わせ1回が重い）が [SCORE_WORK_PER_DECISION] を超えたときも、その判断では
+// もう試さない（レビュー b7 の RF-1）。手間も時間ではなく数で数えるので、同じ盤面なら同じ手になる。画面で打つときは、
+// 「もしも」の合間と、エンジンにフェイズを進めさせる前に、画面へ順番を譲る（[AiController.decideMainMove]・breathe）。
 // ===========================================================================
 
 /** 1つの判断で「もしも」を試す回数の上限（何もしない盤面を読む1回は別）。 */
@@ -62,10 +67,29 @@ internal const val MAX_SIMS_PER_DECISION = 8
 internal const val WHAT_IF_WORK_PER_DECISION = 3000L
 
 /**
+ * 1つの判断で、点数（[CpuJudge.score]）がエンジンに尋ねてよい手間（[CpuReadMeter.units]：尋ねた回数 × 盤面の重さの2乗）。
+ * これを超えたら、残りの手はその判断では試さない（次の判断に回る。レビュー b7 の RF-1）。
+ *
+ * 効果を与える永続効果が何枚もある盤面では、エンジンへの問い合わせ1回が 1 ms ほどになり、点数1回（問い合わせ 30 回ほど）と
+ * 手1つの「もしも」で 60 ms ほどかかる。8手を試すと1つの判断が 0.5 秒になり、CPU の番が長くなっていた（スナップショットの番号で
+ * 数える [WHAT_IF_WORK_PER_DECISION] には、この重さが出ない）。この上限で、そういう盤面では1つの判断で2〜3手まで（パソコン上で
+ * 200 ms ほど）になる。ふつうの盤面（重さ 120 まで）の判断は、8手を試しても上限の半分に届かない。
+ */
+internal const val SCORE_WORK_PER_DECISION = 6_000_000L
+
+/**
  * 1つの判断に使った手間：「もしも」の盤面を作った回数、エンジンへの問い合わせの回数、かかった時間（マイクロ秒）、
  * 「もしも」の中のエンジンの見積もりの手間（[CpuSandbox.work]）。
  */
-internal data class CpuDecisionWork(val sims: Int, val queries: Int, val micros: Long, val whatIfWork: Long = 0)
+internal data class CpuDecisionWork(
+    val sims: Int,
+    val queries: Int,
+    val micros: Long,
+    val whatIfWork: Long = 0,
+    /** 点数がエンジンに尋ねた回数と、その重さの見積もり（[CpuReadMeter]。レビュー b7 の RF-1）。 */
+    val scoreReads: Long = 0,
+    val scoreUnits: Long = 0
+)
 
 /**
  * CPU が判断ごとに使った手間を数える。テストが「1つの判断でどれだけ使ったか」の上限を回数で確かめ（[perDecision]）、
@@ -79,6 +103,9 @@ internal class CpuWork {
     private var simsAtStart = 0L
     private var queriesAtStart = 0L
     private var workAtStart = 0L
+    private var readsAtStart = 0L
+    private var unitsAtStart = 0L
+    private var meter: CpuReadMeter? = null
     private var startedAt = 0L
     private var open = false
 
@@ -86,11 +113,14 @@ internal class CpuWork {
         queries++
     }
 
-    fun begin(sandbox: CpuSandbox) {
+    fun begin(sandbox: CpuSandbox, meter: CpuReadMeter? = null) {
         if (open) return
         open = true
         simsAtStart = sandbox.runs
         workAtStart = sandbox.work
+        this.meter = meter
+        readsAtStart = meter?.reads ?: 0L
+        unitsAtStart = meter?.units ?: 0L
         queriesAtStart = queries
         startedAt = System.nanoTime()
     }
@@ -101,7 +131,9 @@ internal class CpuWork {
         perDecision.addLast(
             CpuDecisionWork(
                 (sandbox.runs - simsAtStart).toInt(), (queries - queriesAtStart).toInt(), (System.nanoTime() - startedAt) / 1000,
-                sandbox.work - workAtStart
+                sandbox.work - workAtStart,
+                (meter?.reads ?: 0L) - readsAtStart,
+                (meter?.units ?: 0L) - unitsAtStart
             )
         )
         while (perDecision.size > 10_000) perDecision.removeFirst()
@@ -110,6 +142,42 @@ internal class CpuWork {
 
 /** 写しの中で、「発動する内容を選択」にこの答えを返す（そのカードのその選択肢を試すため）。 */
 internal class ForcedEffect(val card: CardInstance, val label: String)
+
+/**
+ * 写しの中で [card] を発動したときに聞かれた「発動する内容を選択」の選択肢（[options]）と、答えた選択肢（[picked]）。
+ * メインフェイズの判断（[AiController.decideMainMove]）が、選択肢ごとの手を作るために読む（レビュー b7 の E）。
+ */
+internal class EffectChoiceLog(val card: CardInstance) {
+    var options: List<String> = emptyList()
+    var picked: String? = null
+}
+
+/**
+ * CPU のターンの手（[AiController]）が、これから本物の盤面で発動するカードについて決めた「発動する内容を選択」の答え。
+ * 本物の答え手（[AiInteraction]。画面のコントローラが別に作る）は、同じ盤面（[GameState]）の分をここから読む
+ * （レビュー b7 の E：本物の発動の途中で、選択肢ごとの「もしも」を、手間の上限も画面への譲りも無く試していた）。
+ */
+internal object CpuIntents {
+    private val pending = java.util.WeakHashMap<GameState, ForcedEffect>()
+
+    /** [state] の盤面で [effect] を決めた答えとして、[block]（本物の発動）を打つ。 */
+    suspend fun <T> with(state: GameState, effect: ForcedEffect?, block: suspend () -> T): T {
+        if (effect == null) return block()
+        synchronized(pending) { pending[state] = effect }
+        try {
+            return block()
+        } finally {
+            synchronized(pending) { if (pending[state] === effect) pending.remove(state) }
+        }
+    }
+
+    /** [state] の盤面で、[card] の「発動する内容を選択」に決めてある答え。1度読んだら消える。 */
+    fun take(state: GameState, card: CardInstance): String? = synchronized(pending) {
+        val effect = pending[state]?.takeIf { it.card === card } ?: return null
+        pending.remove(state)
+        effect.label
+    }
+}
 
 /**
  * AI 側の選択を自動で行う [Interaction]。
@@ -125,7 +193,9 @@ class AiInteraction internal constructor(
     /** 「もしも」の盤面の中で答えているか。中では、さらに「もしも」は作らない。 */
     private val nested: Boolean,
     /** 写しの中で、決めた選択肢を答える「発動する内容を選択」。 */
-    private val forced: ForcedEffect?
+    private val forced: ForcedEffect?,
+    /** 写しの中で、このカードの「発動する内容を選択」を聞かれたら、選択肢と答えを残す。 */
+    private val choices: EffectChoiceLog? = null
 ) : Interaction {
 
     constructor(state: GameState, aiIndex: Int) : this(state, aiIndex, false, null)
@@ -193,11 +263,19 @@ class AiInteraction internal constructor(
     private fun worth(card: CardInstance, info: PromptInfo): Double =
         CpuEffectSense.cardWorth(card, state, aiIndex, info.hides(card))
 
+    /**
+     * 手放すカードを選ぶときの、自分のカードの値。手札のカードは、手札に残しておく値（[CpuHandRules.keepWorth]：出せない
+     * 上級モンスターは安く、相手のターンに手札から使う魔法は高い。レビュー b7 の D）。
+     */
+    private fun keepWorth(card: CardInstance, info: PromptInfo): Double =
+        if (state.locationOf(card)?.zone == com.cardforge.model.ZoneType.HAND) CpuHandRules.keepWorth(card, state, aiIndex)
+        else worth(card, info)
+
     private fun mine(card: CardInstance): Boolean = state.ownerIndexOf(card) == aiIndex
 
     /** 自分のカードは値の小さいものから。相手のカードはその後ろ（値の大きいものから）。 */
     private fun cheapestFirst(candidates: List<CardInstance>, info: PromptInfo): List<CardInstance> =
-        candidates.sortedWith(compareBy<CardInstance> { !mine(it) }.thenBy { if (mine(it)) worth(it, info) else -worth(it, info) })
+        candidates.sortedWith(compareBy<CardInstance> { !mine(it) }.thenBy { if (mine(it)) keepWorth(it, info) else -worth(it, info) })
 
     /**
      * 効果の対象などの選択（CPU-1・CPU-10）。選ぶことが CPU の得になる度合い（[benefit]）の大きい順に並べ、
@@ -211,19 +289,28 @@ class AiInteraction internal constructor(
         most: Int,
         info: PromptInfo
     ): List<CardInstance> {
-        val source = info.subject ?: state.activating.lastOrNull()
-        val toOpponent = prompt.startsWith("特殊召喚する") && CpuEffectSense.summonsToOpponent(source)
+        // 何の処理かは、エンジンが添えた手順（[PromptInfo.action]）と効果のカード（[PromptInfo.source]）で読む。無ければ
+        // 問い合わせの文と、画面に出すカード・発動中のカードで読む（儀式召喚の2つの問い合わせは、手順が同じなので文で読む）。
+        val action = info.action
+        val source = info.source ?: info.subject ?: state.activating.lastOrNull()
+        val summoning = action is SpecialSummonAction || prompt.startsWith(CpuEffectSense.PROMPT_SPECIAL_SUMMON)
+        val toOpponent = when (action) {
+            is SpecialSummonAction -> action.controller == PlayerRef.OPPONENT
+            null -> summoning && CpuEffectSense.summonsToOpponent(source)
+            else -> false
+        }
+        val toHand = action is ToHandAction || (action == null && prompt.startsWith(CpuEffectSense.PROMPT_TO_HAND))
         fun benefit(card: CardInstance): Double? {
             var value = worth(card, info)
             // 手札に加えるモンスターは、すぐ出せるものほど役に立つ。リリースが足りない上級モンスターは値を下げる
             // （出せないまま手札に残ると、場が空のまま攻められる）。
-            if (prompt.startsWith("手札に加える") && mine(card) && card.card.kind == CardKind.MONSTER &&
+            if (toHand && mine(card) && card.card.kind == CardKind.MONSTER &&
                 card.card.tributesRequired > me.monsters.size
             ) value *= 0.4
-            return when (CpuEffectSense.aimOf(prompt, source, card, state)) {
+            return when (CpuEffectSense.aimOf(prompt, source, card, state, action)) {
                 // 特殊召喚は、出す先（ふつうは自分）の得。ほかは、そのカードの持ち主の得。
                 CpuEffectSense.Aim.HELP -> {
-                    val forMe = if (prompt.startsWith("特殊召喚する")) !toOpponent else mine(card)
+                    val forMe = if (summoning) !toOpponent else mine(card)
                     if (forMe) value else -value
                 }
                 CpuEffectSense.Aim.HARM -> if (mine(card)) -value else value
@@ -385,8 +472,10 @@ class AiInteraction internal constructor(
                 if (effect == null || index == null) null
                 else CpuEffectSense.clauseValue(effect, index, aiIndex, aiIndex, state)
             }
-            PromptPurpose.OPTIONAL_STEP ->
-                CpuEffectSense.optionalStepValue(prompt, info.subject ?: state.activating.lastOrNull(), aiIndex, state)
+            // どの「〜できる」のまとまりかは、エンジンが添えた最初の手順（[PromptInfo.action]）で見分ける（無ければ文で）。
+            PromptPurpose.OPTIONAL_STEP -> CpuEffectSense.optionalStepValue(
+                prompt, info.source ?: info.subject ?: state.activating.lastOrNull(), aiIndex, state, info.action
+            )
             else -> null
         }
         return value == null || value >= 0.0
@@ -411,7 +500,9 @@ class AiInteraction internal constructor(
             return when (info.purpose) {
                 PromptPurpose.CHOOSE_EFFECT -> chooseEffect(options, info)
                 PromptPurpose.CHOOSE_BRANCH -> {
-                    val values = CpuEffectSense.branchValues(info.optionTexts, info.subject ?: state.activating.lastOrNull(), aiIndex, state)
+                    val values = CpuEffectSense.branchValues(
+                        info.optionTexts, info.source ?: info.subject ?: state.activating.lastOrNull(), aiIndex, state, info.branchIndices
+                    )
                     options.indices.maxByOrNull { values.getOrNull(it) ?: 0.0 } ?: 0
                 }
                 PromptPurpose.CHOOSE_POSITION -> positionFor(info.subject, options)
@@ -423,31 +514,31 @@ class AiInteraction internal constructor(
     }
 
     /**
-     * 「発動する内容を選択」。自分のメインフェイズに自分から発動するとき（何も処理していない盤面）は、それぞれの選択肢を
-     * 「もしも」で試し、点数のいちばん高いものを選ぶ。それ以外（効果の途中・応答）は、効果の文から読んだ値で選ぶ。
+     * 「発動する内容を選択」。自分のメインフェイズに自分から発動するカードなら、メインフェイズの判断が選択肢ごとに「もしも」で
+     * 試して決めた答え（[CpuIntents]。写しの中では [forced]）を返す。ここでは「もしも」を試さない（レビュー b7 の E：本物の
+     * 発動の途中で選択肢の数だけ試すと、判断の手間の上限にも、画面への譲りにも掛からなかった）。決めた答えが無い（効果の
+     * 途中・応答・テストがエンジンを直に呼んだ）なら、効果の文から読んだ値で選ぶ。
      */
     private fun chooseEffect(options: List<String>, info: PromptInfo): Int {
         val subject = info.subject ?: return 0
-        if (forced != null && forced.card === subject) {
-            options.indexOf(forced.label).takeIf { it >= 0 }?.let { return it }
-        }
-        val ownMain = state.turnPlayerIndex == aiIndex &&
-            (state.phase == Phase.MAIN1 || state.phase == Phase.MAIN2) && state.activating.isEmpty()
-        if (!nested && info.cancellable && ownMain && options.size <= MAX_SIMS_PER_DECISION) {
-            val scores = options.map { label ->
-                sandbox.look(
-                    { st -> AiInteraction(st, aiIndex, nested = true, forced = ForcedEffect(subject, label)) },
-                    { activateCard(subject, state.players[aiIndex]) }
-                ) { CpuJudge.score(this, aiIndex, sandbox.fromDeck) }
-            }
-            if (scores.any { it != null }) {
-                return options.indices.maxByOrNull { scores[it] ?: Double.NEGATIVE_INFINITY } ?: 0
-            }
-        }
-        val effect = subject.card.effect ?: return 0
-        return options.indices.maxByOrNull {
+        val decided = if (forced != null && forced.card === subject) forced.label
+        else if (!nested) CpuIntents.take(state, subject) else null
+        decided?.let { label -> options.indexOf(label).takeIf { it >= 0 }?.let { return record(subject, options, it) } }
+        val effect = subject.card.effect ?: return record(subject, options, 0)
+        val best = options.indices.maxByOrNull {
             CpuEffectSense.choiceValue(effect, options[it], aiIndex, aiIndex, state) ?: 0.0
         } ?: 0
+        return record(subject, options, best)
+    }
+
+    /** 写しの中で、メインフェイズの判断が試しているカード（[choices]）の選択肢と答えを残す。 */
+    private fun record(subject: CardInstance, options: List<String>, picked: Int): Int {
+        val log = choices
+        if (log != null && log.card === subject && log.options.isEmpty()) {
+            log.options = options
+            log.picked = options.getOrNull(picked)
+        }
+        return picked
     }
 
     /**
@@ -464,7 +555,8 @@ class AiInteraction internal constructor(
         val atk = subject.atkValue
         val def = subject.defValue
         val opp = state.players[1 - aiIndex]
-        val threat = opp.monsters.filter { !it.faceDown && it.position == Position.ATTACK }.maxOfOrNull { it.atkValue }
+        // 守備表示の相手モンスターも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
+        val threat = opp.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue }
         val canStrike = state.turnPlayerIndex == aiIndex && state.turn > 1 &&
             (state.phase == Phase.DRAW || state.phase == Phase.MAIN1 || state.phase == Phase.BATTLE)
         val strikes = canStrike && atk > 0 && (!opp.hasMonsters || threat == null || atk >= threat)
@@ -507,7 +599,9 @@ class AiController(
      * 1つの判断で、「もしも」の中のエンジンの見積もりに使ってよい手間。既定は [WHAT_IF_WORK_PER_DECISION]。
      * テストが、盤面の重さに頼らずに「予算を超えたら試すのをやめる」ことを確かめるために渡す。
      */
-    private val whatIfWorkPerDecision: Long = WHAT_IF_WORK_PER_DECISION
+    private val whatIfWorkPerDecision: Long = WHAT_IF_WORK_PER_DECISION,
+    /** 1つの判断で、点数がエンジンに尋ねてよい手間。既定は [SCORE_WORK_PER_DECISION]（テストが小さくして渡す）。 */
+    private val scoreWorkPerDecision: Long = SCORE_WORK_PER_DECISION
 ) {
 
     private val state get() = engine.state
@@ -519,6 +613,18 @@ class AiController(
 
     /** 判断ごとの手間（テストが上限を確かめる）。 */
     internal val work = CpuWork()
+
+    /** 点数がエンジンに尋ねた手間（[CpuReadMeter]）。判断の手間の上限に数える（レビュー b7 の RF-1）。 */
+    internal val meter = CpuReadMeter()
+
+    /**
+     * CPU が決めたことを、決めたときに受け取る口（テスト用。画面は使わない）。メインフェイズの1手（「main activate」
+     * 「main summon」「main set」「main position」、打つ手が無ければ「main none」）、攻撃（「strike」。相手が null なら直接
+     * 攻撃、得な攻撃が無ければ「strike none」）、ターンの終わりに伏せるカード（「set at end」）と、その手のカードを渡す。
+     * 入れ替えの確かめ（CpuFairnessSwapTest）が、「打つ」と「見送る」の違いを CPU の判断として比べるために読む
+     * （レビュー b7 の RF-2：見送ったほうの世界ではエンジンの「打てる手」の行が先に来て、エンジンの違いと数えていた）。
+     */
+    internal var onDecision: ((what: String, cards: List<CardInstance?>) -> Unit)? = null
 
     /** いま打っているターンの番号。 */
     private var myTurn = -1
@@ -569,18 +675,21 @@ class AiController(
     suspend fun playTurn() {
         if (state.finished || state.turnPlayerIndex != aiIndex) return
         myTurn = state.turn
+        // 同じ効果を、このターンに何回打ったか（メインフェイズ1と2を通して。[playMainPhase]）。
+        val played = HashMap<Any, Int>()
 
         // メインフェイズ1。ターンの帯とドローは、この手番が回ってきたときに出ている。まずそれを見届ける。
         if (state.phase == Phase.DRAW) engine.advancePhase()
         if (!stillMine()) return
         pause(AiStepOutcome(AiStep.TURN_START, signals = 1, phaseChanged = true))
-        if (state.phase == Phase.MAIN1) playMainPhase()
+        if (state.phase == Phase.MAIN1) playMainPhase(played)
         if (!stillMine()) return
 
         // バトルフェイズ。
         if (state.turn > 1) {
             while (state.phase != Phase.BATTLE && stillMine()) {
                 if (state.phase == Phase.MAIN2 || state.phase == Phase.END) break
+                if (!breathe()) return
                 step(AiStep.PHASE) { engine.advancePhase() }
             }
             if (stillMine() && state.phase == Phase.BATTLE) playBattlePhase()
@@ -588,17 +697,32 @@ class AiController(
 
             // メインフェイズ2。戦闘の結果を見て、もう一度メインフェイズの手を打つ（バトルフェイズを終えるのは、
             // ターンの終わりの片付けと同じ種類の手として間を置く）。
-            if (state.phase == Phase.BATTLE) step(AiStep.SET_CARDS) { engine.advancePhase() }
-            if (stillMine() && state.phase == Phase.MAIN2) playMainPhase()
+            if (state.phase == Phase.BATTLE) {
+                if (!breathe()) return
+                step(AiStep.SET_CARDS) { engine.advancePhase() }
+            }
+            if (stillMine() && state.phase == Phase.MAIN2) playMainPhase(played)
         }
         if (!stillMine()) return
 
         // 残りの伏せカードを置いてターンを終える。
+        if (!breathe()) return
         step(AiStep.SET_CARDS) {
             if (state.phase == Phase.BATTLE) engine.advancePhase()
             if (stillMine()) setSpellsAndTraps()
         }
         if (stillMine()) engine.endTurnImmediately()
+    }
+
+    /**
+     * 画面で打つとき（間を置くとき）、エンジンにフェイズを進めさせる・ターンを終えさせる前に、画面へ順番を譲る（レビュー b7 の
+     * RF-1）。フェイズの切り替わりでは、エンジンがフェイズの【強制】の効果と発動できるカードを調べ、効果の多い盤面では 200 ms
+     * ほどかかる。譲らないと、直前の「もしも」（同じくらい重い）と1つの仕事になり、画面が 300 ms 以上止まっていた。
+     * 譲っている間に自分の番でなくなったら（降参など）false。テスト（間を置かない CPU）では譲らない。
+     */
+    private suspend fun breathe(): Boolean {
+        if (pauseMillis > 0) yield()
+        return stillMine()
     }
 
     // -----------------------------------------------------------------------
@@ -615,18 +739,40 @@ class AiController(
         val turns: CardInstance? = null,
         /** 点数が同じなら、ほかの手よりこちらを打つ（守備力が攻撃力より高いモンスターのセット。レビュー b6 の R2-3）。 */
         val winsTies: Boolean = false,
+        /** 発動するカード（発動の手のとき）。 */
+        val card: CardInstance? = null,
+        /** 「発動する内容を選択」で選ぶ答え（決めてあれば）。null なら、聞かれたときに効果の文から読んだ値で選ぶ。 */
+        val label: String? = null,
+        /** 召喚・セットするモンスター（召喚の手のとき）。 */
+        val summons: CardInstance? = null,
         val act: suspend GameEngine.(PlayerState) -> Unit
-    )
+    ) {
+        /** [card] の、選択肢 [label] を選んで発動する手（レビュー b7 の E）。 */
+        fun choosing(label: String) = Move("$key@$label", kind, minGain, turns, winsTies, card, label, summons, act)
+
+        /** この手のカード（発動するカード・召喚するモンスター・表示形式を変えるモンスター）。 */
+        val subject: CardInstance? get() = card ?: summons ?: turns
+    }
 
     /**
-     * 1つの判断の結果：打つ手（無ければ null）と、試した手。[aborted] は、画面に順番を譲っている間に自分の番でなくなった
-     * （降参など）。
+     * 1つの判断の結果：打つ手（無ければ null）、その手で選ぶ「発動する内容を選択」の答え（[label]）、試した手。
+     * [discovered] は、試した発動で初めて分かった選択肢ごとの手（同じ盤面の次の判断でも試す）。[aborted] は、画面に順番を
+     * 譲っている間に自分の番でなくなった（降参など）。
      */
     private class MainDecision(
         val move: Move?,
+        val label: String? = null,
         val tried: List<String> = emptyList(),
+        val discovered: List<Move> = emptyList(),
         val aborted: Boolean = false
     )
+
+    /**
+     * 同じ手を何回打ったかを数える鍵（レビュー b7 の F・H）。発動は、カードの効果の中身で数える：同じ効果のカードが2枚
+     * あっても、1枚ずつ数えると2倍打ってしまう。選んだ選択肢（①・②…）も分けない：分けると、効果を8つ持つカードは
+     * 1ターンに選択肢の数の何倍も打て、1回ごとに画面で間を置くことになる。ほかの手はその手そのもの。
+     */
+    private fun repeatKey(move: Move): Any = move.card?.card?.effect ?: move.key
 
     /**
      * いまのメインフェイズで、点数の上がる手を、上がらなくなるまで1つずつ打つ。手を打つたびに盤面を見直すので、召喚で
@@ -635,25 +781,35 @@ class AiController(
      * - 候補が1つの判断で試せる数（[MAX_SIMS_PER_DECISION]）より多いときは、前から順に試し、上がる手が無ければ、試した手を
      *   盤面が変わるまで外して、残りの候補を次の判断で試す（レビュー b6 の R2-2：手札に発動できるカードが5枚あると、表示形式の
      *   変更が一度も試されなかった）。候補の一覧は、盤面が変わるまで作り直さない（エンジンへの問い合わせを繰り返さない）。
-     * - 同じ手は、このフェイズで [REPEAT_FREE] 回までは点数が上がれば打つ。それより多くは、上がり幅が [REPEAT_GAIN] 以上か、
-     *   繰り返せば残りの手数のうちに相手のライフを0にできるときだけ（レビュー b6 の R2-1：何度でも発動できる効果を、
-     *   100 回復のような小さな得のために、1フェイズの上限まで繰り返していた）。
+     * - 同じ手（同じ効果。[repeatKey]）は、このターンに [REPEAT_FREE] 回までは点数が上がれば打つ。それより多くは、上がり幅が
+     *   [REPEAT_GAIN] 以上のとき、[REPEAT_MAX] 回まで。繰り返せばこのターンの残りの手数（メインフェイズ1なら、メインフェイズ2の
+     *   分も）のうちに相手のライフを0にできる手は、いつでも（レビュー b6 の R2-1：何度でも発動できる効果を、100 回復のような
+     *   小さな得のために、1フェイズの上限まで繰り返していた。b7 の F・H：数えるのがカードごと・フェイズごとだったので、同じ効果の
+     *   カード2枚・メインフェイズ1と2で4倍打っていた。数えるのをターンごとにしたので、相手のライフを0にできるかも、ターンの
+     *   残りの手数で見る）。
      */
-    private suspend fun playMainPhase() {
+    private suspend fun playMainPhase(played: MutableMap<Any, Int>) {
         val phase = state.phase
         val spent = HashSet<String>()
         val tried = HashSet<String>()
-        val played = HashMap<String, Int>()
-        var candidates: List<Move>? = null
+        var candidates: MutableList<Move>? = null
         var moves = 0
         var decisions = 0
         while (stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions++ < MAX_MAIN_DECISIONS) {
-            val all = candidates ?: mainMoves(spent).also { candidates = it }
+            val all = candidates ?: mainMoves(spent).toMutableList().also { candidates = it }
             val pending = all.filter { it.key !in spent && it.key !in tried }
             if (pending.isEmpty()) break
-            val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves)
+            // このターンの残りの手数：メインフェイズ1なら、このあとのメインフェイズ2の分も。
+            val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
+            val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves + later)
             if (decision.aborted) return
+            // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
+            for (found in decision.discovered) if (all.none { it.key == found.key }) all += found
             val move = decision.move
+            onDecision?.invoke(
+                "main " + (move?.let { it.key.substringBefore(':') + (decision.label?.let { label -> " @$label" } ?: "") } ?: "none"),
+                listOfNotNull(move?.subject)
+            )
             if (move == null) {
                 // 試せる手が無かった（盤面を読めなかった）なら、このフェイズはここまで。
                 if (decision.tried.isEmpty()) break
@@ -663,7 +819,8 @@ class AiController(
             moves++
             val turned = move.turns
             val before = turned?.let { it.position to it.faceDown }
-            val outcome = step(move.kind) { move.act(engine, me) }
+            val intent = move.card?.let { card -> decision.label?.let { ForcedEffect(card, it) } }
+            val outcome = step(move.kind) { CpuIntents.with(state, intent) { move.act(engine, me) } }
             val changed = outcome.visible || (turned != null && (turned.position to turned.faceDown) != before)
             if (!changed) {
                 spent += move.key
@@ -676,55 +833,110 @@ class AiController(
             // 盤面が変わった。候補を作り直し、試して上がらなかった手ももう一度試す。
             candidates = null
             tried.clear()
-            played[move.key] = (played[move.key] ?: 0) + 1
+            val key = repeatKey(move)
+            played[key] = (played[key] ?: 0) + 1
         }
     }
 
     /**
      * [pending] を前から試して、いちばん点数の上がる手を選ぶ。試すのは [MAX_SIMS_PER_DECISION] 回まで、「もしも」の中の
-     * エンジンの手間が [WHAT_IF_WORK_PER_DECISION] を超えるまで。このフェイズで [REPEAT_FREE] 回打った手（[played]）は、
-     * 上がり幅が [REPEAT_GAIN] 以上か、残りの手数（[movesLeft]）で相手のライフを0にできるときだけ選ぶ。
+     * エンジンの手間が [WHAT_IF_WORK_PER_DECISION] を超えるまで。このターンに [REPEAT_FREE] 回打った手（[played]）は、
+     * 上がり幅が [REPEAT_GAIN] 以上のとき [REPEAT_MAX] 回まで、残りの手数（[movesLeft]）で相手のライフを0にできるならいつでも選ぶ。
+     *
+     * 発動を試して「発動する内容を選択」を聞かれたら（[EffectChoiceLog]）、ほかの選択肢を選ぶ手を、この判断の続きで試す
+     * （レビュー b7 の E：選択肢ごとの「もしも」は、本物の発動の途中ではなく、この判断の中で、同じ上限と譲りのもとで試す）。
+     * 選んだ手を本物で打つときは、試したときと同じ選択肢を答える（[MainDecision.label]、[CpuIntents]）。
+     *
+     * メインフェイズ1に攻撃表示にする手は、そのモンスターに得になる攻撃が無ければ（攻撃の見通しで読む）、そのモンスターの打点を
+     * 数えずに比べる（レビュー b7 の B：点数の打点と本物の戦闘が食い違うと、攻撃しないのに攻撃表示にし、メインフェイズ2に
+     * 守備表示へ戻していた）。
      *
      * 画面で打つとき（間を置くとき）は、「もしも」を1回試すごとに画面へ順番を譲る。CPU の番の間も画面が固まらない。
      */
-    private suspend fun decideMainMove(pending: List<Move>, played: Map<String, Int>, movesLeft: Int): MainDecision {
-        work.begin(sandbox)
+    private suspend fun decideMainMove(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int): MainDecision {
+        work.begin(sandbox, meter)
         try {
-            val baseline = sandbox.read { CpuJudge.score(this, aiIndex) to opponentLife() } ?: return MainDecision(null)
+            // 候補の一覧（エンジンの発動できるカードの見積もり）と、何もしない盤面の点数を、別の仕事にする（レビュー b7 の RF-1）。
+            if (pauseMillis > 0) {
+                yield()
+                if (!stillMine()) return MainDecision(null, aborted = true)
+            }
+            val unitsAtStart = meter.units
+            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter) to opponentLife() } ?: return MainDecision(null)
             val (baseScore, baseLife) = baseline
             val tried = ArrayList<String>()
+            val discovered = ArrayList<Move>()
+            val queue = ArrayDeque(pending)
             var best: Move? = null
+            var bestLabel: String? = null
             var bestGain = 0.0
             val workAtStart = sandbox.work
-            for (move in pending) {
-                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision) break
+            while (queue.isNotEmpty()) {
+                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision ||
+                    meter.units - unitsAtStart >= scoreWorkPerDecision
+                ) break
+                val move = queue.removeFirst()
                 if (pauseMillis > 0) {
                     yield()
                     if (!stillMine()) return MainDecision(null, aborted = true)
                 }
                 tried += move.key
+                val log = move.card?.takeIf { move.label == null }?.let { EffectChoiceLog(it) }
+                val toAttack = move.turns?.takeIf { state.phase == Phase.MAIN1 }
                 val result = sandbox.look(
-                    { st -> AiInteraction(st, aiIndex, nested = true, forced = null) },
+                    { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log) },
                     { move.act(this, state.players[aiIndex]) }
-                ) { CpuJudge.score(this, aiIndex, sandbox.fromDeck) to opponentLife() } ?: continue
+                ) {
+                    val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
+                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter) to opponentLife()
+                }
+                if (log != null && log.options.size > 1) {
+                    // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。
+                    val others = log.options.filter { it != log.picked }.map { move.choosing(it) }
+                        .filter { found -> pending.none { it.key == found.key } && discovered.none { it.key == found.key } }
+                    discovered += others
+                    others.asReversed().forEach { queue.addFirst(it) }
+                }
+                if (result == null) continue
+                val label = move.label ?: log?.picked
                 val gain = result.first - baseScore
                 val drop = baseLife - result.second
                 var need = move.minGain
-                if ((played[move.key] ?: 0) >= REPEAT_FREE) {
+                val times = played[repeatKey(move)] ?: 0
+                if (times >= REPEAT_FREE) {
                     val finishes = drop > 0 && ceil(baseLife.toDouble() / drop) <= movesLeft
-                    if (!finishes) need = max(need, REPEAT_GAIN)
+                    if (!finishes) need = if (times >= REPEAT_MAX) Double.POSITIVE_INFINITY else max(need, REPEAT_GAIN)
                 }
                 if (gain < need) continue
                 val better = best == null || gain > bestGain + TIE ||
                     (gain >= bestGain - TIE && move.winsTies && !best.winsTies)
                 if (better) {
                     best = move
+                    bestLabel = label
                     bestGain = gain
                 }
             }
-            return MainDecision(best, tried)
+            return MainDecision(best, bestLabel, tried, discovered)
         } finally {
             work.end(sandbox)
+        }
+    }
+
+    /**
+     * 写しの盤面（[this]）で、自分の [monster] に、いま攻撃するとして得になる攻撃があるか（バトルフェイズの [chooseStrike] と
+     * 同じ値の付け方。盤面をバトルフェイズに見立てて読み、読み終えたら戻す）。
+     */
+    private fun GameEngine.hasProfitableStrike(monster: CardInstance): Boolean {
+        val phase = state.phase
+        try {
+            state.phase = Phase.BATTLE
+            val options = buildList {
+                if (canAttackDirectlyWith(monster)) add(null)
+                addAll(attackTargets())
+            }
+            return options.any { target -> (strikeValueOn(this, monster, target) ?: 0.0) > 0.0 }
+        } finally {
+            state.phase = phase
         }
     }
 
@@ -753,23 +965,28 @@ class AiController(
         val activatable = ask { activatableCards(me) }
         val (traps, others) = activatable.partition { it.card.kind == CardKind.TRAP }
         for (card in others.sortedByDescending { staticValue(it) }.take(MAX_ACTIVATION_SIMS)) {
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, MIN_GAIN) { p -> activateCard(card, p) })
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, MIN_GAIN, card = card) { p -> activateCard(card, p) })
         }
 
-        val threat = opponent.monsters.filter { !it.faceDown && it.position == Position.ATTACK }.maxOfOrNull { ask { atkOf(it) } }
+        // 相手の表のモンスターのいちばん高い攻撃力。守備表示でも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
+        val threat = opponent.monsters.filter { !it.faceDown }.maxOfOrNull { ask { atkOf(it) } }
         val monsters = me.hand.filter { it.card.kind == CardKind.MONSTER }
             .filter { it.card.tributesRequired == 0 || tributeWorthIt(it) }
         val faceUp = monsters.filter { ask { canNormalSummon(it, me, false) } }
-        val chosen = faceUp.sortedByDescending { it.card.atk }.take(2) + faceUp.filter { summonTrigger(it) }
+        // リリースの要らないモンスターの強い2体と、リリースして出すモンスターのいちばん強い1体（レビュー b7 の A：攻撃力の
+        // 高い順に2体だけだと、リリースの要る2体で埋まり、このターンの打点に数えているリリースの要らないモンスターを試さなかった）。
+        val (plain, tributed) = faceUp.partition { it.card.tributesRequired == 0 }
+        val chosen = plain.sortedByDescending { it.card.atk }.take(2) +
+            tributed.sortedByDescending { it.card.atk }.take(1) + faceUp.filter { summonTrigger(it) }
         for (monster in chosen) {
-            add(Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN) { p -> normalSummon(monster, p, false) })
+            add(Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN, summons = monster) { p -> normalSummon(monster, p, false) })
         }
         monsters
             .filter { it.card.def > it.card.atk || (threat != null && threat > it.card.atk) || !ask { canNormalSummon(it, me, false) } }
             .filter { ask { canNormalSummon(it, me, true) } }
             .maxByOrNull { max(it.card.def, it.card.atk) }
             ?.let { monster ->
-                add(Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN, winsTies = monster.card.def > monster.card.atk) { p ->
+                add(Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN, winsTies = monster.card.def > monster.card.atk, summons = monster) { p ->
                     normalSummon(monster, p, true)
                 })
             }
@@ -790,7 +1007,7 @@ class AiController(
 
         // 罠は相手のターンの応答に残しておく価値があるので、自分のメインフェイズにはよほど得なときだけ。
         traps.maxByOrNull { staticValue(it) }?.let { card ->
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, TRAP_HOLD) { p -> activateCard(card, p) })
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, TRAP_HOLD, card = card) { p -> activateCard(card, p) })
         }
         return moves
     }
@@ -816,6 +1033,8 @@ class AiController(
      * リリースして出す価値があるか（CPU-5）。リリースするのは自分の値の小さいモンスターから（[AiInteraction] と同じ）。
      * 出すモンスターの攻撃力が、リリースするどのモンスター（攻撃力・守備力の大きいほう）よりも [TRIBUTE_MARGIN] 以上高く、
      * 2体以上をリリースするなら、その合計よりも高いときだけ。そのターンの打点が下がらないかは、試した点数で見る。
+     * リリースするモンスターの攻撃力・守備力は、永続効果込みの値で読む（レビュー b7 の A：印刷された値で読むと、永続効果で
+     * 強くなっているモンスターを、少し強いだけの上級モンスターのためにリリースする候補にしていた）。
      */
     private fun tributeWorthIt(monster: CardInstance): Boolean {
         val need = monster.card.tributesRequired
@@ -825,8 +1044,9 @@ class AiController(
             .take(need)
         if (fodder.size < need) return false
         val atk = monster.card.atk
-        if (fodder.any { atk < max(it.atkValue, it.defValue) + TRIBUTE_MARGIN }) return false
-        if (need >= 2 && atk <= fodder.sumOf { it.atkValue }) return false
+        val stats = fodder.map { ask { atkOf(it) } to ask { defOf(it) } }
+        if (stats.any { (a, d) -> atk < max(a, d) + TRIBUTE_MARGIN }) return false
+        if (need >= 2 && atk <= stats.sumOf { it.first }) return false
         return true
     }
 
@@ -843,11 +1063,13 @@ class AiController(
         val heldBack = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
         while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
             work.begin(sandbox)
-            val strike = try {
+            val chosen = try {
                 chooseStrike(heldBack)
             } finally {
                 work.end(sandbox)
-            } ?: break
+            }
+            onDecision?.invoke(if (chosen == null) "strike none" else "strike", chosen?.let { listOf(it.attacker, it.target) } ?: emptyList())
+            val strike = chosen ?: break
             step(AiStep.ATTACK) { engine.declareAttack(strike.attacker, strike.target) }
             // 宣言できなかった（攻撃の印が付かなかった）モンスターは、もう選ばない。
             if (!strike.attacker.hasAttacked) heldBack += strike.attacker
@@ -878,19 +1100,32 @@ class AiController(
     }
 
     /** 1回の攻撃の値。戦闘にならない（攻撃できない相手など）なら null。 */
-    private fun strikeValue(attacker: CardInstance, target: CardInstance?): Double? {
-        return when (val preview = ask { previewAttack(attacker, target, viewer = aiIndex) }) {
+    private fun strikeValue(attacker: CardInstance, target: CardInstance?): Double? =
+        strikeValueOn(engine, attacker, target) { work.query() }
+
+    /**
+     * [engine] の盤面（本物か写し）で、自分の [attacker] が [target]（null なら直接攻撃）を攻撃する値：攻撃の見通し
+     * （CPU から見える分だけ）で、与えるダメージ − 受けるダメージ（ライフの値で）＋ 倒すモンスターの値（自分のものは負）。
+     * 相手のライフが0になるなら [CpuJudge.WIN]。戦闘にならないなら null。[asked] はエンジンへの問い合わせごとに呼ぶ。
+     */
+    private fun strikeValueOn(engine: GameEngine, attacker: CardInstance, target: CardInstance?, asked: () -> Unit = {}): Double? {
+        val board = engine.state
+        val mine = board.players[aiIndex]
+        val theirs = board.players[1 - aiIndex]
+        asked()
+        return when (val preview = engine.previewAttack(attacker, target, viewer = aiIndex)) {
             is AttackPreview.Battle -> {
                 val result = preview.result
-                if (preview.lethal && result.damagedPlayer == opponent.index) return CpuJudge.WIN
+                if (preview.lethal && result.damagedPlayer == theirs.index) return CpuJudge.WIN
                 var value = 0.0
                 when (result.damagedPlayer) {
-                    opponent.index -> value += result.damage
-                    aiIndex -> value -= CpuJudge.lifeValue(me.life) - CpuJudge.lifeValue(me.life - result.damage)
+                    theirs.index -> value += result.damage
+                    aiIndex -> value -= CpuJudge.lifeValue(mine.life) - CpuJudge.lifeValue(mine.life - result.damage)
                 }
                 for (gone in result.destroyed) {
-                    val worth = CpuEffectSense.monsterWorth(ask { atkOf(gone) }, ask { defOf(gone) })
-                    value += if (state.ownerIndexOf(gone) == aiIndex) -worth else worth
+                    asked(); asked()
+                    val worth = CpuEffectSense.monsterWorth(engine.atkOf(gone), engine.defOf(gone))
+                    value += if (board.ownerIndexOf(gone) == aiIndex) -worth else worth
                 }
                 value
             }
@@ -907,6 +1142,7 @@ class AiController(
     /** 手札の魔法・罠のうち、伏せるもの（[CpuHandRules.setsAtTurnEnd]）を伏せる。 */
     private fun setSpellsAndTraps() {
         val settable = me.hand.filter { CpuHandRules.setsAtTurnEnd(it) }
+        onDecision?.invoke("set at end", settable)
         for (card in settable) {
             if (!ask { canSetSpellTrap(card, me) }) continue
             engine.setSpellTrap(card, me)
@@ -923,11 +1159,17 @@ class AiController(
         /** 1つのメインフェイズの判断の数の上限（打たなかった判断も数える。候補を順に試しても、ここで止まる）。 */
         const val MAX_MAIN_DECISIONS = 40
 
-        /** 同じ手を、点数が少し上がるだけでも打つ回数（1つのメインフェイズで）。 */
+        /** 同じ手（同じ効果）を、点数が少し上がるだけでも打つ回数（1つのターンで）。 */
         const val REPEAT_FREE = 2
 
         /** [REPEAT_FREE] 回打った手を、さらに打つのに要る点数の上がり幅。 */
         const val REPEAT_GAIN = 300.0
+
+        /**
+         * 同じ手を1つのターンに打つ回数の上限（相手のライフを0にできる手は別）。1回ごとに画面で間を置くので、大きく回復する
+         * 効果でも、1ターンに何十回も繰り返さない（レビュー b7 の H）。
+         */
+        const val REPEAT_MAX = 4
 
         /** 点数が同じとみなす差。 */
         const val TIE = 1e-6
@@ -962,6 +1204,30 @@ internal object CpuHandRules {
      * ターンの終わりに伏せるカードか。罠は伏せる。魔法は、場から発動できて（[worksWhenSet]）、手札にあれば相手のターンに
      * 応答として使えるもの（[answersFromHand]）でなければ伏せる。モンスターは伏せない（モンスターのセットは通常召喚）。
      */
+    /**
+     * 自分の手札の [card] を手札に残しておく値（手札上限で捨てる・コストで捨てるカードを選ぶとき。レビュー b7 の D）。
+     * モンスターは攻撃力・守備力の値。ただし、いまの自分の場のモンスターではリリースが足りない上級モンスターは、すぐには
+     * 出せないので値を [UNSUMMONABLE_FACTOR] 倍にする。相手のターンに手札から応答に使える魔法（[answersFromHand]）は、
+     * 残すために手札に置いたものなので [ANSWER_WORTH]。ほかの魔法・罠は [PLAIN_WORTH]。
+     */
+    fun keepWorth(card: CardInstance, state: GameState, me: Int): Double = when (card.card.kind) {
+        CardKind.MONSTER -> {
+            val worth = CpuEffectSense.monsterWorth(card.atkValue, card.defValue)
+            if (card.card.tributesRequired > state.players[me].monsters.size) worth * UNSUMMONABLE_FACTOR else worth
+        }
+        CardKind.SPELL -> if (answersFromHand(card)) ANSWER_WORTH else PLAIN_WORTH
+        CardKind.TRAP -> PLAIN_WORTH
+    }
+
+    /** [keepWorth]：リリースが足りない上級モンスターの値の倍率。 */
+    const val UNSUMMONABLE_FACTOR = 0.3
+
+    /** [keepWorth]：相手のターンに手札から応答に使える魔法の値。 */
+    const val ANSWER_WORTH = 900.0
+
+    /** [keepWorth]：ほかの魔法・罠の値（[CpuEffectSense.cardWorth] と同じ）。 */
+    const val PLAIN_WORTH = 500.0
+
     fun setsAtTurnEnd(card: CardInstance): Boolean = when (card.card.kind) {
         CardKind.MONSTER -> false
         CardKind.TRAP -> true

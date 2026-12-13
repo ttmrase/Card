@@ -199,7 +199,30 @@ enum class IssueCode(val neverWorks: Boolean) {
      * （GameEngine resolvingCards）ので、この処理は決して何もしない。ほかのカードに効果を与えられると発動できる道が増えるので、
      * [CardIssue.effectNeverRuns] は付けない（ほかに発動できる効果が無いなら、文で「発動できません」と言う）。
      */
-    ACTIVATE_SELF(true)
+    ACTIVATE_SELF(true),
+
+    /**
+     * 【条件】の「〜が存在する」が、相手の手札・デッキのカードを中身（種類・属性・レベル・名前など）で数える
+     * （CardEngineRules.kt の HiddenReadChecker）。発動できるかを決めるとき（決まり K）と、永続の効果が働いているかを
+     * 決めるとき（決定 D2）、エンジンは相手の手札・デッキのカードの中身を、公開されているものしか読まない。
+     * 【コスト】の「カードを動かす」「見せる」が相手の手札・デッキのカードを中身で選ぶときも、同じ読み方なのでこの印
+     * （発動できるかを決めるとき、候補に公開されているものしか数えない。レビュー b7 の RF-3。対象は【コスト】の欄）。
+     * 公開されれば満たせるので、[neverWorks] は false（何が起きるかは文で言う）。
+     */
+    HIDDEN_CONDITION(false),
+
+    /**
+     * 永続の効果の範囲（届くカード）か、攻撃力・守備力の増減の量を決める「カードの枚数」が、相手の手札・デッキのカードを
+     * 中身で読む（決定 D2）。公開されていないカードには届かず、数えない。公開されれば届くので、[neverWorks] は false。
+     */
+    HIDDEN_IN_FORCE(false),
+
+    /**
+     * 永続の効果・「〜できない」「〜できる」が、「直前に扱ったカード」の名前・レベル・中身を読む（決定 D2 の (b)、レビュー b6
+     * 第9回の F9-4）。働いている効果は、そのカードがどちらかのプレイヤーに見えていない間（手札・デッキ・裏側で、公開されて
+     * いない）、それを読まない。見えていれば読むので、[neverWorks] は false。
+     */
+    HIDDEN_LAST_HANDLED(false)
 }
 
 /** 確認で見つかった1つの問題。 */
@@ -310,6 +333,7 @@ private class CardChecker(
             EngineReliedChecker(card, it, issues).run()
             NeverHappensChecker(card, it, issues).run()
             EventCardChecker(card, it, issues).run()
+            HiddenReadChecker(card, it, issues).run()
         }
         checkTextOverride()
     }

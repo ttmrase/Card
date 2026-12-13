@@ -30,12 +30,14 @@ private object EngineRandom {
     val field = GameEngine::class.java.getDeclaredField("random").also { it.isAccessible = true }
 }
 
-fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: Boolean, handover: Boolean, maxTurns: Int, scan: Boolean): CtrlResult {
+fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: Boolean, handover: Boolean, maxTurns: Int, scan: Boolean, strict: Boolean = false): CtrlResult {
     val rng = Random(seed)
     val lib = library.copy(decks = listOf(deckA, deckB))
     val c = DuelController(lib, DuelConfig(deckA.id, deckB.id, "A", "B", versusAi = versusAi, firstPlayer = rng.nextInt(2)))
     c.aiPauseScale = 1_000_000f
     c.handoverEnabled = handover
+    // 2人で1台の厳しい窓（決定 D3）：選べるものの無い窓も渡す。
+    c.hotseatStrictWindows = strict
     val state = c.state
     val engine = c.engine
     // デッキの順番とエンジンの乱数を種で決める（DuelController は種なしでシャッフルするので、並べ直す）。
@@ -245,8 +247,10 @@ fun ctrlGame(
         Triple(two.first, deckA, two.third)
     } else Triple(lib0, deckA, deckB0)
     val versusAi = g % 2 == 0
-    val r = ctrlPlay(seed, lib, dA, dB, versusAi = versusAi, handover = !versusAi, maxTurns = maxTurns, scan = scan)
-    return "set=$set game=$g ai=$versusAi scan=$scan" to r
+    // 2人対戦の半分は厳しい窓（決定 D3）で回す。
+    val strict = !versusAi && g % 4 == 3
+    val r = ctrlPlay(seed, lib, dA, dB, versusAi = versusAi, handover = !versusAi, maxTurns = maxTurns, scan = scan, strict = strict)
+    return "set=$set game=$g ai=$versusAi scan=$scan strict=$strict" to r
 }
 
 /** 休みのときにエンジンに残っていてはいけないもの（広い自己対戦と同じ確かめ）。 */

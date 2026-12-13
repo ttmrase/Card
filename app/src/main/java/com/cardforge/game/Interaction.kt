@@ -1,5 +1,6 @@
 package com.cardforge.game
 
+import com.cardforge.model.Action
 import com.cardforge.model.Phase
 
 /** その問い合わせが何のためのものか。画面が見出しや並べ方を決めるのに使う。 */
@@ -104,7 +105,24 @@ data class PromptInfo(
      * 相手の手札や裏側のカード、相手のデッキのカードなど。画面はこれをカードの裏で見せ、名前も詳細も出さない。
      * エンジンが問い合わせのたびに Visibility.kt の決まりで埋める。[subject] も同じ決まりで、見せられなければ null。
      */
-    val hiddenCandidates: List<CardInstance> = emptyList()
+    val hiddenCandidates: List<CardInstance> = emptyList(),
+    /**
+     * この問い合わせを出した効果のカード（いま処理している効果・コストを払っている効果の持ち主）。画面には出さない
+     * （画面が問い合わせに添えて見せるカードは [subject]）：AI が、選んだカードに何が起きるかを文面から推し量らずに済む
+     * よう、データで渡す。答える人から見えないカードなら null（[subject] と同じ決まり）。
+     */
+    val source: CardInstance? = null,
+    /**
+     * いま処理している手順（効果の対象・儀式召喚の素材や出すモンスターを選ぶとき）、または「〜できる」まとまりの最初の
+     * 手順（[PromptPurpose.OPTIONAL_STEP]）。選んだカードがどうなるか（破壊・除外・攻撃力の増減…）は、ここから読める。
+     * 無い問い合わせでは null。
+     */
+    val action: Action? = null,
+    /**
+     * [PromptPurpose.CHOOSE_BRANCH] の選択肢ごとの、効果の場合分けの番号（[com.cardforge.model.EffectClause.branches] の
+     * 何番目か）。選択肢と同じ並び。ほかの問い合わせでは空。
+     */
+    val branchIndices: List<Int> = emptyList()
 ) {
     /** [card] が、答える人から見えない候補か。 */
     fun hides(card: CardInstance): Boolean = hiddenCandidates.any { it === card }
@@ -209,13 +227,18 @@ interface Interaction {
     fun skipsResponses(playerIndex: Int): Boolean = false
 
     /**
-     * [playerIndex] に応答の窓（相手の行動への応答・相手のターンのフェイズの問い合わせ）が来たが、選べるカードが無い。
-     * 相手から見ると、その人が応答できたかどうかは分からない（手札や伏せたカードがある：決定14）。選べるカードがあれば
-     * [chooseCards]（[PromptPurpose.RESPONSE] / [PromptPurpose.PHASE_ACTIVATION]）で聞くところ。[prompt] と [info] も同じもの。
+     * [playerIndex] が選べたかもしれないところに来たが、選べるものが無い。エンジンは、持っているカードに関わらず、
+     * 選べたかもしれないところでは必ずこれか本物の問い合わせのどちらかを呼ぶ（決定 D3）：
+     * - 相手の行動への応答の窓（[PromptPurpose.RESPONSE]）と、相手のターンのフェイズの窓（[PromptPurpose.PHASE_ACTIVATION]）。
+     *   選べるカードがあれば [chooseCards] で聞くところ。[prompt] と [info] も同じもの。
+     * - ターンプレイヤーでない人が、出来事1つへの誘発を何も聞かれなかったとき（[PromptPurpose.OPTIONAL_TRIGGER]。
+     *   [PromptInfo.trigger] がその出来事）。手札・伏せたカードの「〜できる」誘発は、聞かれたかどうかで持っていることが分かる。
      *
-     * 2人で1台を使う画面は、選べるカードがあるときと同じように、その人に端末を渡してもらう（渡す覆いが選べるカードの
-     * あるときだけ出ると、相手の伏せたカードが応答できる罠だと分かる：レビュー b6 の F8-5）。既定では何もしない
-     * （AI・テスト・受け渡しの無い画面）。返ると、エンジンは「発動しない」と答えたものとして進む。
+     * 2人で1台を使う画面は、厳しい窓（設定 hotseatStrictWindows、既定は切）のときだけ、選べるものがあるときと同じように
+     * その人に端末を渡してもらう：覆いが出るかどうかから、相手の伏せたカード・手札・デッキの中身が分からない（レビュー
+     * b6 の F8-5・第9回の F9-1）。切のときは、これまでどおり聞かずに進む（覆いは本当に選べるときだけ出る：相手が
+     * いま応答できることは分かる。決定 D3 で受け入れた性質）。既定では何もしない（AI・テスト・受け渡しの無い画面）。
+     * 返ると、エンジンは「発動しない」と答えたものとして進む。
      */
     suspend fun noChoiceWindow(playerIndex: Int, prompt: String, info: PromptInfo) {}
 

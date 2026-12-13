@@ -33,6 +33,21 @@ internal object CpuEffectSense {
     /** 勝ち負けが決まることの値。 */
     const val DECISIVE = 100_000.0
 
+    // CPU がまだ問い合わせの文で読むもの（手順が添えられない、または手順だけでは決まらない問い合わせ）。エンジンの文と
+    // 食い違わないことは CpuPromptSentenceTest が確かめる。
+
+    /** 特殊召喚するモンスターを選ぶ問い合わせの書き出し（儀式召喚の出すモンスターも）。 */
+    const val PROMPT_SPECIAL_SUMMON = "特殊召喚する"
+
+    /** 儀式召喚の素材を選ぶ問い合わせの書き出し。 */
+    const val PROMPT_MATERIAL = "素材にする"
+
+    /** 手札を捨てる効果で、捨てる手札を選ぶ問い合わせの書き出し。 */
+    const val PROMPT_DISCARD = "捨てる手札"
+
+    /** 手札に加えるカードを選ぶ問い合わせの書き出し。 */
+    const val PROMPT_TO_HAND = "手札に加える"
+
     /** 手札1枚の値。 */
     const val HAND_CARD = 350.0
 
@@ -58,29 +73,30 @@ internal object CpuEffectSense {
     // -----------------------------------------------------------------------
 
     /**
-     * カードを選ぶ問い合わせ [prompt] が何のためのものか。エンジンの問い合わせの文は処理ごとに決まっている
-     * （GameEngine の applyAction）ので、その書き出しで処理を見分ける。攻撃力の増減・表示形式の変更は、
-     * いま処理している効果（[source]。公開中のカード）の文で向きを決める。
-     *
-     * 処理そのものを問い合わせに添えてもらう依頼をエンジンの係に出してある（requests/coordinator.md）。
+     * カードを選ぶ問い合わせ [prompt] が何のためのものか。エンジンが処理している手順（[action]。PromptInfo.action）が
+     * あれば、それで決める（[aimOfAction]）。無ければ（または手順だけでは決まらなければ）、問い合わせの文で見分ける：
+     * エンジンの問い合わせの文は処理ごとに決まっている（GameEngine の applyAction）ので、その書き出しで処理を見分け、
+     * 攻撃力の増減・表示形式の変更は、いま処理している効果（[source]。公開中のカード）の文で向きを決める。
+     * CPU がまだ頼っている文は、CpuPromptSentenceTest が、エンジンの出す文と食い違わないことを確かめる。
      */
-    fun aimOf(prompt: String, source: CardInstance?, candidate: CardInstance, state: GameState): Aim {
+    fun aimOf(prompt: String, source: CardInstance?, candidate: CardInstance, state: GameState, action: Action? = null): Aim {
         val zone = state.locationOf(candidate)?.zone
         val onField = zone == ZoneType.MONSTER_ZONE || zone == ZoneType.SPELL_TRAP_ZONE
+        action?.let { aimOfAction(it, zone, onField) }?.let { return it }
         val actions = source?.let { actionsOf(it.card.effect) }.orEmpty()
         return when {
             prompt.startsWith("破壊する") || prompt.startsWith("除外する") ||
                 prompt.startsWith("デッキに戻す") || prompt.startsWith("攻撃を封じる") ||
-                prompt.startsWith("捨てる手札") || prompt.startsWith("素材にする") ||
+                prompt.startsWith(PROMPT_DISCARD) || prompt.startsWith(PROMPT_MATERIAL) ||
                 prompt.startsWith("リリースする") -> Aim.HARM
 
             // 自分のデッキから墓地へ送るのは、損とは限らない（墓地で使う効果のため）。それ以外（場・手札）は損。
             prompt.startsWith("墓地へ送る") -> if (zone == ZoneType.DECK) Aim.NEUTRAL else Aim.HARM
 
             // 場から手札へは戻す（損）、デッキ・墓地・除外ゾーンからは加える（得）。
-            prompt.startsWith("手札に加える") -> if (onField) Aim.HARM else Aim.HELP
+            prompt.startsWith(PROMPT_TO_HAND) -> if (onField) Aim.HARM else Aim.HELP
 
-            prompt.startsWith("特殊召喚する") -> Aim.HELP
+            prompt.startsWith(PROMPT_SPECIAL_SUMMON) -> Aim.HELP
             prompt.startsWith("セットする") || prompt.startsWith("置く") || prompt.startsWith("発動する") ||
                 prompt.startsWith("耐性を与える") || prompt.startsWith("カウンターを乗せる") -> Aim.HELP
 
@@ -100,6 +116,28 @@ internal object CpuEffectSense {
 
             else -> Aim.NEUTRAL
         }
+    }
+
+    /**
+     * 処理している手順 [action] で選ぶカードが、何をされるか（[aimOf]）。手順だけでは決まらないもの（儀式召喚は、出す
+     * モンスターも素材も同じ手順で選ぶ。カウンターを取り除く、など）は null（問い合わせの文で読む）。
+     */
+    private fun aimOfAction(action: Action, zone: ZoneType?, onField: Boolean): Aim? = when (action) {
+        is DestroyAction, is BanishAction, is ToDeckAction, is PreventAttackAction, is DiscardAction -> Aim.HARM
+        // 自分のデッキから墓地へ送るのは、損とは限らない（墓地で使う効果のため）。それ以外（場・手札）は損。
+        is ToGraveAction -> if (zone == ZoneType.DECK) Aim.NEUTRAL else Aim.HARM
+        // 場から手札へは戻す（損）、デッキ・墓地・除外ゾーンからは加える（得）。
+        is ToHandAction -> if (onField) Aim.HARM else Aim.HELP
+        is SpecialSummonAction, is SetSpellTrapAction, is PlaceSpellTrapAction, is ActivateCardAction,
+        is GrantProtectionAction, is AddCounterAction -> Aim.HELP
+        // この手順の増減の向き（同じカードに向きの違う増減がいくつあっても、いま処理している1つで決まる）。
+        is ModifyStatAction -> when (signOf(action.amountSpec)) {
+            1 -> Aim.HELP
+            -1 -> Aim.HARM
+            else -> Aim.NEUTRAL
+        }
+        is ChangePositionAction -> if (action.position != Position.ATTACK) Aim.HARM else Aim.NEUTRAL
+        else -> null
     }
 
     /** 特殊召喚の出す先が相手のフィールドか（[source] の特殊召喚がどれも相手側に出すなら true）。 */
@@ -357,15 +395,17 @@ internal object CpuEffectSense {
      * 「〜できる」の処理（[PromptPurpose.OPTIONAL_STEP]）の値。問い合わせの文（[prompt]：「…か？（任意）」）と同じ文になる
      * 処理のまとまりを、いま処理している効果（[source]）から探す。見つからなければ null。
      */
-    fun optionalStepValue(prompt: String, source: CardInstance?, me: Int, state: GameState): Double? {
+    fun optionalStepValue(prompt: String, source: CardInstance?, me: Int, state: GameState, first: Action? = null): Double? {
         val effect = source?.card?.effect ?: return null
         val what = prompt.removeSuffix("か？（任意）")
         fun scan(actions: List<Action>, optional: List<Int>, linked: List<Int>): Double? {
             for (unit in stepUnits(actions.size, optional, linked)) {
                 if (!unit.optional) continue
                 val picked = unit.indices.map { actions[it] }
-                val text = EffectTextRenderer.joinLinked(picked.map { EffectTextRenderer.actionToText(it, state.master) })
-                if (text == what) return value(picked, me, me, state)
+                // エンジンが添えた最初の手順（PromptInfo.action）と同じ物なら、そのまとまり。無ければ文で見分ける。
+                val same = if (first != null) picked.firstOrNull() === first
+                else EffectTextRenderer.joinLinked(picked.map { EffectTextRenderer.actionToText(it, state.master) }) == what
+                if (same) return value(picked, me, me, state)
             }
             return null
         }
@@ -380,7 +420,20 @@ internal object CpuEffectSense {
      * 「適用する効果を選択」（[PromptPurpose.CHOOSE_BRANCH]）の選択肢ごとの値。選択肢の文（[texts]）と同じ文になる
      * 場合分けを [source] の効果から探す。見つからない選択肢は null。
      */
-    fun branchValues(texts: List<String>, source: CardInstance?, me: Int, state: GameState): List<Double?> {
+    fun branchValues(
+        texts: List<String>,
+        source: CardInstance?,
+        me: Int,
+        state: GameState,
+        indices: List<Int> = emptyList()
+    ): List<Double?> {
+        // エンジンが選択肢ごとの場合分けの番号（PromptInfo.branchIndices）を添えていて、そのカードに「1つを選ぶ」場合分けを
+        // 持つ効果が1つだけなら、番号で読む。そうでなければ（番号が無い・どの効果か決まらない）、選択肢の文で見分ける。
+        val choosing = source?.card?.effect?.clauses.orEmpty()
+            .filter { it.branchMode == BranchMode.CHOOSE && indices.isNotEmpty() && indices.all { i -> i in it.branches.indices } }
+        choosing.singleOrNull()?.let { clause ->
+            if (indices.size == texts.size) return indices.map { value(clause.branches[it].actions, me, me, state) }
+        }
         val branches = source?.card?.effect?.clauses.orEmpty().flatMap { it.branches }
         return texts.map { text ->
             val branch = branches.firstOrNull { b ->

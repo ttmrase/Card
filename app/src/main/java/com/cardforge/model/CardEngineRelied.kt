@@ -50,8 +50,10 @@ internal class EngineReliedChecker(
             }
             return
         }
-        val required = requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
-        val checked = checkedSteps(clause.actions.size, clause.optionalSteps, clause.linkedSteps)
+        // 魔法・罠のカードの発動で先に処理する【発動時】の効果にダメージがあれば、見積もりはそこで止まりうる（[mayEndBefore]）。
+        val endsBefore = effect.mayEndBefore(card.kind, index)
+        val required = if (endsBefore) emptySet() else requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
+        val checked = if (endsBefore) emptySet() else countedSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
         val selfAt = selfOnlyInGraveOrBanished(index, clause)
         val places = effect.locationsFor(index).ifEmpty { listOf(ActivationLocation.FIELD) }
         clause.actions.forEachIndexed { i, action ->
@@ -84,7 +86,7 @@ internal class EngineReliedChecker(
         // 与えられない効果（中に「効果を与える」がある・処理が無い）と、永続の与える効果は、ほかの注意が言う。
         if (!given.hasWork || given.actions.any { it is GrantEffectAction } || given.mode.isContinuous) return
         val required = requiredSteps(given.actions, given.optionalSteps, given.linkedSteps)
-        val checked = checkedSteps(given.actions.size, given.optionalSteps, given.linkedSteps)
+        val checked = countedSteps(given.actions, given.optionalSteps, given.linkedSteps)
         given.actions.forEachIndexed { i, step ->
             checkStep(
                 step, target, required = i in required, checked = i in checked, own = false,
@@ -214,11 +216,23 @@ internal class EngineReliedChecker(
             scope.filters.any { it is KindFilter && it.kind == CardKind.MONSTER } -> "対象をモンスターに絞っているので"
             else -> return
         }
-        val outcome = if (required) "当てはまるカードが無く、この効果は発動できません。" else "この処理は何もしません。"
+        // 相手の手札・デッキのカードは、公開されていなければ、発動できるかの見積もりでは「どんなカードでもありうる」：モンスターに
+        // 絞った対象にも当てはまり、置けるかもしれないカードとして数える（決まり K、GameEngine の BlindRead.TARGET）。選ぶときも
+        // 中身を読まずに全部が並ぶ（決定 D1）。そのため効果は発動でき、処理すると、本物のモンスターは置けず、モンスターでない
+        // カードは対象に当てはまらないので、何も置かない。以前は「発動できません」と言っていた（生成カードの対戦で見つけた：
+        // 「お互いのデッキの全ての海竜族モンスターを魔法・罠ゾーンに表側で置く」が発動された）。
+        val hidden = !scope.selfOnly && scope.triggerCard == null && scope.who != PlayerRef.SELF && scope.zoneList.any { it.isHidden }
+        val counted = required && !hidden
+        val outcome = when {
+            counted -> "当てはまるカードが無く、この効果は発動できません。"
+            hidden && required -> "この処理は何も置きません（相手の${scope.zoneList.filter { it.isHidden }.joinToString("・") { it.label }}の" +
+                "カードは、公開されていなければ何のカードか分からないので、この効果は発動できることがあります）。"
+            else -> "この処理は何もしません。"
+        }
         warn(
             target, IssueCode.SET_MONSTER,
             prefix + "${what}で置けるのは、魔法・罠カードだけです。$why、$outcome" + setMonsterAdvice(scope, places),
-            effectNeverRuns = required, inGranted = inGranted
+            effectNeverRuns = counted, inGranted = inGranted
         )
     }
 
@@ -290,7 +304,8 @@ internal class EngineReliedChecker(
         if (card.kind == CardKind.TRAP) return
         if (clause.mode != ActivationMode.OPTIONAL || clause.quick || effect.isTriggered(index)) return
         if (!cannotRespond()) return
-        val required = checkedSteps(clause.actions.size, clause.optionalSteps, clause.linkedSteps)
+        val required = if (effect.mayEndBefore(card.kind, index)) emptySet()
+        else countedSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
         clause.actions.forEachIndexed { i, action ->
             if (action != NegateAction) return@forEachIndexed
             val outcome = if (i in required) {
@@ -455,12 +470,21 @@ internal class EngineReliedChecker(
                 ) -> "【効果】の${step + 1}つ目の処理"
                 else -> continue
             }
+            // コストの出来事は、払い終えて発動を知らせる前に起きる。エンジンは発動を回数に数える（recordActivation）のをその
+            // あとにするので、コストの出来事への誘発は、回数の【制限】を付けても、この発動の中で（入れ子で）また通る（b11 が
+            // 見つけたエンジンの決まり：requests/coordinator.md）。そのときは【制限】を勧めない（勧めても止まらない）。
+            val limitStops = !byCost
             warn(
                 target, IssueCode.SELF_FEEDING_TRIGGER,
-                prefix + "この効果は、${where}で起きる「${trigger.event.label}」に、また誘発します。【強制】で$COUNT_LIMIT" +
-                    "が無いので、1つの出来事から、発動できる間は聞かれることなく続けて発動します（同じカードが何枚もあると、" +
+                prefix + "この効果は、${where}で起きる「${trigger.event.label}」に、また誘発します。" +
+                    (if (limitStops) "【強制】で${COUNT_LIMIT}が無いので、" else "【強制】なので、") +
+                    "1つの出来事から、発動できる間は聞かれることなく続けて発動します（同じカードが何枚もあると、" +
                     "1回の操作で何十回にもなることがあります）。" +
-                    stopAdvice("【条件】の「何が原因で起きたか」を「相手の効果によって」などに絞る"),
+                    (if (limitStops) "" else "コストで起きる出来事には、この発動が回数に数えられる前に誘発するので、" +
+                        "${COUNT_LIMIT}を付けても止まりません。") +
+                    if (limitStops) stopAdvice("【条件】の「何が原因で起きたか」を「相手の効果によって」などに絞る")
+                    else "止めるには、【強制】を【任意】にする（断れば、その操作の中ではもう聞かれません）か、【条件】の「何が原因で" +
+                        "起きたか」を「相手の効果によって」などに絞ってください。",
                 inGranted = f.granted
             )
             return
@@ -1005,6 +1029,17 @@ internal class EngineReliedChecker(
 internal fun checkedSteps(size: Int, optionalSteps: List<Int>, linkedSteps: List<Int>): Set<Int> {
     val skipped = stepUnits(size, optionalSteps, linkedSteps).filter { it.optional }.flatMap { it.indices }.toSet()
     return (0 until size).filter { it !in skipped }.toSet()
+}
+
+/**
+ * [checkedSteps] のうち、エンジンの見積もりが必ず見る処理の番号。決着をつけうるダメージ（[mayEndDuel]）より後ろは、そのダメージで
+ * ライフが0になる盤面では見積もりが止まり、見ない（GameEngine estimateStep の DamageAction：[requiredSteps] と同じ。b11 の依頼）。
+ * そこより後ろのドロー・捨てる・デッキから送る枚数と「無効にする」は、「必ず確かめる」とは言えない。
+ */
+internal fun countedSteps(actions: List<Action>, optionalSteps: List<Int>, linkedSteps: List<Int>): Set<Int> {
+    val checked = checkedSteps(actions.size, optionalSteps, linkedSteps)
+    val firstEnding = actions.indices.firstOrNull { it in checked && actions[it].mayEndDuel() } ?: actions.size
+    return checked.filter { it <= firstEnding }.toSet()
 }
 
 /**
