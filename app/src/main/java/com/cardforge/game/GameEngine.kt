@@ -666,6 +666,7 @@ class GameEngine(
         memoOwnContinuous = null
         memoActiveContinuous = null
         locateMemo?.clear()
+        inForceUnknown.fill(null)
     }
 
     fun isOnField(inst: CardInstance): Boolean {
@@ -986,8 +987,8 @@ class GameEngine(
                     effect.clauses.forEachIndexed { index, clause ->
                         if (!effect.isContinuous(index)) return@forEachIndexed
                         if (!zoneIsIn(zone, effectiveLocations(effect, index))) return@forEachIndexed
-                        // 【条件】は常に見張る。イベント条件は永続では成立しない。
-                        if (!conditionsMet(effect.conditionsFor(index), player, inst)) return@forEachIndexed
+                        // 【条件】は常に見張る。イベント条件は永続では成立しない。効果を操る人の知っているカードだけで読む（決定 D2）。
+                        if (!inForce(player.index) { conditionsMet(effect.conditionsFor(index), player, inst) }) return@forEachIndexed
                         result += Triple(inst, player, clause)
                     }
                 }
@@ -1107,7 +1108,10 @@ class GameEngine(
     ): Boolean {
         if (scope.selfOnly) return target === source
         // 見えないカードには、中身を読む範囲の永続効果は届かない（制限・耐性・差し替え・増減：[BlindRead.ABSENT]）。
-        return readingBlind(BlindRead.ABSENT) { candidates(scope, owner, source, respectProtection = false).any { it === target } }
+        // 効果を操る人が知らないカードにも届かない（決定 D2：[inForce]）。
+        return inForce(owner.index) {
+            readingBlind(BlindRead.ABSENT) { candidates(scope, owner, source, respectProtection = false).any { it === target } }
+        }
     }
 
     private fun <T> withoutRecursion(fallback: T, block: () -> T): T {
@@ -1136,7 +1140,7 @@ class GameEngine(
                 clause.actions
                     .filterIsInstance<ModifyStatAction>()
                     .filter { it.stat == stat && affects(it.scope, source, owner, target) }
-                    .map { source to resolveValue(it.amountSpec, owner, source) }
+                    .map { source to inForce(owner.index) { resolveValue(it.amountSpec, owner, source) } }
             }
         }
 
@@ -1287,9 +1291,9 @@ class GameEngine(
         // （「ではない」も当てはまりうる）、【条件】・コストとして見るなら当てはまるとは言えない。読んでいたので、相手の
         // 手札から除外したカードと同じ名前の自分の墓地のカードを数える効果の光り方で、相手の手札が分かった（F8-1 c）。
         is AffectedNameFilter -> {
-            val unknownRefs = lastAffected.mapNotNull { unknownAnswer(it) }
+            val unknownRefs = lastAffected.mapNotNull { refAnswer(it) }
             if (readingAmount && unknownRefs.isNotEmpty()) amountDependsOnUnknown()
-            val names = lastAffected.filter { unknownAnswer(it) == null }.map { it.card.name }.toSet()
+            val names = lastAffected.filter { refAnswer(it) == null }.map { it.card.name }.toSet()
             val same = inst.card.name in names
             if (filter.exclude) !same && unknownRefs.all { it } else same || unknownRefs.any { it }
         }
@@ -1544,7 +1548,7 @@ class GameEngine(
                     .sumOf { it.counterCount(spec.counterId).toLong() } * spec.multiplier
 
             is LevelValue ->
-                spec.base + levelCards(spec.source, source).sumOf { levelForValue(it).toLong() } * spec.multiplier
+                spec.base + levelCards(spec.source, source).sumOf { levelRead(it, spec.source).toLong() } * spec.multiplier
         }
         return raw.coerceIn(-MAX_VALUE.toLong(), MAX_VALUE.toLong()).toInt()
     }
@@ -4318,7 +4322,7 @@ class GameEngine(
                 val effect = inst.card.effect ?: continue
                 val clauses = effect.clauses.filterIndexed { index, _ ->
                     effect.isContinuous(index) && zoneIsIn(ZoneType.HAND, effectiveLocations(effect, index)) &&
-                        conditionsMet(effect.conditionsFor(index), player, inst)
+                        inForce(player.index) { conditionsMet(effect.conditionsFor(index), player, inst) }
                 }
                 if (clauses.isNotEmpty()) result[inst] = clauses
             }
@@ -4379,6 +4383,8 @@ class GameEngine(
      */
     private fun unknownAnswer(inst: CardInstance): Boolean? = when {
         isStandIn(inst) -> readingAmount && amountWorld == AmountWorld.MOST
+        // 働いている効果は、それを操る人が知らないカードを読まない（決定 D2）。
+        hiddenInForce(inst) -> false
         !isBlind(inst) -> null
         readingAmount && blindRead != BlindRead.EVENT -> amountWorld == AmountWorld.MOST
         else -> when (blindRead) {
@@ -4386,6 +4392,75 @@ class GameEngine(
             BlindRead.ABSENT -> false
             BlindRead.EVENT -> null
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 働いている効果が読むカード（決定 D2、レビュー b6 第9回の F9-3 b・c、F9-4）
+    //
+    // 1度処理するのではなく働き続ける・盤面に出ているもの（永続効果の範囲・【条件】・増減の量、掛かっている制限・許可）は、
+    // その効果を操る人が知っているカードの中身だけを読む。知らないカード（相手の手札・デッキ・見えていない裏側のカード）は
+    // 中身を読むフィルタに当てはまらず（[unknownAnswer]）、レベルは0（[levelRead]）。「直前に扱ったカード」は、どちらかの
+    // プレイヤーに見えていなければ、名前もレベルも分からないものとして読む（[refAnswer]・[levelRead]）：その効果の結果は
+    // 両方に見える（攻撃力・ボタン）。読んでいたので、盤面の攻撃力・攻撃の見通し・召喚のボタンから、相手の手札・デッキの
+    // 中身や、相手が手札に加えたカードの名前が分かった。決定14の裏側のカードの決まり（[filtersWouldReveal]）を広げたもの。
+    // 効果の処理（手順の対象・処理の途中の【条件】）は、これまでどおり本物を読む。
+    // -----------------------------------------------------------------------
+
+    /** いま読んでいる、働いている効果を操るプレイヤーの番号（[inForce]）。読んでいなければ -1。 */
+    private var inForceReader = -1
+
+    /** 読む人が知らなくても読んでよいカード：制限・許可で調べている、行う人のカード（行う人は知っている）。 */
+    private var inForceExempt: CardInstance? = null
+
+    /** プレイヤーごとの、その人が中身を知らないカード（[unknownTo]）。問い合わせの間だけ覚える（[forgetQueryMemo] で捨てる）。 */
+    private val inForceUnknown = arrayOfNulls<Set<CardInstance>>(2)
+
+    private inline fun <R> inForce(reader: Int, exempt: CardInstance? = null, block: () -> R): R {
+        val outerReader = inForceReader
+        val outerExempt = inForceExempt
+        inForceReader = reader
+        inForceExempt = exempt
+        try {
+            return block()
+        } finally {
+            inForceReader = outerReader
+            inForceExempt = outerExempt
+        }
+    }
+
+    private fun unknownSet(viewer: Int): Set<CardInstance> {
+        val cached = queryDepth > 0 && viewer in inForceUnknown.indices
+        if (cached) inForceUnknown[viewer]?.let { return it }
+        val set = state.unknownTo(viewer)
+        if (cached) inForceUnknown[viewer] = set
+        return set
+    }
+
+    /** 働いている効果を読んでいる最中で、[inst] がその効果を操る人の知らないカードか。 */
+    private fun hiddenInForce(inst: CardInstance): Boolean =
+        inForceReader >= 0 && inst !== inForceExempt && inst in unknownSet(inForceReader)
+
+    /** 働いている効果を読んでいる最中で、「直前に扱ったカード」[ref] がどちらかのプレイヤーに見えていないか。 */
+    private fun hiddenRefInForce(ref: CardInstance): Boolean =
+        inForceReader >= 0 && state.players.any { ref in unknownSet(it.index) }
+
+    /**
+     * 「直前に扱ったカード」[ref] の名前への答え（[AffectedNameFilter]）。読めるなら null。働いている効果では、どちらかに
+     * 見えていなければ分からない（当てはまらない）。発動できるかの問い合わせが起きた出来事を読むとき（[BlindRead.EVENT]：
+     * 「このカードを発動するターン」の記録・「〜したターン」の【条件】）も、尋ねた人に見えないカードの名前は読まない
+     * （決定 D2：処理ではなく、光るかどうかに出る）。ほかは [unknownAnswer] のとおり。
+     */
+    private fun refAnswer(ref: CardInstance): Boolean? = when {
+        hiddenRefInForce(ref) -> false
+        isBlind(ref) && blindRead == BlindRead.EVENT -> false
+        else -> unknownAnswer(ref)
+    }
+
+    /** 数として読むレベル（[LevelValue]）。働いている効果では、知らないカード・見えていない「直前に扱ったカード」は0。 */
+    private fun levelRead(inst: CardInstance, from: LevelSource): Int = when {
+        hiddenInForce(inst) -> 0
+        from == LevelSource.LAST_HANDLED && hiddenRefInForce(inst) -> 0
+        else -> levelForValue(inst)
     }
 
     // -----------------------------------------------------------------------
@@ -8018,8 +8093,10 @@ class GameEngine(
         // カード自身にずっと掛かっている制限。裏側のカードのものは働かない（[hideFaceDown] のとき）。
         if (card != null && !unseen && card.card.selfRestrictions.any { coversKind(it, kind) }) return false
 
+        // 掛かっている制限は、掛けた人の知っているカードだけで読む（決定 D2。調べたいカード [card] 自身は、行う人が読む）。
         val stored = player.restrictions.any {
-            it.untilTurn >= state.turn && blocks(it.kind, it.filters, it.except)
+            it.untilTurn >= state.turn &&
+                inForce(it.origin?.playerIndex ?: player.index, exempt = card) { blocks(it.kind, it.filters, it.except) }
         }
         if (stored) return false
 
@@ -8027,7 +8104,7 @@ class GameEngine(
             activeContinuous().none { (source, owner, clause) ->
                 clause.actions.filterIsInstance<RestrictAction>().any { action ->
                     playersFor(action.who, owner).any { it === player } &&
-                        blocks(action.kind, action.filters, action.except)
+                        inForce(owner.index, exempt = card) { blocks(action.kind, action.filters, action.except) }
                 }
             }
         }
@@ -8057,8 +8134,10 @@ class GameEngine(
             return if (except) !matches else matches
         }
 
+        // 与えられた許可も、与えた人の知っているカードだけで読む（決定 D2）。
         val stored = player.permissions.any {
-            it.untilTurn >= state.turn && grants(it.kind, it.filters, it.except)
+            it.untilTurn >= state.turn &&
+                inForce(it.origin?.playerIndex ?: player.index, exempt = card) { grants(it.kind, it.filters, it.except) }
         }
         if (stored) return true
 
@@ -8066,7 +8145,7 @@ class GameEngine(
             activeContinuous().any { (source, owner, clause) ->
                 clause.actions.filterIsInstance<PermitAction>().any { action ->
                     playersFor(action.who, owner).any { it === player } &&
-                        grants(action.kind, action.filters, action.except)
+                        inForce(owner.index, exempt = card) { grants(action.kind, action.filters, action.except) }
                 }
             }
         }
