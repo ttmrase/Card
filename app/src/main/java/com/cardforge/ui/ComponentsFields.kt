@@ -819,17 +819,71 @@ private const val NumberMaxDigits = 10
 /**
  * 打たれた文字から、数値として使える部分だけを残す: 先頭の「-」（負の数を許す欄だけ）と数字。
  * 全角の数字は半角に直す。数字は [NumberMaxDigits] 桁まで（指が乗ったままでも際限なく伸びない）。
+ *
+ * マイナスは、ASCII の「-」のほかに、全角の「－」、数学の「−」、日本語入力がマイナスのつもりで出す長音「ー」「ｰ」や、その
+ * 変換候補の「―」、ハイフンやダッシュの仲間（[MinusSigns]）も読む。数字より前にあるときだけで、負の数を許す欄だけ。
+ * 以前は ASCII の「-」しか読まず、全角で打った「－５００」が「500」になり、攻撃力を下げるつもりの効果が上げる効果として
+ * 保存されていた（数字だけ全角を半角に直していたため）。
+ *
+ * 負の数を許す欄で、数字より前のマイナスの前に、空白とマイナスのほかの文字がある（貼り付けた「攻撃力-500」「(-500)」
+ * 「+-500」）なら、符号が読めないので空にする（欄は「数値を入力」になり、値は変わらない）。それまではマイナスを落として
+ * 500 にしていた（変化量 -500 が +500 として保存される）。目に見えない書式の文字（左右の向きの印・幅の無い空白・
+ * ソフトハイフンなど、Unicode の Cf）は、はじめに取り除く。
+ *
+ * 小数点（「.」「．」）のあとに数字が続く、または数字の間に「e」「E」（指数。「1e+9」のような符号付きも）がある文字
+ * （貼り付けた「1.5」「1e9」「1E+09」）は、整数として読めないので空にする。以前は記号だけを落として数字をつなげ、
+ * 「1.5」を 15、「1e9」を 19、「1E+09」を 109 にしていた。数字の後ろの「.」（打っている途中）や、桁区切りの「,」は、
+ * これまでどおり落とす。「100」に「.」を打ち足した「1.00」も空になる（貼り付けた 1.00 と見分けられないので、100 にも
+ * 1 にもしない）。
  */
-private fun filterNumber(raw: String, allowNegative: Boolean): String = buildString {
-    var digits = 0
-    raw.forEachIndexed { index, c ->
-        if (c == '-' && index == 0 && allowNegative) {
-            append(c)
-        } else if (c.isDigit() && digits < NumberMaxDigits) {
-            append('0' + Character.digit(c, 10))
-            digits++
+internal fun filterNumber(raw: String, allowNegative: Boolean): String {
+    val text = raw.filterNot { Character.getType(it) == Character.FORMAT.toInt() }
+    if (looksDecimalOrExponent(text)) return ""
+    var minus = false
+    // 数字より前に、空白とマイナスのほかの文字があったか。
+    var prefix = false
+    val digits = StringBuilder()
+    for (c in text) {
+        when {
+            c.isDigit() -> if (digits.length < NumberMaxDigits) digits.append('0' + Character.digit(c, 10))
+            // 数字のあとの文字は落とす（桁区切りの「,」、打っている途中の「.」、「5-3」の「-」）。
+            digits.isNotEmpty() -> Unit
+            // 先頭の空白は飛ばす（貼り付けた「 -500」の符号を落とさない）。
+            c.isWhitespace() -> Unit
+            c in MinusSigns -> {
+                // ほかの文字のあとのマイナスは、マイナスとして読むことも、落として正の数にすることもできない。
+                if (prefix && allowNegative) return ""
+                minus = true
+            }
+            else -> prefix = true
         }
     }
+    return (if (minus && allowNegative) "-" else "") + digits
+}
+
+/**
+ * マイナスとして読む文字。ASCII「-」、全角「－」(U+FF0D)、数学の「−」(U+2212)、長音「ー」(U+30FC)・半角の長音「ｰ」(U+FF70)、
+ * ハイフン「‐」(U+2010)・「‑」(U+2011)、ダッシュ「‒」(U+2012)・「–」(U+2013)・「―」(U+2015。「ー」の変換候補)、
+ * 小さいハイフンマイナス「﹣」(U+FE63)・小さいダッシュ「﹘」(U+FE58)、修飾のマイナス「˗」(U+02D7)、上付き・下付きの
+ * マイナス「⁻」(U+207B)・「₋」(U+208B)、絵文字のマイナス「➖」(U+2796)。長い横棒「—」(U+2014)・波線・プラスは読まない。
+ */
+private const val MinusSigns = "-－−ーｰ‐‑‒–―﹣﹘˗⁻₋➖"
+
+/** 符号付きの指数の符号として読む文字（「1e+9」「2e-3」）。 */
+private const val ExponentSigns = "+＋$MinusSigns"
+
+/** 小数点の後に数字が続くか、数字と数字の間に指数の「e」（符号が付いてもよい）がある（整数ではない数を貼り付けた）。 */
+private fun looksDecimalOrExponent(raw: String): Boolean {
+    for (i in raw.indices) {
+        val c = raw[i]
+        val next = raw.getOrNull(i + 1)
+        if ((c == '.' || c == '．') && next != null && next.isDigit()) return true
+        if (c in "eEｅＥ" && raw.getOrNull(i - 1)?.isDigit() == true) {
+            val afterSign = if (next != null && next in ExponentSigns) raw.getOrNull(i + 2) else next
+            if (afterSign != null && afterSign.isDigit()) return true
+        }
+    }
+    return false
 }
 
 /**

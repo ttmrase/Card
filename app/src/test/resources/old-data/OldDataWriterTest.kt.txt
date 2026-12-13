@@ -1,0 +1,241 @@
+package com.cardforge.data
+
+import com.cardforge.model.*
+import com.cardforge.text.EffectTextRenderer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import org.junit.Test
+import java.io.File
+
+/**
+ * b10-validation-2 の道具（このコミットの中で一度だけ回す。リポジトリには入れない）。
+ *
+ * このコミットのコードで、アプリが最初に作るライブラリ（スターター）に、編集画面でできる変更をいくつか加え、
+ * 保存されたファイル（library.json・settings.json）と書き出しファイル（全部・デッキ1つ）を
+ * OLD_DATA_OUT（既定 build/old-data）に置く。あわせて、このコードで作った文（texts.json）も置く。
+ */
+class OldDataWriterTest {
+
+    private val out = File(System.getenv("OLD_DATA_OUT") ?: "build/old-data")
+    private val pretty = Json { prettyPrint = true }
+
+    @Test
+    fun `write the starter library with some edits and its exports`() = runBlocking {
+        val dir = File(out, "files").apply { deleteRecursively(); mkdirs() }
+        val repo = LibraryRepository(dir, null, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        repo.load()
+        repo.awaitWrites()
+
+        // ---- 設定 ----
+        repo.updateSettings {
+            it.copy(
+                soundOn = false, soundVolume = 0.35f, hapticsOn = false, fxSpeed = FxSpeed.FAST,
+                confirmEndTurn = false, hotseatHandover = false, cardSort = CardSort.NAME, cardGrid = true,
+                seenHints = setOf("old-hint-a", "old-hint-b"),
+                lastSetup = LastSetup(versusAi = false, firstPlayer = 1, nameA = "あき", nameB = "はる")
+            )
+        }
+
+        // ---- マスター（属性・種族・カテゴリ・カウンター）を足す ----
+        val m0 = repo.library.master
+        val wind = NamedEntry("old-attr-wind", "風")
+        val angel = NamedEntry("old-race-angel", "天使族")
+        val ancient = NamedEntry("old-cat-ancient", "古代")
+        val mana = NamedEntry("old-counter-mana", "魔力カウンター")
+        repo.updateMaster(
+            m0.copy(
+                attributes = m0.attributes + wind,
+                races = m0.races + angel,
+                categories = m0.categories + ancient,
+                counters = m0.counters + mana
+            )
+        )
+
+        // ---- スターターのカードを1枚書き換える（名前・攻撃力・カテゴリ・効果を1つ足す） ----
+        val starter = repo.library.cards.first { it.kind == CardKind.MONSTER && !it.isToken && it.effect != null }
+        val extra = EffectClause(
+            mode = ActivationMode.OPTIONAL,
+            conditions = listOf(LifeCondition(PlayerRef.SELF, Cmp.LE, 4000)),
+            costs = listOf(PayLifeCost(500)),
+            actions = listOf(RecoverAction(PlayerRef.SELF, 1000)),
+            limits = listOf(UsageLimit(LimitScope.THIS_CARD, 1))
+        )
+        repo.upsertCard(
+            starter.copy(
+                name = starter.name + "改",
+                atk = starter.atk + 300,
+                categoryIds = starter.categoryIds + ancient.id,
+                effect = starter.effect!!.copy(clauses = starter.effect!!.clauses + extra)
+            )
+        )
+
+        // ---- 新しいカード ----
+        val token = CardDef(
+            id = "old-token", name = "風の小精", kind = CardKind.MONSTER, level = 1, attributeId = wind.id, raceId = angel.id,
+            atk = 500, def = 500, isToken = true
+        )
+        val guardian = CardDef(
+            id = "old-guardian", name = "風読みの天使", kind = CardKind.MONSTER, level = 6, attributeId = wind.id, raceId = angel.id,
+            atk = 2300, def = 1800, categoryIds = listOf(ancient.id), flavor = "古い版で作ったカード。",
+            effect = EffectText(
+                limits = listOf(UsageLimit(LimitScope.SAME_NAME, 1, clauseIndices = listOf(0, 1), applies = LimitApplies.EACH)),
+                clauses = listOf(
+                    // ①：特殊召喚された場合（相手の効果ではなく）、デッキから風属性を1枚手札に。
+                    EffectClause(
+                        mode = ActivationMode.OPTIONAL,
+                        conditions = listOf(EventCondition(GameEventType.SPECIAL_SUMMONED, selfOnly = true, cause = CauseFilter.BY_SELF_EFFECT)),
+                        actions = listOf(
+                            ToHandAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, filters = listOf(AttributeFilter(wind.id)), count = 1)),
+                            DiscardAction(PlayerRef.SELF, 1)
+                        ),
+                        linkedSteps = listOf(1)
+                    ),
+                    // ②：墓地で、手札を1枚捨て、トークンを2体出す。場合分けつき。
+                    EffectClause(
+                        mode = ActivationMode.OPTIONAL,
+                        locations = listOf(ActivationLocation.GRAVEYARD),
+                        costs = listOf(DiscardCost(1, listOf(KindFilter(CardKind.MONSTER)))),
+                        actions = listOf(CreateTokenAction(token.id, count = 2, positionChoices = listOf(Position.ATTACK, Position.DEFENSE))),
+                        branches = listOf(
+                            EffectBranch(
+                                conditions = listOf(ZoneCountCondition(PlayerRef.OPPONENT, ZoneType.MONSTER_ZONE, Cmp.GE, 3)),
+                                actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                            ),
+                            EffectBranch(
+                                conditions = listOf(LifeCondition(PlayerRef.OPPONENT, Cmp.GT, 4000)),
+                                actions = listOf(DamageAction(PlayerRef.OPPONENT, 600)),
+                                optionalSteps = listOf(0)
+                            )
+                        ),
+                        branchMode = BranchMode.ALL_MATCHING,
+                        afterActivation = AfterActivation.BANISH
+                    ),
+                    // ③：永続で、風属性の攻撃力を上げ、効果を与える。
+                    EffectClause(
+                        mode = ActivationMode.CONTINUOUS,
+                        actions = listOf(
+                            ModifyStatAction(
+                                CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, filters = listOf(AttributeFilter(wind.id)), selection = SelectionMode.ALL),
+                                StatKind.ATK, deltaValue = CountValue(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, filters = listOf(RaceFilter(angel.id)), selection = SelectionMode.ALL), multiplier = 100)
+                            ),
+                            GrantEffectAction(
+                                CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, filters = listOf(RaceFilter(angel.id)), selection = SelectionMode.ALL, excludeSelf = true),
+                                EffectClause(
+                                    mode = ActivationMode.OPTIONAL, quick = true,
+                                    conditions = listOf(EventCondition(GameEventType.ATTACK_DECLARED, who = PlayerRef.OPPONENT)),
+                                    costs = listOf(CounterCost(CardScope(selfOnly = true), mana.id, 1)),
+                                    actions = listOf(PreventAttackAction(CardScope(triggerCard = TriggerCardRef.EVENT_CARD))),
+                                    limits = listOf(UsageLimit(LimitScope.THIS_CARD, 1))
+                                )
+                            )
+                        )
+                    ),
+                    // ④：強制・誘発即時でなく、カウンターを乗せる（フェイズの条件つき）。
+                    EffectClause(
+                        mode = ActivationMode.MANDATORY,
+                        conditions = listOf(PhaseCondition(listOf(Phase.END), PlayerRef.SELF)),
+                        actions = listOf(AddCounterAction(CardScope(selfOnly = true), mana.id, amount = 1))
+                    )
+                )
+            )
+        )
+        val ritual = CardDef(
+            id = "old-ritual", name = "古の風の儀式", kind = CardKind.SPELL, categoryIds = listOf(ancient.id),
+            effect = EffectText(
+                costs = listOf(RevealCost(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(RaceFilter(angel.id)), count = 1))),
+                playLocks = listOf(PlayLock(PlayerRef.SELF, RestrictionKind.SPECIAL_SUMMON, listOf(AttributeFilter(wind.id)), except = true)),
+                clauses = listOf(
+                    EffectClause(
+                        mode = ActivationMode.ON_ACTIVATION,
+                        actions = listOf(
+                            MaterialSummonAction(
+                                summon = CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.MONSTER), AttributeFilter(wind.id)), count = 1),
+                                material = CardScope(who = PlayerRef.SELF, zones = listOf(ZoneType.FIELD, ZoneType.HAND), zone = ZoneType.FIELD, filters = listOf(KindFilter(CardKind.MONSTER))),
+                                requirement = MaterialRequirement.LEVEL_OR_MORE,
+                                positionChoices = listOf(Position.ATTACK)
+                            )
+                        )
+                    ),
+                    EffectClause(
+                        mode = ActivationMode.OPTIONAL,
+                        locations = listOf(ActivationLocation.GRAVEYARD),
+                        costs = listOf(DiscardSelfCost(banish = true)),
+                        actions = listOf(ToHandAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, filters = listOf(NotFilter(KindFilter(CardKind.SPELL))), count = 1, upTo = true))),
+                        oncePerTurn = false,
+                        limits = listOf(UsageLimit(LimitScope.CATEGORY, 1, categoryId = ancient.id))
+                    )
+                )
+            )
+        )
+        val barrier = CardDef(
+            id = "old-barrier", name = "風壁の罠", kind = CardKind.TRAP,
+            effect = EffectText(
+                noResponseFrom = PlayerRef.OPPONENT,
+                afterActivation = AfterActivation.TO_DECK,
+                clauses = listOf(
+                    EffectClause(
+                        mode = ActivationMode.ON_ACTIVATION,
+                        conditions = listOf(AnyOfCondition(listOf(
+                            CardExistsCondition(CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, filters = listOf(AttributeFilter(wind.id))), atLeast = 1),
+                            CounterCondition(CardScope(who = PlayerRef.SELF, zone = ZoneType.FIELD, selection = SelectionMode.ALL), mana.id, Cmp.GE, 2)
+                        ))),
+                        actions = listOf(
+                            NegateAction,
+                            BanishAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.GRAVEYARD, selection = SelectionMode.RANDOM, count = 2))
+                        ),
+                        optionalSteps = listOf(1)
+                    ),
+                    EffectClause(
+                        mode = ActivationMode.CONTINUOUS,
+                        actions = listOf(
+                            GrantProtectionAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, filters = listOf(AttributeFilter(wind.id)), selection = SelectionMode.ALL), ProtectionKind.OPPONENT_EFFECTS),
+                            RestrictAction(PlayerRef.OPPONENT, RestrictionKind.ATTACK, listOf(LevelFilter(Cmp.LE, 4)), duration = RestrictionDuration.THIS_TURN),
+                            ReplaceDestinationAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.FIELD, selection = SelectionMode.ALL), MoveDestination.BANISHED)
+                        )
+                    )
+                )
+            )
+        )
+        val override = CardDef(
+            id = "old-override", name = "書き直しの巻物", kind = CardKind.SPELL,
+            textOverride = "①：カードを2枚ドローし、その後手札を1枚捨てる（手直しした文）。",
+            effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 2), DiscardAction(PlayerRef.SELF, 1, random = true)))))
+        )
+        val vanilla = CardDef(id = "old-vanilla", name = "そよ風の兵", kind = CardKind.MONSTER, level = 3, attributeId = wind.id, raceId = angel.id, atk = 1400, def = 900)
+        listOf(token, guardian, ritual, barrier, override, vanilla).forEach { repo.upsertCard(it) }
+
+        // スターターのカードを1枚消す（デッキからも消える）。
+        val removed = repo.library.cards.first { it.kind == CardKind.SPELL && it.id != ritual.id && it.id != override.id }
+        repo.deleteCard(removed.id)
+
+        // ---- デッキ ----
+        val playable = repo.library.cards.filter { !it.isToken }
+        val windDeck = Deck(
+            id = "old-deck-wind", name = "風のデッキ",
+            cardIds = List(3) { guardian.id } + List(3) { ritual.id } + List(2) { barrier.id } + List(3) { vanilla.id } +
+                listOf(override.id) + playable.filter { it.id !in setOf(guardian.id, ritual.id, barrier.id, vanilla.id, override.id) }.take(10).flatMap { listOf(it.id, it.id) }
+        )
+        repo.upsertDeck(windDeck)
+        repo.upsertDeck(Deck(id = "old-deck-empty", name = "作りかけ", cardIds = listOf(guardian.id)))
+
+        // ---- 保存した効果 ----
+        repo.saveEffectPreset("風の守り（保存した効果）", guardian.effect!!.copy(clauses = listOf(guardian.effect!!.clauses[2])))
+
+        repo.awaitWrites()
+
+        // ---- 書き出し ----
+        File(out, "export-all.json").writeText(repo.exportAll())
+        File(out, "export-deck.json").writeText(repo.exportDeck(repo.library.decks.first { it.id == windDeck.id }))
+        // このコードの文（自動生成）。読み込んだあとの文と比べる。
+        val texts = repo.library.cards.associate { it.id to EffectTextRenderer.renderGenerated(it, repo.library.master) }
+        File(out, "texts.json").writeText(pretty.encodeToString(MapSerializer(String.serializer(), String.serializer()), texts))
+        File(dir, "library.json").copyTo(File(out, "library.json"), overwrite = true)
+        File(dir, "settings.json").copyTo(File(out, "settings.json"), overwrite = true)
+        println("old data written to ${out.absolutePath}: ${repo.library.cards.size} cards, ${repo.library.decks.size} decks")
+    }
+}

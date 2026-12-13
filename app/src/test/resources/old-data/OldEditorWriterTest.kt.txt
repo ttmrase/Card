@@ -1,0 +1,151 @@
+package com.cardforge.data
+
+import com.cardforge.model.*
+import com.cardforge.text.EffectTextRenderer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
+
+/**
+ * b11（レビュー b5 F9）の道具（このコミットの中で一度だけ回す。リポジトリには入れない）。
+ *
+ * OldDataWriterTest のファイルに無かった、この版の編集画面が保存したとおりのものを作る：
+ * - 手直しした文（編集画面は withTextOverride で書く。効果データの指紋 textOverrideBasis が付く）。効果のあるスターターの
+ *   カード全部と、「フィールド」と「モンスターゾーン」を重ねて選んだカード（この版のチップは両方を選べた）。
+ * - 絵の付いたカード（images/ に置いた絵の場所を imagePath に持つ。書き出しには絵が入る）。
+ * - 同じ名前のカード2枚を3枚ずつ入れたデッキ（この版の決まりでは組めた）と、それを選んだ前回の対戦の設定（デッキの ID）。
+ * - さらに前の版の書き方（continuous、効果・カード全体の summonLocks、oncePerTurn、timing、効果の処理としての
+ *   召喚制限）を持つカード。この版は読み込むときに読み替えるので、ファイルにはそのまま残る。
+ * library.json・settings.json・export-all.json・export-deck.json と、この版がファイルを読み直したときの自動生成の文
+ * （texts.json）、手直しした文が古くなったか・デッキの問題（verdicts.json）を OLD_DATA_OUT（既定 build/old-editor）に置く。
+ */
+class OldEditorWriterTest {
+
+    private val out = File(System.getenv("OLD_DATA_OUT") ?: "build/old-editor")
+    private val pretty = Json { prettyPrint = true }
+
+    @Test
+    fun `write what this commit's editor saved`() = runBlocking {
+        val dir = File(out, "files").apply { deleteRecursively(); mkdirs() }
+        val repo = LibraryRepository(dir, null, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        repo.load()
+        repo.awaitWrites()
+        val master = repo.library.master
+
+        // ---- 絵の付いたカード ----
+        val picture = File(dir, "images/old-picture.png").apply { parentFile!!.mkdirs(); writeBytes(tinyPng(10, 80, 160, 240)) }
+        val painted = repo.library.cards.first { it.kind == CardKind.MONSTER && !it.isToken }
+        repo.upsertCard(painted.copy(imagePath = picture.absolutePath))
+
+        // ---- 「フィールド」と「モンスターゾーン」を重ねて選んだカード（手直しした文付き） ----
+        val overlap = CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, zones = listOf(ZoneType.MONSTER_ZONE, ZoneType.FIELD), count = 1)
+        val raw = CardDef(id = "old-overlap", name = "重ね指しの術", kind = CardKind.SPELL,
+            effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DestroyAction(overlap))))))
+        repo.upsertCard(raw.withTextOverride(EffectTextRenderer.renderGenerated(raw, master) + "（手直し）", master))
+
+        // ---- 効果のあるスターターのカード全部に、手直しした文 ----
+        repo.library.cards.filter { it.effect != null && !it.isToken && it.textOverride == null }.forEach { c ->
+            repo.upsertCard(c.withTextOverride(EffectTextRenderer.renderGenerated(c, master) + "（手直し）", master))
+        }
+
+        // ---- 同じ名前のカード2枚を3枚ずつ入れたデッキ。前回の対戦の設定に選ぶ ----
+        val twinOf = repo.library.cards.first { it.kind == CardKind.MONSTER && !it.isToken && it.id != painted.id }
+        val twin = twinOf.copy(id = "old-twin")
+        repo.upsertCard(twin)
+        val filler = repo.library.cards.filter { !it.isToken && it.name != twinOf.name }.take(8).flatMap { c -> List(3) { c.id } }
+        val deck = Deck("old-twin-deck", "双子のデッキ", List(3) { twinOf.id } + List(3) { twin.id } + filler)
+        repo.upsertDeck(deck)
+        repo.updateSettings {
+            it.copy(lastSetup = LastSetup(versusAi = false, firstPlayer = 1, deckAId = deck.id, deckBId = "old-twin-deck", nameA = "あき", nameB = "はる"))
+        }
+
+        // ---- さらに前の版の書き方 ----
+        val monsters = CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL)
+        repo.upsertCard(CardDef(
+            id = "old-legacy-guard", name = "旧式の守り手", kind = CardKind.MONSTER, level = 4, atk = 1500, def = 1200,
+            continuous = listOf(StatBuffEffect(scope = monsters, stat = StatKind.ATK, amount = 300), ProtectionEffect(kind = ProtectionKind.BATTLE_DESTRUCTION)),
+            effect = EffectText(
+                limits = listOf(UsageLimit(times = 1, clauseIndices = listOf(0))),
+                clauses = listOf(EffectClause(timing = EffectTiming.IGNITION, actions = listOf(DrawAction(PlayerRef.SELF, 1))))
+            )
+        ))
+        repo.upsertCard(CardDef(
+            id = "old-legacy-call", name = "旧式の号令", kind = CardKind.SPELL,
+            effect = EffectText(
+                summonLocks = listOf(SummonLock(who = PlayerRef.SELF, summon = SummonKind.SPECIAL, filters = listOf(KindFilter(CardKind.MONSTER)), except = false)),
+                clauses = listOf(
+                    EffectClause(
+                        actions = listOf(DrawAction(PlayerRef.SELF, 1)), oncePerTurn = true,
+                        summonLocks = listOf(SummonLock(who = PlayerRef.SELF, summon = SummonKind.NORMAL))
+                    ),
+                    EffectClause(actions = listOf(RestrictSummonAction(who = PlayerRef.OPPONENT, summon = SummonKind.ANY)))
+                )
+            )
+        ))
+        repo.upsertCard(CardDef(
+            id = "old-legacy-sentry", name = "旧式の番兵", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000,
+            effect = EffectText(clauses = listOf(
+                EffectClause(timing = EffectTiming.ON_SUMMON, actions = listOf(DamageAction(PlayerRef.OPPONENT, 300)), oncePerTurn = true),
+                EffectClause(timing = EffectTiming.ON_DESTROYED, mode = ActivationMode.MANDATORY, actions = listOf(DrawAction(PlayerRef.SELF, 1))),
+                EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1), RestrictSummonAction(who = PlayerRef.SELF, summon = SummonKind.SPECIAL, except = false)))
+            ))
+        ))
+        repo.awaitWrites()
+
+        // ---- 書き出し（読み直す前。読み直しても書かないが、念のため） ----
+        val files = File(out, "out").apply { deleteRecursively(); mkdirs() }
+        File(dir, "library.json").copyTo(File(files, "library.json"))
+        File(dir, "settings.json").copyTo(File(files, "settings.json"))
+        File(files, "export-all.json").writeText(repo.exportAll())
+        File(files, "export-deck.json").writeText(repo.exportDeck(deck))
+
+        // ---- この版がファイルを読み直したとき（旧データの書き方は読み替える）の文と判断 ----
+        val again = LibraryRepository(dir, null, CoroutineScope(SupervisorJob() + Dispatchers.IO)).also { it.load() }
+        val lib = again.library
+        val texts = lib.cards.associate { it.id to EffectTextRenderer.renderGenerated(it, lib.master) }
+        File(files, "texts.json").writeText(pretty.encodeToString(MapSerializer(String.serializer(), String.serializer()), texts))
+        val verdicts = mapOf(
+            "stale" to lib.cards.filter { isTextOverrideStale(it, lib.master) }.map { it.id },
+            "overrides" to lib.cards.filter { it.textOverride != null }.map { it.id },
+            "twinDeckProblems" to lib.deckProblems(lib.decks.first { it.id == deck.id }).map { it.message }
+        )
+        File(files, "verdicts.json").writeText(pretty.encodeToString(MapSerializer(String.serializer(), ListSerializer(String.serializer())), verdicts))
+    }
+
+    /** OldDataLoadTest の TinyPictures と同じ、本物の小さな PNG。 */
+    private fun tinyPng(vararg seed: Int): ByteArray {
+        val width = maxOf(1, seed.size)
+        val out = ByteArrayOutputStream()
+        val data = DataOutputStream(out)
+        data.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        fun chunk(type: String, body: ByteArray) {
+            data.writeInt(body.size)
+            val typeBytes = type.toByteArray(Charsets.US_ASCII)
+            data.write(typeBytes)
+            data.write(body)
+            val crc = CRC32().apply { update(typeBytes); update(body) }
+            data.writeInt(crc.value.toInt())
+        }
+        val header = ByteArrayOutputStream().also { h ->
+            DataOutputStream(h).apply { writeInt(width); writeInt(1); writeByte(8); writeByte(0); writeByte(0); writeByte(0); writeByte(0) }
+        }.toByteArray()
+        chunk("IHDR", header)
+        val row = ByteArray(width + 1)
+        seed.forEachIndexed { i, b -> row[i + 1] = b.toByte() }
+        val pixels = ByteArrayOutputStream().also { p -> DeflaterOutputStream(p).use { it.write(row) } }.toByteArray()
+        chunk("IDAT", pixels)
+        chunk("IEND", ByteArray(0))
+        return out.toByteArray()
+    }
+}

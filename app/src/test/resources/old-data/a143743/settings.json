@@ -1,0 +1,22 @@
+{
+    "soundOn": false,
+    "soundVolume": 0.35,
+    "hapticsOn": false,
+    "fxSpeed": "FAST",
+    "confirmEndTurn": false,
+    "hotseatHandover": false,
+    "lastSetup": {
+        "versusAi": false,
+        "firstPlayer": 1,
+        "deckAId": null,
+        "deckBId": null,
+        "nameA": "あき",
+        "nameB": "はる"
+    },
+    "cardSort": "NAME",
+    "cardGrid": true,
+    "seenHints": [
+        "old-hint-a",
+        "old-hint-b"
+    ]
+}

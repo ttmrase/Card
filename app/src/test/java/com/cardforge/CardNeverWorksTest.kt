@@ -630,7 +630,11 @@ class CardNeverWorksTest {
         assertEquals(
             setOf(IssueCode.SELF_MOVE_COST, IssueCode.CONTINUOUS_ONE_SHOT, IssueCode.CONTINUOUS_BRANCH, IssueCode.GRANT_NOT_CONTINUOUS,
                 IssueCode.REPLACE_NOT_CONTINUOUS, IssueCode.GRANT_INSIDE_GRANT, IssueCode.SELF_PLAYER_EVENT, IssueCode.OFF_FIELD_TARGET,
-                IssueCode.ACTIVATE_OTHERS_CARD),
+                IssueCode.ACTIVATE_OTHERS_CARD,
+                // b10（EngineReliedWarningsTest）：エンジンの最近の決まりで決して働かない書き方。
+                IssueCode.DESTROY_UNREACHABLE, IssueCode.SET_MONSTER, IssueCode.COUNT_OVER_DECK, IssueCode.NEGATE_OUTSIDE_RESPONSE,
+                // b10（NeverHappensTest）：決して満たされない【条件】。
+                IssueCode.EVENTS_NEVER_TOGETHER, IssueCode.SELF_EVENT_IMPOSSIBLE, IssueCode.CONDITION_NEVER_MET),
             IssueCode.entries.filter { it.neverWorks }.toSet()
         )
     }
