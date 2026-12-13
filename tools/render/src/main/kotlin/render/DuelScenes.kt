@@ -611,7 +611,7 @@ object DuelScenes {
     }
 
     /**
-     * 2人で1台（端末の受け渡し）のとき、相手に見えないカードを持つ人には、応答できるカードが無くても応答の窓が来る
+     * 2人で1台（端末の受け渡し）の厳しい窓（決定 D3）では、相手は応答できるカードが無くても応答の窓が来る
      * （レビュー b6 の F8-5：覆いが応答できるときだけ出ると、伏せたカードが応答できる罠だと分かった）。窓は候補の無い
      * カードの選択として出る（画面の覆いはまだ無いので、ここでは問い合わせの見た目だけを確かめる）。
      */
@@ -635,6 +635,8 @@ object DuelScenes {
         me.hand.add(0, recruit)
         val notes = mutableListOf<String>()
         c.handoverEnabled = true
+        // 選べるものの無い窓は「厳しい窓」のときだけ出る（決定 D3）。
+        c.hotseatStrictWindows = true
 
         sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
             check(ui { c.confirmHandover() }) { "$name: 始めの受け渡しが無い" }

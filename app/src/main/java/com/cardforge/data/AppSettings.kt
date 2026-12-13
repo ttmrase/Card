@@ -27,6 +27,11 @@ data class AppSettings(
     val confirmEndTurn: Boolean = true,
     /** 2人で1台を使うとき、手番が替わるたびに画面を渡す確認を挟むか。 */
     val hotseatHandover: Boolean = true,
+    /**
+     * 2人で1台の「厳しい窓」：相手が選べたかもしれないところでは、選べるものが無くても端末を渡す（覆いから何も分から
+     * ない代わりに、渡す回数が増える）。切なら、相手が本当に選べるときだけ渡す。
+     */
+    val hotseatStrictWindows: Boolean = false,
     /** 前回のデュエルの設定。次に開いたときの初期値にする。 */
     val lastSetup: LastSetup? = null,
     /** カード一覧の並び順。 */

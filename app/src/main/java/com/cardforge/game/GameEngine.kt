@@ -477,11 +477,17 @@ class GameEngine(
         info: PromptInfo = PromptInfo()
     ): List<CardInstance> =
         if (state.finished) emptyList()
-        else interaction.chooseCards(playerIndex, prompt, candidates, min, max, forAnswerer(info, playerIndex, candidates))
+        else {
+            if (candidates.isNotEmpty()) countPrompt(playerIndex)
+            interaction.chooseCards(playerIndex, prompt, candidates, min, max, forAnswerer(info, playerIndex, candidates))
+        }
 
     private suspend fun askConfirm(playerIndex: Int, prompt: String, info: PromptInfo): Boolean =
         if (state.finished) false
-        else interaction.confirm(playerIndex, prompt, forAnswerer(info, playerIndex, emptyList()))
+        else {
+            countPrompt(playerIndex)
+            interaction.confirm(playerIndex, prompt, forAnswerer(info, playerIndex, emptyList()))
+        }
 
     private suspend fun askOption(
         playerIndex: Int,
@@ -490,7 +496,33 @@ class GameEngine(
         info: PromptInfo = PromptInfo()
     ): Int =
         if (state.finished) Interaction.OPTION_CANCELLED
-        else interaction.chooseOption(playerIndex, prompt, options, forAnswerer(info, playerIndex, emptyList()))
+        else {
+            if (options.size > 1 || (options.isNotEmpty() && info.cancellable)) countPrompt(playerIndex)
+            interaction.chooseOption(playerIndex, prompt, options, forAnswerer(info, playerIndex, emptyList()))
+        }
+
+    /**
+     * プレイヤーごとの、これまでに出した問い合わせの数（選べるものの無い窓 [noChoiceWindow] も）。画面が聞かずに答える
+     * もの（候補の無いカードの選択、やめられない1つだけの選択肢）は数えない。出来事ごとの窓（[emitEach]）が、その人が
+     * もう聞かれたかを見る。
+     */
+    private val promptsAsked = IntArray(2)
+
+    private fun countPrompt(playerIndex: Int) {
+        if (playerIndex in promptsAsked.indices) promptsAsked[playerIndex]++
+    }
+
+    /**
+     * [playerIndex] に、選べるものの無い窓を知らせる（[Interaction.noChoiceWindow]）。持っているカードに関わらず、
+     * 選べたかもしれないところでは必ず呼ぶ（決定 D3：出すかどうかは画面が決める。2人で1台の「厳しい窓」のときだけ
+     * 端末を渡してもらう）。持っているカードで呼び分けていたので、相手から見えない自分のデッキの中身が、覆いが出る
+     * かどうかで分かった（レビュー b6 第9回の F9-1）。
+     */
+    private suspend fun noChoiceWindow(playerIndex: Int, prompt: String, info: PromptInfo) {
+        if (state.finished) return
+        countPrompt(playerIndex)
+        interaction.noChoiceWindow(playerIndex, prompt, forAnswerer(info, playerIndex, emptyList()))
+    }
 
     /** プレイヤーにだけ伝えるお知らせ。決着がついたあとは出さない（結果の画面に、終わった操作の話を重ねない）。 */
     private suspend fun tell(playerIndex: Int, message: String) {
@@ -7280,9 +7312,8 @@ class GameEngine(
             while (true) {
                 val cards = respondableCards(responder)
                 if (cards.isEmpty()) {
-                    // 応答できるカードが無くても、相手から見て応答できたかもしれない（見えない手札・伏せたカードがある）なら、
-                    // 窓が来たことは知らせる（[Interaction.noChoiceWindow]）：2人で1台なら、応答できるときと同じく端末を渡す。
-                    if (reoffers == 0 && holdsHiddenFrom(responder, activator)) interaction.noChoiceWindow(responder.index, prompt, info)
+                    // 応答できるカードが無くても、窓が来たことは知らせる（持っているカードに関わらず：決定 D3）。
+                    if (reoffers == 0) noChoiceWindow(responder.index, prompt, info)
                     return false
                 }
 
@@ -7316,15 +7347,6 @@ class GameEngine(
             affected = outerAffected
         }
     }
-
-    /**
-     * [holder] が、[viewer] に中身の見えないカードを手札か場に持っているか（決定14）。持っていれば、[holder] が応答できるか
-     * どうかは [viewer] には分からない：応答の窓は、応答できるカードが無くても知らせる（[Interaction.noChoiceWindow]）。
-     * 持っていなければ、応答できるかは [viewer] にも見えているカード（墓地・除外・表側のカード）だけで決まる。
-     */
-    private fun holdsHiddenFrom(holder: PlayerState, viewer: PlayerState): Boolean =
-        holder.hand.any { !state.mayKnow(it, viewer.index) } ||
-            (holder.monsterZones + holder.spellTrapZones).any { it != null && !state.mayKnow(it, viewer.index) }
 
     /**
      * 相手の行動に割り込んで発動できるカードの一覧。
@@ -7394,14 +7416,34 @@ class GameEngine(
                 }
                 continue
             }
+            // ターンプレイヤーでない人は、この出来事への誘発（手札・伏せたカードの「〜できる」効果も）を聞かれたかも
+            // しれない。聞かれなかったら、選べるものの無い窓を知らせる（決定 D3：2人で1台の厳しい窓では、誘発を聞かれた
+            // ときと同じく端末を渡すので、覆いで手札の誘発が分からない）。
+            val other = state.nonTurnPlayer
+            val askedBefore = promptsAsked[other.index]
+            val turn = state.turn
             triggerDepth++
             try {
                 dispatch(event, places)
             } finally {
                 triggerDepth--
             }
+            if (promptsAsked[other.index] == askedBefore && state.turn == turn && couldTrigger(other, event)) {
+                noChoiceWindow(
+                    other.index, "ここで発動できる効果はありません。",
+                    PromptInfo(purpose = PromptPurpose.OPTIONAL_TRIGGER, trigger = triggerOf(event, other))
+                )
+            }
         }
     }
+
+    /**
+     * [player] が [event] への誘発を聞かれえたか。見えている決まりだけで決める（持っているカードは見ない）：「この発動に
+     * 対して効果を発動できない」の間の発動や、この操作で誘発を使い切った後は、誰も聞かれない。
+     */
+    private fun couldTrigger(player: PlayerState, event: GameEvent): Boolean =
+        !state.finished && triggersInOperation < MAX_TRIGGERS_PER_OPERATION &&
+            !(event.type == GameEventType.ACTIVATED && !canRespondNow(player))
 
     /** 連鎖の深さの上限で誘発を打ち切ったことを、この操作の中でもうログに書いたか。 */
     private var chainCutNoted = false
@@ -8879,11 +8921,8 @@ class GameEngine(
                     )
                 )
                 if (candidates.isEmpty()) {
-                    // 相手のターンの窓は、発動できるカードが無くても、ターンプレイヤーから見て発動できたかもしれない
-                    // （見えない手札・伏せたカードがある）なら知らせる（[offerResponse] と同じ：[Interaction.noChoiceWindow]）。
-                    if (guard == 1 && player !== state.turnPlayer && holdsHiddenFrom(player, state.turnPlayer)) {
-                        interaction.noChoiceWindow(player.index, prompt, info)
-                    }
+                    // 相手のターンの窓は、発動できるカードが無くても知らせる（[offerResponse] と同じ：決定 D3）。
+                    if (guard == 1 && player !== state.turnPlayer) noChoiceWindow(player.index, prompt, info)
                     break
                 }
 

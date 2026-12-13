@@ -546,6 +546,14 @@ class DuelController(
      */
     var handoverEnabled by mutableStateOf(false)
 
+    /**
+     * 2人で1台の「厳しい窓」。入れると、相手が選べたかもしれないところ（応答の窓・相手のターンのフェイズの窓・相手の
+     * 誘発）では、選べるものが無くても相手に端末を渡す（[Interaction.noChoiceWindow]）：覆いが出るかどうかから、何も
+     * 分からない。切（既定）なら、覆いは相手が本当に選べるときだけ出る（渡す回数が少ない代わりに、「相手はいま応答
+     * できる」ことは分かる：決定 D3）。画面が設定（hotseatStrictWindows）から入れる。[handoverEnabled] のときだけ働く。
+     */
+    var hotseatStrictWindows by mutableStateOf(false)
+
     /** 受け渡しが働いているか。2人対戦で、[handoverEnabled] のとき。 */
     val handoverActive: Boolean get() = handoverEnabled && !config.versusAi
 
@@ -733,13 +741,15 @@ class DuelController(
             this@DuelController.skipsResponses(playerIndex)
 
         /**
-         * 選べるカードの無い応答の窓（[Interaction.noChoiceWindow]）。端末を受け渡すときだけ、選べるカードがあるときと同じ
-         * 問い合わせ（候補の無いカードの選択）を出す：渡す覆い（[waitingFor]）は、応答できるかどうかに関わらず、相手に
-         * 見えないカードを持つ人へ窓が来るたびに出る。出し分けると、覆いが出たことで相手の伏せたカードが応答できる罠だと
-         * 分かった（レビュー b6 の F8-5）。受け渡しの無いときは聞かずに進む（これまでどおり）。
+         * 選べるものの無い窓（[Interaction.noChoiceWindow]）。厳しい窓（[hotseatStrictWindows]）で端末を受け渡すときだけ、
+         * 選べるものがあるときと同じ問い合わせ（候補の無いカードの選択）を出す：渡す覆い（[waitingFor]）は、選べるかどうか
+         * に関わらず、選べたかもしれないところで出る。出し分けると、覆いが出たことで相手の伏せたカードが応答できる罠だと
+         * （レビュー b6 の F8-5）、相手のデッキに表の効果で取れるカードがあると（第9回の F9-1）分かった。もう端末を持って
+         * いる人には出さない（覆いは出ないので何も変わらず、空の問い合わせを何度も閉じさせない）。厳しい窓でなければ、
+         * 聞かずに進む（決定 D3）。
          */
         override suspend fun noChoiceWindow(playerIndex: Int, prompt: String, info: PromptInfo) {
-            if (!handoverActive) return
+            if (!handoverActive || !hotseatStrictWindows || holder == playerIndex) return
             currentCoroutineContext().ensureActive()
             val deferred = CompletableDeferred<List<CardInstance>>()
             pendingPrompt = DuelPrompt.CardSelection(playerIndex, prompt, emptyList(), 0, 1, deferred, info.subject, info)
