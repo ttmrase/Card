@@ -53,10 +53,14 @@ class HiddenReadSoundnessTest {
                 if (claims.zeroCounts.isNotEmpty()) count("zero")
                 if (claims.unreached) count("unreached")
                 if (found.any { it.code == IssueCode.HIDDEN_IN_FORCE }) count("inForce")
+                if (found.any { it.code == IssueCode.HIDDEN_CONDITION && it.target.isCost() }) count("cost")
             }
         }
-        listOf("warned", "near", "claim", "negated", "card", "force", "zero", "unreached", "inForce").forEach { assertTrue("$it: $counts", (counts[it] ?: 0) > 0) }
+        listOf("warned", "near", "claim", "negated", "card", "force", "zero", "unreached", "inForce", "cost").forEach { assertTrue("$it: $counts", (counts[it] ?: 0) > 0) }
     }
+
+    private fun IssueTarget.isCost() =
+        (this is IssueTarget.Clause && part == EffectPart.COST) || (this is IssueTarget.Common && part == EffectPart.COST)
 
     @Test
     fun `hidden-card warnings hold in seeded self-play`() {
@@ -168,11 +172,35 @@ internal object HiddenReadMutations {
         }
     }
 
+    /**
+     * 【コスト】で、相手の手札・デッキのカードを中身で選んで動かす・見せる（レビュー b7 の RF-3）。4つに1つは注意の出ない隣
+     * （「〜まで」・自分の手札・中身を読まない）。4つに1つは共通の【コスト】。
+     */
+    private fun addCost(card: CardDef, which: Int, rng: Random): CardDef {
+        val effect = card.effect ?: return card
+        val zones = zoneChoices[rng.nextInt(3)]
+        val scope = when (if (rng.nextInt(4) == 0) rng.nextInt(3) else -1) {
+            0 -> CardScope(who = PlayerRef.OPPONENT, zones = zones, filters = content(rng), upTo = true)
+            1 -> CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = content(rng))
+            2 -> CardScope(who = PlayerRef.OPPONENT, zones = zones)
+            else -> CardScope(who = PlayerRef.OPPONENT, zones = zones, filters = content(rng), count = rng.nextInt(1, 3))
+        }
+        val cost = if (rng.nextBoolean()) MoveCost(scope, listOf(MoveDestination.GRAVEYARD, MoveDestination.BANISHED)[rng.nextInt(2)])
+        else RevealCost(scope)
+        return if (rng.nextInt(4) == 0) card.copy(effect = effect.copy(costs = effect.costs + cost))
+        else card.copy(effect = effect.copy(clauses = effect.clauses.mapIndexed { i, c -> if (i == which) c.copy(costs = c.costs + cost) else c }))
+    }
+
     fun mutate(card: CardDef, rng: Random): CardDef {
         val effect = card.effect ?: return card
         if (effect.clauses.isEmpty() || rng.nextDouble() >= 0.5) return card
         // 4割は永続の効果（決定 D2）。
         if (rng.nextDouble() < 0.4) return addContinuous(card, rng)
+        // 1割5分は【コスト】（RF-3）。
+        if (rng.nextDouble() < 0.15) {
+            val standalone = effect.clauses.indices.filter { effect.clauses[it].hasWork && effect.clauses[it].mode.isStandalone }
+            if (standalone.isNotEmpty()) return addCost(card, standalone[rng.nextInt(standalone.size)], rng)
+        }
         val which = rng.nextInt(effect.clauses.size)
         val clause = effect.clauses[which]
         if (clause.mode.isContinuous || !clause.hasWork) return card

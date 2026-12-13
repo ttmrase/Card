@@ -143,8 +143,8 @@ internal class EngineRuleChecker(
      */
     private fun checkContinuousStep(action: Action, target: IssueTarget, granted: Int?) {
         when (action) {
-            is ModifyStatAction, is GrantProtectionAction, is PreventAttackAction,
-            is RestrictAction, is PermitAction, is ReplaceDestinationAction -> Unit
+            is PreventAttackAction, is GrantProtectionAction -> checkContinuousFieldOnly(action, target, granted)
+            is ModifyStatAction, is RestrictAction, is PermitAction, is ReplaceDestinationAction -> Unit
             // 古い書き方の召喚の制限は、CardValidation が別の文で注意する。
             is RestrictSummonAction -> Unit
             is GrantEffectAction -> if (granted == null) checkGrant(action, target)
@@ -330,6 +330,58 @@ internal class EngineRuleChecker(
                 prefix + "${what}は${where}にだけ効きます。対象の場所のうち、${zoneText(missed)}のカードは選ばれません。" +
                     "フィールドのカードだけのつもりなら、対象の場所から${zoneText(missed)}を外してください。",
                 inGranted = inGranted
+            )
+        }
+    }
+
+    /**
+     * 永続の効果の「攻撃できなくする」と「破壊されない」耐性は、場のカードにしか働かない（レビュー b7 の RF-4）。攻撃するのは
+     * モンスターゾーンのモンスターだけ（GameEngine isAttackLocked を読むのは攻撃の宣言だけ）。破壊されない耐性はフィールドの
+     * カードにしか効かず（GameEngine survivesDestruction：手札・デッキのカードは、耐性が届いていても破壊される）、戦闘で
+     * 破壊されるのはモンスターゾーンのモンスターだけ。墓地・除外ゾーンのカードは、もともと破壊されない。
+     * 「効果を受けない」「効果の対象にならない」は、手札のカードを選ぶときにも効く（GameEngine candidates）ので見ない。
+     * 攻撃力・守備力の増減も、手札のカードの攻撃力（「攻撃力〜以上」の指定で読む）を変えるので見ない。
+     * 「このカード」「その出来事の〜」は、どこのカードかが決まっていないので見ない。
+     */
+    private fun checkContinuousFieldOnly(action: Action, target: IssueTarget, granted: Int?) {
+        val scope: CardScope
+        val what: String
+        val monsterZoneOnly: Boolean
+        when (action) {
+            is PreventAttackAction -> {
+                scope = action.scope; what = "「攻撃できなくする」"; monsterZoneOnly = true
+            }
+            is GrantProtectionAction -> {
+                scope = action.scope
+                what = "「${action.kind.label}」耐性"
+                monsterZoneOnly = when (action.kind) {
+                    ProtectionKind.BATTLE_DESTRUCTION -> true
+                    ProtectionKind.EFFECT_DESTRUCTION -> false
+                    else -> return
+                }
+            }
+            else -> return
+        }
+        if (scope.selfOnly || scope.triggerCard != null) return
+        val prefix = granted?.let { "与える効果の${it + 1}つ目の処理：" }.orEmpty()
+        val where = if (monsterZoneOnly) "モンスターゾーンのモンスター" else "フィールドのカード"
+        val reach = if (monsterZoneOnly) MONSTER_REACH else FIELD_REACH
+        val zones = scope.zoneList
+        val missed = zones.filterNot { it in reach }
+        if (missed.isEmpty()) return
+        if (missed.size == zones.size) {
+            warn(
+                target, IssueCode.OFF_FIELD_TARGET,
+                prefix + "${what}は${where}にだけ働きます。対象の場所が${zoneText(zones)}なので、この処理は何もしません。" +
+                    "対象の場所に${if (monsterZoneOnly) "モンスターゾーン" else "フィールド"}を選んでください。",
+                inGranted = granted != null
+            )
+        } else {
+            warn(
+                target, IssueCode.OFF_FIELD_PARTLY,
+                prefix + "${what}は${where}にだけ働きます。対象の場所のうち、${zoneText(missed)}のカードには働きません。" +
+                    "フィールドのカードだけのつもりなら、対象の場所から${zoneText(missed)}を外してください。",
+                inGranted = granted != null
             )
         }
     }
@@ -1337,12 +1389,14 @@ internal class HiddenReadChecker(
             forceEffects = continuous.toSet()
         )
         effect.conditions.forEachIndexed { i, c -> condition(c, IssueTarget.Common(EffectPart.CONDITION, i), common, Place.COMMON) }
+        if (common.gate) costs(effect.costs, emptyList(), { IssueTarget.Common(EffectPart.COST, it) }, common, Place.COMMON)
         effect.clauses.forEachIndexed { index, clause ->
             if (!clause.hasWork) return@forEachIndexed
             when {
                 clause.mode.isStandalone -> {
                     val site = Site(gate = true, effects = setOf(index), triggered = effect.isTriggered(index) || isPhaseMandatory(index))
                     clause.conditions.forEachIndexed { i, c -> condition(c, IssueTarget.Clause(index, EffectPart.CONDITION, i), site, Place.CLAUSE) }
+                    costs(clause.costs, effect.costs, { IssueTarget.Clause(index, EffectPart.COST, it) }, site, Place.CLAUSE)
                     branches(index, clause, site, Place.CLAUSE)
                 }
                 clause.mode.isContinuous -> {
@@ -1500,6 +1554,14 @@ internal class HiddenReadChecker(
     }
 
     /**
+     * 永続の効果のうち、手札・デッキのカードには何もしないもの：攻撃の封じ（攻撃するのはモンスターゾーンのモンスターだけ）と、
+     * 「破壊されない」耐性（GameEngine survivesDestruction はフィールドのカードしか見ない）。
+     */
+    private fun onlyOnField(action: Action): Boolean = action is PreventAttackAction ||
+        (action is GrantProtectionAction &&
+            (action.kind == ProtectionKind.BATTLE_DESTRUCTION || action.kind == ProtectionKind.EFFECT_DESTRUCTION))
+
+    /**
      * 範囲 [scope] が、相手の手札・デッキの公開されていないカードに、中身を読まずに届きうるか：「その出来事の〜」「直前の効果で
      * 扱ったカード」（何のカードか決まっていない）か、相手の手札・デッキを指して中身を読むフィルタが無い。
      */
@@ -1518,7 +1580,9 @@ internal class HiddenReadChecker(
                 IssueCode.HIDDEN_IN_FORCE, effectNeverRuns = false, inGrantedEffect = inGranted
             )
         }
-        inForceScope(action)?.let { scope ->
+        // 攻撃の封じと「破壊されない」耐性は、手札・デッキのカードには公開されていても働かない（EngineRuleChecker の
+        // checkContinuousFieldOnly が、場所の注意として言う）。「公開されているカードにしか働きません」は言わない（レビュー b7 の RF-4）。
+        inForceScope(action)?.takeIf { !onlyOnField(action) }?.let { scope ->
             when (scope.hiddenReach()) {
                 HiddenReach.ONLY -> note(scope, "そのため、この処理は、公開されているカードにしか働きません。")
                 HiddenReach.PART -> note(scope, "そのため、この処理は、${hiddenLabel(scope)}のカードには、公開されているものにしか働きません。")
@@ -1670,6 +1734,56 @@ internal class HiddenReadChecker(
             given.timing == EffectTiming.ON_SUMMON || given.timing == EffectTiming.ON_DESTROYED || given.timing == EffectTiming.ON_ATTACK
         val site = Site(gate = true, effects = emptySet(), triggered = triggered)
         given.conditions.forEach { condition(it, target, site, Place.GRANTED) }
+        costs(given.costs, emptyList(), { target }, site, Place.GRANTED)
+    }
+
+    /**
+     * 【コスト】の「カードを動かす」「見せる」（レビュー b7 の RF-3）。発動できるかを決めるとき、エンジンはコストの候補を、
+     * 発動する人が知ってよいカードだけで数える（GameEngine costStep の costPool・revealPool：[BlindRead.ABSENT]。払うときは本物の
+     * カードで選ぶ）。相手の手札・デッキのカードを中身で選ぶコストは、当てはまるカードが公開されている間しか払えず、その間しか
+     * 発動できない。【条件】の「〜が存在する」と同じ読み方なので、同じ印（[IssueCode.HIDDEN_CONDITION]）で言う。
+     *
+     * 言わないもの：候補を数えないコスト（「全て」「〜まで」を見せる、「〜まで」で動かす：1枚も無ければ払わずに発動できる）、
+     * 枚数が0、「このカード」。【発動時】の効果だけのコストは、払えなければその効果を飛ばしてカードの発動を通すので、ここには
+     * 来ない（呼ぶ所で外す）。前のコスト（[before] と、この一覧の前のもの）が、見えていたカードを相手の手札・デッキへ動かし
+     * うるなら言わない（見積もりは、それを中身の分かるカードとして数える：[mayMoveSeenIntoHidden]）。
+     */
+    private fun costs(list: List<Cost>, before: List<Cost>, target: (Int) -> IssueTarget, site: Site, place: Place) {
+        list.forEachIndexed { i, cost ->
+            if ((before + list.take(i)).any { it.mayMoveSeenIntoHidden() }) return
+            val scope = when (cost) {
+                is MoveCost -> cost.scope.takeIf { !it.upTo }
+                is RevealCost -> cost.scope.takeIf { !it.upTo && it.selection != SelectionMode.ALL }
+                else -> null
+            } ?: return@forEachIndexed
+            if (scope.selfOnly) return@forEachIndexed
+            val reach = scope.hiddenReach()
+            if (reach == HiddenReach.NONE) return@forEachIndexed
+            val fixed = (scope.countValue as? FixedValue)?.value
+            if (fixed != null && fixed <= 0) return@forEachIndexed
+            // 「全て」動かすコストは、1枚以上あれば払える。
+            val needed = fixed?.let { if (scope.selection == SelectionMode.ALL) 1 else it }
+            val zones = hiddenLabel(scope)
+            val head = (if (place == Place.GRANTED) "与える効果の【コスト】：" else "") + "${zones}のカードの中身は、公開されている間しか分かりません。"
+            val body = if (reach == HiddenReach.ONLY && needed != null) {
+                val stops = when (place) {
+                    Place.COMMON -> "この【コスト】は共通なので、それ以外のときは、この【コスト】が掛かる効果は、どれも発動できません。"
+                    Place.GRANTED -> "それ以外のときは、与える効果は発動しません。"
+                    else -> if (site.triggered) "それ以外のときは、この効果は発動しません。" else "それ以外のときは、この効果は発動できません。"
+                }
+                "そのため、この【コスト】は、当てはまるカードが${if (needed > 1) "${needed}枚以上" else ""}公開されている間しか払えません。$stops"
+            } else {
+                "そのため、発動できるかを決めるときは、この【コスト】に使えるカードとして、${zones}のカードは公開されているものしか数えません。"
+            }
+            issues += CardIssue(
+                IssueSeverity.WARNING, target(i), head + body, IssueCode.HIDDEN_CONDITION,
+                effectNeverRuns = false, inGrantedEffect = place == Place.GRANTED
+            )
+            // 対戦で確かめる言い分：当てはまるカードが1枚も公開されていない間は、この【コスト】が掛かる効果は発動しない。
+            if (place != Place.GRANTED && reach == HiddenReach.ONLY && needed != null && site.effects.isNotEmpty()) {
+                gateClaims += HiddenGate(site.effects, scope.hiddenZones(), negated = false)
+            }
+        }
     }
 
     /** 【条件】[condition]（[nested] なら「または」の中）。 */

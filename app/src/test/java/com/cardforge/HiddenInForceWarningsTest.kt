@@ -216,6 +216,108 @@ class HiddenInForceWarningsTest {
         assertFalse("given effects make no claim of the giver", hiddenReadClaims(giver).unreached)
     }
 
+    /**
+     * 攻撃の封じと「破壊されない」耐性は、手札・デッキのカードには、公開されていても働かない（レビュー b7 の RF-4：「公開されている
+     * カードにしか働きません」と言っていた）。場所の注意（[IssueCode.OFF_FIELD_TARGET]・[IssueCode.OFF_FIELD_PARTLY]）が、何も
+     * しないことを言う。「対象にならない」耐性は手札のカードを選ぶときにも効くので、これまでどおり公開されているカードの注意。
+     */
+    @Test
+    fun `an attack lock or destruction protection on the opponent's hand is said to do nothing there, not to work on shown cards`() = runBlocking {
+        val lock = monsterDef("読心の足止め", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.CONTINUOUS, actions = listOf(PreventAttackAction(handOf()))
+        ))))
+        val guard = monsterDef("読心の守り", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.CONTINUOUS,
+            actions = listOf(GrantProtectionAction(handOf(), ProtectionKind.EFFECT_DESTRUCTION, PlayerRef.BOTH))
+        ))))
+        val battle = monsterDef("読心の盾", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.CONTINUOUS, actions = listOf(GrantProtectionAction(handOf(), ProtectionKind.BATTLE_DESTRUCTION))
+        ))))
+        val texts = mapOf(
+            lock to "「攻撃できなくする」はモンスターゾーンのモンスターにだけ働きます。対象の場所が「手札」なので、この処理は何もしません。" +
+                "対象の場所にモンスターゾーンを選んでください。",
+            guard to "「効果では破壊されない」耐性はフィールドのカードにだけ働きます。対象の場所が「手札」なので、この処理は何もしません。" +
+                "対象の場所にフィールドを選んでください。",
+            battle to "「戦闘では破壊されない」耐性はモンスターゾーンのモンスターにだけ働きます。対象の場所が「手札」なので、" +
+                "この処理は何もしません。対象の場所にモンスターゾーンを選んでください。"
+        )
+        for ((def, text) in texts) {
+            assertTrue("${def.name}: ${coded(def, IssueCode.HIDDEN_IN_FORCE).map { it.text }}", coded(def, IssueCode.HIDDEN_IN_FORCE).isEmpty())
+            val off = coded(def, IssueCode.OFF_FIELD_TARGET).single()
+            assertEquals(IssueTarget.Clause(0, EffectPart.STEP, 0), off.target)
+            assertEquals(text, off.message)
+            assertFalse("a continuous effect is never activated", off.effectNeverRuns)
+        }
+        // エンジン：耐性が届いている（公開されている）B の手札のモンスターも、効果で破壊される。
+        run {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val b = state.players[1]
+            a.monsterZones[0] = inst(guard).also { it.ownerIndex = 0 }
+            val victim = shown(mon("Bの兵")).also { it.ownerIndex = 1; b.hand += it }
+            assertTrue("the protection reaches the shown card", engine.hasProtection(victim, ProtectionKind.EFFECT_DESTRUCTION))
+            val breaker = testSpell("手札破壊", DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND, selection = SelectionMode.ALL)))
+                .also { it.ownerIndex = 0; a.hand += it }
+            assertTrue(engine.activateCard(breaker, a))
+            assertTrue("the shown, 'protected' hand monster was destroyed anyway", b.graveyard.any { it === victim })
+        }
+        // エンジン：攻撃の封じは手札のカードに届くが、手札のカードは攻撃しない。場に出れば、もう範囲（相手の手札）の外。
+        run {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val b = state.players[1]
+            a.monsterZones[0] = inst(lock).also { it.ownerIndex = 0 }
+            val held = shown(mon("Bの兵")).also { it.ownerIndex = 1; b.hand += it }
+            assertTrue(engine.isAttackLocked(held))
+            b.hand.remove(held)
+            b.monsterZones[0] = held
+            assertFalse("on the field it is no longer in the locked scope", engine.isAttackLocked(held))
+        }
+        // 手札とモンスターゾーンの両方：場所の注意だけ（手札のカードには働かない）。
+        val both = monsterDef("読心の封鎖", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.CONTINUOUS,
+            actions = listOf(PreventAttackAction(handOf(zones = listOf(ZoneType.HAND, ZoneType.MONSTER_ZONE))))
+        ))))
+        assertTrue(coded(both, IssueCode.HIDDEN_IN_FORCE).isEmpty())
+        assertEquals(
+            "「攻撃できなくする」はモンスターゾーンのモンスターにだけ働きます。対象の場所のうち、「手札」のカードには働きません。" +
+                "フィールドのカードだけのつもりなら、対象の場所から「手札」を外してください。",
+            coded(both, IssueCode.OFF_FIELD_PARTLY).single().message
+        )
+        // 自分の手札でも同じ（中身の読み方とは別の話）。
+        val own = monsterDef("自縛", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.CONTINUOUS, actions = listOf(PreventAttackAction(handOf(who = PlayerRef.SELF)))
+        ))))
+        assertEquals(1, coded(own, IssueCode.OFF_FIELD_TARGET).size)
+        // 与える効果の中の永続の処理も。
+        val giver = spellDef("読心の授け2", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.CONTINUOUS,
+            actions = listOf(GrantEffectAction(ownMonsters, EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(PreventAttackAction(handOf())))))
+        ))))
+        val given = coded(giver, IssueCode.OFF_FIELD_TARGET).single()
+        assertTrue(given.inGrantedEffect)
+        assertTrue(given.message, given.message.startsWith("与える効果の1つ目の処理：「攻撃できなくする」は"))
+        assertTrue(coded(giver, IssueCode.HIDDEN_IN_FORCE).isEmpty())
+
+        // 「対象にならない」耐性は、手札のカードを選ぶときにも効く：公開されているカードの注意のまま、場所の注意は無い。
+        val untargeted = monsterDef("読心の隠れ蓑", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.CONTINUOUS, actions = listOf(GrantProtectionAction(handOf(), ProtectionKind.NOT_TARGETED, PlayerRef.BOTH))
+        ))))
+        assertEquals(
+            "相手の手札のカードの中身は、公開されている間しか分かりません。そのため、この処理は、公開されているカードにしか働きません。",
+            assertNote(coded(untargeted, IssueCode.HIDDEN_IN_FORCE), IssueTarget.Clause(0, EffectPart.STEP, 0)).message
+        )
+        assertTrue(issues(untargeted).none { it.code == IssueCode.OFF_FIELD_TARGET || it.code == IssueCode.OFF_FIELD_PARTLY })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.monsterZones[0] = inst(untargeted).also { it.ownerIndex = 0 }
+        val hidden = mon("B1").also { it.ownerIndex = 1; b.hand += it }
+        val open = shown(mon("B2")).also { it.ownerIndex = 1; b.hand += it }
+        assertTrue(engine.hasProtection(open, ProtectionKind.NOT_TARGETED, against = a))
+        assertFalse(engine.hasProtection(hidden, ProtectionKind.NOT_TARGETED, against = a))
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // 注意が出ない：自分のカード・枚数だけ・公開されている場所・制限と許可
     // ---------------------------------------------------------------------------------------------------------------

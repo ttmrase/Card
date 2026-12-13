@@ -400,6 +400,121 @@ class HiddenReadWarningsTest {
         }
     }
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // 【コスト】で相手の手札・デッキのカードを中身で選ぶ（レビュー b7 の RF-3）
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /** A の手札の魔法 [def] を、B の手札が [bHand] のとき A が発動できるか（B のデッキには3枚）。 */
+    private fun spellActivatable(def: CardDef, bHand: List<CardInstance>): Boolean {
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(3) { mon("Aの山札$it") }
+        b.deck += List(3) { mon("Bの山札$it") }
+        bHand.forEach { it.ownerIndex = 1; b.hand += it }
+        val card = inst(def).also { it.ownerIndex = 0; a.hand += it }
+        return engine.isActivatable(card, a)
+    }
+
+    private fun oppHandCost(
+        selection: SelectionMode = SelectionMode.CHOOSE,
+        count: Int = 1,
+        upTo: Boolean = false,
+        who: PlayerRef = PlayerRef.OPPONENT,
+        zone: ZoneType = ZoneType.HAND,
+        filters: List<CardFilter> = listOf(KindFilter(CardKind.MONSTER))
+    ) = CardScope(who = who, zone = zone, filters = filters, selection = selection, count = count, upTo = upTo)
+
+    /** 【コスト】[cost] を払って1枚ドローする、手札で発動する魔法（効果は「任意」）。 */
+    private fun payer(cost: Cost) = spellDef("読心の代価", EffectText(clauses = listOf(EffectClause(
+        costs = listOf(cost), actions = listOf(DrawAction(PlayerRef.SELF, 1))
+    ))))
+
+    @Test
+    fun `a cost that sends or shows a monster of the opponent's hand by content is warned and payable only while one is shown`() {
+        for (cost in listOf(MoveCost(oppHandCost(), MoveDestination.GRAVEYARD), RevealCost(oppHandCost()))) {
+            val def = payer(cost)
+            val issue = assertNote(coded(def), IssueTarget.Clause(0, EffectPart.COST, 0))
+            assertEquals(
+                "相手の手札のカードの中身は、公開されている間しか分かりません。そのため、この【コスト】は、当てはまるカードが公開されている" +
+                    "間しか払えません。それ以外のときは、この効果は発動できません。",
+                issue.message
+            )
+            assertFalse("$cost: B holds a monster, but A cannot see it", spellActivatable(def, listOf(mon("Bの兵"))))
+            assertTrue("$cost: the monster is shown", spellActivatable(def, listOf(shown(mon("Bの兵")))))
+            assertFalse("$cost: a shown spell does not fit", spellActivatable(def, listOf(shown(spl("Bの魔法")), mon("Bの兵"))))
+            // 対戦で確かめる言い分：相手の手札が1枚も公開されていない間、この効果は発動しない。
+            val gate = hiddenReadClaims(def).gate.single()
+            assertEquals(setOf(0), gate.effects)
+            assertEquals(setOf(ZoneType.HAND), gate.zones)
+            assertFalse(gate.negated)
+        }
+        // 2枚・「全て」・デッキ。
+        val two = payer(MoveCost(oppHandCost(count = 2), MoveDestination.BANISHED))
+        assertTrue(assertNote(coded(two), IssueTarget.Clause(0, EffectPart.COST, 0)).message.contains("当てはまるカードが2枚以上公開されている間しか払えません。"))
+        assertFalse(spellActivatable(two, listOf(shown(mon("B1")), mon("B2"))))
+        assertTrue(spellActivatable(two, listOf(shown(mon("B1")), shown(mon("B2")))))
+        val all = payer(MoveCost(oppHandCost(selection = SelectionMode.ALL), MoveDestination.GRAVEYARD))
+        assertTrue(assertNote(coded(all), IssueTarget.Clause(0, EffectPart.COST, 0)).message.contains("当てはまるカードが公開されている間しか払えません。"))
+        assertFalse(spellActivatable(all, listOf(mon("B1"), mon("B2"))))
+        assertTrue(spellActivatable(all, listOf(shown(mon("B1")), mon("B2"))))
+        val deck = payer(MoveCost(oppHandCost(zone = ZoneType.DECK), MoveDestination.GRAVEYARD))
+        assertTrue(assertNote(coded(deck), IssueTarget.Clause(0, EffectPart.COST, 0)).message.startsWith("相手のデッキのカードの中身は、"))
+        assertFalse("B's deck holds three monsters, all hidden", spellActivatable(deck, emptyList()))
+    }
+
+    @Test
+    fun `a common cost and a cost on both hands are said the way the engine reads them`() {
+        // 共通の【コスト】：掛かる効果（ここでは起動効果1つ）が発動できない。
+        val common = monsterDef("読心の徴収", EffectText(
+            costs = listOf(MoveCost(oppHandCost(), MoveDestination.GRAVEYARD)),
+            clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1))))
+        ))
+        val issue = assertNote(coded(common), IssueTarget.Common(EffectPart.COST, 0))
+        assertTrue(issue.message, issue.message.endsWith(
+            "この【コスト】は共通なので、それ以外のときは、この【コスト】が掛かる効果は、どれも発動できません。"))
+        assertFalse(canActivate(common, listOf(mon("Bの兵"))))
+        assertTrue(canActivate(common, listOf(shown(mon("Bの兵")))))
+        assertEquals(setOf(0), hiddenReadClaims(common).gate.single().effects)
+        // お互いの手札：自分の手札は数え、相手の手札は公開されているものだけを数える。言い分は無い（自分のカードで払える）。
+        val both = monsterDef("読心の両替", EffectText(clauses = listOf(EffectClause(
+            costs = listOf(MoveCost(oppHandCost(who = PlayerRef.BOTH), MoveDestination.GRAVEYARD)),
+            actions = listOf(DrawAction(PlayerRef.SELF, 1))
+        ))))
+        assertEquals(
+            "相手の手札のカードの中身は、公開されている間しか分かりません。そのため、発動できるかを決めるときは、この【コスト】に使える" +
+                "カードとして、相手の手札のカードは公開されているものしか数えません。",
+            assertNote(coded(both), IssueTarget.Clause(0, EffectPart.COST, 0)).message
+        )
+        assertFalse(canActivate(both, listOf(mon("Bの兵"))))
+        assertTrue("A's own monster pays", canActivate(both, listOf(mon("Bの兵")), aHand = listOf(mon("Aの兵"))))
+        assertTrue(hiddenReadClaims(both).gate.isEmpty())
+    }
+
+    @Test
+    fun `costs that never count the opponent's hidden cards are not warned, and they are paid`() {
+        // 「〜まで」で動かすコストは、1枚も無ければ払わずに発動できる。「全て」を見せるコストは、いつでも払える。
+        val upTo = payer(MoveCost(oppHandCost(upTo = true), MoveDestination.GRAVEYARD))
+        val revealAll = payer(RevealCost(oppHandCost(selection = SelectionMode.ALL)))
+        // 自分の手札・相手の墓地・中身を読まない枚数だけ。
+        val own = payer(MoveCost(oppHandCost(who = PlayerRef.SELF), MoveDestination.GRAVEYARD))
+        val grave = payer(MoveCost(oppHandCost(zone = ZoneType.GRAVEYARD), MoveDestination.BANISHED))
+        val plain = payer(MoveCost(oppHandCost(filters = emptyList()), MoveDestination.GRAVEYARD))
+        // 【発動時】の効果だけのコストは、払えなければその効果を飛ばして、カードの発動は通る。
+        val onActivation = spellDef("読心の儀", EffectText(clauses = listOf(EffectClause(
+            mode = ActivationMode.ON_ACTIVATION, costs = listOf(MoveCost(oppHandCost(), MoveDestination.GRAVEYARD)),
+            actions = listOf(DrawAction(PlayerRef.SELF, 1))
+        ))))
+        for (def in listOf(upTo, revealAll, own, grave, plain, onActivation)) {
+            assertTrue("${def.effect}: ${coded(def).map { it.text }}", coded(def).isEmpty())
+            assertTrue(hiddenReadClaims(def).gate.isEmpty())
+        }
+        assertTrue("pays nothing while B's monster is hidden", spellActivatable(upTo, listOf(mon("Bの兵"))))
+        assertTrue(spellActivatable(revealAll, listOf(mon("Bの兵"))))
+        assertTrue("the number of cards in B's hand is public", spellActivatable(plain, listOf(mon("Bの兵"))))
+        assertTrue("the card activation does not wait for the cost", spellActivatable(onActivation, listOf(mon("Bの兵"))))
+    }
+
     @Test
     fun `starter and golden library cards get no hidden-read note`() {
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
