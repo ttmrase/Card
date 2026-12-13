@@ -1243,11 +1243,12 @@ class GameEngine(
         }
     }
 
+    /** 見積もりの身代わり（何のカードか分からない：[isStandIn]）は、中身を読むフィルタには当てはまらない。 */
     fun matchesAll(
         inst: CardInstance,
         filters: List<CardFilter>,
         source: CardInstance? = null
-    ): Boolean = filters.all { filter ->
+    ): Boolean = !(isStandIn(inst) && needsCardInfo(filters, kindHidden = true)) && filters.all { filter ->
         when (filter) {
             is SummonedByThisFilter -> {
                 // 「このカードの効果によって特殊召喚された」かどうか。
@@ -1744,9 +1745,28 @@ class GameEngine(
         summonScope: CardScope? = null
     ): Boolean = query {
         if (summonScope != null && needsSummonTarget(costs)) {
-            affordableSummons(costs, controller, excluding, summonScope).isNotEmpty()
+            // デッキの上から取るコスト（[MillCost]）は、出すモンスターに選んだデッキのカードを一緒に取るかもしれない。
+            // 払うときは上から取る分にあるモンスターを選ばせない（[pickForStep]）が、発動できるかは、デッキの並び
+            // （誰にも見えない）で決めない：取る枚数の分だけ、デッキの候補が取られるものとして数える（レビュー b5 の F6-0）。
+            val affordable = millOrderBlind { affordableSummons(costs, controller, excluding, summonScope) }
+            val milled = costs.sumOf { (it as? MillCost)?.count?.coerceAtLeast(0) ?: 0 }
+            val inDeck = affordable.count { card -> controller.deck.any { it === card } }
+            affordable.size - minOf(inDeck, milled) > 0
         } else {
             canPayCostsPlain(costs, controller, excluding)
+        }
+    }
+
+    /** 発動できるかを見ている間（[canPayCosts]）。デッキの上から取るコストは、出すモンスターを取るかを並びで決めない。 */
+    private var millBlind = false
+
+    private inline fun <R> millOrderBlind(block: () -> R): R {
+        val outer = millBlind
+        millBlind = true
+        try {
+            return block()
+        } finally {
+            millBlind = outer
         }
     }
 
@@ -1916,7 +1936,10 @@ class GameEngine(
 
                 is CostStep.Cards -> {
                     val picked = pickForStep(step, controller, excluding, reserved, later, wanted) ?: return false
-                    if (move && picked.isNotEmpty()) estimateMove { picked.forEach { moveForCost(it, step.destination) } }
+                    // デッキの上から取るカードと、何のカードか発動する人が知らないカードは、身代わりにして動かす（[estimateMoveCard]）。
+                    if (move && picked.isNotEmpty()) {
+                        estimateMove { picked.forEach { estimateMoveCard(it, step.destination, controller, blind = step.inOrder) } }
+                    }
                 }
 
                 is CostStep.Counters -> {
@@ -1954,12 +1977,16 @@ class GameEngine(
     ): List<CardInstance>? {
         if (step.inOrder) {
             // デッキの上から、選ばずに取る。特殊召喚するために選んであるモンスターが上から取る分に入っていれば、一緒に
-            // 墓地へ送ってしまう。それは払えないものとして見積もる（出すモンスターを選び直させる）。
-            val top = step.pool.take(step.need)
-            if (top.size < step.need || top.any { c -> reserved.any { it === c } }) return null
-            return top
+            // 墓地へ送ってしまう。払うとき（出すモンスターを選ばせるとき）は、それは払えないものとして見積もる（出す
+            // モンスターを選び直させる）。発動できるかを見ている間（[millBlind]）は並びを見ない（[canPayCosts] が、取られる
+            // かもしれない分を数える）。取るカードも並びでは決めず、決まった順の分にする（何のカードかは分からない：
+            // [simulateCosts] が身代わりにして送る）。
+            if (!millBlind && step.pool.take(step.need).any { c -> reserved.any { it === c } }) return null
+            val others = step.pool.filter { c -> reserved.none { it === c } }
+            if (others.size < step.need) return null
+            return others.sortedBy { it.uid }.take(step.need)
         }
-        val avail = step.pool.filter { c -> reserved.none { it === c } }
+        val avail = estimateOrder(step.pool.filter { c -> reserved.none { it === c } }, controller)
         if (avail.size < step.need) return null
         if (step.keeps) return emptyList()
         val take = when {
@@ -3498,7 +3525,8 @@ class GameEngine(
         // 墓地・除外ゾーンのカードは破壊できない（[destroy]）。
         is DestroyAction -> locate(card)?.zone.let { it != ZoneType.GRAVEYARD && it != ZoneType.BANISHED }
         // 魔法・罠ゾーンにセットする・置けるのは魔法・罠だけ（[placeIntoSpellTrapZone] はモンスターを飛ばす）。
-        is SetSpellTrapAction, is PlaceSpellTrapAction -> card.card.kind != CardKind.MONSTER
+        // 見積もりの身代わり（何のカードか分からない）は、魔法・罠かどうかも分からないので置かない。
+        is SetSpellTrapAction, is PlaceSpellTrapAction -> card.card.kind != CardKind.MONSTER && !isStandIn(card)
         else -> true
     }
 
@@ -3793,6 +3821,95 @@ class GameEngine(
         forgetQueryMemo()
     }
 
+    // -----------------------------------------------------------------------
+    // 見積もりで、何のカードか分からないもの
+    //
+    // 発動できる一覧（光るカード・CPU が選ぶ発動・断る理由）は、発動する人が知ってよいことだけで決まらなければならない
+    // （決定14）。見積もりは「もしも」の盤面で本物のカードを動かしていたので、デッキの上のカード（ドロー・墓地へ送る・
+    // デッキの上から送るコスト）や、相手の手札から捨てさせたカードの中身を、後の手順のフィルタで読んでいた。光るかどうかで、
+    // 相手のデッキの上が魔法か、相手の手札に何があるか、自分の次のドローがモンスターかが分かってしまい、CPU も見えない
+    // カードを見て発動していた（レビュー b5 の F6-0）。
+    //
+    // 決まり：見積もりが動かすカードのうち、何のカードか発動する人が知らないもの（デッキの上から取るカード、ランダムに
+    // デッキから取るカード、相手の手札・デッキ・裏側のカード）は、着いた先では「分からないカード」の身代わり
+    // （[standInFor]）にする。身代わりは1枚のカードとして数えるが、中身を読むフィルタ（種類も）には当てはまらず、
+    // 特殊召喚・セット・発動もできない。どのカードを取るかも、デッキの並びや見えない中身ではなく、決まった順
+    // （[estimateOrder]）で決める。
+    // -----------------------------------------------------------------------
+
+    /** 身代わりの中身。名前も効果も無い（[isStandIn]）。 */
+    private val STAND_IN = CardDef(id = "\u0000stand-in", name = "", kind = CardKind.SPELL, level = 0)
+
+    /** 見積もりの「もしも」の盤面に置いた、何のカードか分からない身代わりか。 */
+    private fun isStandIn(inst: CardInstance): Boolean = inst.card === STAND_IN
+
+    private var standInCount = 0L
+
+    /**
+     * 見積もりの盤面で、[card] を同じ場所の身代わりに替え、身代わりを返す。替えたカードは盤面から消える（「もしも」が
+     * 終われば戻る）。持ち主は同じ。
+     */
+    private fun standInFor(card: CardInstance): CardInstance {
+        val loc = locate(card) ?: return card
+        val stand = CardInstance("\u0000stand-in-${++standInCount}", STAND_IN)
+        stand.ownerIndex = if (card.ownerIndex in state.players.indices) card.ownerIndex else loc.player.index
+        when (loc.zone) {
+            ZoneType.MONSTER_ZONE -> loc.player.monsterZones[loc.index] = stand
+            ZoneType.SPELL_TRAP_ZONE -> loc.player.spellTrapZones[loc.index] = stand
+            ZoneType.HAND -> loc.player.hand[loc.index] = stand
+            ZoneType.DECK -> loc.player.deck[loc.index] = stand
+            ZoneType.GRAVEYARD -> loc.player.graveyard[loc.index] = stand
+            ZoneType.BANISHED -> loc.player.banished[loc.index] = stand
+            ZoneType.FIELD -> return card
+        }
+        forgetQueryMemo()
+        return stand
+    }
+
+    /**
+     * 見積もりで、[card] を選んで（取って）も、何のカードかを [controller] が知らないか：デッキのカード（並びは誰にも
+     * 見えない）、[controller] が中身を知らないカード（相手の手札・デッキ・裏側）、身代わり。
+     */
+    private fun blindTo(card: CardInstance, controller: PlayerState): Boolean =
+        isStandIn(card) || locate(card)?.zone == ZoneType.DECK || !state.mayKnow(card, controller.index)
+
+    /**
+     * 見積もりでカードを選ぶ順。[blindTo] のカードは、並び（デッキの上から）や中身ではなく、決まった順（uid）で後ろに
+     * 並べる。ほかのカードは今の並びのまま（自分の手札・場・墓地は、発動する人が見て選べる）。
+     */
+    private fun estimateOrder(pool: List<CardInstance>, controller: PlayerState): List<CardInstance> {
+        if (pool.none { blindTo(it, controller) }) return pool
+        val (known, blind) = pool.partition { !blindTo(it, controller) }
+        return known + blind.sortedBy { it.uid }
+    }
+
+    /**
+     * 見積もりの盤面で [card] を [to] へ動かす（[moveForCost]）。[controller] が何のカードか知らないカード（[blind] なら
+     * 必ず）は、身代わりにしてから動かす。動かしたカード（身代わりなら身代わり）を返す。
+     */
+    private fun estimateMoveCard(card: CardInstance, to: MoveDestination, controller: PlayerState, blind: Boolean = false): CardInstance {
+        val moving = if (blind || !state.mayKnow(card, controller.index)) standInFor(card) else card
+        moveForCost(moving, to)
+        return moving
+    }
+
+    /**
+     * 見積もりで、[player] のデッキの上から1枚を手札に加える（[takeTopToHand]）。デッキの上は誰にも見えないので、引く
+     * カードは身代わりにする。デッキから抜けるのは、決まった順（uid）の1枚。
+     */
+    private fun estimateDrawOne(player: PlayerState) {
+        val victim = player.deck.minByOrNull { it.uid } ?: return
+        val stand = standInFor(victim)
+        player.deck.remove(stand)
+        player.deck.add(0, stand)
+        takeTopToHand(player)
+    }
+
+    /** 見積もりで、[player] のデッキの上から [n] 枚を墓地へ送る（中身は分からない。[estimateDrawOne] と同じ決まり）。 */
+    private fun estimateMill(player: PlayerState, n: Int, controller: PlayerState) {
+        player.deck.sortedBy { it.uid }.take(n).forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = true) }
+    }
+
     /** コスト [costs] を払い、[units] を順に処理したら、最後まで処理できるか（「もしも」の盤面で見る）。 */
     private fun estimateResolution(
         costs: List<Cost>,
@@ -3947,11 +4064,12 @@ class GameEngine(
         when (action) {
             // 引く・捨てる・デッキから送る枚数は、そのプレイヤーのデッキ・手札に足りなければ最後まで処理できない
             // （デッキが1枚で「2枚ドローする」を発動して負ける、手札が無いのに「捨て、〜する」が発動できる、を起こさない）。
+            // 引くカードは何のカードか分からない（[estimateDrawOne]）。
             is DrawAction -> {
                 val n = count(action.countSpec) ?: return EstimateStep.Done
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
-                moved { players.forEach { p -> repeat(n) { takeTopToHand(p) } } }
+                moved { players.forEach { p -> repeat(n) { estimateDrawOne(p) } } }
                 return EstimateStep.Done
             }
 
@@ -3959,21 +4077,24 @@ class GameEngine(
                 val n = count(action.countSpec) ?: return EstimateStep.Done
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.hand.size }) return null
-                // 捨てるのは選んだ・ランダムな手札。発動するカード自身は、ほかが無いときだけ。
+                // 捨てるのは選んだ・ランダムな手札。自分が選ぶなら、発動するカード自身は、ほかが無いときだけ。相手が選ぶ・
+                // 相手の手札なら、何を捨てたかは分からない（[estimateMoveCard]）。
                 moved {
                     players.forEach { p ->
-                        (p.hand.filter { it !== source }.asReversed() + p.hand.filter { it === source })
-                            .take(n).forEach { moveForCost(it, MoveDestination.GRAVEYARD) }
+                        val order = if (p === controller) p.hand.filter { it !== source }.asReversed() + p.hand.filter { it === source }
+                        else estimateOrder(p.hand.toList(), controller)
+                        order.take(n).forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller) }
                     }
                 }
                 return EstimateStep.Done
             }
 
+            // デッキの上から送るカードも、何のカードか分からない（[estimateMill]）。
             is MillAction -> {
                 val n = count(action.countSpec) ?: return EstimateStep.Done
                 val players = playersFor(action.who, controller)
                 if (players.any { n > it.deck.size }) return null
-                moved { players.forEach { p -> p.deck.take(n).forEach { moveForCost(it, MoveDestination.GRAVEYARD) } } }
+                moved { players.forEach { p -> estimateMill(p, n, controller) } }
                 return EstimateStep.Done
             }
 
@@ -4008,7 +4129,8 @@ class GameEngine(
                 // 出す数だけ、出す側のモンスターゾーンの空きが要る（儀式で、空きが無いのにライフを払って何も出さない、を起こさない）。
                 if (needed > destination.freeMonsterZones().size) return null
                 moved {
-                    pool.take(handledCount(action.scope, pool.size, controller, source)).forEach { target ->
+                    // デッキから選ぶモンスターは、デッキの並び（上から）ではなく決まった順で選ぶ（[estimateOrder]）。
+                    estimateOrder(pool, controller).take(handledCount(action.scope, pool.size, controller, source)).forEach { target ->
                         val zone = destination.freeMonsterZones().firstOrNull() ?: return@forEach
                         putIntoMonsterZone(target, destination, zone, source)
                     }
@@ -4019,7 +4141,7 @@ class GameEngine(
             // 素材依存の特殊召喚は、出すモンスターと素材の組み合わせの両方を見る。出すモンスターはプレイヤーが選ぶ。
             is MaterialSummonAction -> {
                 if (!canMaterialSummon(action, controller, source)) return null
-                val targets = materialTargets(action, controller, source).take(MAX_ESTIMATED_CHOICES)
+                val targets = estimateOrder(materialTargets(action, controller, source), controller).take(MAX_ESTIMATED_CHOICES)
                 return EstimateStep.Choices(targets.map { target ->
                     { rest: () -> Boolean -> estimateMaterialSummon(action, target, controller, source) && rest() }
                 })
@@ -4028,7 +4150,7 @@ class GameEngine(
             is ActivateCardAction -> {
                 val needed = requiredCount(action.scope, controller, source)
                 // 候補1枚ごとに発動できるかを「もしも」で確かめるので重い。要る数だけ見つかれば止める。
-                val found = candidates(action.scope, controller, source).asSequence()
+                val found = estimateOrder(candidates(action.scope, controller, source), controller).asSequence()
                     .filter { canHandle(action, it, controller) }
                     .take(needed).toList()
                 if (found.size < needed) return null
@@ -4049,7 +4171,9 @@ class GameEngine(
         val pool = candidates(scope, controller, source).filter { canHandle(action, it, controller) }
         if (pool.size < needed) return null
         if (!movesCards(action)) return EstimateStep.Done
-        val picked = pool.take(handledCount(scope, pool.size, controller, source))
+        // 選ぶ順は [estimateOrder]（デッキ・見えないカードは並びや中身で選ばない）。何のカードか分からないものは、
+        // 着いた先で身代わりになる（[estimateMoveCard]）。
+        val picked = estimateOrder(pool, controller).take(handledCount(scope, pool.size, controller, source))
         when (action) {
             // セットする・表で置くなら、その数だけ自分の魔法・罠ゾーンの空きが要る。
             is SetSpellTrapAction, is PlaceSpellTrapAction -> {
@@ -4062,13 +4186,18 @@ class GameEngine(
                 }
             }
             is DestroyAction -> moved {
-                picked.forEach { if (!survivesDestruction(it, byBattle = false)) moveForCost(it, MoveDestination.GRAVEYARD) }
+                picked.forEach {
+                    val card = if (state.mayKnow(it, controller.index)) it else standInFor(it)
+                    if (!survivesDestruction(card, byBattle = false)) moveForCost(card, MoveDestination.GRAVEYARD)
+                }
             }
-            is BanishAction -> moved { picked.forEach { moveForCost(it, MoveDestination.BANISHED) } }
-            is ToHandAction -> moved { picked.forEach { moveForCost(it, MoveDestination.HAND) } }
-            is ToGraveAction -> moved { picked.forEach { moveForCost(it, MoveDestination.GRAVEYARD) } }
+            is BanishAction -> moved { picked.forEach { estimateMoveCard(it, MoveDestination.BANISHED, controller) } }
+            is ToHandAction -> moved { picked.forEach { estimateMoveCard(it, MoveDestination.HAND, controller) } }
+            is ToGraveAction -> moved { picked.forEach { estimateMoveCard(it, MoveDestination.GRAVEYARD, controller) } }
             is ToDeckAction -> moved {
-                picked.forEach { moveForCost(it, if (action.toBottom) MoveDestination.DECK_BOTTOM else MoveDestination.DECK_TOP) }
+                picked.forEach {
+                    estimateMoveCard(it, if (action.toBottom) MoveDestination.DECK_BOTTOM else MoveDestination.DECK_TOP, controller)
+                }
             }
             else -> Unit
         }
@@ -5361,7 +5490,7 @@ class GameEngine(
      * 人に裏側のカードのレベルが分かってしまう（決定14。攻撃できる相手を裏側の中身で変えないのと同じ）。
      */
     private fun knownForMaterial(action: MaterialSummonAction, card: CardInstance, controller: PlayerState): Boolean =
-        !readsLevels(action) || state.mayKnow(card, controller.index)
+        !readsLevels(action) || (state.mayKnow(card, controller.index) && !isStandIn(card))
 
     /** [target] を出すときの素材の候補（出すモンスター自身は除く）。 */
     private fun materialPool(
@@ -6439,7 +6568,7 @@ class GameEngine(
         inst: CardInstance,
         destination: PlayerState,
         by: CardInstance?
-    ): Boolean = inst.card.kind == CardKind.MONSTER &&
+    ): Boolean = inst.card.kind == CardKind.MONSTER && !isStandIn(inst) &&
         summonAllowed(inst, destination, SummonKind.SPECIAL) &&
         specialSummonSourceAllowed(inst, by)
 
