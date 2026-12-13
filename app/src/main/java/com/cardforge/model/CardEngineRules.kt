@@ -990,12 +990,18 @@ internal class EventCardChecker(
         clause.conditions.forEachIndexed { i, c ->
             val uses = conditionUses(c)
             val kind = conditionKind(c, uses, topLevel = true)
-            if (report(at(EffectPart.CONDITION, i, null), uses, kind, place) && kind == Kind.BLOCKS && place == Place.OWN) blocked += index
+            if (report(at(EffectPart.CONDITION, i, null), uses, kind, place, item = EffectPart.CONDITION) && kind == Kind.BLOCKS &&
+                place == Place.OWN
+            ) {
+                blocked += index
+            }
         }
         clause.costs.forEachIndexed { i, c ->
             val uses = costUses(c)
             val kind = costKind(c, uses)
-            if (report(at(EffectPart.COST, i, null), uses, kind, place) && kind == Kind.BLOCKS && place == Place.OWN) blocked += index
+            if (report(at(EffectPart.COST, i, null), uses, kind, place, item = EffectPart.COST) && kind == Kind.BLOCKS && place == Place.OWN) {
+                blocked += index
+            }
         }
         val required = if (effect.mayEndBefore(card.kind, index)) emptySet()
         else requiredSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
@@ -1040,11 +1046,11 @@ internal class EventCardChecker(
         }
         given.conditions.forEach { c ->
             val uses = conditionUses(c)
-            report(target, uses, conditionKind(c, uses, topLevel = true), Place.GRANTED, head = "与える効果の【条件】：")
+            report(target, uses, conditionKind(c, uses, topLevel = true), Place.GRANTED, head = "与える効果の【条件】：", item = EffectPart.CONDITION)
         }
         given.costs.forEach { c ->
             val uses = costUses(c)
-            report(target, uses, costKind(c, uses), Place.GRANTED, head = "与える効果の【コスト】：")
+            report(target, uses, costKind(c, uses), Place.GRANTED, head = "与える効果の【コスト】：", item = EffectPart.COST)
         }
         val required = requiredSteps(given.actions, given.optionalSteps, given.linkedSteps)
         given.actions.forEachIndexed { i, a ->
@@ -1087,14 +1093,18 @@ internal class EventCardChecker(
         effect.conditions.forEachIndexed { i, c ->
             val uses = conditionUses(c)
             val kind = conditionKind(c, uses, topLevel = true)
-            if (report(IssueTarget.Common(EffectPart.CONDITION, i), uses, kind, Place.COMMON, which = which, them = them) && kind == Kind.BLOCKS) {
+            if (report(IssueTarget.Common(EffectPart.CONDITION, i), uses, kind, Place.COMMON, which = which, them = them, item = EffectPart.CONDITION) &&
+                kind == Kind.BLOCKS
+            ) {
                 blocked += affected
             }
         }
         effect.costs.forEachIndexed { i, c ->
             val uses = costUses(c)
             val kind = costKind(c, uses)
-            if (report(IssueTarget.Common(EffectPart.COST, i), uses, kind, Place.COMMON, which = which, them = them) && kind == Kind.BLOCKS) {
+            if (report(IssueTarget.Common(EffectPart.COST, i), uses, kind, Place.COMMON, which = which, them = them, item = EffectPart.COST) &&
+                kind == Kind.BLOCKS
+            ) {
                 blocked += affected
             }
         }
@@ -1110,17 +1120,22 @@ internal class EventCardChecker(
         place: Place,
         head: String = "",
         which: String = "",
-        them: String = ""
+        them: String = "",
+        item: EffectPart = EffectPart.STEP
     ): Boolean {
         val ref = (uses.firstOrNull { it.own } ?: uses.firstOrNull())?.ref ?: return false
         val what = if (ref.level) "「${ref.label}」のレベルは、出来事で誘発する効果（「〜した場合」）の中でだけ数えられます。"
         else "「${ref.label}」は、出来事で誘発する効果（「〜した場合」）の中でだけ指せます。"
         val subject = if (place == Place.GRANTED) "与える効果" else "この効果"
         val why = when (place) {
-            Place.CONTINUOUS -> "永続の効果は出来事で発動しないので、" +
+            Place.CONTINUOUS -> "永続の効果は出来事を待たないので、" +
                 (if (ref.level && uses.none { it.own }) "ふだんはそのレベルを0として数えます。" else "ふだんは指すカードがありません。")
             Place.COMMON -> "「〜した場合」の無い効果（$which）では、指すカードがありません。" + when (kind) {
-                Kind.BLOCKS -> "そのため、$them"
+                Kind.BLOCKS -> when (item) {
+                    EffectPart.COST -> "このコストは払えないので、"
+                    EffectPart.CONDITION -> "この【条件】は満たされないので、"
+                    else -> "そのため、"
+                } + them
                 Kind.ZERO -> if (ref.level) "そのレベルは0として数えます。" else "その数は0として数えます。"
                 Kind.NEVER_MET -> "この条件は満たされません。"
                 Kind.ALWAYS_MET -> "この条件はいつも満たされます。"
@@ -1128,7 +1143,11 @@ internal class EventCardChecker(
                 Kind.NOTHING, Kind.NO_CARD -> ""
             }
             else -> "${subject}には「〜した場合」が無いので、" + when (kind) {
-                Kind.BLOCKS -> "指すカードがありません。そのため、" +
+                Kind.BLOCKS -> when (item) {
+                    EffectPart.COST -> "指すカードが無く、このコストは払えません。"
+                    EffectPart.CONDITION -> "指すカードが無く、この【条件】は満たされません。"
+                    else -> "指すカードがありません。"
+                } + "そのため、" +
                     if (place == Place.ON_ACTIVATION) "カードを自分で発動しても、この効果は処理されません。" else "${subject}は自分では発動できません。"
                 Kind.NOTHING -> "自分で発動したときは指すカードが無く、この処理は何もしません。"
                 Kind.ZERO -> if (ref.level) "自分で発動したときは、そのレベルを0として数えます。" else "自分で発動したときは、その数を0として数えます。"

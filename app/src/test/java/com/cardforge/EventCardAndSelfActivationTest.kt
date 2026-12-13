@@ -153,7 +153,12 @@ class EventCardAndSelfActivationTest {
             val (name, clause) = pair
             val def = monsterDef(name, effect(clause))
             val issue = single(coded(def, IssueCode.EVENT_CARD_OUTSIDE_TRIGGER), IssueTarget.Clause(0, part, 0))
-            assertTrue("$name: ${issue.message}", issue.message.contains("この効果は自分では発動できません。"))
+            val why = when (part) {
+                EffectPart.COST -> "指すカードが無く、このコストは払えません。"
+                EffectPart.CONDITION -> "指すカードが無く、この【条件】は満たされません。"
+                else -> "指すカードがありません。"
+            }
+            assertTrue("$name: ${issue.message}", issue.message.contains(why + "そのため、この効果は自分では発動できません。"))
             assertEquals(name, setOf(0), ownActivationBlocks(def).eventCard)
             val (state, engine) = scriptedGame(Scripted())
             val a = state.players[0]
@@ -223,7 +228,7 @@ class EventCardAndSelfActivationTest {
         ))
         val found = coded(def, IssueCode.EVENT_CARD_OUTSIDE_TRIGGER)
         val cont = single(found, IssueTarget.Clause(0, EffectPart.STEP, 0))
-        assertTrue(cont.message, cont.message.contains("永続の効果は出来事で発動しないので、ふだんは指すカードがありません。"))
+        assertTrue(cont.message, cont.message.contains("永続の効果は出来事を待たないので、ふだんは指すカードがありません。"))
         val given = single(found, IssueTarget.Clause(1, EffectPart.STEP, 0))
         assertTrue(given.inGrantedEffect)
         assertTrue(given.message, given.message.startsWith("与える効果の1つ目の処理：") && given.message.contains("与える効果は自分では発動できません。"))
@@ -252,7 +257,7 @@ class EventCardAndSelfActivationTest {
             )
         ))
         val issue = single(coded(def, IssueCode.EVENT_CARD_OUTSIDE_TRIGGER), IssueTarget.Common(EffectPart.COST, 0))
-        assertTrue(issue.message, issue.message.contains("「〜した場合」の無い効果（①）では、指すカードがありません。そのため、その効果は自分では発動できません。"))
+        assertTrue(issue.message, issue.message.contains("「〜した場合」の無い効果（①）では、指すカードがありません。このコストは払えないので、その効果は自分では発動できません。"))
         assertEquals(setOf(0), ownActivationBlocks(def).eventCard)
         val (state, engine) = scriptedGame(Scripted())
         val a = state.players[0]
