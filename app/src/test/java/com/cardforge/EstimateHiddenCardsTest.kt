@@ -51,13 +51,18 @@ class EstimateHiddenCardsTest {
         val withSpell = millThenBanishSpell(topIsSpell = true, opponentDeck = true)
         val withMonster = millThenBanishSpell(topIsSpell = false, opponentDeck = true)
         assertEquals(withSpell, withMonster)
-        // 送ったカードが魔法かは分からないので、「除外する魔法がある」とは見積もらない。
-        assertEquals(false, withSpell[0])
+        // バッチ6（決まり K）で変えた決まり：相手のデッキから送ったカードは、相手の見えないカード。相手の見えないカードを
+        // 見る効果は、それだけで使えなくはならない（何のカードでもありうる）。処理するときに本物が魔法でなければ、
+        // 除外する手順は何もしない。それまでは身代わり（何にも当てはまらない）にしていたので、一覧に出なかった。
+        assertEquals(true, withSpell[0])
     }
 
     @Test
     fun `the list does not tell whether my own top card is a spell`() {
-        assertEquals(millThenBanishSpell(topIsSpell = true, opponentDeck = false), millThenBanishSpell(topIsSpell = false, opponentDeck = false))
+        val withSpell = millThenBanishSpell(topIsSpell = true, opponentDeck = false)
+        assertEquals(withSpell, millThenBanishSpell(topIsSpell = false, opponentDeck = false))
+        // 自分のデッキの上から送ったカードは、どれか分からないカード：後の手順のフィルタには当てはまらない（14.2 の 1）。
+        assertEquals(false, withSpell[0])
     }
 
     /** よくある形「1枚ドローし、手札のモンスター1体を特殊召喚する」。光るかどうかで、次のドローがモンスターか分かっていた。 */

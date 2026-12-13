@@ -56,15 +56,41 @@ fun GameState.locationOf(inst: CardInstance): CardLocation? {
  * 決まりはこのファイルの頭の表のとおり。
  */
 fun GameState.mayKnow(inst: CardInstance, viewerIndex: Int): Boolean {
-    if (inst.card.isToken) return true
-    if (activating.any { it === inst } || revealing.any { it === inst }) return true
+    if (openToAll(inst)) return true
     val loc = locationOf(inst) ?: return true
     if (loc.player.index == viewerIndex) return true
-    return when (loc.zone) {
-        ZoneType.HAND, ZoneType.DECK -> inst.isRevealed(turn)
-        ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE -> !inst.faceDown || inst.isRevealed(turn)
-        ZoneType.GRAVEYARD, ZoneType.BANISHED, ZoneType.FIELD -> true
+    return knownWhere(inst, loc.zone)
+}
+
+/** 場所に関わらず、両方が知ってよいカードか（トークン・発動を処理している最中・見せている最中）。 */
+private fun GameState.openToAll(inst: CardInstance): Boolean =
+    inst.card.isToken || activating.any { it === inst } || revealing.any { it === inst }
+
+/** 相手の [zone] にある [inst] を知ってよいか（頭の表の「相手」の列）。 */
+private fun GameState.knownWhere(inst: CardInstance, zone: ZoneType): Boolean = when (zone) {
+    ZoneType.HAND, ZoneType.DECK -> inst.isRevealed(turn)
+    ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE -> !inst.faceDown || inst.isRevealed(turn)
+    ZoneType.GRAVEYARD, ZoneType.BANISHED, ZoneType.FIELD -> true
+}
+
+/**
+ * プレイヤー [viewerIndex] が、いま何のカードかを知らないカードの全部（[mayKnow] が false のもの）。相手の手札・デッキと、
+ * 見せられていない裏側のカード。自分のカードは、デッキも含めて入らない（デッキは並びが分からないだけで、何が入って
+ * いるかは知っている）。カードの等しさは同一性。領域ごとに見るので、カードごとに場所を探す [mayKnow] より速い。
+ */
+fun GameState.unknownTo(viewerIndex: Int): Set<CardInstance> {
+    val result = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
+    for (player in players) {
+        if (player.index == viewerIndex) continue
+        fun scan(cards: List<CardInstance?>, zone: ZoneType) {
+            for (inst in cards) if (inst != null && !openToAll(inst) && !knownWhere(inst, zone)) result += inst
+        }
+        scan(player.hand, ZoneType.HAND)
+        scan(player.deck, ZoneType.DECK)
+        scan(player.monsterZones, ZoneType.MONSTER_ZONE)
+        scan(player.spellTrapZones, ZoneType.SPELL_TRAP_ZONE)
     }
+    return result
 }
 
 /** 両方のプレイヤーが [inst] を知ってよいか。ログ・字幕のように2人とも読む文はこれで決める。 */
