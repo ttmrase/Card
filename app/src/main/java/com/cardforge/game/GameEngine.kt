@@ -4276,6 +4276,12 @@ class GameEngine(
 
         /** この問い合わせの中で、本物の盤面から見積もった答え（[costsVerdict]）。 */
         val verdicts = HashMap<VerdictKey, GateRefusal?>()
+
+        /**
+         * この問い合わせ全体で、まだ開いてよい写しの数（決まり B）。中の見積もり全部（見直し・相手の効果の見積もりも）が
+         * 分け合う（[takeCopies]）。使い切ったら、残りの見積もりは写しを開かずに決まった1つの道で見る（発動を出しすぎない側）。
+         */
+        var queryCopiesLeft = MAX_QUERY_COPIES
     }
 
     private var knowledge: Knowledge? = null
@@ -4704,13 +4710,23 @@ class GameEngine(
     private fun estimateCopiesFor(player: PlayerState): Int =
         (MAX_QUERY_COPIES / estimatesOf(player).coerceAtLeast(1)).coerceIn(MIN_ESTIMATE_COPIES, MAX_ESTIMATE_COPIES)
 
-    /** 写しを [n] 枚開いてよければ、その分を取って true。上限に届いていれば false（呼んだ側は写しを開かない）。 */
+    /**
+     * 写しを [n] 枚開いてよければ、その分を取って true。上限に届いていれば false（呼んだ側は写しを開かない）。上限は2つ：
+     * いまの見積もりの分（[copiesLeft]）と、いちばん外側の問い合わせ全体の分（[Knowledge.queryCopiesLeft]）。全体の分は、
+     * 問い合わせの中の見積もりの全部が分け合う：1つの見積もりの分は尋ねた人の盤面で割るが、見直し（[estimateScope]）と、
+     * ターン終了の確かめが見積もる相手の【強制】の効果（[endTurnCheck]）はその外だったので、相手の墓地に重い効果のカードが
+     * 40枚あると、1回の endTurnCheck が 4,217 枚の写しを開いた（レビュー b6 第9回の F9-2）。
+     */
     private fun takeCopies(n: Int): Boolean {
         if (!inEstimate) return true
-        if (n > copiesLeft) return false
+        if (n > copiesAvailable()) return false
         copiesLeft -= n
+        knowledge?.let { it.queryCopiesLeft -= n }
         return true
     }
+
+    /** いま開いてよい写しの数（[takeCopies] の2つの上限の小さい方）。 */
+    private fun copiesAvailable(): Int = minOf(copiesLeft, knowledge?.queryCopiesLeft ?: Int.MAX_VALUE)
 
     /**
      * 見積もりの分かれ道 [options] を、それぞれ「もしも」の写しで見る。[all] なら全部、そうでなければどれか1つで [run] が
@@ -4972,7 +4988,7 @@ class GameEngine(
             afterRemoval().also { read = uncertainDeckReads != reads }
         }
         if (!first || !read) return first
-        val outcomes = randomOutcomes(pool, count, controller, source, limit = minOf(copiesLeft, MAX_DECK_REMOVAL_WAYS)) ?: return false
+        val outcomes = randomOutcomes(pool, count, controller, source, limit = minOf(copiesAvailable(), MAX_DECK_REMOVAL_WAYS)) ?: return false
         return branches(outcomes, all = true) { picked -> take(picked); afterRemoval() }
     }
 
