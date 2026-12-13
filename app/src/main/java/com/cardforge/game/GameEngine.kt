@@ -4692,8 +4692,8 @@ class GameEngine(
     // 決まり：見積もりは、まず決まった順の分が抜けたものとして続きを見る（[DeckRemovals.FIXED]：写しは使わない）。続きが
     // そのデッキの中身を読まなければ（[uncertainDeckReads]）、どれが抜けても答えは同じ。読んだなら、見積もりをもう1度
     // （[estimateScope]）、抜けるカードの組み合わせ（違うカードごと：[randomOutcomes]）を1つずつ確かめて見る
-    // （[DeckRemovals.EACH]）。どれでも通るときだけ通す。確かめきれなければ（組み合わせが [MAX_RANDOM_OUTCOMES] より多い・
-    // 写しが足りない）、最後まで処理できるとは言わない。
+    // （[DeckRemovals.EACH]）。どれでも通るときだけ通す。確かめきれなければ（組み合わせが写しの残りより多い）、最後まで
+    // 処理できるとは言わない。
     // -----------------------------------------------------------------------
 
     /** 自分のデッキから抜けるどれか分からないカードの見方。[FIXED] は決まった順の分、[EACH] は組み合わせごと。 */
@@ -4743,7 +4743,8 @@ class GameEngine(
             rest().also { read = uncertainDeckReads != reads }
         }
         if (!first || !read) return first
-        val outcomes = randomOutcomes(pool, count, controller, source) ?: return false
+        // 抜けるカードの組み合わせは、写しの残りの分まで並べる（1枚なら、デッキの違うカードの数だけ）。
+        val outcomes = randomOutcomes(pool, count, controller, source, limit = copiesLeft) ?: return false
         return branches(outcomes, all = true) { picked -> take(picked); rest() }
     }
 
@@ -4961,7 +4962,14 @@ class GameEngine(
      * そのレベルの数だけドローする」が、レベルの高いカードでデッキが尽きる場合を見ずに一覧に出ていた（F7-2）。
      * 取り方が [MAX_RANDOM_OUTCOMES] より多ければ null。
      */
-    private fun randomOutcomes(pool: List<CardInstance>, want: Int, controller: PlayerState, source: CardInstance?): List<List<CardInstance>>? {
+    private fun randomOutcomes(
+        pool: List<CardInstance>,
+        want: Int,
+        controller: PlayerState,
+        source: CardInstance?,
+        /** いくつまで取り方を並べるか。多ければ null。 */
+        limit: Int = MAX_RANDOM_OUTCOMES
+    ): List<List<CardInstance>>? {
         if (want <= 0) return listOf(emptyList())
         if (want >= pool.size) return listOf(pool)
         val named = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>()).also { set ->
@@ -4991,7 +4999,7 @@ class GameEngine(
         fun walk(i: Int, left: Int, taken: List<CardInstance>): Boolean {
             if (left == 0) {
                 outcomes += taken
-                return outcomes.size <= MAX_RANDOM_OUTCOMES
+                return outcomes.size <= limit
             }
             if (i == groups.size) return true
             val room = groups.drop(i + 1).sumOf { it.size }

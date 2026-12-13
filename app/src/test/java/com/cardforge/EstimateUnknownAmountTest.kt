@@ -206,6 +206,25 @@ class EstimateUnknownAmountTest {
     }
 
     @Test
+    fun `a search after a draw from a deck of many different cards is checked card by card`() = runBlocking {
+        // デッキは20種類（12通りより多い）。1枚引いたあと「デッキの竜を手札に加える」：竜が2枚なら、どれを引いても1枚残る
+        // ので一覧に出る。1枚なら、引くことがあるので出さない。写しの残りの分まで、抜けるカードを1つずつ確かめる。
+        fun listed(dragons: Int): Boolean = runBlocking {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            repeat(dragons) { a.deck += monster("竜", 0, id = "dragon") }
+            repeat(19) { i -> a.deck += spell("山札の魔法$i", 0, id = "s-$i") }
+            val card = testSpell("引いて掘る",
+                DrawAction(PlayerRef.SELF, 1),
+                ToHandAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, filters = listOf(NameFilter("竜")), count = 1))
+            ).also { it.ownerIndex = 0; a.hand += it }
+            engine.isActivatable(card, a)
+        }
+        assertEquals(true, listed(2))
+        assertEquals(false, listed(1))
+    }
+
+    @Test
     fun `the answer does not depend on the order of the deck or on card ids`() {
         // 同じ中身のデッキを、id と並びを変えて何度も作る。答えはいつも同じ。
         val answers = (0 until 10).map { seed ->
