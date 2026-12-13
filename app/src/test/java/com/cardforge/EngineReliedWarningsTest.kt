@@ -165,6 +165,34 @@ class EngineReliedWarningsTest {
     }
 
     @Test
+    fun `a storm fed by its own cost is not told to add a count limit, because a limit does not stop it`() = runBlocking {
+        // b13：コストの出来事は、発動を回数に数える前に起きる（GameEngine payCosts → recordActivation の順）。回数の【制限】を
+        // 付けても、コストへの誘発はこの発動の中でまた通るので、その直し方は勧めない。
+        val def = feeder("墓守の呪い", GameEventType.SENT_TO_GRAVEYARD, PlayerRef.SELF, DamageAction(PlayerRef.OPPONENT, 100),
+            costs = listOf(MillCost(1)))
+        val message = assertWarns(coded(def, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false).message
+        assertFalse(message, message.contains("【制限】に「1ターンに1度」"))
+        assertTrue(message, message.contains("回数の【制限】（「1ターンに1度」など）を付けても止まりません。"))
+        assertTrue(message, message.contains("【任意】") && message.contains("「相手の効果によって」"))
+        // 付けても止まらないことを、エンジンで：1ターンに1度の同じ効果が、1枚の手札を捨てただけで2回以上発動する。
+        val limited = feeder("墓守の呪い", GameEventType.SENT_TO_GRAVEYARD, PlayerRef.SELF, DamageAction(PlayerRef.OPPONENT, 100),
+            costs = listOf(MillCost(1)), limits = oncePerTurn)
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(20) { plain("山札$it") }
+        val card = inst(limited)
+        a.monsterZones[0] = card
+        a.hand += plain("手札の兵")
+        val discard = inst(spellDef("捨て札の術", effect(one(DiscardAction(PlayerRef.SELF, 1)))))
+        a.hand += discard
+        assertTrue(engine.activateCard(discard, a))
+        assertTrue("a once-per-turn limit let it fire ${activations(a, card)} times", activations(a, card) >= 2)
+        // 処理で起きる出来事への誘発は、これまでどおり【制限】を勧める（回数の【制限】で止まる：上の「1ターンに1度」のテスト）。
+        val byStep = feeder("癒やしの泉", GameEventType.LIFE_RECOVERED, PlayerRef.SELF, RecoverAction(PlayerRef.SELF, 500))
+        assertTrue(coded(byStep, IssueCode.SELF_FEEDING_TRIGGER).single().message.contains("【制限】に「1ターンに1度」"))
+    }
+
+    @Test
     fun `an activation trigger feeds on another copy, not on itself, and the warning says so`() = runBlocking {
         val answer = monsterDef("呼応の鐘", effect(one(RecoverAction(PlayerRef.SELF, 100), mode = ActivationMode.MANDATORY,
             conditions = listOf(EventCondition(GameEventType.ACTIVATED, who = PlayerRef.SELF)))))
@@ -767,6 +795,45 @@ class EngineReliedWarningsTest {
             assertEquals(60, b.deck.size)
             assertEquals(60, b.hand.size)
         }
+    }
+
+    @Test
+    fun `steps after a damage that can end the duel are not said to stop the effect, and it glows when the damage would end it`() = runBlocking {
+        // b13（b11 の依頼）：見積もりは、ライフを0にするダメージで止まり、残りの手順を見ない（GameEngine estimateStep）。
+        val drawAfter = spellDef("決着の壺", effect(one(DamageAction(PlayerRef.OPPONENT, 500), DrawAction(PlayerRef.SELF, 61))))
+        assertTrue("no COUNT_OVER_DECK after the damage", coded(drawAfter, IssueCode.COUNT_OVER_DECK).isEmpty())
+        val negateAfter = monsterDef("決着の番人", effect(one(DamageAction(PlayerRef.OPPONENT, 500), NegateAction)))
+        val negate = coded(negateAfter, IssueCode.NEGATE_OUTSIDE_RESPONSE).single().message
+        assertTrue(negate, negate.contains("この「無効にする」は、何も無効にしません。"))
+        assertFalse(negate, negate.contains("自分で発動することもできません"))
+        // 【発動時】のダメージが先に処理される魔法の、自分から発動する効果の置けない手順。
+        val setAfter = spellDef("決着の術", EffectText(clauses = listOf(
+            EffectClause(mode = ActivationMode.ON_ACTIVATION, actions = listOf(DamageAction(PlayerRef.OPPONENT, 500))),
+            one(SetSpellTrapAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.MONSTER)), count = 1)))
+        )))
+        val set = coded(setAfter, IssueCode.SET_MONSTER).single()
+        assertFalse(set.effectNeverRuns)
+        assertTrue(set.message, set.message.contains("この処理は何もしません。"))
+        for (def in listOf(drawAfter, negateAfter)) {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val b = state.players[1]
+            a.deck += List(5) { plain("山札$it") }
+            b.life = 500
+            val card = inst(def)
+            if (def.kind == CardKind.MONSTER) a.monsterZones[0] = card else a.hand += card
+            assertTrue("${def.name}: the damage ends the duel first", engine.isActivatable(card, a))
+            b.life = 8000
+            assertFalse("${def.name}: otherwise the later step cannot be resolved", engine.isActivatable(card, a))
+        }
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.hand += plain("手札の兵")
+        b.life = 500
+        val card = inst(setAfter)
+        a.hand += card
+        assertTrue(engine.isActivatable(card, a))
     }
 
     @Test

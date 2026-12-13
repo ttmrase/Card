@@ -183,8 +183,9 @@ internal class NeverWorksClaims(val card: CardDef, issues: List<CardIssue>) {
                     neverResponds = true
                     val t = target as? IssueTarget.Clause
                     val clause = t?.let { effect.clauses.getOrNull(it.clause) }
-                    if (t != null && clause != null && t.branch == null && t.item != null &&
-                        t.item in checkedSteps(clause.actions.size, clause.optionalSteps, clause.linkedSteps)
+                    // 注意と同じく、決着をつけうるダメージより後ろの「無効にする」は、必ず確かめるとは言わない（b13：[countedSteps]）。
+                    if (t != null && clause != null && t.branch == null && t.item != null && !effect.mayEndBefore(card.kind, t.clause) &&
+                        t.item in countedSteps(clause.actions, clause.optionalSteps, clause.linkedSteps)
                     ) {
                         neverActivatableAtRest += t.clause
                     }
