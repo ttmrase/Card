@@ -152,7 +152,28 @@ enum class IssueCode(val neverWorks: Boolean) {
     MATERIAL_HIDDEN_LEVELS(false),
 
     /** 「このカードが墓地へ送られた場合」の【場所】がフィールドだけ。フィールドから送られたときだけ発動する。 */
-    SELF_SENT_FROM_FIELD_ONLY(false)
+    SELF_SENT_FROM_FIELD_ONLY(false),
+
+    /** 墓地・除外ゾーンのカードを破壊する処理。そこのカードは破壊できない（CardEngineRelied.kt）。 */
+    DESTROY_UNREACHABLE(true),
+
+    /** 魔法・罠ゾーンにセットする・置く処理が、モンスターだけを指している。モンスターは置けない。 */
+    SET_MONSTER(true),
+
+    /** 決まった枚数のドロー・デッキから送る・捨てるが、デッキの上限（60枚）より多い。最後まで処理できないので発動できない。 */
+    COUNT_OVER_DECK(true),
+
+    /**
+     * 応答に使えないカードの「無効にする」。応答の間しか処理できないので、自分では発動できず、何も無効にしない。
+     * 応答の処理の途中で「カードを発動する」に選ばれると発動されることはあるので、[CardIssue.effectNeverRuns] は付けない。
+     */
+    NEGATE_OUTSIDE_RESPONSE(true),
+
+    /** 【強制】で【制限】の無い誘発効果が、自分の処理で起きる出来事にまた誘発する。続けて何度も発動する。 */
+    SELF_FEEDING_TRIGGER(false),
+
+    /** 「または」で出来事と状態をつないだ【条件】。出来事のときだけ発動し、状態だけでは発動しない。 */
+    EVENT_OR_STATE(false)
 }
 
 /** 確認で見つかった1つの問題。 */
@@ -258,7 +279,10 @@ private class CardChecker(
     fun run() {
         checkBasics()
         checkEffect()
-        card.effect?.let { EngineRuleChecker(card, it, issues).run() }
+        card.effect?.let {
+            EngineRuleChecker(card, it, issues).run()
+            EngineReliedChecker(card, it, issues).run()
+        }
         checkTextOverride()
     }
 

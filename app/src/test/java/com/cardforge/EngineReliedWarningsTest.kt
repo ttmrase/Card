@@ -1,0 +1,583 @@
+package com.cardforge
+
+import com.cardforge.data.DefaultData
+import com.cardforge.game.*
+import com.cardforge.model.*
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * エンジンの最近の決まり（レビュー b4 の修正）を前提にした注意（model/CardEngineRelied.kt）を、本物のエンジンで確かめる。
+ *
+ * 1つの決まりにつき少なくとも2つ：注意が出るカードは、エンジンで本当にそうなる（続けて誘発する・発動できない・何も
+ * 起きない）。いちばん近い、働く書き方のカードには、その注意が出ず、エンジンで働く。注意は保存を止めない。
+ */
+class EngineReliedWarningsTest {
+
+    private val master = MasterData()
+
+    private fun issues(card: CardDef, vararg others: CardDef): List<CardIssue> =
+        validateCard(card, master, Library(master = master, cards = listOf(card) + others))
+
+    private fun coded(card: CardDef, code: IssueCode) = issues(card).filter { it.code == code }
+
+    private fun monsterDef(name: String, effect: EffectText? = null, atk: Int = 1000) =
+        CardDef(id = newId(), name = name, kind = CardKind.MONSTER, level = 4, atk = atk, def = 1000, effect = effect)
+
+    private fun spellDef(name: String, effect: EffectText, kind: CardKind = CardKind.SPELL) =
+        CardDef(id = newId(), name = name, kind = kind, effect = effect)
+
+    private fun one(
+        vararg actions: Action,
+        mode: ActivationMode = ActivationMode.OPTIONAL,
+        costs: List<Cost> = emptyList(),
+        conditions: List<Condition> = emptyList(),
+        locations: List<ActivationLocation> = emptyList(),
+        limits: List<UsageLimit> = emptyList(),
+        optionalSteps: List<Int> = emptyList(),
+        quick: Boolean = false
+    ) = EffectClause(
+        mode = mode, costs = costs, conditions = conditions, locations = locations, actions = actions.toList(),
+        limits = limits, optionalSteps = optionalSteps, quick = quick
+    )
+
+    private fun effect(vararg clauses: EffectClause) = EffectText(clauses = clauses.toList())
+
+    private fun inst(def: CardDef) = CardInstance(newId(), def)
+
+    private fun plain(name: String, atk: Int = 1000) = inst(monsterDef(name, atk = atk))
+
+    private fun activations(player: PlayerState, card: CardInstance, clause: Int = 0) =
+        player.activationsThisTurn.count { it.instanceUid == card.uid && it.clauseIndex == clause }
+
+    private fun assertWarns(found: List<CardIssue>, target: IssueTarget, effectNeverRuns: Boolean): CardIssue {
+        val issue = found.singleOrNull { it.target == target }
+        assertTrue("expected one issue at ${target.label}: ${found.map { it.text }}", issue != null)
+        assertFalse("the warning must not block saving", issue!!.blocksSaving)
+        assertEquals("effectNeverRuns of ${issue.text}", effectNeverRuns, issue.effectNeverRuns)
+        assertTrue("message says what to change: ${issue.message}", issue.message.contains("ください"))
+        assertTrue("message ends with a full stop: ${issue.message}", issue.message.endsWith("。"))
+        return issue
+    }
+
+    private val oncePerTurn = listOf(UsageLimit(LimitScope.THIS_CARD, 1))
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // F3-6 自分の処理にまた誘発する【強制】の効果
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private fun feeder(name: String, event: GameEventType, who: PlayerRef, vararg actions: Action,
+                       limits: List<UsageLimit> = emptyList(), costs: List<Cost> = emptyList()) =
+        monsterDef(name, effect(one(*actions, mode = ActivationMode.MANDATORY, costs = costs, limits = limits,
+            conditions = listOf(EventCondition(event, who = who)))))
+
+    @Test
+    fun `a mandatory recovery that answers its own recovery is warned and fires again and again`() = runBlocking {
+        val def = feeder("癒やしの泉", GameEventType.LIFE_RECOVERED, PlayerRef.SELF, RecoverAction(PlayerRef.SELF, 500))
+        val issue = assertWarns(coded(def, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        assertTrue(issue.message, issue.message.contains("【効果】の1つ目の処理") && issue.message.contains("「ライフを回復した」"))
+        assertFalse(issue.neverWorks)
+
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        engine.recoverLife(a, 100)
+        val fired = activations(a, card)
+        assertTrue("one outside recovery set it off $fired times", fired >= 2)
+        assertEquals(8100 + 500 * fired, a.life)
+    }
+
+    @Test
+    fun `the same recovery with a once-per-turn limit, or for the other player, is not warned and fires once`() = runBlocking {
+        val limited = feeder("癒やしの泉", GameEventType.LIFE_RECOVERED, PlayerRef.SELF, RecoverAction(PlayerRef.SELF, 500), limits = oncePerTurn)
+        val other = feeder("施しの泉", GameEventType.LIFE_RECOVERED, PlayerRef.SELF, RecoverAction(PlayerRef.OPPONENT, 500))
+        for (def in listOf(limited, other)) {
+            assertTrue(def.name, coded(def, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val card = inst(def)
+            a.monsterZones[0] = card
+            engine.recoverLife(a, 100)
+            assertEquals(def.name, 1, activations(a, card))
+        }
+    }
+
+    @Test
+    fun `a mandatory draw that answers its own draw is warned and keeps drawing`() = runBlocking {
+        val def = feeder("渇望の書", GameEventType.CARD_DRAWN, PlayerRef.BOTH, DrawAction(PlayerRef.SELF, 1))
+        assertWarns(coded(def, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(20) { plain("山札$it") }
+        val card = inst(def)
+        a.monsterZones[0] = card
+        engine.draw(a, 1)
+        val fired = activations(a, card)
+        assertTrue("one draw set it off $fired times", fired >= 2)
+        assertEquals(1 + fired, a.hand.size)
+    }
+
+    @Test
+    fun `a mandatory destruction that answers destruction is warned and keeps destroying`() = runBlocking {
+        val destroyOne = DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, count = 1))
+        val def = feeder("連鎖の雷", GameEventType.DESTROYED, PlayerRef.BOTH, destroyOne)
+        assertWarns(coded(def, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        repeat(5) { b.monsterZones[it] = plain("Bの兵$it") }
+        engine.destroy(b.monsterZones[0]!!)
+        val fired = activations(a, card)
+        assertTrue("one destruction set it off $fired times", fired >= 2)
+        assertEquals(1 + fired, b.graveyard.size)
+
+        // 相手の効果（または戦闘）での破壊だけに答えるなら、自分の破壊には誘発しないので注意しない。
+        val byOpponent = monsterDef("返しの雷", effect(one(destroyOne, mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.DESTROYED, who = PlayerRef.BOTH, cause = CauseFilter.BY_OPPONENT_EFFECT)))))
+        assertTrue(coded(byOpponent, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+    }
+
+    @Test
+    fun `a cost that sends a card to the graveyard feeds a graveyard trigger and is named in the warning`() = runBlocking {
+        val def = feeder("墓守の呪い", GameEventType.SENT_TO_GRAVEYARD, PlayerRef.SELF, DamageAction(PlayerRef.OPPONENT, 100),
+            costs = listOf(MillCost(1)))
+        val issue = assertWarns(coded(def, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        assertTrue(issue.message, issue.message.contains("【コスト】の1つ目"))
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(20) { plain("山札$it") }
+        val card = inst(def)
+        a.monsterZones[0] = card
+        a.hand += plain("手札の兵")
+        val discard = inst(spellDef("捨て札の術", effect(one(DiscardAction(PlayerRef.SELF, 1)))))
+        a.hand += discard
+        assertTrue(engine.activateCard(discard, a))
+        val fired = activations(a, card)
+        assertTrue("one discard set it off $fired times", fired >= 2)
+        assertEquals(8000 - 100 * fired, b.life)
+    }
+
+    @Test
+    fun `an activation trigger feeds on another copy, not on itself, and the warning says so`() = runBlocking {
+        val answer = monsterDef("呼応の鐘", effect(one(RecoverAction(PlayerRef.SELF, 100), mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.ACTIVATED, who = PlayerRef.SELF)))))
+        val issue = assertWarns(coded(answer, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.LIMIT), effectNeverRuns = false)
+        assertTrue(issue.message, issue.message.contains("2枚以上"))
+        val spark = spellDef("火種", effect(one(DrawAction(PlayerRef.SELF, 1))))
+
+        // 1枚だけなら、自分の発動には答えないので1度だけ。
+        run {
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            a.deck += List(5) { plain("山札$it") }
+            val bell = inst(answer)
+            a.monsterZones[0] = bell
+            val s = inst(spark)
+            a.hand += s
+            assertTrue(engine.activateCard(s, a))
+            assertEquals(1, activations(a, bell))
+        }
+        // 2枚あると、互いの発動に答えて続けて発動する。
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(5) { plain("山札$it") }
+        val bells = List(2) { inst(answer).also { b -> a.monsterZones[it] = b } }
+        val s = inst(spark)
+        a.hand += s
+        assertTrue(engine.activateCard(s, a))
+        val fired = bells.sumOf { activations(a, it) }
+        assertTrue("two copies fired $fired times", fired >= 4)
+
+        // 【制限】があれば、2枚でもそれぞれ1度だけ。注意も出ない。
+        val limited = answer.copy(effect = effect(answer.effect!!.clauses[0].copy(limits = oncePerTurn)))
+        assertTrue(coded(limited, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+        val (state2, engine2) = scriptedGame(Scripted())
+        val a2 = state2.players[0]
+        a2.deck += List(5) { plain("山札$it") }
+        val bells2 = List(2) { inst(limited).also { b -> a2.monsterZones[it] = b } }
+        val s2 = inst(spark)
+        a2.hand += s2
+        assertTrue(engine2.activateCard(s2, a2))
+        assertEquals(2, bells2.sumOf { activations(a2, it) })
+    }
+
+    @Test
+    fun `optional steps, optional triggers, filtered events and this-card events are not warned as self-feeding`() {
+        val recover = RecoverAction(PlayerRef.SELF, 500)
+        val onRecover = EventCondition(GameEventType.LIFE_RECOVERED, who = PlayerRef.SELF)
+        val cases = listOf(
+            "任意" to monsterDef("任意の泉", effect(one(recover, conditions = listOf(onRecover)))),
+            "することができる" to monsterDef("選べる泉", effect(one(recover, mode = ActivationMode.MANDATORY, conditions = listOf(onRecover), optionalSteps = listOf(0)))),
+            "共通の【制限】" to monsterDef("共通の泉", EffectText(limits = oncePerTurn, clauses = listOf(one(recover, mode = ActivationMode.MANDATORY, conditions = listOf(onRecover))))),
+            "カードの指定" to monsterDef("選ぶ雷", effect(one(DestroyAction(CardScope(who = PlayerRef.OPPONENT, count = 1)), mode = ActivationMode.MANDATORY,
+                conditions = listOf(EventCondition(GameEventType.DESTROYED, who = PlayerRef.BOTH, filters = listOf(KindFilter(CardKind.SPELL))))))),
+            "このカードが" to monsterDef("自分の雷", effect(one(DestroyAction(CardScope(who = PlayerRef.OPPONENT, count = 1)), mode = ActivationMode.MANDATORY,
+                conditions = listOf(EventCondition(GameEventType.DESTROYED, selfOnly = true))))),
+            "別の種類の出来事" to monsterDef("別の泉", effect(one(recover, mode = ActivationMode.MANDATORY,
+                conditions = listOf(EventCondition(GameEventType.CARD_DRAWN, who = PlayerRef.SELF))))),
+            "数が決まっていない" to monsterDef("数の泉", effect(one(RecoverAction(PlayerRef.SELF, amountValue = AffectedCountValue(100)),
+                mode = ActivationMode.MANDATORY, conditions = listOf(onRecover)))),
+            "発動の出来事がモンスターだけ" to spellDef("魔法の鐘", effect(one(recover, mode = ActivationMode.MANDATORY,
+                conditions = listOf(EventCondition(GameEventType.ACTIVATED, who = PlayerRef.BOTH, filters = listOf(KindFilter(CardKind.MONSTER)))))))
+        )
+        cases.forEach { (why, def) -> assertTrue(why, coded(def, IssueCode.SELF_FEEDING_TRIGGER).isEmpty()) }
+    }
+
+    @Test
+    fun `a given mandatory effect that feeds itself is warned at the grant`() {
+        val given = one(RecoverAction(PlayerRef.SELF, 300), mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.LIFE_RECOVERED, who = PlayerRef.SELF)))
+        val grant = GrantEffectAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL), given)
+        val def = monsterDef("泉の守り手", effect(one(grant, mode = ActivationMode.CONTINUOUS)))
+        val issue = assertWarns(coded(def, IssueCode.SELF_FEEDING_TRIGGER), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = false)
+        assertTrue(issue.inGrantedEffect)
+        assertTrue(issue.message, issue.message.startsWith("与える効果："))
+        val limited = monsterDef("泉の守り手", effect(one(grant.copy(granted = given.copy(limits = oncePerTurn)), mode = ActivationMode.CONTINUOUS)))
+        assertTrue(coded(limited, IssueCode.SELF_FEEDING_TRIGGER).isEmpty())
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // F3-7 「または」で出来事と状態をつないだ【条件】
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `an either-or of a draw and a life state fires only on the draw, and the warning says the state is unused`() = runBlocking {
+        val either = AnyOfCondition(listOf(EventCondition(GameEventType.CARD_DRAWN, who = PlayerRef.SELF), LifeCondition(PlayerRef.SELF, Cmp.GE, 0)))
+        val def = monsterDef("気まぐれの風", effect(one(DamageAction(PlayerRef.OPPONENT, 100), mode = ActivationMode.MANDATORY,
+            conditions = listOf(either), limits = oncePerTurn)))
+        val issue = assertWarns(coded(def, IssueCode.EVENT_OR_STATE), IssueTarget.Clause(0, EffectPart.CONDITION, 0), effectNeverRuns = false)
+        assertTrue(issue.message, issue.message.contains("状態の側は使われません"))
+        assertFalse(issue.neverWorks)
+
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(5) { plain("山札$it") }
+        val card = inst(def)
+        a.monsterZones[0] = card
+        // 状態（ライフ0以上）はずっと満たしているのに、自分では発動できず、ほかの出来事でも誘発しない。
+        assertFalse(engine.isActivatable(card, a))
+        engine.recoverLife(a, 500)
+        engine.destroy(inst(monsterDef("通りすがり")).also { a.monsterZones[1] = it })
+        assertEquals(8000, b.life)
+        assertEquals(0, activations(a, card))
+        // ドローしたときだけ発動する。
+        engine.draw(a, 1)
+        assertEquals(7900, b.life)
+    }
+
+    @Test
+    fun `the draw trigger alone behaves the same and is not warned, and a split state effect can be used by itself`() = runBlocking {
+        val drawOnly = monsterDef("気まぐれの風", effect(one(DamageAction(PlayerRef.OPPONENT, 100), mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.CARD_DRAWN, who = PlayerRef.SELF)), limits = oncePerTurn)))
+        assertTrue(issues(drawOnly).none { it.code != null })
+        // 状態のときにも使いたいなら、出来事の無い別の効果に分ける（直し方の文のとおり）。
+        val split = monsterDef("気まぐれの風", effect(
+            drawOnly.effect!!.clauses[0],
+            one(DamageAction(PlayerRef.OPPONENT, 100), conditions = listOf(LifeCondition(PlayerRef.SELF, Cmp.GE, 0)), limits = oncePerTurn)
+        ))
+        assertTrue(issues(split).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(5) { plain("山札$it") }
+        val card = inst(split)
+        a.monsterZones[0] = card
+        assertEquals(listOf(1), engine.activatableClauses(card, a))
+        engine.recoverLife(a, 500)
+        assertEquals(8000, b.life)
+        engine.draw(a, 1)
+        assertEquals(7900, b.life)
+        assertTrue(engine.activateCard(card, a))
+        assertEquals(7800, b.life)
+    }
+
+    @Test
+    fun `an either-or next to another trigger is warned without saying the state is unused, because it is used there`() = runBlocking {
+        val either = AnyOfCondition(listOf(EventCondition(GameEventType.CARD_DRAWN, who = PlayerRef.SELF), LifeCondition(PlayerRef.SELF, Cmp.LE, 4000)))
+        val def = monsterDef("二つの風", effect(one(DamageAction(PlayerRef.OPPONENT, 100), mode = ActivationMode.MANDATORY,
+            conditions = listOf(EventCondition(GameEventType.LIFE_RECOVERED, who = PlayerRef.SELF), either))))
+        val issue = assertWarns(coded(def, IssueCode.EVENT_OR_STATE), IssueTarget.Clause(0, EffectPart.CONDITION, 1), effectNeverRuns = false)
+        assertFalse(issue.message, issue.message.contains("使われません"))
+        // 回復したときは「または」の状態の側が要る：ライフ4000以下なら発動し、そうでなければ発動しない。
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        engine.recoverLife(a, 100)
+        assertEquals(8000, b.life)
+        a.life = 3000
+        engine.recoverLife(a, 100)
+        assertEquals(7900, b.life)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // F3-2 墓地・除外ゾーンのカードは破壊できない
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `destroying a graveyard card is warned and the spell can never be activated`() = runBlocking {
+        val def = spellDef("墓暴き", effect(one(DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.GRAVEYARD, count = 1)))))
+        val issue = assertWarns(coded(def, IssueCode.DESTROY_UNREACHABLE), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = true)
+        assertTrue(issue.neverWorks)
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        b.graveyard += List(3) { plain("Bの墓地$it") }
+        val card = inst(def)
+        a.hand += card
+        assertFalse(engine.isActivatable(card, a))
+        assertFalse(engine.activateCard(card, a))
+        assertEquals(3, b.graveyard.size)
+        assertTrue(a.hand.any { it === card })
+    }
+
+    @Test
+    fun `banishing the graveyard card instead works and is not warned`() = runBlocking {
+        val def = spellDef("墓暴き", effect(one(BanishAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.GRAVEYARD, count = 1)))))
+        assertTrue(issues(def).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        b.graveyard += List(3) { plain("Bの墓地$it") }
+        val card = inst(def)
+        a.hand += card
+        assertTrue(engine.activateCard(card, a))
+        assertEquals(2, b.graveyard.size)
+        assertEquals(1, b.banished.size)
+    }
+
+    @Test
+    fun `an optional destruction of a banished card is warned on the step only and destroys nothing`() = runBlocking {
+        val def = spellDef("払いの術", effect(one(DrawAction(PlayerRef.SELF, 1),
+            DestroyAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.BANISHED, count = 1)), optionalSteps = listOf(1))))
+        assertWarns(coded(def, IssueCode.DESTROY_UNREACHABLE), IssueTarget.Clause(0, EffectPart.STEP, 1), effectNeverRuns = false)
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(3) { plain("山札$it") }
+        b.banished += plain("除外の兵")
+        val card = inst(def)
+        a.hand += card
+        assertTrue(engine.activateCard(card, a))
+        assertEquals(1, a.hand.size)
+        assertEquals(1, b.banished.size)
+        assertTrue(state.eventsThisTurn.none { it.type == GameEventType.DESTROYED })
+    }
+
+    @Test
+    fun `destroying this card from the graveyard is warned and never activatable, from the hand it works`() = runBlocking {
+        val inGrave = monsterDef("墓の残り火", effect(one(DestroyAction(CardScope(selfOnly = true)), DrawAction(PlayerRef.SELF, 1),
+            locations = listOf(ActivationLocation.GRAVEYARD))))
+        assertWarns(coded(inGrave, IssueCode.DESTROY_UNREACHABLE), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = true)
+        val inHand = monsterDef("手の残り火", effect(one(DestroyAction(CardScope(selfOnly = true)), DrawAction(PlayerRef.SELF, 1),
+            locations = listOf(ActivationLocation.HAND))))
+        assertTrue(issues(inHand).none { it.code != null })
+
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(3) { plain("山札$it") }
+        val g = inst(inGrave)
+        a.graveyard += g
+        assertFalse(engine.isActivatable(g, a))
+        val h = inst(inHand)
+        a.hand += h
+        assertTrue(engine.activateCard(h, a))
+        assertTrue(a.graveyard.any { it === h })
+        assertEquals(1, a.hand.size)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // R3-1 (a) 応答に使えないカードの「無効にする」
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private fun negator(quick: Boolean) = monsterDef("封じの番人", effect(one(NegateAction, quick = quick)))
+
+    private val reply = spellDef("返しの罠", effect(one(DamageAction(PlayerRef.OPPONENT, 500))), CardKind.TRAP)
+
+    @Test
+    fun `a negation on a monster's ordinary effect is warned, cannot be activated and cannot answer the opponent`() = runBlocking {
+        val def = negator(quick = false)
+        val issue = assertWarns(coded(def, IssueCode.NEGATE_OUTSIDE_RESPONSE), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = false)
+        assertTrue(issue.neverWorks)
+        assertTrue(issue.message, issue.message.contains("誘発即時"))
+        val scripted = Scripted()
+        scripted.cards = { asked -> if (asked.info.purpose == PromptPurpose.RESPONSE) asked.candidates.take(1) else null }
+        val (state, engine) = scriptedGame(scripted)
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        assertFalse(engine.isActivatable(card, a))
+        assertFalse(engine.activateCard(card, a))
+        // 相手が自分のメインフェイズに罠を発動しても、応答の候補に出ず、罠はそのまま処理される。
+        val trap = setTrap(b, inst(reply))
+        assertTrue(engine.activateCard(trap, b))
+        assertTrue(scripted.of(PromptPurpose.RESPONSE).none { asked -> asked.candidates.any { it === card } })
+        assertEquals(7500, a.life)
+        assertEquals(0, activations(a, card))
+    }
+
+    @Test
+    fun `the same negation marked quick is not warned and negates the opponent's trap`() = runBlocking {
+        val def = negator(quick = true)
+        assertTrue(issues(def).none { it.code != null })
+        val scripted = Scripted()
+        scripted.cards = { asked -> if (asked.info.purpose == PromptPurpose.RESPONSE) asked.candidates.take(1) else null }
+        val (state, engine) = scriptedGame(scripted)
+        val a = state.players[0]
+        val b = state.players[1]
+        val card = inst(def)
+        a.monsterZones[0] = card
+        // 自分のメインフェイズに、応答なしでは発動できない（無効にするものが無い）。
+        assertFalse(engine.isActivatable(card, a))
+        val trap = setTrap(b, inst(reply))
+        assertTrue(engine.activateCard(trap, b))
+        assertTrue(scripted.of(PromptPurpose.RESPONSE).any { asked -> asked.candidates.any { it === card } })
+        assertEquals(8000, a.life)
+        assertEquals(1, activations(a, card))
+    }
+
+    @Test
+    fun `negations on traps, on cards with a quick effect, in triggers and in optional steps are judged as written`() = runBlocking {
+        // 罠・誘発即時の効果を持つカード・誘発する効果は、応答（またはその処理の途中）で処理できるので注意しない。
+        assertTrue(coded(spellDef("封じの罠", effect(one(NegateAction)), CardKind.TRAP), IssueCode.NEGATE_OUTSIDE_RESPONSE).isEmpty())
+        assertTrue(coded(monsterDef("二つの番人", effect(one(NegateAction), one(DrawAction(PlayerRef.SELF, 1), quick = true))), IssueCode.NEGATE_OUTSIDE_RESPONSE).isEmpty())
+        assertTrue(coded(monsterDef("応えの番人", effect(one(NegateAction, conditions = listOf(EventCondition(GameEventType.ACTIVATED, who = PlayerRef.OPPONENT))))), IssueCode.NEGATE_OUTSIDE_RESPONSE).isEmpty())
+        assertTrue(coded(spellDef("封じの魔法", EffectText(clauses = listOf(one(NegateAction), one(DrawAction(PlayerRef.SELF, 1), mode = ActivationMode.ON_ACTIVATION)))), IssueCode.NEGATE_OUTSIDE_RESPONSE).isEmpty())
+
+        // 「〜することができる」の「無効にする」：発動はできるが、何も無効にしない。
+        val def = monsterDef("気まぐれの番人", effect(one(DrawAction(PlayerRef.SELF, 1), NegateAction, optionalSteps = listOf(1))))
+        val issue = assertWarns(coded(def, IssueCode.NEGATE_OUTSIDE_RESPONSE), IssueTarget.Clause(0, EffectPart.STEP, 1), effectNeverRuns = false)
+        assertTrue(issue.message, issue.message.contains("何も無効にしません"))
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(3) { plain("山札$it") }
+        val card = inst(def)
+        a.monsterZones[0] = card
+        assertTrue(engine.activateCard(card, a))
+        assertEquals(1, a.hand.size)
+        assertTrue(state.log.any { it.contains("無効にするものが無かった") })
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // R3-1 (b) デッキより多いドロー・デッキから送る・捨てる
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `drawing 61 cards is warned and can never be activated, even with a full 60-card deck`() = runBlocking {
+        for (step in listOf(DrawAction(PlayerRef.SELF, 61), MillAction(PlayerRef.OPPONENT, 61), DiscardAction(PlayerRef.OPPONENT, 61))) {
+            val def = spellDef("欲張りの壺", effect(one(step)))
+            val issue = assertWarns(coded(def, IssueCode.COUNT_OVER_DECK), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = true)
+            assertTrue(issue.message, issue.message.contains("60"))
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val b = state.players[1]
+            a.deck += List(60) { plain("Aの山札$it") }
+            b.deck += List(60) { plain("Bの山札$it") }
+            b.hand += List(60) { plain("Bの手札$it") }
+            val card = inst(def)
+            a.hand += card
+            assertFalse("${step::class.simpleName}", engine.isActivatable(card, a))
+            assertFalse(engine.activateCard(card, a))
+            assertEquals(60, a.deck.size)
+            assertEquals(60, b.deck.size)
+            assertEquals(60, b.hand.size)
+        }
+    }
+
+    @Test
+    fun `drawing 60, or 61 as an optional step, is not warned and works`() = runBlocking {
+        val sixty = spellDef("欲張りの壺", effect(one(DrawAction(PlayerRef.SELF, 60))))
+        assertTrue(issues(sixty).none { it.code != null })
+        val optional = spellDef("賭けの壺", effect(one(DamageAction(PlayerRef.OPPONENT, 100), MillAction(PlayerRef.OPPONENT, 61), optionalSteps = listOf(1))))
+        assertTrue(issues(optional).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(60) { plain("Aの山札$it") }
+        b.deck += List(30) { plain("Bの山札$it") }
+        val card = inst(sixty)
+        a.hand += card
+        assertTrue(engine.activateCard(card, a))
+        assertEquals(60, a.hand.size)
+        val bet = inst(optional)
+        a.hand += bet
+        assertTrue(engine.activateCard(bet, a))
+        assertEquals(7900, b.life)
+        assertEquals(0, b.deck.size)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // R3-1 (c) モンスターを魔法・罠ゾーンに置く処理
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `setting a monster from the hand is warned and the spell can never be activated`() = runBlocking {
+        val monsters = CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.MONSTER)), count = 1)
+        for (step in listOf(SetSpellTrapAction(monsters), PlaceSpellTrapAction(monsters))) {
+            val def = spellDef("伏せの術", effect(one(step)))
+            assertWarns(coded(def, IssueCode.SET_MONSTER), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = true)
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            a.hand += List(3) { plain("手札の兵$it") }
+            val card = inst(def)
+            a.hand += card
+            assertFalse(engine.isActivatable(card, a))
+            assertFalse(engine.activateCard(card, a))
+            assertTrue(a.spellTrapZones.all { it == null })
+        }
+        // モンスターの「このカードをセットする」も同じ。
+        val self = monsterDef("伏せる兵", effect(one(SetSpellTrapAction(CardScope(selfOnly = true)), locations = listOf(ActivationLocation.HAND))))
+        assertWarns(coded(self, IssueCode.SET_MONSTER), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = true)
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val card = inst(self)
+        a.hand += card
+        assertFalse(engine.isActivatable(card, a))
+    }
+
+    @Test
+    fun `setting a trap from the hand is not warned and works`() = runBlocking {
+        val traps = CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.TRAP)), count = 1)
+        val def = spellDef("伏せの術", effect(one(SetSpellTrapAction(traps))))
+        assertTrue(issues(def).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        val trap = inst(reply)
+        a.hand += trap
+        val card = inst(def)
+        a.hand += card
+        assertTrue(engine.activateCard(card, a))
+        assertTrue(a.spellTrapZones.any { it === trap && it.faceDown })
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // 全体
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `starter and golden library cards get none of these warnings`() {
+        val seed = DefaultData.seed()
+        val golden = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString(Library.serializer(), javaClass.classLoader!!.getResource("library-golden.json")!!.readText())
+        val codes = setOf(
+            IssueCode.DESTROY_UNREACHABLE, IssueCode.SET_MONSTER, IssueCode.COUNT_OVER_DECK, IssueCode.NEGATE_OUTSIDE_RESPONSE,
+            IssueCode.SELF_FEEDING_TRIGGER, IssueCode.EVENT_OR_STATE
+        )
+        for (lib in listOf(seed, golden)) {
+            lib.cards.forEach { card ->
+                val found = validateCard(card, lib.master, lib).filter { it.code in codes }
+                assertTrue("${card.name}: ${found.map { it.text }}", found.isEmpty())
+            }
+        }
+    }
+}
