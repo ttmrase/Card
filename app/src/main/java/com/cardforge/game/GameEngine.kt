@@ -239,6 +239,7 @@ class GameEngine(
             triggersInOperation = 0
             triggerBudgetNoted = false
             declinedInOperation.clear()
+            reservedMoves.clear()
         }
     }
 
@@ -365,6 +366,7 @@ class GameEngine(
             val turnProtectionOrigins = card.turnProtectionOrigins.toMap()
             val attackLockOrigin = card.attackLockOrigin
             val placedFaceUpOnTurn = card.placedFaceUpOnTurn
+            val timesMoved = card.timesMoved
 
             fun putBack(card: CardInstance) {
                 card.position = position
@@ -388,6 +390,8 @@ class GameEngine(
                 card.turnProtectionOrigins.putAll(turnProtectionOrigins)
                 card.attackLockOrigin = attackLockOrigin
                 card.placedFaceUpOnTurn = placedFaceUpOnTurn
+                // 払う前へ戻したカードは、動かなかったことになる（選んだカード・出来事のときの場所の印と食い違わない）。
+                card.timesMoved = timesMoved
             }
         }
 
@@ -1252,15 +1256,10 @@ class GameEngine(
      * 選んだ時の場所にまだあるカードだけを処理する（[forEachLive]）。
      */
     private inner class Targets(val cards: List<CardInstance>) {
-        private val origins: List<Pair<PlayerState, ZoneType>?> =
-            cards.map { card -> locate(card)?.let { it.player to it.zone } }
+        private val chosen = cards.map { Chosen(it) }
 
-        /** [index] 番目のカードが、選んだ時の場所（同じプレイヤーの同じ領域）にまだあるか。 */
-        fun stillThere(index: Int): Boolean {
-            val was = origins[index] ?: return false
-            val now = locate(cards[index]) ?: return false
-            return now.player === was.first && now.zone == was.second
-        }
+        /** [index] 番目のカードが、選んだ時の場所に、動かずにまだあるか（[Chosen.stillSame]）。 */
+        fun stillThere(index: Int): Boolean = chosen[index].stillSame()
 
         /** まだ選んだ時の場所にあるカード。 */
         fun live(): List<CardInstance> = cards.filterIndexed { i, _ -> stillThere(i) }
@@ -1281,6 +1280,21 @@ class GameEngine(
             }
             if (moved && !state.finished) log("対象のカードが移動したため、処理できなかった。", LogKind.NOTE, controller)
         }
+    }
+
+    /**
+     * 選んだカード（対象・攻撃するモンスター・攻撃対象・特殊召喚するために選んだモンスター）と、選んだ時の
+     * [CardInstance.timesMoved]。選んでから処理するまでの間に、誘発や応答でカードが動くことがある。動いたカードは、もう
+     * 選んだカードではない：場を離れて戻ってきたカード（除外されて特殊召喚し直されたモンスター）も、場では新しいカード。
+     * 「同じプレイヤーの同じ領域にあるか」で見ていたので、対象に取られて除外され、特殊召喚し直されたモンスターが、
+     * 前の効果に破壊され、攻撃され続けていた（レビュー b5 の F5-6）。効果の片付け（[disposeAfterActivation]）と同じ決まり。
+     */
+    private inner class Chosen(val card: CardInstance) {
+        private val moves = card.timesMoved
+        private val located = locate(card) != null
+
+        /** 選んだ時の場所に、動かずにまだあるか。 */
+        fun stillSame(): Boolean = located && card.timesMoved == moves && locate(card) != null
     }
 
     private suspend fun resolveTargets(
@@ -1384,6 +1398,9 @@ class GameEngine(
 
     /** コストを払うときに選んだ、この効果で特殊召喚するモンスター。 */
     private var summonReserve: CardInstance? = null
+
+    /** 特殊召喚するために選んだモンスターの、選んだ時の [CardInstance.timesMoved]（[Chosen] と同じ決まり）。操作ごとに忘れる。 */
+    private val reservedMoves = java.util.IdentityHashMap<CardInstance, Int>()
 
     /** 効果番号 [index] の最初の特殊召喚の対象指定。 */
     private fun summonScopeOf(effect: EffectText, index: Int): CardScope? =
@@ -2059,6 +2076,7 @@ class GameEngine(
             ).firstOrNull { picked -> pool.any { it === picked } }
                 ?: return if (cancellable) CostOutcome.CANCELLED else CostOutcome.FAILED
             summonReserve = chosen
+            reservedMoves[chosen] = chosen.timesMoved
             // 手札やデッキから選んだモンスターは、出すまで相手には見えない（決定14）。
             log(
                 if (isHidden(chosen)) "${controller.name}は特殊召喚するモンスターを選んだ。"
@@ -2726,9 +2744,10 @@ class GameEngine(
                         action.scope, controller, "特殊召喚するモンスターを選択", source
                     ) { canBeSpecialSummoned(it, destination, source) }
 
-                    // 選んだ時と同じく、この効果が出せる場所にまだいるときだけ出す。
-                    // 応答などで別の場所へ動いていたら、そこからは出さない（払ったのは、そのモンスターの分）。
-                    candidates(action.scope, controller, source).any { it === reserved } -> Targets(listOf(reserved))
+                    // 選んだ時と同じく、この効果が出せる場所に、動かずにまだいるときだけ出す。応答などで別の場所へ動いていたら
+                    // （動いて戻ってきたら）、そこからは出さない（払ったのは、そのモンスターの分）。
+                    candidates(action.scope, controller, source).any { it === reserved } &&
+                        reservedMoves[reserved] == reserved.timesMoved -> Targets(listOf(reserved))
 
                     else -> {
                         log("選んでおいたモンスターが、特殊召喚できる場所にいないため、特殊召喚できない。", LogKind.SUMMON, controller)
@@ -6696,6 +6715,9 @@ class GameEngine(
         val defendingPlayer = state.nonTurnPlayer
 
         attacker.hasAttacked = true
+        // 攻撃宣言した時の攻撃モンスターと攻撃対象（[Chosen]）。宣言のあとで場を離れて戻ってきたモンスターは、もう別のカード。
+        val attackerRef = Chosen(attacker)
+        val targetRef = target?.let { Chosen(it) }
         // 名前を書くのは攻撃したモンスターだけ。攻撃対象は、裏側なら決まりどおり伏せる（同じ名前でも）。
         log("${attackingPlayer.name}の「${attacker.card.name}」が攻撃宣言。", LogKind.ATTACK, attackingPlayer, attacker, target, shown = listOf(attacker))
 
@@ -6728,14 +6750,14 @@ class GameEngine(
         // 相手に聞かない（聞くと、相手は無駄に罠を使い、伏せられたモンスターの名前が問い合わせに出ていた）。
         val declaredAt = locate(attacker)
         if (declaredAt?.zone != ZoneType.MONSTER_ZONE || declaredAt.player !== attackingPlayer ||
-            attacker.faceDown || attacker.position != Position.ATTACK
+            attacker.faceDown || attacker.position != Position.ATTACK || !attackerRef.stillSame()
         ) {
             log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }
         // 攻撃対象も同じ。対象自身の「攻撃対象に選択された場合、このカードを手札に戻す」などで、対象が相手のモンスターゾーンに
         // もういないなら、攻撃はここで終わる。聞くと、相手は無駄に罠を使い、そのあと攻撃は何も言わずに消えていた。
-        if (target != null && !inMonsterZoneOf(target, defendingPlayer)) {
+        if (target != null && (!inMonsterZoneOf(target, defendingPlayer) || targetRef?.stillSame() != true)) {
             log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }
@@ -6755,9 +6777,9 @@ class GameEngine(
             log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }
-        // 応答で攻撃モンスターが場を離れた場合は攻撃が消える。
+        // 応答で攻撃モンスターが場を離れた（離れて戻ってきた）場合は攻撃が消える。
         val attackerAt = locate(attacker)
-        if (attackerAt?.zone != ZoneType.MONSTER_ZONE) return
+        if (attackerAt?.zone != ZoneType.MONSTER_ZONE || !attackerRef.stillSame()) return
         // 応答で裏側にされた・守備表示にされた・相手のものになったモンスターも、もう攻撃できない（[canAttack] と同じ決まり）。
         // 裏側の攻撃モンスターが戦闘を続けると、伏せてあるはずのカードの名前が合図に出てしまう。
         if (attacker.faceDown || attacker.position != Position.ATTACK || attackerAt.player !== attackingPlayer) {
@@ -6782,8 +6804,8 @@ class GameEngine(
             return
         }
 
-        // 応答で攻撃対象が場を離れた（相手のものでなくなった）なら、攻撃は終わる。黙って消さずに、そう書く。
-        if (!inMonsterZoneOf(target, defendingPlayer)) {
+        // 応答で攻撃対象が場を離れた（相手のものでなくなった・離れて戻ってきた）なら、攻撃は終わる。黙って消さずに、そう書く。
+        if (!inMonsterZoneOf(target, defendingPlayer) || targetRef?.stillSame() != true) {
             log("攻撃は中断された。", LogKind.ATTACK, attackingPlayer, attacker)
             return
         }
@@ -6809,6 +6831,9 @@ class GameEngine(
             if (state.finished) return
             val loc = locate(loser) ?: return
             if (loc.zone != ZoneType.MONSTER_ZONE || loc.player !== owner) return
+            // 戦闘の途中で離れて戻ってきたモンスターは、もうこの戦闘のモンスターではない。
+            val ref = if (loser === attacker) attackerRef else targetRef
+            if (ref?.stillSame() != true) return
             destroy(loser, byBattle = true)
         }
 
