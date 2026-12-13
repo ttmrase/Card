@@ -182,7 +182,24 @@ enum class IssueCode(val neverWorks: Boolean) {
     SELF_EVENT_IMPOSSIBLE(true),
 
     /** 数が0より小さい・ゾーンの数より多い、を求める【条件】（カウンターの数・カードの枚数）。決して満たされない。 */
-    CONDITION_NEVER_MET(true)
+    CONDITION_NEVER_MET(true),
+
+    /**
+     * 「その出来事の対象になったカード」「その出来事の相手側のカード」（そのモンスターのレベルも）を、出来事で誘発しない効果
+     * （「〜した場合」の無い効果・永続の効果）で使っている（CardEngineRules.kt の EventCardChecker）。自分から発動したとき・
+     * 応答で発動したときは出来事が無いので、指すカードが無い。必ず対象を数える処理・払えなくなるコスト・満たされなくなる
+     * 【条件】なら、その効果は自分では発動できない。
+     * ただし、ほかのカードの誘発した効果が「カードを発動する」でこのカードを発動すると、その誘発の出来事のカードを指す
+     * （エンジンがそう処理する）ので、「決して働かない」とは言い切れない。そのため [neverWorks] は false。
+     */
+    EVENT_CARD_OUTSIDE_TRIGGER(false),
+
+    /**
+     * 「カードを発動する」で、この効果を持つカード自身を指している。発動して処理している最中のカードは、もう一度は発動できない
+     * （GameEngine resolvingCards）ので、この処理は決して何もしない。ほかのカードに効果を与えられると発動できる道が増えるので、
+     * [CardIssue.effectNeverRuns] は付けない（ほかに発動できる効果が無いなら、文で「発動できません」と言う）。
+     */
+    ACTIVATE_SELF(true)
 }
 
 /** 確認で見つかった1つの問題。 */
@@ -292,6 +309,7 @@ private class CardChecker(
             EngineRuleChecker(card, it, issues).run()
             EngineReliedChecker(card, it, issues).run()
             NeverHappensChecker(card, it, issues).run()
+            EventCardChecker(card, it, issues).run()
         }
         checkTextOverride()
     }

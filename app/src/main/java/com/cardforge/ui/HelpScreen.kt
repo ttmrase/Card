@@ -910,8 +910,11 @@ private val HelpRulesBlocks = listOf(
     },
 
     HelpBlock("魔法と罠", chip = "魔法・罠") {
-        HelpTerm("魔法", "**自分のメインフェイズ**に発動する。手札からそのまま発動しても、伏せて（セットして）おいて、あとから発動してもいい。", color = Gold)
+        HelpTerm("魔法", HelpRules.SPELL_TIMING, color = Gold)
         HelpTerm("罠", "先に伏せておく。**伏せたターンには発動できない**。次のターンからは、自分のターンにも、相手の行動への応答にも使える。", color = Gold, chars = 2)
+        // 手札の【誘発即時】の魔法は応答に使えるが、伏せた魔法は使えない（GameEngine の activationChoices・cardActivationIsQuick）。
+        HelpPoint(HelpRules.QUICK_SPELL_IN_HAND)
+        HelpPoint(HelpRules.SET_SPELL_NO_RESPONSE)
         HelpPoint("伏せたカードは、相手には裏しか見えない。")
         HelpPoint("発動した魔法・罠は、ふつう墓地へ行く。「**【発動後】そのまま残す**」と書かれたカードは場に残り、効果が続く。")
         HelpPoint("魔法・罠を置けるのは **5枚まで**。")
@@ -924,14 +927,15 @@ private val HelpRulesBlocks = listOf(
         HelpTerm("攻撃", "攻撃を宣言した。", color = Gold)
         HelpSubhead("応答に使えるカード")
         HelpPoint("前のターンまでに伏せた**罠**。")
-        HelpPoint("**【誘発即時】**と書かれた効果。")
+        HelpPoint("**【誘発即時】**と書かれた効果（伏せた魔法のものは使えない）。")
         HelpPoint("「**無効にする**」効果で応答すると、その発動・召喚・攻撃を止められる。召喚を止められたモンスターは破壊される。")
         HelpPoint("応答に対して、さらに応答することはできない。")
     },
 
     HelpBlock("効果の種類", chip = "効果") { go ->
         HelpTerm("自分で使う", "自分のメインフェイズに、カードをタップして「発動する」か「効果を発動する」。", color = Gold, chars = 6)
-        HelpTerm("【任意】", "書かれた出来事が起きたとき、使うかどうか聞かれる。", chars = 6)
+        // 一度断った【任意】は、同じ操作の中ではもう聞かれない（GameEngine の誘発の断り。y2 契約 12.2 の4）。
+        HelpTerm("【任意】", "書かれた出来事が起きたとき、使うかどうか聞かれる。" + HelpRules.OPTIONAL_DECLINED, chars = 6)
         HelpTerm("【強制】", "書かれた出来事が起きたとき、自動で発動する。", chars = 6)
         // 裏側のカードの効果は働かない（GameEngine の continuousFrom）。伏せた魔法・罠は、カードを発動して表にするまで何もしない。
         HelpTerm(
@@ -1117,6 +1121,47 @@ internal object HelpExamples {
     )
 }
 
+/**
+ * 遊び方の文のうち、エンジンの決まりをそのまま言うもの（HelpExamplesTest がエンジンの動きと突き合わせる）。
+ * 決まりが変わったら、ここの文とテストを一緒に直す。どれも、1つの文に決まりを1つ。
+ */
+internal object HelpRules {
+    /** 魔法を発動する時。ふつうは自分のメインフェイズ（手札の【誘発即時】は [QUICK_SPELL_IN_HAND]）。 */
+    const val SPELL_TIMING = "ふつうは**自分のメインフェイズ**に発動する。手札からそのまま発動しても、伏せて（セットして）おいて、あとから発動してもいい。"
+
+    /** 手札の魔法の【誘発即時】は、相手のターンの応答に使える（レビュー b6 の H-2）。 */
+    const val QUICK_SPELL_IN_HAND = "【誘発即時】の効果を持つ魔法は、手札にあれば、相手のターンにも応答として発動できる。"
+
+    /** 伏せた魔法は応答に使えない（GameEngine の activationChoices）。 */
+    const val SET_SPELL_NO_RESPONSE = "伏せた魔法は、【誘発即時】の効果でも、相手の行動への応答には使えない。"
+
+    /** 発動タイプ「強制」で、出来事もフェイズも書いていない効果（レビュー b6 の H-1）。 */
+    const val MANDATORY_NO_MARK = "ただし、カードを作る画面で発動タイプを「強制」にした効果のうち、【条件】に「〜した場合」もフェイズも" +
+        "書いていないものは、印が無くても【誘発即時】と同じく、相手のターンでも応答でも使える。"
+
+    /** フェイズを【条件】に書いた【強制】の効果（レビュー b6 の H-1）。 */
+    const val MANDATORY_PHASE = "【条件】にフェイズを書いた【強制】の効果は、【条件】に合うフェイズになるたびに、自動で1回発動する。"
+
+    /** [MANDATORY_PHASE] の効果は、手でも応答でも使えない。 */
+    const val MANDATORY_PHASE_NOT_BY_HAND = "自分からは発動できず、応答にも使えない。"
+
+    /** 一度断った【任意】（レビュー b6 の H-3）。 */
+    const val OPTIONAL_DECLINED = "1つの操作（発動・召喚・攻撃・フェイズの切り替わり）の中で一度断ると、その操作の中ではもう聞かれない。"
+
+    /** 「最後まで処理できるか」で数えないカード（レビュー b6 の H-3）。 */
+    const val HIDDEN_MOVES_NOT_COUNTED = "発動できるかを決めるとき、前の処理でデッキから引いたカードや、デッキから墓地へ送ったカードは、" +
+        "あとの処理で選ぶカードに数えない。"
+
+    /** [HIDDEN_MOVES_NOT_COUNTED] の例。 */
+    const val HIDDEN_MOVES_EXAMPLE = "例：「1枚ドローし、手札のモンスター1体を特殊召喚する」は、引く前から手札にモンスターがいるときだけ発動できる。"
+
+    /** 自分から発動できる時（レビュー b6 の H-2）。 */
+    const val MAIN_PHASE_ONLY = "魔法と、モンスターが自分で発動する効果は、**自分のメインフェイズだけ**。【誘発即時】の効果は、相手のターンにも使える。"
+
+    /** 1つの操作の発動の上限（レビュー b6 の H-3）。 */
+    const val PER_OPERATION = "1つの操作の中で発動する効果（出来事で発動するもの・効果が発動させるカード・応答）は、合わせて32回まで。"
+}
+
 private val HelpEffectBlocks = listOf(
     HelpBlock("カードテキストの読みかた", chip = "読みかた") {
         HelpExampleBox(HelpExamples.GUARDIAN)
@@ -1144,9 +1189,11 @@ private val HelpEffectBlocks = listOf(
     HelpBlock("効果がいつ働くか", chip = "いつ働く") {
         HelpSubhead("自分で発動する")
         HelpNote("何も印が無い効果。自分のメインフェイズに、自分で発動する。上の「アララギの守護竜」がこの形。")
-        // 発動タイプ「強制」で出来事の無い効果は、印が付かないのに誘発即時と同じに扱われる（GameEngine の isQuickEffect）。
-        // カードのテキストに印が出るようになったら、この一文は消す。
-        HelpNote("ただし、カードを作る画面で発動タイプを「強制」にした効果は、印が無くても【誘発即時】と同じく、相手のターンでも応答でも使える。")
+        // 発動タイプ「強制」で出来事もフェイズも無い効果は、印が付かないのに誘発即時と同じに扱われる（GameEngine の isQuickEffect）。
+        // フェイズを書いた【強制】は、そのフェイズに自分で起きる（GameEngine の isPhaseMandatory・runPhaseMandatoryEffects）。
+        // カードのテキストに印が出るようになったら、この2つの文は消す。
+        HelpNote(HelpRules.MANDATORY_NO_MARK)
+        HelpNote(HelpRules.MANDATORY_PHASE + HelpRules.MANDATORY_PHASE_NOT_BY_HAND)
         HelpSubhead("出来事が起きたとき【任意】【強制】")
         HelpExampleBox(HelpExamples.MAIDEN, note = "【条件】に「〜した場合」と書くと、その出来事が起きたときに働く。【任意】は、使うかどうか聞かれる。")
         HelpExampleBox(HelpExamples.ALMA, note = "【強制】は、聞かれずに必ず発動する。")
@@ -1168,6 +1215,9 @@ private val HelpEffectBlocks = listOf(
             "「${HelpExamples.LINKED_STEPS}」「${HelpExamples.SEQUENTIAL_STEPS}」と並べた効果は、**最後まで処理できるとき**だけ発動できる" +
                 "（「〜することができる」と書いた部分は除く）。"
         )
+        // 見積もりは、前の処理がデッキなど見えない所から動かしたカードを、あとの処理で数えない（y2 契約 14.2 の1）。
+        HelpPoint(HelpRules.HIDDEN_MOVES_NOT_COUNTED)
+        HelpNote(HelpRules.HIDDEN_MOVES_EXAMPLE)
     },
 
     HelpBlock("場合分け（●）", chip = "場合分け") {
@@ -1191,7 +1241,11 @@ private val HelpEffectBlocks = listOf(
         HelpPoint("**【コスト】**を払えるか。")
         HelpPoint("**【制限】**の回数を、このターンもう使っていないか。")
         HelpPoint("**対象になるカード**があるか。「1体を選んで」なのに相手の場が空、など。")
-        HelpPoint("魔法と、モンスターが自分で発動する効果は、**自分のメインフェイズだけ**。罠は**伏せた次のターンから**。")
-        HelpPoint("【任意】【強制】の効果は、出来事が起きるのを待つ。自分からは発動できない。")
+        HelpPoint(HelpRules.MAIN_PHASE_ONLY)
+        HelpPoint("罠は**伏せた次のターンから**。")
+        HelpPoint(HelpRules.SET_SPELL_NO_RESPONSE)
+        HelpPoint("【任意】【強制】の効果は、出来事（フェイズを書いた【強制】はそのフェイズ）を待つ。自分からは発動できない。")
+        // 1つの操作の発動の上限（GameEngine の MAX_TRIGGERS_PER_OPERATION。y2 契約 11.2 の1・13.2 の5）。
+        HelpPoint(HelpRules.PER_OPERATION)
     }
 )
