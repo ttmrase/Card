@@ -157,6 +157,40 @@ class GeneratedCardFuzzTest {
     }
 
     /**
+     * レビュー b5 の6回目（r-engine-fuzz-6）が見つけた種。
+     * - 狙ったカード（[f5Pool]）の自己対戦：90199004・90064001・90242000・90017006・80203000・80203003・90433004・90386004・
+     *   90427000（F6-3：999,999 体のトークンを出すカードの見積もりが、問い合わせのたびに100万回まわり、1回の一覧に最大
+     *   824 ms・ターンの終わりに 773 ms かかった。決まり破りは無く、遅さは EstimateTokenTest が確かめる。ここでは、空きの
+     *   数までに減らした見積もりでも決まりを破らないことを見る）。
+     * - 画面の入口を通した自己対戦（[ctrlGame]、狙ったカードの山）：86330001（F6-1：「…ダメージを与え、自分の効果でダメージを
+     *   与えたターンなら2枚ドロー」が、ダメージの出来事を見ない見積もりで一覧に出て、デッキが尽きて負けた）。デッキ切れが
+     *   負けた側のドローフェイズ以外で起きたら決まり破りに数える（deck-out-by-effect）。
+     */
+    @Test
+    fun `sixth-pass self-play on the seeds that found review b5 sixth-pass bugs`() {
+        val seeds = listOf(
+            "wider5" to 90199004L, "wider5" to 90064001L, "wider5" to 90242000L, "wider5" to 90017006L,
+            "regular5" to 80203000L, "regular5" to 80203003L, "wider5" to 90433004L, "wider5" to 90386004L, "wider5" to 90427000L
+        )
+        val soft = tolerated + setOf("activate-card-put-back", "state-off-field", "stat-over-cap", "notice-after-finish")
+        val base = F3Kit.base()
+        F5Hooks.install()
+        val broken = try {
+            seeds.flatMap { (kind, seed) ->
+                val set = seed / 1000
+                val (label, game) = f3Game(if (kind == "regular5") "regular" else "wider", set, (seed % 1000).toInt(), f5Pool(kind, set, base))
+                game.res.violations.filter { it.kind !in soft }.map { "$label seed=$seed: ${it.kind}: ${it.detail.take(400)}" }
+            }
+        } finally {
+            F3Hook.option = null
+        }
+        val ctrlSeed = 86330001L
+        val (ctrlLabel, ctrl) = ctrlGame(ctrlSeed, base = RgCardGen.base(), pool = f5Pool("regular5", ctrlSeed / 1000, base))
+        val ctrlBroken = ctrl.violations.map { "$ctrlLabel seed=$ctrlSeed: ${it.kind}: ${it.detail.take(400)}" }
+        assertEquals((broken + ctrlBroken).joinToString("\n"), emptyList<String>(), broken + ctrlBroken)
+    }
+
+    /**
      * 画面の入口（DuelController）を通した自己対戦（[ctrlGame]）を、レビュー b4 の4回目が見つけた種で回す。
      * 47300000（CPU 戦、見張りつき）：裏側でリリースされて墓地で公開になったカードが、同じ1歩の中で相手の効果のコストで
      * デッキへ戻り、見張りがリリースの行を漏れに数えた（F4-W。見張りの誤り、エンジンは正しい）。
