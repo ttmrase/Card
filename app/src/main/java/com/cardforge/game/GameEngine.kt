@@ -4386,21 +4386,32 @@ class GameEngine(
                 return EstimateStep.Done
             }
 
-            // トークンを出すなら、少なくとも1体分のモンスターゾーンの空きが要る（空きが無いのに発動して、何も出さずに
-            // 終わる、を起こさない）。出せるだけ出して空きが無くなれば止める決まり（[runCreateToken]）はそのまま。
+            // トークンを出すなら、少なくとも1体分のモンスターゾーンの空きが要り、召喚の制限で止められていてもいけない（空きが
+            // 無い・出せないのに発動して、何も出さずに終わる、を起こさない）。出せるだけ出して空きが無くなれば止める決まり
+            // （[runCreateToken]）はそのまま。
             is CreateTokenAction -> {
                 val n = count(action.countSpec) ?: return EstimateStep.Done
+                if (n <= 0) return EstimateStep.Done
                 val destination = primaryPlayer(action.controller, controller)
-                if (n > 0 && destination.freeMonsterZones().isEmpty()) return null
+                if (destination.freeMonsterZones().isEmpty()) return null
                 val def = state.tokenDefs.firstOrNull { it.id == action.tokenCardId } ?: return EstimateStep.Done
+                fun token() = CardInstance(newId(), def).also { it.ownerIndex = destination.index }
+                // 同じトークンなら、制限は次の1体にも同じように掛かる（[runCreateToken] も1度で止める）。
+                if (!summonAllowed(token(), destination, SummonKind.SPECIAL)) return null
                 moved {
-                    repeat(n) {
-                        val zone = destination.freeMonsterZones().firstOrNull() ?: return@repeat
-                        destination.monsterZones[zone] = CardInstance(newId(), def).also {
-                            it.ownerIndex = destination.index
+                    // 出すのは空きの数まで。数だけ回していたので、999,999 体のトークンは、見積もりのたびに100万回まわり、
+                    // 1回の問い合わせに 40〜800 ms かかっていた（レビュー b5 の F6-3）。
+                    val created = (0 until minOf(n, destination.freeMonsterZones().size)).mapNotNull {
+                        val zone = destination.freeMonsterZones().firstOrNull() ?: return@mapNotNull null
+                        token().also {
+                            destination.monsterZones[zone] = it
                             it.summonedOnTurn = state.turn
                         }
                     }
+                    lastAffected = created
+                    estimateEvents(created.flatMap {
+                        listOf(GameEvent(GameEventType.SPECIAL_SUMMONED, destination.index, it), GameEvent(GameEventType.SUMMONED, destination.index, it))
+                    }, controller, source)
                 }
                 return EstimateStep.Done
             }
