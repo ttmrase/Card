@@ -200,6 +200,8 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
                 yield()
             }
             c.detach(this)
+            // 操作の寿命はコントローラが持つ（画面の置き場の子ではない）。捨てるときと同じく閉じて止める。
+            c.close()
             coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
         }
     } catch (t: Throwable) {
@@ -208,6 +210,14 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
     }
     hidden?.finish()
     hidden?.leaks?.distinct()?.take(10)?.forEach { violate("hidden-leak", it) }
+    // デッキ切れが、負けた側の自分のドローフェイズ以外で起きた（効果のドロー・送る）。F3Fuzz と同じ手がかり（レビュー b5 の
+    // 6回目が足した見張り）。一覧に出た発動が自分を負かした（F6-1、86330001）のを見つけた。自分で選んだ任意の手順・誘発の
+    // 嵐・相手の効果でも起きるので、決まり破りかは種ごとに確かめる。
+    state.outcome?.let { o ->
+        if (o.reason == DuelEndReason.DECK_OUT && !(state.phase == Phase.DRAW && state.turnPlayerIndex == o.loserIndex)) {
+            violate("deck-out-by-effect", "T${state.turn} ${state.phase} turnPlayer=${state.turnPlayerIndex}: ${o.text}; log: ${state.log.takeLast(10)}")
+        }
+    }
     state.listener = null
     return CtrlResult(seed, state.turn, state.finished, violations, trace, state.outcome?.reason?.name ?: "none", trace.count { it.contains(" >> ") }, trace.count { it.startsWith("  ? ") })
 }
@@ -266,7 +276,8 @@ class CtrlFuzzTest {
         val results = ArrayList<Pair<String, CtrlResult>>()
         val start = System.currentTimeMillis()
         for (set in first until first + sets) {
-            val pool = RgDecks.pool(set, base, 40)
+            // C_POOL=regular5：レビュー b5 の狙ったカード（[f5Pool]）で回す。
+            val pool = if (env("C_POOL") == "regular5") f5Pool("regular5", set, F3Kit.base()) else RgDecks.pool(set, base, 40)
             for (g in 0 until games) results += ctrlGame(set * 1000 + g, turns, base, pool)
         }
         out.parentFile?.mkdirs()

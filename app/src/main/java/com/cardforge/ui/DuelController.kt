@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -148,8 +149,26 @@ class DuelController(
     /** いま動いている操作のコルーチン（プレイヤーの操作か、AI の1ターン）。降参したときに打ち切る。 */
     private var runningJob: Job? = null
 
-    /** 画面のコルーチンの置き場。画面が出ている間だけ入っている。 */
+    /** 画面のコルーチンの置き場。画面が出ている間だけ入っている。操作はここの道具（ディスパッチャ）で動かす。 */
     private var scope: CoroutineScope? = null
+
+    /**
+     * 操作と AI の番の親。コントローラが持ち、画面の置き場（[scope]）は持たない。画面が離れても操作は打ち切られず、
+     * 次に付いた画面が、待っている問い合わせ（[pendingPrompt]）をそのまま出して答えを受け取る。止めるのは [concede]
+     * （その操作だけ）と [close]（全部）だけ。
+     *
+     * それまでは画面の置き場で動かしていたので、同じコントローラに画面が付け直されると、CPU の番の途中で離れた場合は
+     * 「この番はもう始めた」と覚えたまま止まり（CPU の番なのに誰も動けない）、プレイヤーの操作の途中で離れた場合は、
+     * 発動した魔法が処理されないまま場に残っていた（レビュー b5 の RC-1）。
+     */
+    private val actions = SupervisorJob()
+
+    /** [close] したか。したら、もう何も動かさない。 */
+    var closed: Boolean = false
+        private set
+
+    /** AI が画面の演出を待っている間の待ち（[pace]）。画面が離れたら、待つ相手がいないので打ち切る。 */
+    private var presentationWait: Job? = null
 
     /** AI の番を始めたターン。同じターンを2度打たせないために覚える。 */
     private var aiTurnStarted = -1
@@ -198,7 +217,7 @@ class DuelController(
         aiController = aiIndex?.let {
             AiController(
                 engineRef, it, AI_PAUSE_MILLIS,
-                pacer = { awaitPresentation() },
+                pacer = { pace() },
                 pauseScale = { aiPauseScale }
             )
         }
@@ -207,15 +226,46 @@ class DuelController(
     // -- 操作の入口 ---------------------------------------------------------
 
     /**
-     * 画面のコルーチンの置き場を渡す。[act] と [startAiTurn] はここで動く。
-     * 画面を離れるとこの置き場ごと止まるので、答えを待ったままの処理が残らない。
+     * 画面のコルーチンの置き場を渡す。[act] と [startAiTurn] は、この置き場の道具（ディスパッチャ）で動く。
+     * 動き出した操作の寿命はコントローラが持つ（[actions]）。画面が離れても（置き場が止まっても）操作は続き、
+     * 答えを待つ問い合わせは、次に付いた画面に出る。コントローラを捨てるときは [close] を呼ぶ。
      */
     fun attach(scope: CoroutineScope) {
         this.scope = scope
     }
 
+    /** 画面が離れた。待っている演出の待ち（AI の1手ごとの間）は、待つ画面がもう無いので打ち切る。 */
     fun detach(scope: CoroutineScope) {
-        if (this.scope === scope) this.scope = null
+        if (this.scope === scope) {
+            this.scope = null
+            presentationWait?.cancel()
+        }
+    }
+
+    /**
+     * このコントローラを捨てる。動いている操作と AI の番を打ち切り、出ていた問い合わせを片付ける。そのあとは何も受け付けない
+     * （[act]・[startAiTurn] は false）。コントローラを作った側が、それを捨てるときに呼ぶ（デュエルの画面を出るとき、
+     * 「もう一度」で作り直すとき）。
+     */
+    fun close() {
+        if (closed) return
+        closed = true
+        pendingPrompt = null
+        actions.cancel(CancellationException("デュエルを閉じた"))
+    }
+
+    /** AI の1手ごとに、画面の演出が追いつくのを待つ（[awaitPresentation]）。画面が付いていなければ待たない。 */
+    private suspend fun pace() {
+        if (scope == null) return
+        coroutineScope {
+            val wait = launch { awaitPresentation() }
+            presentationWait = wait
+            try {
+                wait.join()
+            } finally {
+                if (presentationWait === wait) presentationWait = null
+            }
+        }
     }
 
     /**
@@ -239,14 +289,15 @@ class DuelController(
      * エンジンの中で例外が起きても、アプリは落とさない。お知らせとログに残して、その操作を打ち切る。
      */
     fun act(block: suspend GameEngine.() -> Unit): Boolean {
+        if (closed) return false
         val scope = scope ?: return false
         val shown = shownRevision
         if (shown != null && shown != revision) return false
         // 2人対戦で端末を渡している途中なら、持っている人はまだ操作する人ではない。
         if (waitingFor != null) return false
         val ticket = begin() ?: return false
-        // 画面を離れて、動き出す前に止められた場合でも、必ず後片付けをする。
-        val job = scope.launch { guarded(block) }
+        // 親はコントローラ（[actions]）。画面の置き場からは道具だけを借りる。動き出す前に止められた場合でも、必ず後片付けをする。
+        val job = scope.launch(actions) { guarded(block) }
         runningJob = job
         job.invokeOnCompletion { end(ticket) }
         return true
@@ -308,28 +359,40 @@ class DuelController(
     // 画面が出していた問い合わせを [of] に渡すと、それがもう別の問い合わせに
     // 入れ替わっていたときに、古い答えを新しい問い合わせへ入れてしまうのを防げる。
 
-    fun resolveSelection(selected: List<CardInstance>, of: DuelPrompt? = null) {
-        val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return
-        if (of != null && of !== prompt) return
-        if (waitingFor != null) return
+    // 答えを受け取ったら true、受け取らなかった（もう別の問い合わせ・端末の受け渡し待ち・ありえない答え）なら false。
+
+    fun resolveSelection(selected: List<CardInstance>, of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt as? DuelPrompt.CardSelection ?: return false
+        if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         pendingPrompt = null
         prompt.deferred.complete(selected)
+        return true
     }
 
-    fun resolveConfirm(answer: Boolean, of: DuelPrompt? = null) {
-        val prompt = pendingPrompt as? DuelPrompt.Confirm ?: return
-        if (of != null && of !== prompt) return
-        if (waitingFor != null) return
+    fun resolveConfirm(answer: Boolean, of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt as? DuelPrompt.Confirm ?: return false
+        if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
         pendingPrompt = null
         prompt.deferred.complete(answer)
+        return true
     }
 
-    fun resolveOption(index: Int, of: DuelPrompt? = null) {
-        val prompt = pendingPrompt as? DuelPrompt.Options ?: return
-        if (of != null && of !== prompt) return
-        if (waitingFor != null) return
+    /**
+     * 選択肢の [index] 番目を答える。選択肢に無い番号は受け取らない（false）。やめる（[Interaction.OPTION_CANCELLED]）は、
+     * やめられる問い合わせのときだけ（[cancelPrompt] と同じ）。エンジンは範囲の外の答えを端に寄せるので、受け取ると
+     * -1 が1つ目、7 が最後の選択肢になり、選んでいない効果（「1枚ドローする」など）が黙って処理されていた（レビュー b5 の RC-4）。
+     */
+    fun resolveOption(index: Int, of: DuelPrompt? = null): Boolean {
+        val prompt = pendingPrompt as? DuelPrompt.Options ?: return false
+        if (of != null && of !== prompt) return false
+        if (waitingFor != null) return false
+        val valid = index in prompt.options.indices || (index == Interaction.OPTION_CANCELLED && prompt.cancellable)
+        if (!valid) return false
         pendingPrompt = null
         prompt.deferred.complete(index)
+        return true
     }
 
     /**
@@ -425,11 +488,13 @@ class DuelController(
      * 同じターンに何度呼んでも、打つのは1度だけ。
      */
     fun startAiTurn(): Boolean {
+        if (closed) return false
         val scope = scope ?: return false
         if (aiController == null || state.finished || state.turnPlayerIndex != aiIndex) return false
         if (aiTurnStarted == state.turn) return false
         aiTurnStarted = state.turn
-        scope.launch { runAiTurn() }
+        // 親はコントローラ（[actions]）。画面が離れても、CPU の番は最後まで打つ。
+        scope.launch(actions) { runAiTurn() }
         return true
     }
 
@@ -459,6 +524,8 @@ class DuelController(
             }
         } finally {
             aiThinking = false
+            // 打ち切られて、この番が終わらなかった（[close]）。同じコントローラでもう一度始められるよう、始めた印を外す。
+            if (!state.finished && state.turn == turn && state.turnPlayerIndex == aiIndex) aiTurnStarted = -1
             end(ticket)
         }
         // AI の1ターンの中で、手番が人を通り抜けて AI へ戻ってきた（AI がターンを終え、人のターンが始まってすぐ

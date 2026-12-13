@@ -225,7 +225,10 @@ class DispatchReviewTest {
             EffectClause(mode = ActivationMode.MANDATORY, conditions = listOf(EventCondition(GameEventType.SENT_TO_GRAVEYARD, who = PlayerRef.SELF)),
                 actions = listOf(RecoverAction(PlayerRef.SELF, 100))))))))).also { it.ownerIndex = 0 }
 
-    private fun millOnce(withGranter: Boolean, millOwn: Boolean = false): Pair<Long, Int> = runBlocking {
+    /** 1回の 24 枚送り。かかった時間（ms）、A のライフ、誘発を調べたカードの数（[GameEngine.listenersChecked]）。 */
+    private class Mill(val ms: Long, val life: Int, val checked: Long)
+
+    private fun millOnce(withGranter: Boolean, millOwn: Boolean = false): Mill = runBlocking {
         val (state, engine) = scriptedGame(Scripted())
         val a = state.players[0]
         val b = state.players[1]
@@ -240,24 +243,34 @@ class DispatchReviewTest {
         val mill = testSpell("大崩落", MillAction(if (millOwn) PlayerRef.SELF else PlayerRef.OPPONENT, 24)).also { it.ownerIndex = 0 }
         a.hand += mill
         val t = System.nanoTime()
+        val checkedBefore = engine.listenersChecked
         engine.activateCard(mill, a)
         // 12枚＋送った24枚（自分のデッキなら、使った魔法も自分の墓地へ）。
         assertEquals(if (millOwn) 37 else 36, (if (millOwn) a else b).graveyard.size)
-        (System.nanoTime() - t) / 1_000_000 to a.life
+        Mill((System.nanoTime() - t) / 1_000_000, a.life, engine.listenersChecked - checkedBefore)
     }
 
+    /**
+     * 与える効果が1枚あっても、下調べは、与えられたカード（ここでは A のモンスター4体）以外では働き続ける。
+     *
+     * 時計で「150 ms 未満」を見ていたが、CPU が混んでいると下調べが働いていても 220〜330 ms かかり、落ちていた（レビュー b5 の
+     * F6-6）。調べる量（下調べを通って効果を調べたカードの数）で見る：送る 24 枚それぞれの出来事で、与えられた4体だけが増える。
+     * a447b3a（下調べが止まっていたころ）は、出来事ごとに場・手札・墓地の全部のカード（100 枚ほど）を調べ、826 ms かかっていた。
+     */
     @Test(timeout = 300_000)
     fun `a 24-card mill stays fast with one granted graveyard trigger on the board`() {
-        val plain = List(6) { millOnce(false).first }
-        val granted = List(6) { millOnce(true).first }
-        // a447b3a：plain [54, 29, 24, 27, 21, 20]、granted [826, 711, 705, 690, 710, 635] ms。余裕を見て 150 ms。
-        assertTrue("ms per run, plain $plain vs one granter $granted", granted.drop(2).minOrNull()!! < 150)
+        val plain = List(3) { millOnce(false) }
+        val granted = List(3) { millOnce(true) }
+        val message = "checked listeners plain ${plain.map { it.checked }} vs one granter ${granted.map { it.checked }}; " +
+            "ms plain ${plain.map { it.ms }} vs one granter ${granted.map { it.ms }}"
+        // 送る24枚と使った魔法自身の出来事（墓地へ送られた・場を離れた）で、与えられた4体が調べられる分まで。
+        assertTrue(message, granted.all { g -> g.checked <= plain.first().checked + 4 * 2 * 25 })
     }
 
     @Test
     fun `the granted trigger still fires for the cards it is given to`() {
         // 自分のデッキを送る：自分の場の4体がそれぞれ、自分の24枚＋魔法自身の25回、100回復する。……は誘発の上限（32）で止まる。
-        val (_, life) = millOnce(withGranter = true, millOwn = true)
+        val life = millOnce(withGranter = true, millOwn = true).life
         assertEquals("32 recoveries, then the per-operation budget", 8000 + 32 * 100, life)
     }
 }

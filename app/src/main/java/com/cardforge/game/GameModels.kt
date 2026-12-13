@@ -398,7 +398,12 @@ data class ActivationRecord(
     val cardName: String,
     val categoryIds: List<String>,
     val clauseIndex: Int,
-    val limitKeys: List<String> = emptyList()
+    val limitKeys: List<String> = emptyList(),
+    /**
+     * 発動した効果の印（GameEngine の clauseKeyOf：自前の効果は番号、与えられた効果は出どころ）。与えられた効果の番号は、
+     * 与える効果が増減するとずれるので、「いずれか1つだけ」の【制限】はこれで比べる。
+     */
+    val clauseKey: String = clauseIndex.toString()
 )
 
 class PlayerState(

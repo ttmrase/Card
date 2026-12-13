@@ -74,6 +74,16 @@ class Scene(private val name: String, private val test: DesktopComposeUiTest, va
     private var shotIndex = 0
     private val frames = mutableListOf<Pair<String, ByteArray>>()
 
+    /**
+     * UI スレッド（コンポーズと、画面の置き場のコルーチンが動くスレッド）で [block] を動かし、その値を返す。デュエルの
+     * コントローラの入口（act・resolve〜・cancelPrompt など）、エンジンへの問い合わせ、盤面の状態の書き換えは、ここから呼ぶ。
+     * 場面のスクリプトはテストのスレッドで動くが、画面の置き場のディスパッチャ（FlushCoroutineDispatcher）は呼んだスレッドで
+     * その場で動かすので、エンジンがテストのスレッドで、UI スレッドの描画と同時に動いていた。エンジンの「もしも」の盤面
+     * （スナップショット）と UI スレッドの状態の反映が互いのロックを待ち、場面が止まったまま動かなくなっていた
+     * （レビュー b5 の RC-2、jstack で確かめたデッドロック）。実機では、画面の操作はどれも UI スレッドから呼ばれる。
+     */
+    fun <T> ui(block: () -> T): T = test.runOnUiThread(block)
+
     /** [ms] ミリ秒ぶん、実機と同じ 16ms 刻みでコマを進める。 */
     fun advance(ms: Long) {
         var left = ms

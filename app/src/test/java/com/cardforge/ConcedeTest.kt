@@ -163,6 +163,9 @@ class ConcedeTest {
             effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1))))))))
         assertTrue(c.act { endTurnImmediately() })
         settleModestly(c)
+        // CPU の手札の先頭に、表で召喚するモンスターを置く。山札の並び次第では、CPU が何も表に出さずに（小さなモンスターを
+        // 伏せ、魔法・罠を伏せて）ターンを終え、問い合わせが一度も出なかった（およそ 0.55%、レビュー b5 の RC-3）。
+        c.state.players[1].hand.add(0, testCard("突撃兵", CardKind.MONSTER, level = 4, atk = 1800, def = 1000))
         assertTrue(c.startAiTurn())
 
         var guard = 0
