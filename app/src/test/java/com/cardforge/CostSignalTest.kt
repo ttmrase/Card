@@ -43,11 +43,14 @@ class CostSignalTest {
         val buried = testCard("墓地の兵", CardKind.MONSTER)
         me.graveyard.add(buried)
         me.deck.add(testCard("山札", CardKind.MONSTER))
-        assertTrue("activatable before paying", engine.activatableCards(me).any { it === spell })
+        // Review b5 (F5-2): the list reads the life cost after the first cost, as the payment does, so this card is no
+        // longer offered (before, it was listed and then refused). The payment is forced here through the clause entry,
+        // which does not ask the list, to keep the rollback itself under test.
+        assertFalse("not listed: the life cost is read after the first cost", engine.activatableCards(me).any { it === spell })
         state.signals.clear()
         val countBefore = state.signalCount
 
-        val done = engine.activateCard(spell, me)
+        val done = engine.activateClauseForTest(spell, 0, me)
 
         assertFalse(done)
         assertTrue("the board is rolled back", me.graveyard.any { it === buried })

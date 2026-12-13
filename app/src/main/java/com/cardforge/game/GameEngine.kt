@@ -286,6 +286,8 @@ class GameEngine(
         vararg cards: CardInstance?,
         shown: List<CardInstance?> = emptyList()
     ) {
+        // 見積もりの「もしも」の盤面で動かしたカード（トークンが取り除かれた、など）は、本当には起きていない。
+        if (estimateDepth > 0) return
         logCount++
         state.addLog(message, kind, actor?.index, cards.filterNotNull(), shown.filterNotNull())
     }
@@ -770,15 +772,11 @@ class GameEngine(
         if (loc.zone == ZoneType.GRAVEYARD || loc.zone == ZoneType.BANISHED) return
         val wasOnField = loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE
 
-        if (wasOnField) {
-            val kind =
-                if (byBattle) ProtectionKind.BATTLE_DESTRUCTION
-                else ProtectionKind.EFFECT_DESTRUCTION
-            if (hasProtection(inst, kind)) {
-                // 場に残ったままなので、裏側のカードなら名前は伏せる。
-                log("${logName(inst)}は${kind.label}。", LogKind.RULE, null, inst)
-                return
-            }
+        if (survivesDestruction(inst, byBattle)) {
+            // 場に残ったままなので、裏側のカードなら名前は伏せる。
+            val kind = if (byBattle) ProtectionKind.BATTLE_DESTRUCTION else ProtectionKind.EFFECT_DESTRUCTION
+            log("${logName(inst)}は${kind.label}。", LogKind.RULE, null, inst)
+            return
         }
 
         val hidden = isHidden(inst)
@@ -797,6 +795,50 @@ class GameEngine(
         if (!wasOnField && moved.isEmpty()) return
         val events = listOf(GameEvent(GameEventType.DESTROYED, loc.player.index, inst, cardHidden = hidden, from = loc.zone)) + moved
         emit(*events.map { it.copy(cause = cause, causePlayer = by, sourceCard = from) }.toTypedArray())
+    }
+
+    /** 破壊しようとしても場に残るか（場のカードの「破壊されない」耐性）。見積もり（[estimateStep]）も同じ決まりで見る。 */
+    private fun survivesDestruction(inst: CardInstance, byBattle: Boolean): Boolean {
+        val zone = locate(inst)?.zone
+        if (zone != ZoneType.MONSTER_ZONE && zone != ZoneType.SPELL_TRAP_ZONE) return false
+        return hasProtection(inst, if (byBattle) ProtectionKind.BATTLE_DESTRUCTION else ProtectionKind.EFFECT_DESTRUCTION)
+    }
+
+    /**
+     * [target] を [destination] のモンスターゾーン [zone] に出す（特殊召喚の、カードを置くところだけ）。元の場所を返す。
+     * 表示形式は呼ぶ側が決める。効果の処理（[applyAction]・[runMaterialSummon]）も見積もり（[estimateStep]）もここで置く。
+     */
+    private fun putIntoMonsterZone(
+        target: CardInstance,
+        destination: PlayerState,
+        zone: Int,
+        source: CardInstance?
+    ): CardLocation? {
+        val from = removeFromCurrent(target)
+        resetInstance(target)
+        destination.monsterZones[zone] = target
+        target.summonedOnTurn = state.turn
+        // 「このカードの効果によって特殊召喚された」の判定に使う。
+        target.summonedByUid = source?.uid
+        return from
+    }
+
+    /**
+     * [target] を [controller] の魔法・罠ゾーン [zone] に置く（セット・表側で置く、の置くところだけ）。元の領域を返す。
+     * 表側で置いたカードは、まだ発動していない（[CardInstance.placedFaceUpOnTurn]）。
+     */
+    private fun putIntoSpellTrapZone(
+        target: CardInstance,
+        controller: PlayerState,
+        zone: Int,
+        faceDown: Boolean
+    ): ZoneType? {
+        val origin = removeFromCurrent(target)?.zone
+        resetInstance(target)
+        controller.spellTrapZones[zone] = target
+        target.faceDown = faceDown
+        if (faceDown) target.setOnTurn = state.turn else target.placedFaceUpOnTurn = state.turn
+        return origin
     }
 
     /**
@@ -1620,9 +1662,11 @@ class GameEngine(
         controller: PlayerState,
         excluding: CardInstance?
     ): Boolean {
-        val steps = costSteps(costs, controller, excluding) ?: return false
         // 出すモンスターを仮に決めて見積もっているなら、それはコストに使えない。
-        return costsFeasible(steps, controller.life, reserved = listOfNotNull(levelContext))
+        val reserved = listOfNotNull(levelContext)
+        // 1つだけなら、いまの盤面で読めばよい（後に読むコストが無い）。2つ以上は、前のコストを払った「もしも」の盤面で次を読む。
+        if (costs.size <= 1) return simulateCosts(costs, controller, excluding, reserved, move = false)
+        return estimating { whatIf { simulateCosts(costs, controller, excluding, reserved) } }
     }
 
     // -----------------------------------------------------------------------
@@ -1633,6 +1677,11 @@ class GameEngine(
     // 「手札を1枚捨て、さらに手札を2枚捨てる」を、手札1枚ずつではなく合わせて数える。
     // 1つずつ別々に数えると、発動できる扱いなのに途中で払えなくなり、
     // 取り消せない選択で足りない枚数を求めることになる（画面が先へ進めなくなる）。
+    //
+    // 見積もりは「もしも」の盤面（[whatIf]）で、払うとき（[payCostsInner]）と同じ順に払い、カードは払うときと同じ関数
+    // （[moveForCost]）で動かす（[simulateCosts]）。後のコストの量（「墓地のカードの数×1000」）と候補は、前のコストを払った
+    // 盤面で読む。払う前の盤面で全部の量を読んでいたので、「1枚捨て、墓地の数×1000のライフを払う」が一覧に出て、払う
+    // ときに断られていた（レビュー b5 の F5-2）。
 
     /** コストを、盤面から何を取るかの手順に直したもの。 */
     private sealed interface CostStep {
@@ -1640,6 +1689,7 @@ class GameEngine(
          * カードを取る。[need] 枚に満たなければ払えない。
          * [all] なら候補を全部、[inOrder] なら並びの先頭から（デッキの上から）取る。
          * [upTo]（「〜まで」）なら、選ぶものは1枚以上（候補が無ければ0枚）。
+         * 取ったカードは [destination] へ行く（[keeps] のときは動かない）。
          */
         class Cards(
             val pool: List<CardInstance>,
@@ -1651,7 +1701,8 @@ class GameEngine(
             /** 「〜まで」の上限。 */
             val count: Int = need,
             /** 見せるだけで、カードは取らない（後の手順でも使える）。 */
-            val keeps: Boolean = false
+            val keeps: Boolean = false,
+            val destination: MoveDestination = MoveDestination.GRAVEYARD
         ) : CostStep
 
         class Life(val amount: Int) : CostStep
@@ -1659,17 +1710,10 @@ class GameEngine(
         class Counters(val cards: List<CardInstance>, val key: String, val amount: Int) : CostStep
     }
 
-    /** いまの盤面で、[costs] を手順に直す。払えないことが決まっているなら null。 */
-    private fun costSteps(
-        costs: List<Cost>,
-        controller: PlayerState,
-        excluding: CardInstance?
-    ): List<CostStep>? = costs.map { costStep(it, controller, excluding) ?: return null }
-        .filter { it !== NO_STEP }
-
     /** 何も取らないコスト（見せるだけ、など）。 */
     private val NO_STEP: CostStep = CostStep.Life(0)
 
+    /** いまの盤面で、コスト [cost] を手順に直す。払えないことが決まっているなら null。 */
     private fun costStep(cost: Cost, controller: PlayerState, excluding: CardInstance?): CostStep? =
         when (cost) {
             is PayLifeCost ->
@@ -1682,11 +1726,15 @@ class GameEngine(
                 resolveValue(cost.countSpec, controller, excluding).coerceAtLeast(0)
             )
 
-            is BanishFromGraveCost -> CostStep.Cards(banishPool(cost, controller), cost.count)
+            is BanishFromGraveCost ->
+                CostStep.Cards(banishPool(cost, controller), cost.count, destination = MoveDestination.BANISHED)
 
             is MillCost -> CostStep.Cards(controller.deck.toList(), cost.count, inOrder = true)
 
-            is DiscardSelfCost -> if (excluding == null) null else CostStep.Cards(listOf(excluding), 1)
+            is DiscardSelfCost -> if (excluding == null) null else CostStep.Cards(
+                listOf(excluding), 1,
+                destination = if (cost.banish) MoveDestination.BANISHED else MoveDestination.GRAVEYARD
+            )
 
             is MoveCost -> {
                 val needed = effectiveCount(cost.scope, controller, excluding)
@@ -1696,15 +1744,17 @@ class GameEngine(
                     cost.scope.selfOnly -> null
                     needed <= 0 -> NO_STEP
                     cost.scope.selection == SelectionMode.ALL ->
-                        CostStep.Cards(pool, if (cost.scope.upTo) 0 else 1, all = true)
+                        CostStep.Cards(pool, if (cost.scope.upTo) 0 else 1, all = true, destination = cost.destination)
 
                     cost.scope.upTo -> CostStep.Cards(
                         pool, 0, upTo = true,
-                        random = cost.scope.selection == SelectionMode.RANDOM, count = needed
+                        random = cost.scope.selection == SelectionMode.RANDOM, count = needed,
+                        destination = cost.destination
                     )
 
                     else -> CostStep.Cards(
-                        pool, needed, random = cost.scope.selection == SelectionMode.RANDOM
+                        pool, needed, random = cost.scope.selection == SelectionMode.RANDOM,
+                        destination = cost.destination
                     )
                 }
             }
@@ -1743,68 +1793,49 @@ class GameEngine(
         candidates(cost.scope, controller, excluding).filter { it !== excluding }
 
     /**
-     * [steps] を順に払えるか。前の手順で取ったカードは、後の手順では使えない。
+     * [costs] を書いてある順に払えるか。1つずつ、いまの盤面で量と候補を読み（[costStep]）、払う。[move] なら払った分を盤面に
+     * 映す（カードを [moveForCost] で動かし、ライフとカウンターを減らす）ので、呼ぶ側が「もしも」の盤面（[whatIf]）に入れて
+     * おくこと。後のコストの量と候補は、前のコストを払った盤面で読む（[payCostsInner] と同じ）。[move] が false なのは、
+     * コストが1つだけのとき（後に読むものが無い）。
      *
-     * 自分で選ぶカードは「後の手順でも使えるカード」をなるべく残すように取って見積もる。
-     * [reserved] は最初から使えないカード（特殊召喚するために選んであるモンスター）、
-     * [life] はいまのライフ。
+     * 自分で選ぶカードは「後のコストでも使えるカード」をなるべく残すように取る（[pickForStep]）。
+     * [reserved] は最初から使えないカード（特殊召喚するために選んであるモンスター）。
      */
-    private fun costsFeasible(
-        steps: List<CostStep>,
-        life: Int,
-        reserved: Collection<CardInstance> = emptyList()
+    private fun simulateCosts(
+        costs: List<Cost>,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        reserved: List<CardInstance>,
+        move: Boolean = true,
+        /** 後の効果の手順が使うカード（[wantedByEffect]）。選べるなら、コストではこれを取らない。 */
+        wanted: Set<CardInstance> = emptySet()
     ): Boolean {
-        val used = java.util.IdentityHashMap<CardInstance, Boolean>()
-        reserved.forEach { used[it] = true }
-        val reservedSet = java.util.IdentityHashMap<CardInstance, Boolean>()
-        reserved.forEach { reservedSet[it] = true }
-        val countersTaken = java.util.IdentityHashMap<CardInstance, MutableMap<String, Int>>()
-        fun countersLeft(card: CardInstance, key: String) =
-            card.counterCount(key) - (countersTaken[card]?.get(key) ?: 0)
-
-        var lifeLeft = life
-        for ((position, step) in steps.withIndex()) {
+        for ((position, cost) in costs.withIndex()) {
+            val step = costStep(cost, controller, excluding) ?: return false
+            if (step === NO_STEP) continue
+            val later = costs.subList(position + 1, costs.size)
             when (step) {
                 is CostStep.Life -> {
                     if (step.amount == 0) continue
-                    if (lifeLeft <= step.amount) return false
-                    lifeLeft -= step.amount
+                    if (controller.life <= step.amount) return false
+                    if (move) controller.life -= step.amount
                 }
 
                 is CostStep.Cards -> {
-                    if (step.inOrder) {
-                        // デッキの上から、選ばずに取る。前の手順で取ったカードはもうデッキに無いので飛ばす。
-                        // 特殊召喚するために選んであるモンスターはデッキに残っているので、上から取る分に入っていれば
-                        // 一緒に墓地へ送ってしまう。それは払えないものとして見積もる（出すモンスターを選び直させる）。
-                        val top = step.pool.filter { !used.containsKey(it) || reservedSet.containsKey(it) }.take(step.need)
-                        if (top.size < step.need || top.any { reservedSet.containsKey(it) }) return false
-                        top.forEach { used[it] = true }
-                        continue
-                    }
-                    val avail = step.pool.filter { !used.containsKey(it) }
-                    if (avail.size < step.need) return false
-                    if (step.keeps) continue
-                    val take = when {
-                        step.all -> avail.size
-                        step.upTo -> if (step.random) minOf(step.count, avail.size) else minOf(1, avail.size)
-                        else -> step.need
-                    }
-                    val later = steps.drop(position + 1)
-                    val picked = if (step.all) avail.take(take)
-                    else avail.sortedBy { card -> demandOf(card, later) }.take(take)
-                    picked.forEach { used[it] = true }
+                    val picked = pickForStep(step, controller, excluding, reserved, later, wanted) ?: return false
+                    if (move && picked.isNotEmpty()) estimateMove { picked.forEach { moveForCost(it, step.destination) } }
                 }
 
                 is CostStep.Counters -> {
                     var left = step.amount
                     for (card in step.cards) {
                         if (left <= 0) break
-                        if (used.containsKey(card)) continue
-                        val have = countersLeft(card, step.key)
+                        val have = card.counterCount(step.key)
                         if (have <= 0) continue
                         val take = minOf(have, left)
-                        val taken = countersTaken.getOrPut(card) { mutableMapOf() }
-                        taken[step.key] = (taken[step.key] ?: 0) + take
+                        if (move) {
+                            if (have == take) card.counters.remove(step.key) else card.counters[step.key] = have - take
+                        }
                         left -= take
                     }
                     if (left > 0) return false
@@ -1812,6 +1843,45 @@ class GameEngine(
             }
         }
         return true
+    }
+
+    /**
+     * カードを取るコスト [step] で取るカード。足りなければ null。見せるだけ（[CostStep.Cards.keeps]）なら空。
+     * デッキの上から取るなら上から、選ぶなら、後のコスト（[later]）が使いたがらないカード、効果の手順が使わないカード
+     * （[wanted] に無いもの。手札から特殊召喚するモンスターを、手札を捨てるコストで捨てない）、自分のデッキ・手札に無いカード
+     * （後の効果のドロー・捨てる分を残す）から取る。プレイヤーもそう選べる。
+     */
+    private fun pickForStep(
+        step: CostStep.Cards,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        reserved: List<CardInstance>,
+        later: List<Cost>,
+        wanted: Set<CardInstance> = emptySet()
+    ): List<CardInstance>? {
+        if (step.inOrder) {
+            // デッキの上から、選ばずに取る。特殊召喚するために選んであるモンスターが上から取る分に入っていれば、一緒に
+            // 墓地へ送ってしまう。それは払えないものとして見積もる（出すモンスターを選び直させる）。
+            val top = step.pool.take(step.need)
+            if (top.size < step.need || top.any { c -> reserved.any { it === c } }) return null
+            return top
+        }
+        val avail = step.pool.filter { c -> reserved.none { it === c } }
+        if (avail.size < step.need) return null
+        if (step.keeps) return emptyList()
+        val take = when {
+            step.all -> avail.size
+            step.upTo -> if (step.random) minOf(step.count, avail.size) else minOf(1, avail.size)
+            else -> step.need
+        }
+        if (step.all) return avail.take(take)
+        val laterSteps = later.mapNotNull { costStep(it, controller, excluding) }.filter { it !== NO_STEP }
+        fun kept(card: CardInstance) = when (locate(card)?.takeIf { it.player === controller }?.zone) {
+            ZoneType.DECK -> 2
+            ZoneType.HAND -> 1
+            else -> 0
+        }
+        return avail.sortedWith(compareBy({ demandOf(it, laterSteps) }, { if (it in wanted) 1 else 0 }, { kept(it) })).take(take)
     }
 
     /** [card] を、後の手順のいくつが使いたがっているか。少ないものから先に取る。 */
@@ -2037,7 +2107,7 @@ class GameEngine(
                         val pick = pickCostCards(
                             controller, "コスト：捨てる手札を${cost.count}枚選択",
                             discardPool(cost, controller, excluding), cost.count, cost.count,
-                            later, excluding, reserved, info()
+                            later, excluding, reserved, info(), MoveDestination.GRAVEYARD
                         )
                     ) {
                         is CostPick.Picked -> pick.cards
@@ -2056,7 +2126,7 @@ class GameEngine(
                             val pick = pickCostCards(
                                 controller, "コスト：リリースするモンスターを${need}体選択",
                                 tributePool(cost, controller, excluding), need, need,
-                                later, excluding, reserved, info()
+                                later, excluding, reserved, info(), MoveDestination.GRAVEYARD
                             )
                         ) {
                             is CostPick.Picked -> pick.cards
@@ -2074,7 +2144,7 @@ class GameEngine(
                         val pick = pickCostCards(
                             controller, "コスト：墓地から除外するカードを${cost.count}枚選択",
                             banishPool(cost, controller), cost.count, cost.count,
-                            later, excluding, reserved, info()
+                            later, excluding, reserved, info(), MoveDestination.BANISHED
                         )
                     ) {
                         is CostPick.Picked -> pick.cards
@@ -2109,7 +2179,7 @@ class GameEngine(
 
                             scope.selection == SelectionMode.RANDOM -> {
                                 val want = if (scope.upTo) minOf(needed, pool.size) else needed
-                                randomCostCards(pool, want, later, controller, excluding, reserved)
+                                randomCostCards(pool, want, later, controller, excluding, reserved, cost.destination)
                                     ?: return CostOutcome.FAILED
                             }
 
@@ -2123,7 +2193,7 @@ class GameEngine(
                                 when (
                                     val pick = pickCostCards(
                                         controller, "コスト：${cost.destination.label}カードを${many}選択",
-                                        pool, least, needed, later, excluding, reserved, info()
+                                        pool, least, needed, later, excluding, reserved, info(), cost.destination
                                     )
                                 ) {
                                     is CostPick.Picked -> pick.cards
@@ -2221,15 +2291,14 @@ class GameEngine(
         later: List<Cost>,
         excluding: CardInstance?,
         reserved: List<CardInstance>,
-        info: PromptInfo
+        info: PromptInfo,
+        /** 取ったカードの行き先。後のコストは、これを動かしたあとの盤面で読む。 */
+        destination: MoveDestination
     ): CostPick {
         val open = pool.filter { card -> reserved.none { it === card } }
-        val laterSteps = costSteps(later, controller, excluding) ?: return CostPick.Short
-        fun restFine(taken: List<CardInstance>, stillNeeded: Int): Boolean {
-            val rest = if (stillNeeded > 0) listOf<CostStep>(CostStep.Cards(open, stillNeeded)) + laterSteps
-            else laterSteps
-            return costsFeasible(rest, controller.life, reserved + taken)
-        }
+        /** [taken] を取り、さらに [open] から [stillNeeded] 枚を取ったら、後のコストを払えるか（「もしも」の盤面で見る）。 */
+        fun restFine(taken: List<CardInstance>, stillNeeded: Int): Boolean =
+            restPayable(taken, open, stillNeeded, destination, later, controller, excluding, reserved)
 
         val safe = open.filter { restFine(listOf(it), min - 1) }
         if (safe.size < min) return CostPick.Short
@@ -2252,16 +2321,43 @@ class GameEngine(
         later: List<Cost>,
         controller: PlayerState,
         excluding: CardInstance?,
-        reserved: List<CardInstance>
+        reserved: List<CardInstance>,
+        destination: MoveDestination
     ): List<CardInstance>? {
-        val laterSteps = costSteps(later, controller, excluding) ?: return null
+        val open = pool.filter { card -> reserved.none { it === card } }
         val picked = mutableListOf<CardInstance>()
         for (card in pool.shuffled(random)) {
             if (picked.size >= want) break
-            val rest = listOf<CostStep>(CostStep.Cards(pool, want - picked.size - 1)) + laterSteps
-            if (costsFeasible(rest, controller.life, reserved + picked + card)) picked += card
+            if (restPayable(picked + card, open, want - picked.size - 1, destination, later, controller, excluding, reserved)) {
+                picked += card
+            }
         }
         return picked.takeIf { it.size >= want }
+    }
+
+    /**
+     * 払っている最中のコストで [taken] を [destination] へ動かし、さらに [open] の残りから [stillNeeded] 枚を動かしたら、
+     * 後のコスト [later] を払えるか。「もしも」の盤面で、後のコストの量と候補を、動かしたあとの盤面で読む（[simulateCosts]）。
+     */
+    private fun restPayable(
+        taken: List<CardInstance>,
+        open: List<CardInstance>,
+        stillNeeded: Int,
+        destination: MoveDestination,
+        later: List<Cost>,
+        controller: PlayerState,
+        excluding: CardInstance?,
+        reserved: List<CardInstance>
+    ): Boolean = estimating {
+        whatIf {
+            estimateMove { taken.forEach { moveForCost(it, destination) } }
+            if (stillNeeded > 0) {
+                val rest = CostStep.Cards(open.filter { c -> taken.none { it === c } }, stillNeeded, destination = destination)
+                val more = pickForStep(rest, controller, excluding, reserved, later) ?: return@whatIf false
+                estimateMove { more.forEach { moveForCost(it, destination) } }
+            }
+            simulateCosts(later, controller, excluding, reserved)
+        }
     }
 
     /** 見せた結果。 */
@@ -2481,16 +2577,24 @@ class GameEngine(
                 finish(state.opponentOf(player).index, "${player.name}のデッキが尽きた", DuelEndReason.DECK_OUT, player.index)
                 return
             }
-            val card = player.deck.removeAt(0)
-            // デッキで見せていたカードも、手札に入れば相手からは見えない（見せたのは「その領域にある限り」）。
-            card.revealedUntilTurn = -1
-            card.timesMoved++
-            if (card.ownerIndex !in state.players.indices) card.ownerIndex = player.index
-            player.hand.add(card)
-            drawn += card
+            drawn += takeTopToHand(player)
         }
         log("${player.name}はカードを${count}枚ドローした。", LogKind.DRAW, player, *drawn.toTypedArray())
         emit(GameEvent(GameEventType.CARD_DRAWN, player.index, amount = count, cards = drawn))
+    }
+
+    /**
+     * デッキの上から1枚を手札に加える（ドローの、カードを動かすところだけ）。デッキが空でないときに呼ぶ。
+     * 見積もり（[estimateStep]）も同じ関数で引く。
+     */
+    private fun takeTopToHand(player: PlayerState): CardInstance {
+        val card = player.deck.removeAt(0)
+        // デッキで見せていたカードも、手札に入れば相手からは見えない（見せたのは「その領域にある限り」）。
+        card.revealedUntilTurn = -1
+        card.timesMoved++
+        if (card.ownerIndex !in state.players.indices) card.ownerIndex = player.index
+        player.hand.add(card)
+        return card
     }
 
     /**
@@ -2644,13 +2748,8 @@ class GameEngine(
                         choices[picked.coerceIn(choices.indices)]
                     }
                     if (state.finished) break
-                    val from = removeFromCurrent(target)
-                    resetInstance(target)
-                    destination.monsterZones[zone] = target
+                    val from = putIntoMonsterZone(target, destination, zone, source)
                     applyPosition(target, position)
-                    target.summonedOnTurn = state.turn
-                    // 「このカードの効果によって特殊召喚された」の判定に使う。
-                    target.summonedByUid = source?.uid
                     summoned += target
                     // 裏側で出したモンスターの名前は、相手にも見えるログには書かない。
                     log(
@@ -3485,8 +3584,8 @@ class GameEngine(
     /**
      * その効果を、書いてある順に最後まで処理できるか。
      *
-     * 途中で対象が足りなくなる効果は発動できない。前の処理でカードが
-     * 動くぶんは差し引いて数える。
+     * 途中で対象が足りなくなる効果は発動できない。[costs] は、その前に払うコスト。前のコスト・手順が動かすカードは、
+     * 実際に動かした「もしも」の盤面で数える（[estimateResolution]）。
      */
     fun canResolveActions(
         clause: EffectClause,
@@ -3494,55 +3593,7 @@ class GameEngine(
         source: CardInstance?,
         /** その発動で先に払うコスト。リリースなどで空くモンスターゾーンを数えるのに使う。 */
         costs: List<Cost> = emptyList()
-    ): Boolean = query { canResolveClausesNow(listOf(clause), controller, source, costs) }
-
-    /**
-     * 効果 [clauses] を、この順に続けて最後まで処理できるか（前の効果が引いた・捨てた・動かした分は、後の効果に残らない）。
-     * [costs] は、それらの前に払うコスト全部。
-     */
-    private fun canResolveClausesNow(
-        clauses: List<EffectClause>,
-        controller: PlayerState,
-        source: CardInstance?,
-        costs: List<Cost>
-    ): Boolean {
-        val consumed = mutableListOf<CardInstance>()
-        val tally = resolveTally(controller, source, costs)
-        for (clause in clauses) {
-            if (!canResolveActionList(
-                    clause.actions, controller, source, consumed,
-                    clause.optionalSteps, clause.linkedSteps, tally
-                )
-            ) {
-                return false
-            }
-            if (clause.branches.isEmpty()) continue
-
-            // 場合分けは、いま当てはまるものを、処理するとおりに見る（[runClauseInner]）。「最初に当てはまるもの」はその1つ、
-            // 「当てはまるものを全て」は全部を順に、「1つ選ぶ」は処理しきれるものが1つあればよい。どれか1つで足りるとして
-            // いたので、「当てはまるものを全て」の中の「相手は1枚ドローする」が、相手のデッキが空でも通り、相手が負けていた
-            // （生成したカードの自己対戦、種 41260003）。場合分けが使う分は、後の効果の見積もりから差し引かない。
-            val matching = clause.branches.filter { branch ->
-                branch.actions.isNotEmpty() && conditionsMet(branch.conditions, controller, source)
-            }
-            fun resolvable(branch: EffectBranch, t: ResolveTally, used: MutableList<CardInstance>) =
-                canResolveActionList(branch.actions, controller, source, used, branch.optionalSteps, branch.linkedSteps, t)
-            val branchesOk = when (clause.branchMode) {
-                BranchMode.FIRST_MATCH ->
-                    matching.firstOrNull()?.let { resolvable(it, tally.copy(), consumed.toMutableList()) } ?: false
-
-                BranchMode.ALL_MATCHING -> matching.isNotEmpty() && run {
-                    val t = tally.copy()
-                    val used = consumed.toMutableList()
-                    matching.all { resolvable(it, t, used) }
-                }
-
-                BranchMode.CHOOSE -> matching.any { resolvable(it, tally.copy(), consumed.toMutableList()) }
-            }
-            if (!branchesOk) return false
-        }
-        return true
-    }
+    ): Boolean = query { estimateResolution(costs, listOf(EstimateUnit(clause)), controller, source) }
 
     /**
      * 魔法・罠の効果番号 [index] を発動することが、そのままカードの発動になるか（[activateClauseInner] と同じ決まり）。
@@ -3558,8 +3609,8 @@ class GameEngine(
 
     /**
      * 効果番号 [index] を発動して、最後まで処理できるか。その発動がカードの発動になる（[asCard]：[activatesCard]）なら、
-     * 先に処理する【発動時】の効果も、その順に数える。番号の効果だけを見ていたので、【発動時】の「2枚ドローする」が
-     * デッキ1枚のまま②の発動で通り、そのプレイヤーが負けていた（カードの発動だけなら断られるのに）。
+     * 先に処理する【発動時】の効果も、処理する順（[activateClauseInner]）に見る。番号の効果だけを見ていたので、【発動時】の
+     * 「2枚ドローする」がデッキ1枚のまま②の発動で通り、そのプレイヤーが負けていた（カードの発動だけなら断られるのに）。
      */
     private fun canResolveClauseActivation(
         inst: CardInstance,
@@ -3569,129 +3620,476 @@ class GameEngine(
         asCard: Boolean
     ): Boolean {
         val onActivation = if (asCard) effect.onActivationClauses().filter { it != index } else emptyList()
-        val clauses = onActivation.map { effect.clauses[it] } + effect.clauses[index]
-        val costs = effect.costsFor(index) + onActivation.flatMap { effect.clauses[it].costs }
-        return query { canResolveClausesNow(clauses, controller, inst, costs) }
+        val units = onActivation.map { onActivationUnit(effect, it) } + EstimateUnit(effect.clauses[index])
+        return query { estimateResolution(effect.costsFor(index), units, controller, inst) }
     }
 
     /** カードの発動（[canActivateCardItselfNow]）で、【発動時】の効果を全部、順に最後まで処理できるか。 */
     private fun canResolveOnActivation(inst: CardInstance, effect: EffectText, controller: PlayerState): Boolean {
         val onActivation = effect.onActivationClauses()
         if (onActivation.isEmpty()) return true
-        val costs = effect.costs + onActivation.flatMap { effect.clauses[it].costs }
-        return query { canResolveClausesNow(onActivation.map { effect.clauses[it] }, controller, inst, costs) }
+        return query { estimateResolution(effect.costs, onActivation.map { onActivationUnit(effect, it) }, controller, inst) }
     }
 
-    /**
-     * 「最後まで処理できるか」の見積もりで数える、プレイヤーごとの残り（デッキ・手札の枚数、空いているモンスターゾーン・
-     * 魔法・罠ゾーンの数）。前の手順が使った分・空けた分を差し引き・足して、後の手順を見る。
-     */
-    private class ResolveTally(
-        val deck: IntArray,
-        val hand: IntArray,
-        val monsterZones: IntArray,
-        val spellZones: IntArray
-    ) {
-        fun copy() = ResolveTally(deck.copyOf(), hand.copyOf(), monsterZones.copyOf(), spellZones.copyOf())
-    }
+    // -----------------------------------------------------------------------
+    // 「最後まで処理できるか」の見積もり
+    //
+    // 見積もりは、払う・処理するときと同じ関数でカードを動かした「もしも」の盤面（[whatIf]）で行う。コストは書いてある順に
+    // 払い（[simulateCosts]）、効果の手順は1つずつ動かして（[estimateStep]）、後のコストの量・後の手順の数・場合分けの
+    // 【条件】は、前のコスト・手順を済ませた盤面で読む。カードの行き先（トークンは消える・持ち主の手札やデッキへ・
+    // 「墓地へ送られる代わりに」）も、動かす関数（[moveForCost]・[putIntoMonsterZone]・[putIntoSpellTrapZone]・
+    // [takeTopToHand]）が決める。それまでは、デッキ・手札・空きの数だけを別に数えるもう1つの決まり（ResolveTally）が
+    // 手順ごとに書かれていて、実際の処理と食い違っていた：「カードを発動する」で発動したカードがデッキ・手札から出ることと、
+    // そのカードの効果のドロー、儀式召喚でデッキ・手札から出るモンスター、デッキに戻すトークン（実際には消える）を数えず、
+    // 発動できる一覧に出たあとでデッキを引き切って負けていた（レビュー b5 の F5-1）。コストの量・手順の数・場合分けの
+    // 【条件】は払う前・処理する前の盤面で読んでいて、「1枚捨て、墓地の数×1000のライフを払う」が一覧に出て断られ、
+    // 「除外して、除外されている数だけドロー」で負けていた（F5-2）。特殊召喚したモンスターを後の手順が数えられず、
+    // 「特殊召喚し、その攻撃力を上げる」は決して発動できなかった（b9 の依頼）。
+    //
+    // 選ぶのがプレイヤーの手順は、発動を断りすぎないように選んで見る：「〜できる」の手順はしない、「〜まで」は選ばない、
+    // 「1つ選ぶ」場合分け・発動させたカードの効果の選び方・儀式召喚で出すモンスターは、どれか1つで最後まで処理できればよい。
+    // 誘発した効果と相手の応答は見込まない（それで後からデッキが尽きるのは、相手か自分の誘発のせいで、これまでと同じ）。
+    // -----------------------------------------------------------------------
 
     /**
-     * いまの盤面の残りから、[costs] を払ったあとの残りを見積もる。場を離れるカード（リリース・自分自身を送る）の分だけ
-     * 空きを多く数え、デッキ・手札を使うコスト（デッキの上から送る・手札を捨てる・手札で発動したカード自身を送る・
-     * デッキや手札のカードを動かす）の分だけ、デッキ・手札を少なく数える。デッキ・手札を数えていなかったので、
-     * 「デッキの上から2枚墓地へ送って発動：2枚ドロー」がデッキ3枚で発動でき、払ったあとのドローで負けていた。
-     * 選び方で変わる分は、発動を断りすぎないように見積もる（使う分は少なめ、空く・戻る分は多め）。
+     * 見積もる効果の1つ。【発動時】の効果のように、処理する時にその効果だけの【条件】（[conditions]）とコスト（[costs]）を
+     * 見て、満たせなければ飛ばすもの（[runOnActivationClauses]）は [skippable]。
      */
-    private fun resolveTally(controller: PlayerState, source: CardInstance?, costs: List<Cost>): ResolveTally {
-        val tally = ResolveTally(
-            IntArray(state.players.size) { state.players[it].deck.size },
-            IntArray(state.players.size) { state.players[it].hand.size },
-            IntArray(state.players.size) { state.players[it].freeMonsterZones().size },
-            IntArray(state.players.size) { state.players[it].freeSpellTrapZones().size }
-        )
-        val me = controller.index
-        val sourceZone = source?.let { locate(it) }?.takeIf { it.player === controller }?.zone
-        /** 発動するカード自身が、いまの場所から離れる。 */
-        fun sourceLeaves() = when (sourceZone) {
-            ZoneType.MONSTER_ZONE -> tally.monsterZones[me]++
-            ZoneType.SPELL_TRAP_ZONE -> tally.spellZones[me]++
-            ZoneType.HAND -> tally.hand[me]--
-            ZoneType.DECK -> tally.deck[me]--
-            else -> Unit
+    private class EstimateUnit(
+        val clause: EffectClause,
+        val skippable: Boolean = false,
+        val conditions: List<Condition> = emptyList(),
+        val costs: List<Cost> = emptyList()
+    )
+
+    /** カードの発動で処理する【発動時】の効果 [index]（[runOnActivationClauses] と同じ【条件】とコスト）。 */
+    private fun onActivationUnit(effect: EffectText, index: Int) = EstimateUnit(
+        effect.clauses[index], skippable = true,
+        conditions = effect.conditionsFor(index).drop(effect.conditions.size),
+        costs = effect.clauses[index].costs
+    )
+
+    /** いま見積もりの「もしも」の盤面でカードを動かしている最中（[log] を書かない）。 */
+    private var estimateDepth = 0
+
+    /** 見積もりで、「カードを発動する」が発動させるカードの効果を見ている深さ（[estimateActivatedCard]）。 */
+    private var nestedEstimateDepth = 0
+
+    private inline fun <R> estimating(block: () -> R): R {
+        estimateDepth++
+        try {
+            return block()
+        } finally {
+            estimateDepth--
         }
-        for (cost in costs) {
-            when (cost) {
-                is TributeCost -> tally.monsterZones[me] += resolveValue(cost.countSpec, controller, source).coerceAtLeast(0)
-                is DiscardSelfCost -> sourceLeaves()
-                is DiscardCost -> tally.hand[me] -= cost.count.coerceAtLeast(0)
-                is MillCost -> tally.deck[me] -= cost.count.coerceAtLeast(0)
-                is MoveCost -> {
-                    val scope = cost.scope
-                    if (scope.selfOnly) {
-                        sourceLeaves()
-                    } else {
-                        if (scope.who != PlayerRef.OPPONENT) {
-                            // 自分の場のカードを動かすコストは、どちらのゾーンが空くかは選び方次第。多めに見積もる。
-                            val n = effectiveCount(scope, controller, source)
-                            val zones = scope.zoneList
-                            if (ZoneType.FIELD in zones || ZoneType.MONSTER_ZONE in zones) tally.monsterZones[me] += n
-                            if (ZoneType.FIELD in zones || ZoneType.SPELL_TRAP_ZONE in zones) tally.spellZones[me] += n
-                        }
-                        moveCostTally(cost, controller, source, tally)
+    }
+
+    /** 見積もりの盤面でカードを動かす。動かしたら、覚えたカードの場所と永続効果を捨てる。 */
+    private inline fun estimateMove(block: () -> Unit) {
+        block()
+        forgetQueryMemo()
+    }
+
+    /** コスト [costs] を払い、[units] を順に処理したら、最後まで処理できるか（「もしも」の盤面で見る）。 */
+    private fun estimateResolution(
+        costs: List<Cost>,
+        units: List<EstimateUnit>,
+        controller: PlayerState,
+        source: CardInstance?
+    ): Boolean = estimating {
+        // 払うコストが無く、手順が1つだけの効果（多くのカード）は、動かさずに確かめるだけでよい。
+        val single = units.singleOrNull()?.takeIf { costs.isEmpty() && !it.skippable && it.clause.branches.isEmpty() }?.clause
+        val only = single?.actions?.singleOrNull()
+        if (single != null && only != null && only !is ActivateCardAction && only !is MaterialSummonAction) {
+            if (optionalPositions(1, single.optionalSteps, single.linkedSteps).isNotEmpty()) return@estimating true
+            return@estimating estimateStep(only, 0, controller, source, move = false) != null
+        }
+        whatIf {
+            val wanted = if (costs.isEmpty()) emptySet() else wantedByEffect(units, controller, source)
+            // 出すモンスターを仮に決めて見積もっているなら、それはコストに使えない（[canPayCostsPlain] と同じ）。
+            simulateCosts(costs, controller, source, listOfNotNull(levelContext), wanted = wanted) &&
+                estimateUnits(units, 0, controller, source) { true }
+        }
+    }
+
+    /**
+     * 効果 [units] の手順が対象にできるカード（払う前の盤面で）。コストの見積もりでは、選べるならこれを取らない：払うとき、
+     * 特殊召喚するモンスターを先に選び（[payCostsShown]）、プレイヤーも、これから使うカードをコストにはしない。
+     */
+    private fun wantedByEffect(units: List<EstimateUnit>, controller: PlayerState, source: CardInstance?): Set<CardInstance> {
+        val wanted = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
+        fun scan(actions: List<Action>) = actions.forEach { action ->
+            val scopes = if (action is MaterialSummonAction) listOf(action.summon, action.material) else listOfNotNull(scopeOf(action))
+            scopes.filter { !it.selfOnly && it.triggerCard == null }.forEach { wanted += candidates(it, controller, source) }
+        }
+        units.forEach { unit -> scan(unit.clause.actions); unit.clause.branches.forEach { scan(it.actions) } }
+        return wanted
+    }
+
+    /** [units] の [from] 番目から順に処理し、済んだら [then]（後に続く分）を見る。 */
+    private fun estimateUnits(
+        units: List<EstimateUnit>,
+        from: Int,
+        controller: PlayerState,
+        source: CardInstance?,
+        then: () -> Boolean
+    ): Boolean {
+        if (from == units.size) return then()
+        val unit = units[from]
+        val next = { estimateUnits(units, from + 1, controller, source, then) }
+        if (unit.skippable) {
+            if (!conditionsMet(unit.conditions, controller, source)) return next()
+            if (unit.costs.isNotEmpty()) {
+                if (!whatIf { simulateCosts(unit.costs, controller, source, emptyList()) }) return next()
+                simulateCosts(unit.costs, controller, source, emptyList())
+            }
+        }
+        return estimateClause(unit.clause, controller, source, next)
+    }
+
+    /** 1つの効果：手順を順に、それから場合分け（[runClauseInner] と同じ順）。 */
+    private fun estimateClause(
+        clause: EffectClause,
+        controller: PlayerState,
+        source: CardInstance?,
+        then: () -> Boolean
+    ): Boolean = estimateSteps(
+        clause.actions, optionalPositions(clause.actions.size, clause.optionalSteps, clause.linkedSteps), 0, controller, source
+    ) { estimateBranches(clause, controller, source, then) }
+
+    /** 「〜することができる」と書かれた手順の番号。見積もりでは、しないものとして見る（足りなくても発動できる）。 */
+    private fun optionalPositions(size: Int, optionalSteps: List<Int>, linkedSteps: List<Int>): Set<Int> =
+        stepUnits(size, optionalSteps, linkedSteps).filter { it.optional }.flatMap { it.indices }.toSet()
+
+    /**
+     * 場合分けを、処理するとおりに見る（[runClauseInner]）：前の手順を済ませた盤面で当てはまるものを選び、「最初に当てはまる
+     * もの」はその1つ、「当てはまるものを全て」は全部を順に、「1つ選ぶ」は最後まで処理できるものが1つあればよい。
+     * どれも当てはまらなければ、何もせずに終わる効果なので発動できない。
+     */
+    private fun estimateBranches(
+        clause: EffectClause,
+        controller: PlayerState,
+        source: CardInstance?,
+        then: () -> Boolean
+    ): Boolean {
+        if (clause.branches.isEmpty()) return then()
+        val matching = clause.branches.filter { branch ->
+            branch.actions.isNotEmpty() && conditionsMet(branch.conditions, controller, source)
+        }
+        fun run(branch: EffectBranch, k: () -> Boolean) = estimateSteps(
+            branch.actions, optionalPositions(branch.actions.size, branch.optionalSteps, branch.linkedSteps), 0,
+            controller, source, k
+        )
+        fun runAll(i: Int): Boolean = if (i == matching.size) then() else run(matching[i]) { runAll(i + 1) }
+        return when (clause.branchMode) {
+            BranchMode.FIRST_MATCH -> matching.firstOrNull()?.let { run(it, then) } ?: false
+            BranchMode.ALL_MATCHING -> matching.isNotEmpty() && runAll(0)
+            BranchMode.CHOOSE -> matching.any { branch -> whatIf { run(branch, then) } }
+        }
+    }
+
+    /** 手順を1つ見た結果：もう済ませた（[Done]）か、プレイヤーの選び方で分かれる（[Choices]：どれか1つで続きが通ればよい）。 */
+    private sealed interface EstimateStep {
+        object Done : EstimateStep
+
+        /** 選び方ごとの続け方。それぞれ、盤面を動かしてから、受け取った続き（後の手順）を見る。 */
+        class Choices(val options: List<(() -> Boolean) -> Boolean>) : EstimateStep
+    }
+
+    /** 手順 [actions] を [from] 番目から順に見積もり、済んだら [then] を見る。 */
+    private fun estimateSteps(
+        actions: List<Action>,
+        optional: Set<Int>,
+        from: Int,
+        controller: PlayerState,
+        source: CardInstance?,
+        then: () -> Boolean
+    ): Boolean {
+        for (position in from until actions.size) {
+            if (position in optional) continue
+            val action = actions[position]
+            // 前の処理の結果を見る指定は、発動時点では確かめようがないので飛ばす。
+            if (position > 0 && dependsOnPreviousStep(scopeOf(action))) continue
+            when (val step = estimateStep(action, position, controller, source)) {
+                null -> return false
+                EstimateStep.Done -> Unit
+                is EstimateStep.Choices -> {
+                    val rest = { estimateSteps(actions, optional, position + 1, controller, source, then) }
+                    return if (step.options.size == 1) step.options[0](rest)
+                    else step.options.any { option -> whatIf { option(rest) } }
+                }
+            }
+        }
+        return then()
+    }
+
+    /**
+     * 手順 [action] を、見積もりの盤面で済ませる。最後まで処理できないことが決まったら null（引く・捨てる・送る枚数がデッキ・
+     * 手札に足りない、対象が足りない、出す・置く空きが無い、無効にするものが無い）。
+     */
+    private fun estimateStep(
+        action: Action,
+        position: Int,
+        controller: PlayerState,
+        source: CardInstance?,
+        /** 盤面を動かすか。後に何も続かない1つだけの手順なら、確かめるだけで動かさない（「もしも」の盤面も要らない）。 */
+        move: Boolean = true
+    ): EstimateStep? {
+        fun moved(block: () -> Unit) {
+            if (move) estimateMove(block)
+        }
+        /** 手順の数。前の手順の結果を見る数（発動時点では分からない）なら null。 */
+        fun count(spec: ValueSpec): Int? =
+            if (position > 0 && usesPreviousStep(spec)) null else resolveValue(spec, controller, source).coerceAtLeast(0)
+        when (action) {
+            // 引く・捨てる・デッキから送る枚数は、そのプレイヤーのデッキ・手札に足りなければ最後まで処理できない
+            // （デッキが1枚で「2枚ドローする」を発動して負ける、手札が無いのに「捨て、〜する」が発動できる、を起こさない）。
+            is DrawAction -> {
+                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val players = playersFor(action.who, controller)
+                if (players.any { n > it.deck.size }) return null
+                moved { players.forEach { p -> repeat(n) { takeTopToHand(p) } } }
+                return EstimateStep.Done
+            }
+
+            is DiscardAction -> {
+                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val players = playersFor(action.who, controller)
+                if (players.any { n > it.hand.size }) return null
+                // 捨てるのは選んだ・ランダムな手札。発動するカード自身は、ほかが無いときだけ。
+                moved {
+                    players.forEach { p ->
+                        (p.hand.filter { it !== source }.asReversed() + p.hand.filter { it === source })
+                            .take(n).forEach { moveForCost(it, MoveDestination.GRAVEYARD) }
                     }
                 }
-                else -> Unit
+                return EstimateStep.Done
             }
+
+            is MillAction -> {
+                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val players = playersFor(action.who, controller)
+                if (players.any { n > it.deck.size }) return null
+                moved { players.forEach { p -> p.deck.take(n).forEach { moveForCost(it, MoveDestination.GRAVEYARD) } } }
+                return EstimateStep.Done
+            }
+
+            // トークンを出すなら、少なくとも1体分のモンスターゾーンの空きが要る（空きが無いのに発動して、何も出さずに
+            // 終わる、を起こさない）。出せるだけ出して空きが無くなれば止める決まり（[runCreateToken]）はそのまま。
+            is CreateTokenAction -> {
+                val n = count(action.countSpec) ?: return EstimateStep.Done
+                val destination = primaryPlayer(action.controller, controller)
+                if (n > 0 && destination.freeMonsterZones().isEmpty()) return null
+                val def = state.tokenDefs.firstOrNull { it.id == action.tokenCardId } ?: return EstimateStep.Done
+                moved {
+                    repeat(n) {
+                        val zone = destination.freeMonsterZones().firstOrNull() ?: return@repeat
+                        destination.monsterZones[zone] = CardInstance(newId(), def).also {
+                            it.ownerIndex = destination.index
+                            it.summonedOnTurn = state.turn
+                        }
+                    }
+                }
+                return EstimateStep.Done
+            }
+
+            // 「無効にする」は、相手の行動に応答しているときにだけ処理できる。それ以外で発動しても、何も無効にせず
+            // カードを使い切るだけ（自分のターンの伏せた静寂の結界が、使えるカードとして光っていた）。
+            NegateAction -> return if (negationPossible()) EstimateStep.Done else null
+
+            is SpecialSummonAction -> {
+                val destination = primaryPlayer(action.controller, controller)
+                val pool = candidates(action.scope, controller, source).filter { canBeSpecialSummoned(it, destination, source) }
+                val needed = requiredCount(action.scope, controller, source)
+                if (pool.size < needed) return null
+                // 出す数だけ、出す側のモンスターゾーンの空きが要る（儀式で、空きが無いのにライフを払って何も出さない、を起こさない）。
+                if (needed > destination.freeMonsterZones().size) return null
+                moved {
+                    pool.take(handledCount(action.scope, pool.size, controller, source)).forEach { target ->
+                        val zone = destination.freeMonsterZones().firstOrNull() ?: return@forEach
+                        putIntoMonsterZone(target, destination, zone, source)
+                    }
+                }
+                return EstimateStep.Done
+            }
+
+            // 素材依存の特殊召喚は、出すモンスターと素材の組み合わせの両方を見る。出すモンスターはプレイヤーが選ぶ。
+            is MaterialSummonAction -> {
+                if (!canMaterialSummon(action, controller, source)) return null
+                val targets = materialTargets(action, controller, source).take(MAX_ESTIMATED_CHOICES)
+                return EstimateStep.Choices(targets.map { target ->
+                    { rest: () -> Boolean -> estimateMaterialSummon(action, target, controller, source) && rest() }
+                })
+            }
+
+            is ActivateCardAction -> {
+                val needed = requiredCount(action.scope, controller, source)
+                // 候補1枚ごとに発動できるかを「もしも」で確かめるので重い。要る数だけ見つかれば止める。
+                val found = candidates(action.scope, controller, source).asSequence()
+                    .filter { canHandle(action, it, controller) }
+                    .take(needed).toList()
+                if (found.size < needed) return null
+                // 発動させたカードの効果も、この盤面で見る（デッキ・手札から出る・引く・送る分を、後の手順に残さない）。
+                // 確かめている最中のカードの中の「カードを発動する」までは追わない（[activatableByEffect] と同じ深さ）。
+                if (found.isEmpty() || nestedEstimateDepth >= MAX_ACTIVATE_BY_EFFECT_NESTING || activateByEffectChecks.isNotEmpty()) {
+                    return EstimateStep.Done
+                }
+                fun activateFrom(i: Int, rest: () -> Boolean): Boolean =
+                    if (i == found.size) rest() else estimateActivatedCard(found[i], controller) { activateFrom(i + 1, rest) }
+                return EstimateStep.Choices(listOf { rest: () -> Boolean -> activateFrom(0, rest) })
+            }
+
+            else -> Unit
         }
-        for (i in state.players.indices) {
-            tally.deck[i] = tally.deck[i].coerceAtLeast(0)
-            tally.hand[i] = tally.hand[i].coerceAtLeast(0)
+        val scope = scopeOf(action) ?: return EstimateStep.Done
+        val needed = requiredCount(scope, controller, source)
+        val pool = candidates(scope, controller, source).filter { canHandle(action, it, controller) }
+        if (pool.size < needed) return null
+        if (!movesCards(action)) return EstimateStep.Done
+        val picked = pool.take(handledCount(scope, pool.size, controller, source))
+        when (action) {
+            // セットする・表で置くなら、その数だけ自分の魔法・罠ゾーンの空きが要る。
+            is SetSpellTrapAction, is PlaceSpellTrapAction -> {
+                if (needed > controller.freeSpellTrapZones().size) return null
+                moved {
+                    picked.forEach { card ->
+                        val zone = controller.freeSpellTrapZones().firstOrNull() ?: return@forEach
+                        putIntoSpellTrapZone(card, controller, zone, faceDown = action is SetSpellTrapAction)
+                    }
+                }
+            }
+            is DestroyAction -> moved {
+                picked.forEach { if (!survivesDestruction(it, byBattle = false)) moveForCost(it, MoveDestination.GRAVEYARD) }
+            }
+            is BanishAction -> moved { picked.forEach { moveForCost(it, MoveDestination.BANISHED) } }
+            is ToHandAction -> moved { picked.forEach { moveForCost(it, MoveDestination.HAND) } }
+            is ToGraveAction -> moved { picked.forEach { moveForCost(it, MoveDestination.GRAVEYARD) } }
+            is ToDeckAction -> moved {
+                picked.forEach { moveForCost(it, if (action.toBottom) MoveDestination.DECK_BOTTOM else MoveDestination.DECK_TOP) }
+            }
+            else -> Unit
         }
-        return tally
+        return EstimateStep.Done
+    }
+
+    /** 見積もりで、プレイヤーの選び方で分かれる手順の選び方を、いくつまで調べるか。 */
+    private val MAX_ESTIMATED_CHOICES = 4
+
+    /**
+     * 対象を選ぶ手順が、実際に処理する枚数（[resolveTargets] と同じ）：「全て」は候補の全部、「ランダム」はその数、
+     * 「選んで」はその数。「〜まで」は選ばないこともできるので、見積もりでは最低の0枚。
+     */
+    private fun handledCount(scope: CardScope, poolSize: Int, controller: PlayerState, source: CardInstance?): Int = when {
+        scope.selfOnly || scope.selection == SelectionMode.ALL -> poolSize
+        scope.selection == SelectionMode.RANDOM -> minOf(effectiveCount(scope, controller, source), poolSize)
+        scope.upTo -> 0
+        else -> minOf(effectiveCount(scope, controller, source), poolSize)
+    }
+
+    /** 儀式召喚を見積もりの盤面で済ませる：[target] に合う素材を順に選んで送り、[target] を出す（[runMaterialSummon] と同じ順）。 */
+    private fun estimateMaterialSummon(
+        action: MaterialSummonAction,
+        target: CardInstance,
+        controller: PlayerState,
+        source: CardInstance?
+    ): Boolean {
+        val need = materialNeed(action, target, controller, source)
+        val chosen = mutableListOf<CardInstance>()
+        var remaining = materialPool(action, target, controller, source)
+        while (!meetsMaterial(action, chosen, need)) {
+            val pick = materialChoices(action, chosen, remaining, need).firstOrNull() ?: break
+            chosen += pick
+            remaining = remaining.filter { it !== pick }
+        }
+        // 満たせなければ何も起きずに効果が続く（[runMaterialSummon]）。
+        if (!meetsMaterial(action, chosen, need)) return true
+        estimateMove {
+            chosen.forEach { moveForCost(it, action.destination) }
+            controller.freeMonsterZones().firstOrNull()?.let { putIntoMonsterZone(target, controller, it, source) }
+        }
+        return true
     }
 
     /**
-     * カードを動かすコスト（[MoveCost]）が、デッキ・手札から取る分と、デッキ・手札へ戻す分を [tally] に入れる。払うときと同じ
-     * 候補（[movePool]）と枚数で数える。どこから取るかを選べるなら、ほかの場所のカードで足りない分だけを、その場所から
-     * 必ず取る分として数える。戻す分は、候補の持ち主ごとに多めに数える。
+     * 「カードを発動する」が [card] を発動したあとの盤面で、続き [rest] を見る（[applyAction] の ActivateCardAction と同じ順：
+     * その場で発動できない魔法・罠は表で置き、選べる効果のどれかを発動して、コストを払い、効果を処理し、片付ける）。
+     * どの効果を発動するかはプレイヤーが選ぶので、どれか1つで最後まで処理できればよい。
      */
-    private fun moveCostTally(cost: MoveCost, controller: PlayerState, source: CardInstance?, tally: ResolveTally) {
-        val scope = cost.scope
-        val needed = effectiveCount(scope, controller, source)
-        if (needed <= 0) return
-        val pool = movePool(cost, controller, source)
-        val all = scope.selection == SelectionMode.ALL
-        // 払うときに取る枚数（[payCostsInner] の MoveCost と同じ）。
-        val taken = when {
-            all -> pool.size
-            scope.upTo && scope.selection == SelectionMode.RANDOM -> minOf(needed, pool.size)
-            scope.upTo -> minOf(1, pool.size)
-            else -> needed
+    private fun estimateActivatedCard(card: CardInstance, controller: PlayerState, rest: () -> Boolean): Boolean {
+        val placed = !isOnField(card) && card.card.kind != CardKind.MONSTER && !activatableInPlace(card, controller)
+        if (placed) {
+            val zone = controller.freeSpellTrapZones().firstOrNull() ?: return rest()
+            estimateMove { putIntoSpellTrapZone(card, controller, zone, faceDown = false) }
         }
-        if (taken <= 0) return
-        val places = pool.map { card -> locate(card)?.let { it.player.index to it.zone } }
-        for (p in state.players.indices) {
-            for (zone in listOf(ZoneType.DECK, ZoneType.HAND)) {
-                val here = places.count { it == p to zone }
-                if (here == 0) continue
-                val must = if (all) here else (taken - (pool.size - here)).coerceAtLeast(0)
-                if (zone == ZoneType.DECK) tally.deck[p] -= must else tally.hand[p] -= must
+        // 選べるもの（[tryActivate] と同じ）。置いたカードは、発動させるカードとして見る。
+        if (placed) placedToActivate += card
+        val choices: List<Pair<Int, Boolean>> = try {
+            val clauses = activatableClauses(card, controller)
+            val effect = effectOf(card)
+            if (clauses.isEmpty()) {
+                if (canActivateCardItself(card, controller)) listOf(CARD_ACTIVATION to true) else emptyList()
+            } else {
+                clauses.map { it to (effect != null && activatesCard(card, effect, it)) }
+            }
+        } finally {
+            if (placed) placedToActivate.removeAll { it === card }
+        }
+        // 発動できなければ、元の場所へ戻して続ける（[applyAction]）。盤面の数は置く前と同じなので、そのまま続きを見る。
+        if (choices.isEmpty()) return rest()
+        val options = choices.take(MAX_ESTIMATED_CHOICES)
+        fun option(choice: Int, asCard: Boolean): Boolean {
+            val effect = (if (choice == CARD_ACTIVATION) card.card.effect else effectOf(card)) ?: return rest()
+            // 発動を宣言すると、手札の魔法・罠は魔法・罠ゾーンへ出て、伏せてあれば表になる（[beginActivation]）。
+            if (card.card.kind != CardKind.MONSTER && !isOnField(card) &&
+                needsFieldPlacement(card, gateLocations(effect, choice, if (choice == CARD_ACTIVATION) GateEntry.CARD else GateEntry.CLAUSE))
+            ) {
+                val zone = controller.freeSpellTrapZones().firstOrNull() ?: return rest()
+                estimateMove { putIntoSpellTrapZone(card, controller, zone, faceDown = false) }
+            }
+            if (isOnField(card) && card.faceDown) estimateMove { card.faceDown = false }
+            val costs = if (choice == CARD_ACTIVATION) effect.costs else effect.costsFor(choice)
+            // 払えなければ発動は断られ、カードは戻る（払っていない）。続きはそのまま。
+            if (!whatIf { simulateCosts(costs, controller, card, emptyList()) }) return rest()
+            simulateCosts(costs, controller, card, emptyList())
+            val onActivation = if (choice == CARD_ACTIVATION || asCard) effect.onActivationClauses().filter { it != choice } else emptyList()
+            val units = onActivation.map { onActivationUnit(effect, it) } +
+                listOfNotNull(effect.clauses.getOrNull(choice)?.let { EstimateUnit(it) })
+            val movesBefore = card.timesMoved
+            nestedEstimateDepth++
+            try {
+                return estimateUnits(units, 0, controller, card) {
+                    nestedEstimateDepth--
+                    try {
+                        // 効果自身がカードを動かしていなければ、【発動後】のとおりに片付ける（[disposeAfterActivation]）。
+                        if (card.timesMoved == movesBefore) estimateDispose(card, effect, choice)
+                        rest()
+                    } finally {
+                        nestedEstimateDepth++
+                    }
+                }
+            } finally {
+                nestedEstimateDepth--
             }
         }
-        val backTo = when (cost.destination) {
-            MoveDestination.HAND -> ZoneType.HAND
-            MoveDestination.DECK_TOP, MoveDestination.DECK_BOTTOM -> ZoneType.DECK
-            else -> return
-        }
-        for (p in state.players.indices) {
-            val owned = pool.indices.count { i ->
-                val card = pool[i]
-                val owner = card.ownerIndex.takeIf { it in state.players.indices } ?: places[i]?.first
-                owner == p && places[i] != (p to backTo)
-            }
-            val back = minOf(owned, taken)
-            if (backTo == ZoneType.DECK) tally.deck[p] += back else tally.hand[p] += back
-        }
+        return if (options.size == 1) option(options[0].first, options[0].second)
+        else options.any { (choice, asCard) -> whatIf { option(choice, asCard) } }
+    }
+
+    /** 発動し終えたカードを、【発動後】のとおりに見積もりの盤面で片付ける（[disposeAfterActivation] の場・手札の場合）。 */
+    private fun estimateDispose(card: CardInstance, effect: EffectText, choice: Int) {
+        val zone = locate(card)?.zone ?: return
+        if (zone != ZoneType.SPELL_TRAP_ZONE && zone != ZoneType.MONSTER_ZONE && zone != ZoneType.HAND) return
+        val after = if (choice == CARD_ACTIVATION) effect.afterActivationForCard(card.card.kind)
+        else effect.afterActivationFor(choice, card.card.kind)
+        val to = when (after) {
+            AfterActivation.TO_GRAVE -> MoveDestination.GRAVEYARD
+            AfterActivation.BANISH -> MoveDestination.BANISHED
+            AfterActivation.TO_HAND -> MoveDestination.HAND
+            AfterActivation.TO_DECK -> MoveDestination.DECK_TOP
+            AfterActivation.STAY_ON_FIELD ->
+                MoveDestination.GRAVEYARD.takeIf { zone == ZoneType.HAND && card.card.kind != CardKind.MONSTER }
+        } ?: return
+        estimateMove { moveForCost(card, to) }
     }
 
     /** いま、相手の行動への応答を選んでいる・発動しているところか。「無効にする」は、そのときにだけ処理できる。 */
@@ -3699,148 +4097,6 @@ class GameEngine(
 
     /** [offerResponse] の中（応答できるカードを並べ、選ばせている間）。 */
     private var offeringResponse = 0
-
-    private fun canResolveActionList(
-        actions: List<Action>,
-        controller: PlayerState,
-        source: CardInstance?,
-        consumed: MutableList<CardInstance>,
-        /** 「〜することができる」と書かれた処理の番号。足りなくても発動できる。 */
-        optionalSteps: List<Int> = emptyList(),
-        linkedSteps: List<Int> = emptyList(),
-        tally: ResolveTally = resolveTally(controller, source, emptyList())
-    ): Boolean {
-        // 任意のまとまりは、対象が足りなくても発動を止めない。
-        val skipped = stepUnits(actions.size, optionalSteps, linkedSteps)
-            .filter { it.optional }
-            .flatMap { it.indices }
-            .toSet()
-
-        // 前の手順で動かすカードが、どこから離れるか（残りの数を合わせる）。
-        fun leaves(card: CardInstance) {
-            val loc = locate(card) ?: return
-            val p = loc.player.index
-            when (loc.zone) {
-                ZoneType.MONSTER_ZONE -> tally.monsterZones[p]++
-                ZoneType.SPELL_TRAP_ZONE -> tally.spellZones[p]++
-                ZoneType.HAND -> tally.hand[p]--
-                ZoneType.DECK -> tally.deck[p]--
-                else -> Unit
-            }
-        }
-        fun owner(card: CardInstance): Int =
-            card.ownerIndex.takeIf { it in state.players.indices } ?: locate(card)?.player?.index ?: controller.index
-
-        for ((position, action) in actions.withIndex()) {
-            if (position in skipped) continue
-            // 前の処理の結果を見る指定は、発動時点では確かめようがないので飛ばす。
-            if (position > 0 && dependsOnPreviousStep(scopeOf(action))) continue
-            when (action) {
-                // 引く・捨てる・デッキから送る枚数は、そのプレイヤーのデッキ・手札に足りなければ最後まで処理できない
-                // （デッキが1枚で「2枚ドローする」を発動して負ける、手札が無いのに「捨て、〜する」が発動できる、を起こさない）。
-                is DrawAction -> {
-                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
-                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
-                    for (p in playersFor(action.who, controller)) {
-                        if (n > tally.deck[p.index]) return false
-                        tally.deck[p.index] -= n
-                        tally.hand[p.index] += n
-                    }
-                    continue
-                }
-
-                is DiscardAction -> {
-                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
-                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
-                    for (p in playersFor(action.who, controller)) {
-                        if (n > tally.hand[p.index]) return false
-                        tally.hand[p.index] -= n
-                    }
-                    continue
-                }
-
-                is MillAction -> {
-                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
-                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
-                    for (p in playersFor(action.who, controller)) {
-                        if (n > tally.deck[p.index]) return false
-                        tally.deck[p.index] -= n
-                    }
-                    continue
-                }
-
-                // トークンを出すなら、少なくとも1体分のモンスターゾーンの空きが要る（空きが無いのに発動して、何も出さずに
-                // 終わる、を起こさない）。出せるだけ出して空きが無くなれば止める決まり（[runCreateToken]）はそのまま。
-                is CreateTokenAction -> {
-                    if (position > 0 && usesPreviousStep(action.countSpec)) continue
-                    val n = resolveValue(action.countSpec, controller, source).coerceAtLeast(0)
-                    val d = primaryPlayer(action.controller, controller).index
-                    if (n > 0 && tally.monsterZones[d] <= 0) return false
-                    tally.monsterZones[d] = (tally.monsterZones[d] - n).coerceAtLeast(0)
-                    continue
-                }
-
-                // 「無効にする」は、相手の行動に応答しているときにだけ処理できる。それ以外で発動しても、何も無効にせず
-                // カードを使い切るだけ（自分のターンの伏せた静寂の結界が、使えるカードとして光っていた）。
-                NegateAction -> {
-                    if (!negationPossible()) return false
-                    continue
-                }
-
-                else -> Unit
-            }
-            if (action is SpecialSummonAction) {
-                val destination = primaryPlayer(action.controller, controller)
-                val pool = candidates(action.scope, controller, source)
-                    .filter { canBeSpecialSummoned(it, destination, source) }
-                    .filter { card -> consumed.none { it === card } }
-                val needed = requiredCount(action.scope, controller, source)
-                if (pool.size < needed) return false
-                // 出す数だけ、出す側のモンスターゾーンの空きが要る（儀式で、空きが無いのにライフを払って何も出さない、を起こさない）。
-                val picked = pool.take(needed)
-                picked.forEach { leaves(it) }
-                if (needed > tally.monsterZones[destination.index]) return false
-                tally.monsterZones[destination.index] -= needed
-                consumed += picked
-                continue
-            }
-            // 素材依存の特殊召喚は、出すモンスターと素材の組み合わせの両方を見る。
-            if (action is MaterialSummonAction) {
-                if (!canMaterialSummon(action, controller, source)) return false
-                continue
-            }
-            val scope = scopeOf(action) ?: continue
-            val needed = requiredCount(scope, controller, source)
-            // 「カードを発動する」は、候補1枚ごとに発動できるかを「もしも」で確かめるので重い。要る数だけ見つかれば止める
-            // （カードを動かさない処理なので、どれを数えたかは後の手順に関係しない）。
-            if (action is ActivateCardAction) {
-                val found = candidates(scope, controller, source).asSequence()
-                    .filter { card -> consumed.none { it === card } && canHandle(action, card, controller) }
-                    .take(needed).count()
-                if (found < needed) return false
-                continue
-            }
-            val pool = candidates(scope, controller, source).filter { card ->
-                consumed.none { it === card } && canHandle(action, card, controller)
-            }
-            if (pool.size < needed) return false
-            if (!movesCards(action)) continue
-            val picked = pool.take(needed)
-            picked.forEach { leaves(it) }
-            when (action) {
-                // セットする・表で置くなら、その数だけ自分の魔法・罠ゾーンの空きが要る。
-                is SetSpellTrapAction, is PlaceSpellTrapAction -> {
-                    if (needed > tally.spellZones[controller.index]) return false
-                    tally.spellZones[controller.index] -= needed
-                }
-                is ToHandAction -> picked.forEach { tally.hand[owner(it)]++ }
-                is ToDeckAction -> picked.forEach { tally.deck[owner(it)]++ }
-                else -> Unit
-            }
-            consumed += picked
-        }
-        return true
-    }
 
     /**
      * いまのフェイズで発動できるか。
@@ -5087,12 +5343,8 @@ class GameEngine(
             choices[picked.coerceIn(choices.indices)]
         }
 
-        val from = removeFromCurrent(target)
-        resetInstance(target)
-        controller.monsterZones[zone] = target
+        val from = putIntoMonsterZone(target, controller, zone, source)
         applyPosition(target, position)
-        target.summonedOnTurn = state.turn
-        target.summonedByUid = source?.uid
         // 表示形式が決まってから書く。裏側で出したなら、名前は書かない。
         log(
             "${controller.name}は${chosen.size}体を${action.destination.label}、" +
@@ -5192,13 +5444,7 @@ class GameEngine(
                 log("魔法・罠ゾーンに空きが無い。", LogKind.NOTE, controller)
                 break
             }
-            val origin = removeFromCurrent(target)?.zone
-            resetInstance(target)
-            controller.spellTrapZones[zone] = target
-            target.faceDown = faceDown
-            if (faceDown) target.setOnTurn = state.turn
-            // 表側で置いたカードは、まだ発動していない（[CardInstance.placedFaceUpOnTurn]）。
-            else target.placedFaceUpOnTurn = state.turn
+            val origin = putIntoSpellTrapZone(target, controller, zone, faceDown)
             // 伏せたカードの名前は、相手にも見えるログには書かない（手札から伏せるときと同じ文にする）。
             log(
                 if (faceDown) "${controller.name}はカードを1枚セットした。"

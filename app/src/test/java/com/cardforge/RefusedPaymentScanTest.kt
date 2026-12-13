@@ -13,6 +13,13 @@ import org.junit.Test
  * graveyard to the hand, then cannot pay 900 x (cards in hand) life, and the payment is rolled back. This keeps that game.
  * Since review b4 (R3-1: a draw or discard the deck or hand cannot cover is no longer offered) seed 49 plays differently
  * and no longer reaches a refused payment; seeds 3, 26 and 48 (seeds 1-80 scanned) do, so they are played as well.
+ *
+ * Since review b5 (F5-2: the list pays the costs in order on a what-if board, so a later cost is read after the earlier
+ * ones, as the payment reads it), no listed activation is refused and rolled back any more in these games (seeds 1-120
+ * scanned: none; the only refusals left were kept on purpose after a 「見せた場合」 trigger, seeds 4, 16, 57, and those are
+ * gone too since F5-8 holds REVEALED until the payment ends). The scan now asserts exactly that: no rolled-back refusal
+ * of a listed card, and, for any refusal that does happen, nothing left behind. The rollback itself is forced in
+ * [CostSignalTest] through the clause entry, which does not ask the list.
  */
 class RefusedPaymentScanTest {
 
@@ -50,7 +57,7 @@ class RefusedPaymentScanTest {
         var keptOnPurpose = 0
         var problems = 0
         val games = listOf(
-            Triple("review", r4Lib to r4Deck, listOf(3L, 26L, 48L, 49L))
+            Triple("review", r4Lib to r4Deck, listOf(3L, 4L, 16L, 26L, 48L, 49L, 57L))
         )
         for ((name, libDeck, seeds) in games) for (seed in seeds) {
             val (lib, deck) = libDeck
@@ -105,8 +112,8 @@ class RefusedPaymentScanTest {
             }
         }
         val summary = "refused payments: $refused (kept on purpose after an event: $keptOnPurpose), problems: $problems\n$report"
-        // The game still reaches refused payments that were rolled back (otherwise it tests nothing).
-        assertTrue(summary, refused - keptOnPurpose >= 2)
+        // A listed activation is never refused with a rolled-back payment: the list and the payment read the costs the same way.
+        assertTrue(summary, refused - keptOnPurpose == 0)
         assertTrue(summary.take(6000), problems == 0)
     }
 }
