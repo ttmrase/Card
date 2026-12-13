@@ -214,11 +214,23 @@ internal class EngineReliedChecker(
             scope.filters.any { it is KindFilter && it.kind == CardKind.MONSTER } -> "対象をモンスターに絞っているので"
             else -> return
         }
-        val outcome = if (required) "当てはまるカードが無く、この効果は発動できません。" else "この処理は何もしません。"
+        // 相手の手札・デッキのカードは、公開されていなければ、発動できるかの見積もりでは「どんなカードでもありうる」：モンスターに
+        // 絞った対象にも当てはまり、置けるかもしれないカードとして数える（決まり K、GameEngine の BlindRead.TARGET）。選ぶときも
+        // 中身を読まずに全部が並ぶ（決定 D1）。そのため効果は発動でき、処理すると、本物のモンスターは置けず、モンスターでない
+        // カードは対象に当てはまらないので、何も置かない。以前は「発動できません」と言っていた（生成カードの対戦で見つけた：
+        // 「お互いのデッキの全ての海竜族モンスターを魔法・罠ゾーンに表側で置く」が発動された）。
+        val hidden = !scope.selfOnly && scope.triggerCard == null && scope.who != PlayerRef.SELF && scope.zoneList.any { it.isHidden }
+        val counted = required && !hidden
+        val outcome = when {
+            counted -> "当てはまるカードが無く、この効果は発動できません。"
+            hidden && required -> "この処理は何も置きません（相手の${scope.zoneList.filter { it.isHidden }.joinToString("・") { it.label }}の" +
+                "カードは、公開されていなければ何のカードか分からないので、この効果は発動できることがあります）。"
+            else -> "この処理は何もしません。"
+        }
         warn(
             target, IssueCode.SET_MONSTER,
             prefix + "${what}で置けるのは、魔法・罠カードだけです。$why、$outcome" + setMonsterAdvice(scope, places),
-            effectNeverRuns = required, inGranted = inGranted
+            effectNeverRuns = counted, inGranted = inGranted
         )
     }
 

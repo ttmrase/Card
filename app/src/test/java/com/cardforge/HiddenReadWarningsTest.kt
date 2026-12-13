@@ -367,6 +367,39 @@ class HiddenReadWarningsTest {
         assertEquals("the second branch did not run", 0, a.hand.size)
     }
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // 決定 D1：相手の手札・デッキから選ぶ手順は、見えないカードを全部並べる。「選ばれません」と言う注意が、まだ本当か
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `under D1 the opponent's hidden hand is still not offered where a warning says it is not chosen`() = runBlocking {
+        // OFF_FIELD_PARTLY：攻撃力を変える手順は、手札のカードを選ばない（見えないカードも、手札にあることは見えている：R10-5）。
+        val weaken = spellDef("弱体の術", EffectText(clauses = listOf(EffectClause(actions = listOf(ModifyStatAction(
+            CardScope(who = PlayerRef.OPPONENT, zones = listOf(ZoneType.MONSTER_ZONE, ZoneType.HAND), count = 1), StatKind.ATK, delta = -500))))))
+        val partly = issues(weaken).single { it.code == IssueCode.OFF_FIELD_PARTLY }.message
+        assertTrue(partly, partly.contains("「手札」のカードは選ばれません"))
+        // ACTIVATE_BOTH_SIDES：「カードを発動する」は、相手のカードを選ばない。
+        val wake = spellDef("呼び覚まし", EffectText(clauses = listOf(EffectClause(actions = listOf(ActivateCardAction(
+            CardScope(who = PlayerRef.BOTH, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.SPELL)), count = 1)))))))
+        val both = issues(wake).single { it.code == IssueCode.ACTIVATE_BOTH_SIDES }.message
+        assertTrue(both, both.contains("相手のカードは選ばれません"))
+        for (def in listOf(weaken, wake)) {
+            val scripted = Scripted()
+            val (state, engine) = scriptedGame(scripted)
+            val a = state.players[0]
+            val b = state.players[1]
+            a.deck += List(3) { mon("Aの山札$it") }
+            val bHand = listOf(mon("Bの兵"), spl("Bの魔法")).onEach { it.ownerIndex = 1; b.hand += it }
+            b.monsterZones[0] = mon("Bの場の兵").also { it.ownerIndex = 1 }
+            a.hand += testSpell("Aの回復", RecoverAction(PlayerRef.SELF, 300)).also { it.ownerIndex = 0 }
+            val card = inst(def).also { it.ownerIndex = 0; a.hand += it }
+            assertTrue(def.name, engine.activateCard(card, a))
+            val offered = scripted.asked.flatMap { it.candidates + it.info.hiddenCandidates }
+            assertTrue("${def.name}: ${scripted.asked.map { it.prompt }}", scripted.asked.any { it.candidates.isNotEmpty() })
+            assertTrue("${def.name} offered B's hidden hand", offered.none { c -> bHand.any { it === c } })
+        }
+    }
+
     @Test
     fun `starter and golden library cards get no hidden-read note`() {
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }

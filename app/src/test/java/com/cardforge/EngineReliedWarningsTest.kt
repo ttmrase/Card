@@ -861,6 +861,41 @@ class EngineReliedWarningsTest {
     }
 
     @Test
+    fun `setting monsters from the opponent's hidden hand or deck can be activated and places nothing`() = runBlocking {
+        // 決まり K・決定 D1（b13）：相手の手札・デッキのカードは、公開されていなければ「どんなカードでもありうる」ので、モンスターに
+        // 絞った対象にも当てはまるものとして数え、効果は発動できる。処理すると、本物のモンスターは置けず、魔法・罠は当てはまらない。
+        val hand = spellDef("伏せの術", effect(one(SetSpellTrapAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND,
+            filters = listOf(KindFilter(CardKind.MONSTER)), count = 1)))))
+        val deck = spellDef("置きの術", effect(one(PlaceSpellTrapAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.DECK,
+            filters = listOf(KindFilter(CardKind.MONSTER)), selection = SelectionMode.ALL)))))
+        for (def in listOf(hand, deck)) {
+            val issue = coded(def, IssueCode.SET_MONSTER).single()
+            assertFalse(issue.text, issue.effectNeverRuns)
+            assertTrue(issue.message, issue.message.contains("この処理は何も置きません"))
+            assertTrue(issue.message, issue.message.contains("この効果は発動できることがあります"))
+            assertFalse(issue.message, issue.message.contains("この効果は発動できません"))
+            val (state, engine) = scriptedGame(Scripted())
+            val a = state.players[0]
+            val b = state.players[1]
+            a.deck += List(3) { plain("Aの山札$it") }
+            b.deck += List(3) { plain("Bの山札$it") }
+            b.hand += plain("Bの兵")
+            b.hand += inst(reply)
+            val card = inst(def)
+            a.hand += card
+            assertTrue(def.name, engine.isActivatable(card, a))
+            assertTrue(def.name, engine.activateCard(card, a))
+            assertTrue(def.name, state.players.all { p -> p.spellTrapZones.all { it == null } })
+            assertEquals(2, b.hand.size)
+            assertEquals(3, b.deck.size)
+        }
+        // 自分の手札だけなら、これまでどおり発動できない。
+        val own = spellDef("伏せの術", effect(one(SetSpellTrapAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND,
+            filters = listOf(KindFilter(CardKind.MONSTER)), count = 1)))))
+        assertTrue(coded(own, IssueCode.SET_MONSTER).single().effectNeverRuns)
+    }
+
+    @Test
     fun `setting a trap from the hand is not warned and works`() = runBlocking {
         val traps = CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND, filters = listOf(KindFilter(CardKind.TRAP)), count = 1)
         val def = spellDef("伏せの術", effect(one(SetSpellTrapAction(traps))))
