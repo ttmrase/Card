@@ -923,12 +923,14 @@ class GameEngine(
     private fun ownContinuous(): List<Triple<CardInstance, PlayerState, EffectClause>> {
         val memo = queryDepth > 0 && resolvingContinuous
         if (memo) memoOwnContinuous?.let { return it }
-        val result = continuousFrom { it.card.effect }
+        val result = continuousFrom(own = true) { it.card.effect }
         if (memo) memoOwnContinuous = result
         return result
     }
 
     private fun continuousFrom(
+        /** カード自身に書かれた効果を集めるか（与えられた効果なら false）。 */
+        own: Boolean = false,
         effectFor: (CardInstance) -> EffectText?
     ): List<Triple<CardInstance, PlayerState, EffectClause>> {
         val result = mutableListOf<Triple<CardInstance, PlayerState, EffectClause>>()
@@ -939,8 +941,15 @@ class GameEngine(
                     if (inst == null) continue
                     // 裏側のカードの効果は働かない。
                     if (inst.faceDown && (zone == ZoneType.MONSTER_ZONE || zone == ZoneType.SPELL_TRAP_ZONE)) continue
-                    // 見えないカードの効果は、問い合わせを始めたときに働いていた分だけ（[blindEffectInForce]）。
-                    if (isBlind(inst) && !blindEffectInForce(inst, zone)) continue
+                    // 見えないカードの自前の効果は、問い合わせを始めたときに働いていたものだけ（【条件】は読み直さない：
+                    // [blindClausesInForce]）。与えられた効果は、まだ動いていない手札のカードのものだけ（与える効果は見えている）。
+                    if (isBlind(inst)) {
+                        if (own) {
+                            blindClausesInForce(inst, zone).forEach { result += Triple(inst, player, it) }
+                            continue
+                        }
+                        if (zone != ZoneType.HAND || knowledge?.blind?.get(inst) != inst.timesMoved) continue
+                    }
                     val effect = effectFor(inst) ?: continue
                     effect.clauses.forEachIndexed { index, clause ->
                         if (!effect.isContinuous(index)) return@forEachIndexed
@@ -1216,7 +1225,8 @@ class GameEngine(
     }
 
     fun matches(inst: CardInstance, filter: CardFilter): Boolean = when (filter) {
-        is KindFilter -> inst.card.kind == filter.kind
+        // 中身の分からないカードの種類は、見えている場所から分かる分だけ（[seenKind]）。ここへ来るのは種類が分かるときだけ。
+        is KindFilter -> (seenKind(inst) ?: inst.card.kind) == filter.kind
         is AttributeFilter -> inst.card.attributeId == filter.attributeId
         is RaceFilter -> inst.card.raceId == filter.raceId
         is CategoryFilter -> filter.categoryId in inst.card.categoryIds
@@ -1240,9 +1250,15 @@ class GameEngine(
 
         is NotFilter -> !matches(inst, filter.filter)
 
+        // 「直前に扱ったカードと同じ名前」。直前に扱ったカードに中身の分からないもの（見えないカード・身代わり）があれば、
+        // その名前は読まず、見えないカードの決まり（[unknownAnswer]）で答える：対象として見るなら同じ名前でありうる
+        // （「ではない」も当てはまりうる）、【条件】・コストとして見るなら当てはまるとは言えない。読んでいたので、相手の
+        // 手札から除外したカードと同じ名前の自分の墓地のカードを数える効果の光り方で、相手の手札が分かった（F8-1 c）。
         is AffectedNameFilter -> {
-            val names = lastAffected.map { it.card.name }.toSet()
-            if (filter.exclude) inst.card.name !in names else inst.card.name in names
+            val unknownRefs = lastAffected.mapNotNull { unknownAnswer(it) }
+            val names = lastAffected.filter { unknownAnswer(it) == null }.map { it.card.name }.toSet()
+            val same = inst.card.name in names
+            if (filter.exclude) !same && unknownRefs.all { it } else same || unknownRefs.any { it }
         }
     }
 
@@ -1257,8 +1273,8 @@ class GameEngine(
         source: CardInstance? = null
     ): Boolean {
         val unknown = unknownAnswer(inst) ?: return matchesKnown(inst, filters, source)
-        // 種類は、モンスターゾーンにあればモンスターと分かる。身代わりは種類も分からない。
-        val kindHidden = isStandIn(inst) || locate(inst)?.zone != ZoneType.MONSTER_ZONE
+        // 種類は、モンスターゾーンにあればモンスターと分かる（[seenKind]）。身代わりは種類も分からない。
+        val kindHidden = seenKind(inst) == null
         if (!unknown) return !needsCardInfo(filters, kindHidden) && matchesKnown(inst, filters, source)
         // どんなカードでもありうる：中身を読むフィルタ（「ではない」も）には当てはまる。
         return filters.all { needsCardInfo(listOf(it), kindHidden) || matchesKnown(inst, listOf(it), source) }
@@ -1653,10 +1669,10 @@ class GameEngine(
                     holder == null -> false
                     // 「〜したターン」は、このターンに起きていれば満たす。
                     condition.window == EventWindow.THIS_TURN -> {
-                        // 見積もりの盤面で起きた出来事（問い合わせを始めた後のもの）のカードは、見えないカードの決まりで読む。
-                        val real = knowledge?.eventsBefore ?: Int.MAX_VALUE
+                        // 見積もりの盤面で起きた出来事（問い合わせを始めた後のもの）のカードは、見えないカードの決まりで読む
+                        // （[eventReadings]）。
                         state.eventsThisTurn.withIndex().any { (i, it) ->
-                            matchesEvent(condition, it, holder, controller, estimated = i >= real)
+                            matchesEvent(condition, it, holder, controller, estimated = estimatedEvent(i))
                         }
                     }
 
@@ -3780,15 +3796,15 @@ class GameEngine(
     private fun canHandle(action: Action, card: CardInstance, controller: PlayerState): Boolean = when (action) {
         is ModifyStatAction, is PreventAttackAction -> locate(card)?.zone == ZoneType.MONSTER_ZONE
         is ChangePositionAction ->
-            card.card.kind == CardKind.MONSTER && locate(card)?.zone == ZoneType.MONSTER_ZONE
+            seenKind(card) == CardKind.MONSTER && locate(card)?.zone == ZoneType.MONSTER_ZONE
         is AddCounterAction, is RemoveCounterAction, is GrantProtectionAction -> isOnField(card)
         is ActivateCardAction -> activatableByEffect(card, controller)
         // 墓地・除外ゾーンのカードは破壊できない（[destroy]）。
         is DestroyAction -> locate(card)?.zone.let { it != ZoneType.GRAVEYARD && it != ZoneType.BANISHED }
         // 魔法・罠ゾーンにセットする・置けるのは魔法・罠だけ（[placeIntoSpellTrapZone] はモンスターを飛ばす）。
         // 見積もりの身代わり（何のカードか分からない）は、魔法・罠かどうかも分からないので置かない。
-        // 見えないカードは、対象として見るなら魔法・罠でありうる（[unknownAnswer]）。
-        is SetSpellTrapAction, is PlaceSpellTrapAction -> unknownAnswer(card) ?: (card.card.kind != CardKind.MONSTER)
+        // 見えないカードは、対象として見るなら魔法・罠でありうる（[unknownAnswer]）。モンスターゾーンにあればモンスター（[seenKind]）。
+        is SetSpellTrapAction, is PlaceSpellTrapAction -> seenKind(card)?.let { it != CardKind.MONSTER } ?: (unknownAnswer(card) == true)
         else -> true
     }
 
@@ -3805,6 +3821,8 @@ class GameEngine(
      */
     private fun activatableByEffect(card: CardInstance, controller: PlayerState): Boolean {
         if (isOthersCard(card, controller)) return false
+        // 中身の分からないカード（見積もりが自分の場に出した見えないカード・身代わり）の効果は読まない（[gate] も読まない）。
+        if (unknownCard(card)) return false
         if (effectOf(card) == null) return false
         if (activateByEffectChecks.any { it === card }) return false
         // 候補を確かめている最中に、その候補がまた「カードを発動する」を持っていたら、その先の候補までは「もしも」で
@@ -4106,13 +4124,15 @@ class GameEngine(
      * 読むだけの問い合わせを尋ねた人 [viewer] と、始めたときにその人が中身を知らなかったカード（[blind]：始めたときの
      * [CardInstance.timesMoved] と一緒に）。[deckLevel] は [viewer] の自分のデッキにあるモンスターのいちばん高いレベル
      * （デッキの上から取った身代わりのレベル）。[eventsBefore] は、始めたときにもう起きていたこのターンの出来事の数
-     * （それより後ろは見積もりの盤面で起きたもの）。
+     * （それより後ろは見積もりの盤面で起きたもの）。[handInForce] は、始めたときに手札で働いていた見えないカードの
+     * 自前の永続効果（[blindEffectsInForce]）。
      */
     private class Knowledge(
         val viewer: Int,
         val blind: java.util.IdentityHashMap<CardInstance, Int>,
         val deckLevel: Int,
-        val eventsBefore: Int
+        val eventsBefore: Int,
+        val handInForce: java.util.IdentityHashMap<CardInstance, List<EffectClause>>
     )
 
     private var knowledge: Knowledge? = null
@@ -4126,7 +4146,9 @@ class GameEngine(
         val deckLevel = viewer.deck.filter { it.card.kind == CardKind.MONSTER }.maxOfOrNull { it.card.level } ?: 0
         val blind = java.util.IdentityHashMap<CardInstance, Int>()
         state.unknownTo(viewer.index).forEach { blind[it] = it.timesMoved }
-        knowledge = Knowledge(viewer.index, blind, deckLevel, state.eventsThisTurn.size)
+        // 働いている効果は、見えないカードを決める前の盤面で求める（状態の一覧 [playerStatus] と同じ答え）。
+        val inForce = blindEffectsInForce(blind)
+        knowledge = Knowledge(viewer.index, blind, deckLevel, state.eventsThisTurn.size, inForce)
         try {
             return block()
         } finally {
@@ -4138,12 +4160,40 @@ class GameEngine(
     private fun isBlind(inst: CardInstance): Boolean = knowledge?.blind?.containsKey(inst) == true
 
     /**
-     * 見えないカード [inst] の永続効果が、見積もりの盤面でも働いているか。働くのは、始めたときに相手の手札で働いていて
-     * （手札で働く永続効果は、出どころの名前を伏せて状態の一覧に出る：[playerStatus]）、まだ動いていないものだけ。
-     * 見積もりが表にした・動かした見えないカードの効果は読まない（読むと、働き出した効果で中身が分かる）。
+     * 問い合わせを始めたときに、見えない手札のカード（[blind] のうち手札にあるもの）の自前の永続効果のうち、働いていたもの。
+     * 手札で働く永続効果は、出どころの名前を伏せて状態の一覧に出る（[playerStatus]）ので、働いていることは見えている。
+     * 見積もりの中では、これだけを読む（[continuousFrom]）。見積もりの盤面でその【条件】を読み直すと、始めたときに働いて
+     * いなかった効果が働き出したことで、そのカードに何が書いてあるかが分かる（レビュー b6 の F8-1 e：相手の手札の
+     * 「自分の墓地にモンスターがいれば、相手は特殊召喚できない」が、破壊してから特殊召喚する効果の光り方で分かった）。
      */
-    private fun blindEffectInForce(inst: CardInstance, zone: ZoneType): Boolean =
-        zone == ZoneType.HAND && knowledge?.blind?.get(inst) == inst.timesMoved
+    private fun blindEffectsInForce(
+        blind: java.util.IdentityHashMap<CardInstance, Int>
+    ): java.util.IdentityHashMap<CardInstance, List<EffectClause>> {
+        val result = java.util.IdentityHashMap<CardInstance, List<EffectClause>>()
+        for (player in state.players) {
+            for (inst in player.hand) {
+                if (!blind.containsKey(inst)) continue
+                val effect = inst.card.effect ?: continue
+                val clauses = effect.clauses.filterIndexed { index, _ ->
+                    effect.isContinuous(index) && zoneIsIn(ZoneType.HAND, effectiveLocations(effect, index)) &&
+                        conditionsMet(effect.conditionsFor(index), player, inst)
+                }
+                if (clauses.isNotEmpty()) result[inst] = clauses
+            }
+        }
+        return result
+    }
+
+    /**
+     * 見えないカード [inst] の自前の永続効果のうち、見積もりの盤面でも働いているもの。働くのは、始めたときに手札で
+     * 働いていて（[Knowledge.handInForce]）、まだ動いていないものだけ。【条件】は読み直さない。見積もりが表にした・
+     * 動かした見えないカードの効果は読まない（読むと、働き出した効果で中身が分かる）。
+     */
+    private fun blindClausesInForce(inst: CardInstance, zone: ZoneType): List<EffectClause> {
+        val known = knowledge ?: return emptyList()
+        if (zone != ZoneType.HAND || known.blind[inst] != inst.timesMoved) return emptyList()
+        return known.handInForce[inst].orEmpty()
+    }
 
     /**
      * 見えないカードを中身で読むときの答え方。どこでどれを使うかは引き継ぎメモ 15 章の表。読むところが、自分の目的に
@@ -4195,6 +4245,18 @@ class GameEngine(
 
     /** 中身の分からないカード（見えないカード・身代わり）か。見積もりは、これを中身で選ばない（[estimateOrder]）。 */
     private fun unknownCard(inst: CardInstance): Boolean = isStandIn(inst) || isBlind(inst)
+
+    /**
+     * [inst] の種類として読んでよいもの。中身の読めるカードは書いてある種類。中身の分からないカード（[unknownAnswer]）は、
+     * いまモンスターゾーンにあればモンスター（そこにあるのはモンスターだけ：見積もりが出した見えないカードも、本当に
+     * 出たならモンスター）、ほかは分からない（null）。いまの場所で決めるが、書いてある種類は読まない：読んでいたので、
+     * 見積もりが相手の手札から出したカードの本当の種類が数・表示形式の変更に出て、相手の手札が分かった（F8-1 a）。
+     */
+    private fun seenKind(inst: CardInstance): CardKind? = when {
+        unknownAnswer(inst) == null -> inst.card.kind
+        !isStandIn(inst) && locate(inst)?.zone == ZoneType.MONSTER_ZONE -> CardKind.MONSTER
+        else -> null
+    }
 
     /** モンスターのレベルの上限（カードの検査 [validateCard] と同じ 1〜12）。 */
     private val MAX_MONSTER_LEVEL = 12
@@ -4330,15 +4392,31 @@ class GameEngine(
 
     /**
      * 並びを読まずにカードを選ぶ、決まった順：中身の分かるカード（自分のデッキ）はカードの種類（id）の順、中身の
-     * 分からないカード（見えないカード・身代わり）はその後ろ。同じ種類どうし・分からないカードどうしは入れ替えても答えが
-     * 変わらないので、uid（でたらめな文字列）で並べる。uid だけで並べると、自分のデッキのどのカードを取るかが uid で
-     * 決まり、同じ種（シード）の対戦でも一覧が変わった（生成カードの対戦が再現しなかった）。
+     * 分からないカード（見えないカード・身代わり）はその後ろで、いる場所（プレイヤー・領域・何枚目か：見えている）の順。
+     * 同じ種類どうしは入れ替えても答えが変わらないので、uid（でたらめな文字列）で並べる。分からないカードを uid で
+     * 並べると、見えないカードを別のカードに替えたとき（uid も替わる）に、場所や乗っているカウンターの違う見えない
+     * カードのどれを取るかが変わり、答えが変わりうる（決まり K の3つ目）。uid だけで並べると、自分のデッキのどの
+     * カードを取るかが uid で決まり、同じ種（シード）の対戦でも一覧が変わった（生成カードの対戦が再現しなかった）。
      */
     private val FIXED_ORDER: Comparator<CardInstance> = compareBy<CardInstance>(
         { if (unknownCard(it)) 1 else 0 },
         { if (unknownCard(it)) "" else it.card.id },
+        { if (unknownCard(it)) placeOrder(it) else 0L },
         { it.uid }
     )
+
+    /** カードの、誰にでも見えている状態（中身ではないもの）。同じなら、中身の分からないカードどうしは入れ替えられる。 */
+    private fun publicState(card: CardInstance): List<Any?> = listOf(
+        card.faceDown, card.position, card.counters.toSortedMap(), card.turnProtections.toSet(), card.atkMod, card.defMod,
+        card.attackLockedThisTurn, card.summonedByUid, card.setOnTurn, card.summonedOnTurn, card.placedFaceUpOnTurn,
+        card.revealedUntilTurn, card.hasAttacked, card.positionChangedThisTurn
+    )
+
+    /** 盤面のどこにあるかの順（プレイヤー・領域・何枚目か）。どこにも無ければ最後。 */
+    private fun placeOrder(card: CardInstance): Long {
+        val loc = locate(card) ?: return Long.MAX_VALUE
+        return (loc.player.index * 16L + loc.zone.ordinal) * 1_000_000L + loc.index
+    }
 
     /**
      * 見積もりの盤面で [card] を [to] へ動かす（[relocate]）。[blind] なら（自分のデッキのどれになるか分からないカード）、
@@ -4592,15 +4670,18 @@ class GameEngine(
         for (card in pool) {
             val loc = locate(card)
             val key: Any = when {
-                unknownCard(card) -> listOf("blind", loc?.player?.index, loc?.zone)
-                loc == null || card in named || card.counters.isNotEmpty() ||
-                    loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE -> card
+                loc == null || card in named -> card
+                // 分からないカードは、同じ領域で見えている状態（向き・表示形式・カウンター・耐性など：[publicState]）が
+                // 同じものどうしなら、入れ替えても見積もりが変わらない。見えている状態の違うものを1つにまとめると、
+                // どれを取るかが並び（uid）で決まり、見えないカードを替えると答えが変わりうる（決まり K の3つ目）。
+                unknownCard(card) -> listOf("blind", loc.player.index, loc.zone, publicState(card))
+                card.counters.isNotEmpty() || loc.zone == ZoneType.MONSTER_ZONE || loc.zone == ZoneType.SPELL_TRAP_ZONE -> card
                 else -> listOf("same", loc.player.index, loc.zone, card.card.id, card.card.name)
             }
             classes.getOrPut(key) { mutableListOf() } += card
         }
         val groups = classes.entries.map { (key, members) ->
-            if (key is List<*> && key.firstOrNull() == "blind") members.sortedBy { it.uid } else members
+            if (key is List<*> && key.firstOrNull() == "blind") members.sortedWith(FIXED_ORDER) else members
         }
         // 各まとまりから何枚取るか（合計 [want]）の組み合わせ。
         val outcomes = mutableListOf<List<CardInstance>>()
@@ -7322,32 +7403,53 @@ class GameEngine(
         if (locks.isEmpty()) return null
         return locks.firstOrNull { lock ->
             val covered = playersFor(lock.who, controller).map { it.index }
-            state.eventsThisTurn.any { event ->
+            state.eventsThisTurn.withIndex().any { (index, event) ->
                 if (event.playerIndex !in covered) return@any false
-                val asked = when (event.type) {
-                    GameEventType.NORMAL_SUMMONED -> RestrictionKind.NORMAL_SUMMON
-                    GameEventType.SPECIAL_SUMMONED -> RestrictionKind.SPECIAL_SUMMON
-                    GameEventType.ATTACK_DECLARED ->
-                        if (event.sourceCard == null) RestrictionKind.DIRECT_ATTACK else RestrictionKind.ATTACK
-                    GameEventType.ACTIVATED -> when (event.card?.card?.kind) {
-                        CardKind.SPELL -> RestrictionKind.ACTIVATE_SPELL
-                        CardKind.TRAP -> RestrictionKind.ACTIVATE_TRAP
-                        CardKind.MONSTER -> RestrictionKind.ACTIVATE_MONSTER_EFFECT
-                        null -> return@any false
-                    }
-                    else -> return@any false
-                }
-                // 「攻撃できない」は直接攻撃にも当たる（[coversKind]）。
-                if (!coversKind(lock.kind, asked)) return@any false
-                val card = event.card ?: return@any true
-                // 中身が見えないカードは、中身を見るフィルタには当てはまらないものとして扱う（決定14）。もう起きた出来事の
-                // カードは、出来事のときの見え方で読む（[BlindRead.EVENT]：見えないカードの決まりでは読まない）。
-                val matches = !filtersWouldReveal(card, lock.filters, event.cardHidden) &&
-                    readingBlind(BlindRead.EVENT) { matchesAll(card, lock.filters) }
-                if (lock.except) !matches else matches
+                // 読み方（[eventReadings]）：もう起きた出来事は出来事のときの見え方、見積もりの盤面で起きた出来事は
+                // 見えないカードの決まり。破ったと言えるのは、どちらかの読み方で破ったとき（破っていないと言えるのは、
+                // 見えないカードが何であっても破っていないとき：【条件】と同じ）。
+                eventReadings(index).any { reading -> readingBlind(reading) { breaksLock(lock, event) } }
             }
         }
     }
+
+    /** 出来事 [event] が、「このカードを発動するターン、〜できない」の [lock] を破っているか（いまの読み方 [blindRead] で）。 */
+    private fun breaksLock(lock: PlayLock, event: GameEvent): Boolean {
+        val asked = when (event.type) {
+            GameEventType.NORMAL_SUMMONED -> listOf(RestrictionKind.NORMAL_SUMMON)
+            GameEventType.SPECIAL_SUMMONED -> listOf(RestrictionKind.SPECIAL_SUMMON)
+            GameEventType.ATTACK_DECLARED ->
+                listOf(if (event.sourceCard == null) RestrictionKind.DIRECT_ATTACK else RestrictionKind.ATTACK)
+            // 発動したカードの種類。中身の分からないカードで種類も分からなければ、どの種類でもありうる。
+            GameEventType.ACTIVATED -> when (seenKind(event.card ?: return false)) {
+                CardKind.SPELL -> listOf(RestrictionKind.ACTIVATE_SPELL)
+                CardKind.TRAP -> listOf(RestrictionKind.ACTIVATE_TRAP)
+                CardKind.MONSTER -> listOf(RestrictionKind.ACTIVATE_MONSTER_EFFECT)
+                null -> listOf(RestrictionKind.ACTIVATE_SPELL, RestrictionKind.ACTIVATE_TRAP, RestrictionKind.ACTIVATE_MONSTER_EFFECT)
+            }
+            else -> return false
+        }
+        // 「攻撃できない」は直接攻撃にも当たる（[coversKind]）。
+        if (asked.none { coversKind(lock.kind, it) }) return false
+        val card = event.card ?: return true
+        // 中身が見えないカードは、中身を見るフィルタには当てはまらないものとして扱う（決定14）。
+        val matches = !filtersWouldReveal(card, lock.filters, event.cardHidden) && matchesAll(card, lock.filters)
+        return if (lock.except) !matches else matches
+    }
+
+    /**
+     * このターンの [index] 番目の出来事を、読むだけの問い合わせの中で読むときの読み方（決まり K）。問い合わせを始める前に
+     * 起きた出来事は、出来事のときの見え方で読む（[BlindRead.EVENT]：見えていたカードは、いま相手の手札にあっても読む）。
+     * 見積もりの盤面で起きた出来事（[Knowledge.eventsBefore] から後ろ）のカードは、見えないカードの決まりで読む。
+     * 【条件】（[matchesEvent]）は満たすと言えるかで1つの読み方を選び、「〜できない」を破ったか（[brokenPlayLock]）は
+     * 両方の読み方を見る。「このカードを発動するターン」の確かめが、見積もりが特殊召喚した相手の手札のカードの属性を
+     * 出来事のときの見え方（＝本物）で読んでいたので、入れ子の「カードを発動する」の光り方で相手の手札が分かった（F8-1 d）。
+     */
+    private fun eventReadings(index: Int): List<BlindRead> =
+        if (estimatedEvent(index)) listOf(BlindRead.TARGET, BlindRead.ABSENT) else listOf(BlindRead.EVENT)
+
+    /** このターンの [index] 番目の出来事が、見積もりの盤面で起きたもの（問い合わせを始めた後のもの）か。 */
+    private fun estimatedEvent(index: Int): Boolean = index >= (knowledge?.eventsBefore ?: Int.MAX_VALUE)
 
     /** [brokenPlayLock] の理由の文。 */
     private fun playLockText(lock: PlayLock, controller: PlayerState): String {
@@ -7478,7 +7580,7 @@ class GameEngine(
 
     private fun unseenContent(card: CardInstance, filters: List<CardFilter>): Boolean =
         filtersWouldReveal(card, filters) ||
-            (unknownAnswer(card) != null && needsCardInfo(filters, kindHidden = locate(card)?.zone != ZoneType.MONSTER_ZONE))
+            (unknownAnswer(card) != null && needsCardInfo(filters, kindHidden = seenKind(card) == null))
 
     /** 掛かっている制限が、いま調べたい行動を含むか。 */
     private fun coversKind(restriction: RestrictionKind, asked: RestrictionKind): Boolean = when {
@@ -7566,9 +7668,12 @@ class GameEngine(
             UniqueScope.OWN_FIELD -> listOf(controller)
             UniqueScope.WHOLE_FIELD -> state.players
         }
+        // 中身の分からない表側のカード（見積もりが表にした・出した見えないカード）の名前は読まない：見えないカードは、
+        // 止めもせず読まれもしない（永続効果の範囲が届かないのと同じ）。読んでいたので、相手の裏側のモンスターを表にしてから
+        // 「1枚しか存在できない」カードを出す効果の光り方で、裏側のカードの名前が分かった（F8-1 b）。
         return players.any { player ->
             (player.monsters + player.spellsAndTraps).any {
-                it !== inst && !it.faceDown && it.card.name == inst.card.name
+                it !== inst && !it.faceDown && !unknownCard(it) && it.card.name == inst.card.name
             }
         }
     }
