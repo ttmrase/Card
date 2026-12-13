@@ -96,7 +96,7 @@ object DuelScenes {
 
         sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
             advance(1500)
-            check(c.act { activateCard(card, me) }) { "$name: activation refused" }
+            check(ui { c.act { activateCard(card, me) } }) { "$name: activation refused" }
             var guard = 0
             while (c.pendingPrompt !is DuelPrompt.CardSelection && guard++ < 60) advance(100)
             val pick = c.pendingPrompt as? DuelPrompt.CardSelection
@@ -107,7 +107,7 @@ object DuelScenes {
             while (!exists("手札に加える") && shown++ < 80) advance(100)
             advance(300)
             shot("0-select")
-            c.resolveSelection(pick.candidates, pick)
+            ui { c.resolveSelection(pick.candidates, pick) }
             advance(1500)
             check(me.hand.any { it === card }) { "$name: the card did not go to the hand; log=${c.state.log.takeLast(6)}" }
             shot("1-done")
@@ -173,7 +173,7 @@ object DuelScenes {
                 check(exists("2400")) { "face-up preview did not open with the live ATK" }
                 pressBack()
             }
-            check(c.act { activateCard(breaker, me) }) { "activate refused" }
+            check(ui { c.act { activateCard(breaker, me) } }) { "activate refused" }
             var guard = 0
             // 問い合わせは、発動の帯が過ぎてから出る。
             while (!exists("破壊するカードを選択") && guard++ < 60) advance(100)
@@ -186,7 +186,7 @@ object DuelScenes {
             notes += "secret names on screen: $leaked; label shown: ${exists("CPUの裏側のカード")}"
             shot("2-select")
             check(hidden.size == 2 && leaked.isEmpty() && exists("CPUの裏側のカード")) { "hidden candidates shown" }
-            c.resolveSelection(listOf(alma), pick)
+            ui { c.resolveSelection(listOf(alma), pick) }
             advance(1500)
             shot("3-done")
             println("$name ok: hidden=${hidden.size}")
@@ -294,7 +294,7 @@ object DuelScenes {
              */
             fun actWhenReady(what: String, block: suspend com.cardforge.game.GameEngine.() -> Unit) {
                 repeat(40) {
-                    if (c.act(block)) return
+                    if (ui { c.act(block) }) return
                     advance(100)
                 }
                 error(
@@ -311,9 +311,9 @@ object DuelScenes {
                     left -= 100
                     when (val p = c.pendingPrompt) {
                         is DuelPrompt.CardSelection ->
-                            if (p.playerIndex == 0) c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p)
-                        is DuelPrompt.Confirm -> if (p.playerIndex == 0) c.resolveConfirm(false, p)
-                        is DuelPrompt.Options -> if (p.playerIndex == 0) c.resolveOption(0, p)
+                            if (p.playerIndex == 0) ui { c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p) }
+                        is DuelPrompt.Confirm -> if (p.playerIndex == 0) ui { c.resolveConfirm(false, p) }
+                        is DuelPrompt.Options -> if (p.playerIndex == 0) ui { c.resolveOption(0, p) }
                         null -> Unit
                     }
                 }
@@ -355,7 +355,7 @@ object DuelScenes {
             while (c.pendingPrompt == null && guard++ < 60) advance(100)
             val pick = c.pendingPrompt as? DuelPrompt.CardSelection
             check(pick != null && pick.playerIndex == 0) { "サーチの選択が出ていない: ${c.pendingPrompt?.message}" }
-            c.resolveSelection(listOf(pick.candidates.first()), pick)
+            ui { c.resolveSelection(listOf(pick.candidates.first()), pick) }
             advance(500)
             shot("5-added-to-hand")
             pump(1500)
@@ -439,7 +439,7 @@ object DuelScenes {
             advance(300)
 
             // --- やめられるコストの選択：戻る＝やめる ---
-            c.act { activateCard(spell, me) }
+            ui { c.act { activateCard(spell, me) } }
             advance(300)
             val cost = c.pendingPrompt as? DuelPrompt.CardSelection
             check(cost != null && cost.cancellable) { "コストの選択が出ていない" }
@@ -452,7 +452,7 @@ object DuelScenes {
             advance(2600)
 
             // --- 選ばなくてよい応答：戻る＝発動しない ---
-            c.act { normalSummon(scout, me, asSet = false) }
+            ui { c.act { normalSummon(scout, me, asSet = false) } }
             advance(900)
             val response = c.pendingPrompt as? DuelPrompt.CardSelection
             check(response != null && response.info.purpose == PromptPurpose.RESPONSE) { "応答の問い合わせが出ていない" }
@@ -524,7 +524,7 @@ object DuelScenes {
             advance(300)
 
             // --- 召喚 → 相手への応答の問い合わせ → 自分の「〜できる」効果の確認 ---
-            c.act { normalSummon(scout, me, asSet = false) }
+            ui { c.act { normalSummon(scout, me, asSet = false) } }
             advance(900)
             val response = c.pendingPrompt as? DuelPrompt.CardSelection
             check(response != null && response.info.purpose == PromptPurpose.RESPONSE) { "召喚への応答の問い合わせが出ていない" }
@@ -545,11 +545,11 @@ object DuelScenes {
             check(!c.busy) { "召喚の処理が終わっていない" }
 
             // --- 攻撃 → 応答の問い合わせ →「このターンは応答しない」 ---
-            s.phase = Phase.BATTLE
+            ui { s.phase = Phase.BATTLE }
             val attacker = me.monsterZones[1]!!
             val defender = foe.monsterZones[1]!!
             advance(2600)
-            c.act { declareAttack(attacker, defender) }
+            ui { c.act { declareAttack(attacker, defender) } }
             advance(900)
             val onAttack = c.pendingPrompt as? DuelPrompt.CardSelection
             check(onAttack != null && onAttack.info.purpose == PromptPurpose.RESPONSE) { "攻撃への応答の問い合わせが出ていない" }
@@ -558,7 +558,7 @@ object DuelScenes {
             check(a?.target === defender) { "攻撃されるモンスターが伝わっていない" }
             shot("2-response-to-attack")
 
-            check(c.declineResponsesThisTurn(onAttack)) { "「このターンは応答しない」を受け付けない" }
+            check(ui { c.declineResponsesThisTurn(onAttack) }) { "「このターンは応答しない」を受け付けない" }
             // 戦闘で破壊された「機械騎士アルマ」の効果や、それを受けた手札の「〜できる」効果の確認が
             // 出ることがある（手札は毎回ちがう）。応答の問い合わせでなければ断って先へ進める。
             var settle = 0
@@ -568,10 +568,10 @@ object DuelScenes {
                 check(p.info.purpose != PromptPurpose.RESPONSE) { "「このターンは応答しない」のあとに、また応答を聞かれた" }
                 notes += "  応答ではない問い合わせ: ${p.message}（${p.info.purpose}）"
                 when (p) {
-                    is DuelPrompt.Confirm -> c.resolveConfirm(false, p)
-                    is DuelPrompt.Options -> c.resolveOption(0, p)
+                    is DuelPrompt.Confirm -> ui { c.resolveConfirm(false, p) }
+                    is DuelPrompt.Options -> ui { c.resolveOption(0, p) }
                     is DuelPrompt.CardSelection ->
-                        c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p)
+                        ui { c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p) }
                 }
             }
             advance(3000)
@@ -583,7 +583,7 @@ object DuelScenes {
             val second = me.monsterZones[0]!!
             val hidden = foe.monsterZones[3]!!
             val logFrom = s.log.size
-            c.act { declareAttack(second, hidden) }
+            ui { c.act { declareAttack(second, hidden) } }
             // 応答は聞かれない。カードの「〜できる」効果の確認など、ほかの問い合わせは出てよい
             // （手札は毎回ちがうので、出ることも出ないこともある）。断って先へ進める。
             var guard = 0
@@ -593,10 +593,10 @@ object DuelScenes {
                 check(p.info.purpose != PromptPurpose.RESPONSE) { "同じターンなのに、また応答を聞かれた" }
                 notes += "  応答ではない問い合わせ: ${p.message}（${p.info.purpose}）"
                 when (p) {
-                    is DuelPrompt.Confirm -> c.resolveConfirm(false, p)
-                    is DuelPrompt.Options -> c.resolveOption(0, p)
+                    is DuelPrompt.Confirm -> ui { c.resolveConfirm(false, p) }
+                    is DuelPrompt.Options -> ui { c.resolveOption(0, p) }
                     is DuelPrompt.CardSelection ->
-                        c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p)
+                        ui { c.resolveSelection(if (p.min == 0) emptyList() else p.candidates.take(p.min), p) }
                 }
             }
             advance(3000)
@@ -663,7 +663,7 @@ object DuelScenes {
             val logBefore = s.log.toList()
 
             // --- どの効果を発動するか（やめられる） ---
-            c.act { activateCard(twoFaced, me) }
+            ui { c.act { activateCard(twoFaced, me) } }
             advance(300)
             val which = c.pendingPrompt as? DuelPrompt.Options
             check(which != null && which.cancellable) { "効果の選択が、やめられる形で出ていない" }
@@ -682,7 +682,7 @@ object DuelScenes {
 
             // --- 「1つを選ぶ」効果（発動したあとなので、やめられない） ---
             advance(2600)
-            c.act { activateCard(either, me) }
+            ui { c.act { activateCard(either, me) } }
             advance(900)
             val branch = c.pendingPrompt as? DuelPrompt.Options
             check(branch != null && !branch.cancellable) { "場合分けの選択が出ていない" }
@@ -692,7 +692,7 @@ object DuelScenes {
             shot("2-choose-one")
 
             // 閉じようとしても、勝手に1つ目が選ばれない。
-            check(!c.cancelPrompt(branch) && c.pendingPrompt === branch) { "閉じる操作で問い合わせが消えた" }
+            check(!ui { c.cancelPrompt(branch) } && c.pendingPrompt === branch) { "閉じる操作で問い合わせが消えた" }
             tap("2つ目の効果")
             advance(1500)
             check(cpu.life == 7300) { "選んだ2つ目が処理されていない（相手LP ${cpu.life}）" }
@@ -745,7 +745,7 @@ object DuelScenes {
             shot("0-board")
 
             // --- 発動のコスト ---
-            c.act { activateCard(spell, me) }
+            ui { c.act { activateCard(spell, me) } }
             advance(300)
             val cost = c.pendingPrompt as? DuelPrompt.CardSelection
             check(cost != null && cost.cancellable) { "コストの選択が、やめられる形で出ていない" }
@@ -765,7 +765,7 @@ object DuelScenes {
 
             // --- 通常召喚のリリース ---
             advance(2600)
-            c.act { normalSummon(big, me, asSet = false) }
+            ui { c.act { normalSummon(big, me, asSet = false) } }
             advance(300)
             val tribute = c.pendingPrompt as? DuelPrompt.CardSelection
             check(tribute != null && tribute.cancellable) { "リリースの選択が、やめられる形で出ていない" }
@@ -873,7 +873,7 @@ object DuelScenes {
         val notes = mutableListOf<String>()
         sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
             advance(600)
-            val check = c.engine.endTurnCheck(s.players[0])
+            val check = ui { c.engine.endTurnCheck(s.players[0]) }
             notes += "確認の文: ${check.sentence}（攻撃できる: ${check.attackers.map { it.card.name }}、通常召喚: ${check.canNormalSummon}）"
             tap("ターン終了")
             advance(400)
@@ -895,10 +895,10 @@ object DuelScenes {
             waitForMyTurn(c)
 
             // 攻撃できるモンスターがいなければ（バトルフェイズのあと）、聞かずに終わる。
-            s.phase = Phase.MAIN2
+            ui { s.phase = Phase.MAIN2 }
             advance(400)
             val turn = s.turn
-            val quiet = c.engine.endTurnCheck(s.players[0])
+            val quiet = ui { c.engine.endTurnCheck(s.players[0]) }
             tap("ターン終了")
             advance(200)
             shot("2-no-confirm")
