@@ -2734,7 +2734,14 @@ class GameEngine(
         return CostPick.Short
     }
 
-    /** ランダムに取るコストのカード。後のコストが払えなくなるカードは取らない。足りなければ null。 */
+    /**
+     * ランダムに取るコストのカード。後のコストが払えなくなるカードは取らない。足りなければ null。
+     * カードはでたらめな順に見て、残りの枚数をどう取っても後のコストを払えなくなるカードだけを飛ばす（[restPayable] の
+     * anyWay：残りの取り方を [randomOutcomes] で1つずつ見る）。残りを決まった1つ（[pickForStep]）で埋めて確かめていた
+     * ので、後のコストがこのコストで送るカードを使うとき（「手札からランダムに2枚を墓地へ送り、墓地の○○カテゴリ2枚を
+     * 除外」で、手札にそのカテゴリが2枚）、どのカードも飛ばされ、見積もりは払えると言うのに、払うときに毎回断られた
+     * （レビュー b6 第9回の F9-7）。見積もり（[simulateRandomCost]）と同じく、後のコストを払える取り方の中から取る。
+     */
     private fun randomCostCards(
         pool: List<CardInstance>,
         want: Int,
@@ -2748,7 +2755,7 @@ class GameEngine(
         val picked = mutableListOf<CardInstance>()
         for (card in pool.shuffled(random)) {
             if (picked.size >= want) break
-            if (restPayable(picked + card, open, want - picked.size - 1, destination, later, controller, excluding, reserved)) {
+            if (restPayable(picked + card, open, want - picked.size - 1, destination, later, controller, excluding, reserved, anyWay = true)) {
                 picked += card
             }
         }
@@ -2767,8 +2774,16 @@ class GameEngine(
         later: List<Cost>,
         controller: PlayerState,
         excluding: CardInstance?,
-        reserved: List<CardInstance>
+        reserved: List<CardInstance>,
+        /** 残りの [stillNeeded] 枚を、どれか1つの取り方で取れればよい（ランダムに取るコスト：[randomCostCards]）。 */
+        anyWay: Boolean = false
     ): Boolean = estimating {
+        if (anyWay && stillNeeded > 0) {
+            val ways = randomOutcomes(open.filter { c -> taken.none { it === c } }, stillNeeded, controller, excluding)
+            if (ways != null) {
+                return@estimating ways.any { more -> restPayable(taken + more, open, 0, destination, later, controller, excluding, reserved) }
+            }
+        }
         whatIf {
             estimateMove { taken.forEach { moveForCost(it, destination) } }
             if (stillNeeded > 0) {
