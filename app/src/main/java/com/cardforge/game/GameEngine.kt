@@ -462,6 +462,7 @@ class GameEngine(
     private fun forAnswerer(info: PromptInfo, playerIndex: Int, candidates: List<CardInstance>): PromptInfo =
         info.copy(
             subject = info.subject?.takeIf { state.mayKnow(it, playerIndex) },
+            source = info.source?.takeIf { state.mayKnow(it, playerIndex) },
             hiddenCandidates = candidates.filter { !state.mayKnow(it, playerIndex) }
         )
 
@@ -1458,6 +1459,8 @@ class GameEngine(
         controller: PlayerState,
         prompt: String,
         source: CardInstance? = null,
+        /** 処理している手順（問い合わせの説明 [PromptInfo.action] に入れる）。 */
+        action: Action? = null,
         /** 候補をさらに絞る条件。処理できない相手を選ばせないために使う。 */
         usable: (CardInstance) -> Boolean = { true }
     ): Targets {
@@ -1479,7 +1482,7 @@ class GameEngine(
                 // 「〜まで」なら選ばない選択も許す。
                 val least = if (scope.upTo) 0 else n
                 // 候補に無いカードや、同じカードを2度返されても、候補の中の別々のカードだけを使う。
-                askCards(controller.index, prompt, offered, least, n)
+                askCards(controller.index, prompt, offered, least, n, PromptInfo(source = source, action = action))
                     .filter { picked -> offered.any { it === picked } }
                     .distinct()
                     .take(n)
@@ -2455,7 +2458,7 @@ class GameEngine(
             if (pool.isEmpty()) return CostOutcome.FAILED
             val chosen = askCards(
                 controller.index, "特殊召喚するモンスターを選択", pool, 1, 1,
-                PromptInfo(PromptPurpose.SUMMON_TARGET, excluding, cancellable)
+                PromptInfo(PromptPurpose.SUMMON_TARGET, excluding, cancellable, source = excluding)
             ).firstOrNull { picked -> pool.any { it === picked } }
                 ?: return if (cancellable) CostOutcome.CANCELLED else CostOutcome.FAILED
             summonReserve = chosen
@@ -3069,7 +3072,7 @@ class GameEngine(
         if (state.finished) return
         when (action) {
             is DestroyAction -> {
-                val targets = resolveTargets(action.scope, controller, "破壊するカードを選択", source) {
+                val targets = resolveTargets(action.scope, controller, "破壊するカードを選択", source, action) {
                     canHandle(action, it, controller)
                 }
                 // 「破壊した数だけ」「同名カードを」に使うので、扱った分を覚えておく。
@@ -3079,7 +3082,7 @@ class GameEngine(
             }
 
             is BanishAction -> {
-                val targets = resolveTargets(action.scope, controller, "除外するカードを選択", source)
+                val targets = resolveTargets(action.scope, controller, "除外するカードを選択", source, action)
                 lastAffected = targets.cards
                 targets.forEachLive(controller) {
                     log("「${it.card.name}」を除外した。", LogKind.MOVE, controller, it, shown = listOf(it))
@@ -3089,7 +3092,7 @@ class GameEngine(
             }
 
             is ToHandAction -> {
-                val targets = resolveTargets(action.scope, controller, "手札に加えるカードを選択", source)
+                val targets = resolveTargets(action.scope, controller, "手札に加えるカードを選択", source, action)
                 lastAffected = targets.cards
                 targets.forEachLive(controller) {
                     val leftField = isOnField(it)
@@ -3109,7 +3112,7 @@ class GameEngine(
             }
 
             is ToGraveAction -> {
-                val targets = resolveTargets(action.scope, controller, "墓地へ送るカードを選択", source)
+                val targets = resolveTargets(action.scope, controller, "墓地へ送るカードを選択", source, action)
                 lastAffected = targets.cards
                 targets.forEachLive(controller) {
                     log("${graveboundName(it)}を墓地へ送った。", LogKind.MOVE, controller, it, shown = graveboundShown(it))
@@ -3119,7 +3122,7 @@ class GameEngine(
             }
 
             is ToDeckAction -> {
-                val targets = resolveTargets(action.scope, controller, "デッキに戻すカードを選択", source)
+                val targets = resolveTargets(action.scope, controller, "デッキに戻すカードを選択", source, action)
                 lastAffected = targets.cards
                 targets.forEachLive(controller) {
                     // デッキは見えないので、見えていなかったカードは名前を伏せたまま戻す。
@@ -3142,7 +3145,7 @@ class GameEngine(
                 val targets = when {
                     // 出せないモンスターは、そもそも候補に出さない。
                     reserved == null -> resolveTargets(
-                        action.scope, controller, "特殊召喚するモンスターを選択", source
+                        action.scope, controller, "特殊召喚するモンスターを選択", source, action
                     ) { canBeSpecialSummoned(it, destination, source) }
 
                     // 選んだ時と同じく、この効果が出せる場所に、動かずにまだいるときだけ出す。応答などで別の場所へ動いていたら
@@ -3209,7 +3212,7 @@ class GameEngine(
             }
 
             is ModifyStatAction -> {
-                val targets = resolveTargets(action.scope, controller, "効果の対象を選択", source) {
+                val targets = resolveTargets(action.scope, controller, "効果の対象を選択", source, action) {
                     canHandle(action, it, controller)
                 }
                 val delta = resolveValue(action.amountSpec, controller, source)
@@ -3221,7 +3224,7 @@ class GameEngine(
             }
 
             is ChangePositionAction -> {
-                val targets = resolveTargets(action.scope, controller, "表示形式を変えるカードを選択", source) {
+                val targets = resolveTargets(action.scope, controller, "表示形式を変えるカードを選択", source, action) {
                     canHandle(action, it, controller)
                 }
                 targets.forEachLive(controller) {
@@ -3290,13 +3293,13 @@ class GameEngine(
             }
 
             is SetSpellTrapAction -> {
-                val targets = resolveTargets(action.scope, controller, "セットするカードを選択", source)
+                val targets = resolveTargets(action.scope, controller, "セットするカードを選択", source, action)
                 placeIntoSpellTrapZone(targets.live(), controller, faceDown = true)
                 shuffleIfDeck(action.scope, controller)
             }
 
             is PlaceSpellTrapAction -> {
-                val targets = resolveTargets(action.scope, controller, "置くカードを選択", source)
+                val targets = resolveTargets(action.scope, controller, "置くカードを選択", source, action)
                 placeIntoSpellTrapZone(targets.live(), controller, faceDown = false)
                 shuffleIfDeck(action.scope, controller)
             }
@@ -3304,7 +3307,7 @@ class GameEngine(
             is ActivateCardAction -> {
                 // 発動できるのは自分のカードだけ。相手の手札・デッキのカードは候補にしない（選んでも発動できず、
                 // 断りのお知らせが、相手の見えないカードの名前を発動した人に教えてしまう）。
-                val targets = resolveTargets(action.scope, controller, "発動するカードを選択", source) {
+                val targets = resolveTargets(action.scope, controller, "発動するカードを選択", source, action) {
                     canHandle(action, it, controller)
                 }
                 for ((i, target) in targets.cards.withIndex()) {
@@ -3347,7 +3350,7 @@ class GameEngine(
 
             is GrantProtectionAction -> {
                 // 発動して与えた耐性は、そのターンの間だけ続く。
-                val targets = resolveTargets(action.scope, controller, "耐性を与える対象を選択", source) {
+                val targets = resolveTargets(action.scope, controller, "耐性を与える対象を選択", source, action) {
                     canHandle(action, it, controller)
                 }
                 val origin = originOf(source, controller)
@@ -3358,7 +3361,7 @@ class GameEngine(
             }
 
             is PreventAttackAction -> {
-                val targets = resolveTargets(action.scope, controller, "攻撃を封じる対象を選択", source) {
+                val targets = resolveTargets(action.scope, controller, "攻撃を封じる対象を選択", source, action) {
                     canHandle(action, it, controller)
                 }
                 val origin = originOf(source, controller)
@@ -3412,7 +3415,7 @@ class GameEngine(
 
             is AddCounterAction -> {
                 val targets = resolveTargets(
-                    action.scope, controller, "カウンターを乗せるカードを選択", source
+                    action.scope, controller, "カウンターを乗せるカードを選択", source, action
                 ) { canHandle(action, it, controller) }
                 val name = state.master.counterName(action.counterId)
                 // 乗せる数は、この処理で扱ったカードを覚え直す前に決める。
@@ -3426,7 +3429,7 @@ class GameEngine(
 
             is RemoveCounterAction -> {
                 val targets = resolveTargets(
-                    action.scope, controller, "カウンターを取り除くカードを選択", source
+                    action.scope, controller, "カウンターを取り除くカードを選択", source, action
                 ) { canHandle(action, it, controller) }
                 val name = state.master.counterName(action.counterId)
                 val amount = resolveValue(action.amountSpec, controller, source).coerceAtLeast(0)
@@ -4085,7 +4088,10 @@ class GameEngine(
                     matching.indices.map { "${it + 1}つ目の効果" },
                     PromptInfo(
                         PromptPurpose.CHOOSE_BRANCH, source,
-                        optionTexts = matching.map { branchText(it) }
+                        optionTexts = matching.map { branchText(it) },
+                        source = source,
+                        // 選択肢ごとの、効果の場合分けの番号（[EffectClause.branches] の何番目か）。
+                        branchIndices = matching.map { b -> clause.branches.indexOfFirst { it === b } }
                     )
                 )
                 listOf(matching[index.coerceIn(matching.indices)])
@@ -4139,7 +4145,7 @@ class GameEngine(
         )
         return askConfirm(
             controller.index, "${what}か？（任意）",
-            PromptInfo(PromptPurpose.OPTIONAL_STEP, source)
+            PromptInfo(PromptPurpose.OPTIONAL_STEP, source, source = source, action = unit.indices.firstOrNull()?.let { actions[it] })
         )
     }
 
@@ -7113,7 +7119,7 @@ class GameEngine(
         }
 
         // 出すモンスターを先に選び、そのモンスターに合わせて素材の候補を絞る。
-        val target = askCards(controller.index, "特殊召喚するモンスターを選択", targets, 1, 1)
+        val target = askCards(controller.index, "特殊召喚するモンスターを選択", targets, 1, 1, PromptInfo(source = source, action = action))
             .firstOrNull { picked -> targets.any { it === picked } } ?: return
         if (state.finished) return
 
@@ -7138,7 +7144,7 @@ class GameEngine(
                     "素材にするカードを選択（レベル合計あと$short）"
                 }
             }
-            val picked = askCards(controller.index, label, offered, 1, 1)
+            val picked = askCards(controller.index, label, offered, 1, 1, PromptInfo(source = source, action = action))
                 .firstOrNull { p -> offered.any { it === p } } ?: break
             chosen += picked
             remaining = remaining.filter { it !== picked }

@@ -1,5 +1,6 @@
 package com.cardforge.game
 
+import com.cardforge.model.Action
 import com.cardforge.model.Phase
 
 /** その問い合わせが何のためのものか。画面が見出しや並べ方を決めるのに使う。 */
@@ -104,7 +105,24 @@ data class PromptInfo(
      * 相手の手札や裏側のカード、相手のデッキのカードなど。画面はこれをカードの裏で見せ、名前も詳細も出さない。
      * エンジンが問い合わせのたびに Visibility.kt の決まりで埋める。[subject] も同じ決まりで、見せられなければ null。
      */
-    val hiddenCandidates: List<CardInstance> = emptyList()
+    val hiddenCandidates: List<CardInstance> = emptyList(),
+    /**
+     * この問い合わせを出した効果のカード（いま処理している効果・コストを払っている効果の持ち主）。画面には出さない
+     * （画面が問い合わせに添えて見せるカードは [subject]）：AI が、選んだカードに何が起きるかを文面から推し量らずに済む
+     * よう、データで渡す。答える人から見えないカードなら null（[subject] と同じ決まり）。
+     */
+    val source: CardInstance? = null,
+    /**
+     * いま処理している手順（効果の対象・儀式召喚の素材や出すモンスターを選ぶとき）、または「〜できる」まとまりの最初の
+     * 手順（[PromptPurpose.OPTIONAL_STEP]）。選んだカードがどうなるか（破壊・除外・攻撃力の増減…）は、ここから読める。
+     * 無い問い合わせでは null。
+     */
+    val action: Action? = null,
+    /**
+     * [PromptPurpose.CHOOSE_BRANCH] の選択肢ごとの、効果の場合分けの番号（[com.cardforge.model.EffectClause.branches] の
+     * 何番目か）。選択肢と同じ並び。ほかの問い合わせでは空。
+     */
+    val branchIndices: List<Int> = emptyList()
 ) {
     /** [card] が、答える人から見えない候補か。 */
     fun hides(card: CardInstance): Boolean = hiddenCandidates.any { it === card }
