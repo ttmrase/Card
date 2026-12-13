@@ -1,0 +1,19 @@
+{
+    "soundOn": true,
+    "soundVolume": 0.7,
+    "hapticsOn": true,
+    "fxSpeed": "NORMAL",
+    "confirmEndTurn": true,
+    "hotseatHandover": true,
+    "lastSetup": {
+        "versusAi": false,
+        "firstPlayer": 1,
+        "deckAId": "old-twin-deck",
+        "deckBId": "old-twin-deck",
+        "nameA": "あき",
+        "nameB": "はる"
+    },
+    "cardSort": "NEWEST",
+    "cardGrid": false,
+    "seenHints": []
+}

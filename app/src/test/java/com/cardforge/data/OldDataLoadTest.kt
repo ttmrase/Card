@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -149,6 +150,17 @@ class OldDataLoadTest {
     }
 
     @Test
+    fun `no card of an old library gets any issue at all`() {
+        // 保存を止める問題だけでなく、注意も1つも出ない（レビュー b5 F9）。新しく足した注意が、何も変えていない以前のカードに
+        // 出るようになったら、ここで分かる（いまの 75 枚は、どれも注意なし）。
+        for (commit in commits) {
+            val lib = repositoryWith(commit).library
+            val found = lib.cards.flatMap { card -> validateCard(card, lib.master, lib).map { "${card.name}: ${it.text}" } }
+            assertEquals(commit, emptyList<String>(), found)
+        }
+    }
+
+    @Test
     fun `no card of an old library gets a blocking issue, and the usable decks stay usable`() {
         for (commit in commits) {
             val repo = repositoryWith(commit)
@@ -282,11 +294,145 @@ class OldDataLoadTest {
         assertTrue(problemsFor(lib.copy(cards = lib.cards.map { if (it === card) it.copy(textOverrideBasis = "0123") else it })).any { "textOverrideBasis" in it })
     }
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // 以前の版の編集画面が保存したとおりのファイル（レビュー b5 F9）。old-data/<コミット>-editor/ は、そのコミットのコードで
+    // OldEditorWriterTest.kt.txt を回して作った：手直しした文（withTextOverride の指紋付き）、絵の付いたカード、その版の決まりでは
+    // 組めた同じ名前のデッキと、それを選んだ前回の対戦の設定、さらに前の版の書き方（読み込むときに読み替える）。
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private val editorCommits = listOf("a143743-editor", "4b5c6ed-editor")
+
+    /** さらに前の版の書き方を持つカード。読み込むと読み替えるので、JSON の値ではなく、その版が読み替えた文で比べる。 */
+    private val legacyIds = setOf("old-legacy-guard", "old-legacy-call", "old-legacy-sentry")
+
+    private fun verdicts(commit: String): Map<String, List<String>> =
+        Json.decodeFromString(MapSerializer(String.serializer(), ListSerializer(String.serializer())), res(commit, "verdicts.json"))
+
+    /**
+     * その版の文 [texts] の、いま同じになるはずの文。「フィールド」と「モンスターゾーン」を重ねて選んだカード（old-overlap）だけは、
+     * b9-validation 2.（RG-13）で文を直した：重なりは「フィールド」1つとして読む（エンジンの候補は前から同じ、フィールドの
+     * カード全部）ので、「相手のモンスターゾーンまたはフィールドのモンスター」が「相手フィールドのカード」になった。
+     */
+    private fun expectedText(texts: Map<String, String>, id: String): String? {
+        val old = texts[id] ?: return null
+        if (id != "old-overlap") return old
+        val before = "相手のモンスターゾーンまたはフィールドのモンスター"
+        assertTrue(old, before in old)
+        return old.replace(before, "相手フィールドのカード")
+    }
+
+    private fun JsonObject.withoutCards(ids: Set<String>): JsonObject = JsonObject(mapValues { (key, value) ->
+        if (key == "cards" && value is JsonArray) JsonArray(value.filter { (it.jsonObject["id"] as JsonPrimitive).content !in ids }) else value
+    })
+
+    @Test
+    fun `the old editor's library loads with its text overrides, picture, deck, setup and legacy cards meaning the same`() {
+        for (commit in editorCommits) {
+            val repo = repositoryWith(commit)
+            assertNull("$commit: load problem ${repo.loadProblem}", repo.loadProblem)
+            val lib = repo.library
+            val old = Json.parseToJsonElement(res(commit, "library.json")).jsonObject
+            val problems = ArrayList<String>()
+            compare(commit, old.withoutCards(legacyIds), full.encodeToJsonElement(Library.serializer(), lib).jsonObject.withoutCards(legacyIds),
+                sparse.encodeToJsonElement(Library.serializer(), lib).jsonObject.withoutCards(legacyIds), problems)
+            compare("$commit settings", Json.parseToJsonElement(res(commit, "settings.json")),
+                full.encodeToJsonElement(AppSettings.serializer(), repo.settings), sparse.encodeToJsonElement(AppSettings.serializer(), repo.settings), problems)
+            assertEquals("$commit:\n" + problems.joinToString("\n"), emptyList<String>(), problems)
+            assertEquals(25, lib.cards.size)
+            assertEquals(listOf("スターターデッキ", "双子のデッキ"), lib.decks.map { it.name })
+
+            // 自動生成の文は、その版が（旧データの書き方を読み替えて）作った文と同じ。
+            val texts = oldTexts(commit)
+            assertEquals(lib.cards.map { it.id }.toSet(), texts.keys)
+            lib.cards.forEach { assertEquals("$commit ${it.name}", expectedText(texts, it.id), EffectTextRenderer.renderGenerated(it, lib.master)) }
+            // 旧データの書き方は、いまの書き方に読み替わっている（文は上で同じと確かめた）。
+            legacyIds.forEach { id ->
+                val card = lib.card(id)!!
+                assertTrue("$commit $id", card.continuous.isEmpty() && card.effect!!.summonLocks.isEmpty() &&
+                    card.effect!!.clauses.all { it.summonLocks.isEmpty() && it.actions.none { a -> a is RestrictSummonAction } })
+            }
+
+            // 手直しした文は、文も指紋もそのまま。どれも古くなったと言われない（その版でも言われなかった）。
+            val oldVerdicts = verdicts(commit)
+            assertEquals(oldVerdicts["overrides"]!!.toSet(), lib.cards.filter { it.textOverride != null }.map { it.id }.toSet())
+            assertEquals(20, oldVerdicts["overrides"]!!.size)
+            assertTrue(lib.cards.filter { it.textOverride != null }.all { it.textOverrideBasis != null })
+            assertEquals(oldVerdicts["stale"], lib.cards.filter { isTextOverrideStale(it, lib.master) }.map { it.id })
+            assertEquals(emptyList<String>(), oldVerdicts["stale"])
+
+            // 注意は、名前の同じ2枚と、属性・種族の無い旧式のモンスターだけ（どれも書いてあるとおり）。保存を止めるものは無い。
+            val found = lib.cards.flatMap { card -> validateCard(card, lib.master, lib).map { card.name to it.message } }
+            val sameName = "同じ名前のカードが他に1枚あります。「同名カード」の回数制限などで、同じカードとして数えられます。別のカードにするなら名前を変えてください。"
+            val expected = listOf("アララギの巫女" to sameName, "アララギの巫女" to sameName) +
+                listOf("旧式の守り手", "旧式の番兵").flatMap { name ->
+                    listOf(name to "属性が選ばれていません。属性を選んでください。", name to "種族が選ばれていません。種族を選んでください。")
+                }
+            assertEquals(commit, expected.sortedBy { it.toString() }, found.sortedBy { it.toString() })
+
+            // その版では組めた「同じ名前を3枚ずつ」のデッキは、いまの決まり（名前ごとに3枚まで）では使えないと言う。
+            // 前回の対戦の設定は、それを選んでいたので、使える最初のデッキに戻る（名前・先攻はそのまま）。
+            assertEquals(emptyList<String>(), oldVerdicts["twinDeckProblems"])
+            val twins = lib.decks.first { it.id == "old-twin-deck" }
+            assertEquals(listOf("「アララギの巫女」という名前のカードが、2種類合わせて6枚入っています。同名カードは3枚までです（3枚減らしてください）。"),
+                lib.deckProblems(twins).map { it.message })
+            val setup = lib.resolveSetup(repo.settings.lastSetup)
+            assertEquals(listOf("スターターデッキ", "スターターデッキ"), listOf(setup.deckA?.name, setup.deckB?.name))
+            assertEquals(listOf("あき", "はる"), listOf(setup.nameA, setup.nameB))
+            assertEquals(1, setup.firstPlayer)
+            assertEquals(listOf("デッキ「双子のデッキ」は、同名カードが3枚を超えているので（「アララギの巫女」が6枚）、このままではデュエルに使えません。" +
+                "デッキ編集で開いて保存すると、4枚目からが外れます。"), lib.copyLimitNotes(listOf(twins.id)))
+
+            // 絵の場所はそのまま。
+            val painted = lib.cards.single { it.imagePath != null }
+            assertEquals(((old["cards"] as JsonArray).single { (it.jsonObject["id"] as JsonPrimitive).content == painted.id }
+                .jsonObject["imagePath"] as JsonPrimitive).content, painted.imagePath)
+        }
+    }
+
+    @Test
+    fun `the old editor's export brings its picture and text overrides into today's library`() {
+        for (commit in editorCommits) {
+            val dir = folder.newFolder("$commit-import")
+            File(dir, "library.json").writeText(full.encodeToString(Library.serializer(), Library()))
+            val repo = LibraryRepository(dir, null, CoroutineScope(SupervisorJob() + Dispatchers.IO)).also { it.load() }
+            val text = res(commit, "export-all.json")
+            val plan = repo.planImport(text).getOrThrow()
+            val summary = repo.applyImport(plan)
+            assertTrue("$commit: ${summary.message}", summary.failure == null)
+            val lib = repo.library
+            val exported = Json.parseToJsonElement(text).jsonObject
+            assertEquals((exported["cards"] as JsonArray).size, lib.cards.size)
+
+            // 絵は手元に書かれ、中身はファイルの絵と同じ。
+            val images = exported["images"] as JsonObject
+            assertEquals(1, images.size)
+            val (key, encoded) = images.entries.single()
+            val oldPainted = (exported["cards"] as JsonArray).single { (it.jsonObject["imagePath"] as? JsonPrimitive)?.content == key }
+            val painted = lib.card((oldPainted.jsonObject["id"] as JsonPrimitive).content)!!
+            val path = painted.imagePath
+            assertTrue("$commit: the picture was not written ($path)", path != null && File(path).exists())
+            assertTrue(File(path!!).readBytes().contentEquals(decodeImage((encoded as JsonPrimitive).content)!!))
+
+            // 手直しした文は、文も指紋もそのまま取り込まれ、古くなったとは言われない（指紋は属性などを名前で数える）。
+            val overridden = lib.cards.filter { it.textOverride != null }
+            assertEquals(20, overridden.size)
+            overridden.forEach { card ->
+                val before = (exported["cards"] as JsonArray).single { (it.jsonObject["id"] as JsonPrimitive).content == card.id }.jsonObject
+                assertEquals((before["textOverride"] as JsonPrimitive).content, card.textOverride)
+                assertEquals((before["textOverrideBasis"] as JsonPrimitive).content, card.textOverrideBasis)
+                assertTrue("$commit ${card.name} became stale on import", !isTextOverrideStale(card, lib.master))
+            }
+            // 文も同じ（旧データの書き方のカードは、取り込むときにも読み替わる）。
+            val texts = oldTexts(commit)
+            lib.cards.forEach { assertEquals("$commit ${it.name}", expectedText(texts, it.id), EffectTextRenderer.renderGenerated(it, lib.master)) }
+        }
+    }
+
     @Test
     fun `an old library saved again by today's code keeps loading the same`() = runBlocking {
-        for (commit in commits) {
+        for (commit in commits + editorCommits) {
             val repo = repositoryWith(commit)
-            // いまのコードで1度書き直す（カードを1枚変えて、また戻す）。
+            // いまのコードで1度書き直す（カードを1枚変えて、また戻す）。旧データの書き方のカードは、読み替えた形で書かれる。
             val card = repo.library.cards.first()
             repo.upsertCard(card.copy(flavor = "書き直し"))
             repo.upsertCard(card)

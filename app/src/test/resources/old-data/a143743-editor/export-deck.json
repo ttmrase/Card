@@ -1,0 +1,1079 @@
+{
+    "formatVersion": 1,
+    "appName": "CardForge",
+    "master": {
+        "attributes": [
+            {
+                "id": "2c426490-3cb5-418c-b4ac-330ea6b5d3a0",
+                "name": "闇"
+            },
+            {
+                "id": "ef97c3e5-7244-4844-8fa4-d4119b25a470",
+                "name": "光"
+            },
+            {
+                "id": "6b3fc06b-0a05-4d8d-bdf0-26d4b80e6230",
+                "name": "地"
+            }
+        ],
+        "races": [
+            {
+                "id": "fc69658c-bf37-4101-b81d-a582aebf4401",
+                "name": "ドラゴン族"
+            },
+            {
+                "id": "946df4bd-6ec3-4be3-9fe3-d7c4d34f7595",
+                "name": "魔法使い族"
+            },
+            {
+                "id": "f8ce34df-bb98-4475-be28-580e96d8d6e9",
+                "name": "岩石族"
+            }
+        ],
+        "categories": [
+            {
+                "id": "f959a6ec-24be-4efd-a291-9a7a5ef9329b",
+                "name": "アララギ"
+            }
+        ],
+        "counters": []
+    },
+    "cards": [
+        {
+            "id": "a2bd0174-4e8f-4503-aed5-1ab9cf595915",
+            "name": "アララギの号令",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [
+                "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+            ],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "旗のもとに集え。",
+            "textOverride": "【場所】フィールド\n【制限】このカードを発動するターン、自分は「アララギ」モンスター以外のモンスターを特殊召喚できない\n①：自分のデッキの「アララギ」魔法カード1枚を選んで手札に加える。その後、自分の手札の全てのカードを相手に見せ、自分の手札の「アララギ」魔法カードの数まで、自分のデッキの「アララギ」モンスターを選んで墓地へ送ることができる。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [
+                    "FIELD"
+                ],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [
+                    {
+                        "who": "SELF",
+                        "kind": "SPECIAL_SUMMON",
+                        "filters": [
+                            {
+                                "type": "category",
+                                "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                            }
+                        ],
+                        "except": true
+                    }
+                ],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "toHand",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "SPELL"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            },
+                            {
+                                "type": "reveal",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "HAND",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "duration": "MOMENT"
+                            },
+                            {
+                                "type": "toGrave",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": {
+                                        "type": "countValue",
+                                        "scope": {
+                                            "who": "SELF",
+                                            "zone": "HAND",
+                                            "filters": [
+                                                {
+                                                    "type": "category",
+                                                    "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                                                },
+                                                {
+                                                    "type": "kind",
+                                                    "kind": "SPELL"
+                                                }
+                                            ],
+                                            "count": 1,
+                                            "selection": "ALL",
+                                            "selfOnly": false,
+                                            "countSpec": null,
+                                            "upTo": false,
+                                            "excludeSelf": false,
+                                            "triggerCard": null,
+                                            "zones": []
+                                        },
+                                        "multiplier": 1,
+                                        "base": 0
+                                    },
+                                    "upTo": true,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [
+                            1
+                        ],
+                        "linkedSteps": [
+                            2
+                        ],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "908c1c6c85481ed8"
+        },
+        {
+            "id": "c3c6605e-bb5b-40b2-9911-4c4afa80dd6f",
+            "name": "岩石の門番",
+            "kind": "MONSTER",
+            "imagePath": "/tmp/claude-0/s/377355903388/scratchpad/b11/old/out-a143743/files/images/old-picture.png",
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": "6b3fc06b-0a05-4d8d-bdf0-26d4b80e6230",
+            "raceId": "f8ce34df-bb98-4475-be28-580e96d8d6e9",
+            "atk": 1800,
+            "def": 1500,
+            "flavor": "古い遺跡の入口を守り続けている石像。効果を持たない。",
+            "textOverride": null,
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": null,
+            "continuous": [],
+            "textOverrideBasis": null
+        },
+        {
+            "id": "c5022848-fb45-4e80-9b2d-eb678f2af19d",
+            "name": "アララギの巫女",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [
+                "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+            ],
+            "level": 3,
+            "attributeId": "2c426490-3cb5-418c-b4ac-330ea6b5d3a0",
+            "raceId": "946df4bd-6ec3-4be3-9fe3-d7c4d34f7595",
+            "atk": 1200,
+            "def": 1000,
+            "flavor": "",
+            "textOverride": "①：【任意】 ／ 【条件】このカードが召喚・特殊召喚された場合 ⇒ 自分のデッキの「アララギ」モンスター1体を選んで手札に加える。この効果は同名カードを含めて1ターンに1度しか発動できない。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "event",
+                                "event": "SUMMONED",
+                                "who": "OPPONENT",
+                                "selfOnly": true,
+                                "filters": [],
+                                "cause": "ANY",
+                                "window": "IMMEDIATE",
+                                "sourceFilters": []
+                            }
+                        ],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "toHand",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [
+                            {
+                                "scope": "SAME_NAME",
+                                "times": 1,
+                                "categoryId": null,
+                                "clauseIndices": [],
+                                "applies": "TOGETHER"
+                            }
+                        ],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "94f6ad03febc93ab"
+        },
+        {
+            "id": "ba2e8602-1f91-4022-915b-a2ecbc9af207",
+            "name": "アララギの守護竜",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [
+                "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+            ],
+            "level": 7,
+            "attributeId": "2c426490-3cb5-418c-b4ac-330ea6b5d3a0",
+            "raceId": "fc69658c-bf37-4101-b81d-a582aebf4401",
+            "atk": 2500,
+            "def": 2000,
+            "flavor": "",
+            "textOverride": "①：【条件】自分フィールドの「アララギ」モンスターが1体以上存在する ／ 【コスト】手札を1枚捨てる ⇒ 相手モンスターゾーンのモンスター1体を選んで破壊する。この効果は1ターンに1度しか発動できない。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "exists",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "FIELD",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "atLeast": 1,
+                                "negate": false
+                            }
+                        ],
+                        "costs": [
+                            {
+                                "type": "discardCost",
+                                "count": 1,
+                                "filters": []
+                            }
+                        ],
+                        "actions": [
+                            {
+                                "type": "destroy",
+                                "scope": {
+                                    "who": "OPPONENT",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [
+                            {
+                                "scope": "THIS_CARD",
+                                "times": 1,
+                                "categoryId": null,
+                                "clauseIndices": [],
+                                "applies": "TOGETHER"
+                            }
+                        ],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "3b8c2eb4cf4edd69"
+        },
+        {
+            "id": "378b5a45-62c3-4610-b176-6d2a200a46bd",
+            "name": "アララギの儀式",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [
+                "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+            ],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": "【場所】フィールド\n【コスト】ライフを500ポイント払う\n【制限】「アララギ」カードを含めて1ターンに1度しか発動できない\n①：自分のデッキの「アララギ」モンスター1体を選んで自分のモンスターゾーンに表側攻撃表示または表側守備表示で特殊召喚する。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [
+                    {
+                        "type": "payLife",
+                        "amount": 500,
+                        "amountValue": null
+                    }
+                ],
+                "limits": [
+                    {
+                        "scope": "CATEGORY",
+                        "times": 1,
+                        "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b",
+                        "clauseIndices": [],
+                        "applies": "TOGETHER"
+                    }
+                ],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "specialSummon",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "position": "ATTACK",
+                                "controller": "SELF",
+                                "positionChoices": [
+                                    "ATTACK",
+                                    "DEFENSE"
+                                ]
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "ccfccb8804005edf"
+        },
+        {
+            "id": "b5d395b7-5c28-4422-b24d-455c90812371",
+            "name": "知識の巻物",
+            "kind": "SPELL",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": "【場所】フィールド\n【制限】それぞれの効果は同名カードを含めて1ターンに1度しか発動できない\n【発動後】そのまま残す\n①：自分はカードを2枚ドローする。\n②：【コスト】手札を1枚捨てる ⇒ 自分モンスターゾーンのモンスター1体を選んでその攻撃力を800アップする。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [
+                    {
+                        "scope": "SAME_NAME",
+                        "times": 1,
+                        "categoryId": null,
+                        "clauseIndices": [],
+                        "applies": "EACH"
+                    }
+                ],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": "STAY_ON_FIELD",
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "draw",
+                                "who": "SELF",
+                                "count": 2,
+                                "countValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    },
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [
+                            {
+                                "type": "discardCost",
+                                "count": 1,
+                                "filters": []
+                            }
+                        ],
+                        "actions": [
+                            {
+                                "type": "modifyStat",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "stat": "ATK",
+                                "delta": 800,
+                                "deltaValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "69d6bae4607ffd4d"
+        },
+        {
+            "id": "24fb8c9c-b4bf-48d6-a143-6c60a245e9b5",
+            "name": "静寂の結界",
+            "kind": "TRAP",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": "【場所】フィールド\n①：相手の効果の発動を無効にし、そのカードを破壊する。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "negate"
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "205abf3525fb8540"
+        },
+        {
+            "id": "0e83bee4-3146-463f-aa31-896b43afbb0b",
+            "name": "崩落の罠",
+            "kind": "TRAP",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 4,
+            "attributeId": null,
+            "raceId": null,
+            "atk": 0,
+            "def": 0,
+            "flavor": "",
+            "textOverride": "【場所】フィールド\n【条件】相手モンスターゾーンのモンスターが2体以上存在する\n①：相手モンスターゾーンの全てのモンスターを破壊する。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [
+                    {
+                        "type": "exists",
+                        "scope": {
+                            "who": "OPPONENT",
+                            "zone": "MONSTER_ZONE",
+                            "filters": [
+                                {
+                                    "type": "kind",
+                                    "kind": "MONSTER"
+                                }
+                            ],
+                            "count": 1,
+                            "selection": "CHOOSE",
+                            "selfOnly": false,
+                            "countSpec": null,
+                            "upTo": false,
+                            "excludeSelf": false,
+                            "triggerCard": null,
+                            "zones": []
+                        },
+                        "atLeast": 2,
+                        "negate": false
+                    }
+                ],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "destroy",
+                                "scope": {
+                                    "who": "OPPONENT",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "0ab1ff079cff8f1a"
+        },
+        {
+            "id": "7c2a0aa6-767c-4835-a568-bf97c0b81668",
+            "name": "不滅の守護者",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [],
+            "level": 6,
+            "attributeId": "ef97c3e5-7244-4844-8fa4-d4119b25a470",
+            "raceId": "f8ce34df-bb98-4475-be28-580e96d8d6e9",
+            "atk": 2000,
+            "def": 2400,
+            "flavor": "発動を必要とせず、表側で場にある限りずっと効いている。",
+            "textOverride": "①：このカードがフィールドに存在する限り、相手の効果を受けない。\n②：このカードがフィールドに存在する限り、自分モンスターゾーンの全ての岩石族モンスターの守備力は400アップする。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "grantProtection",
+                                "scope": {
+                                    "who": "OPPONENT",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": true,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "kind": "OPPONENT_EFFECTS",
+                                "from": "OPPONENT"
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "CONTINUOUS",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    },
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "modifyStat",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "MONSTER_ZONE",
+                                    "filters": [
+                                        {
+                                            "type": "race",
+                                            "raceId": "f8ce34df-bb98-4475-be28-580e96d8d6e9"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "ALL",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                },
+                                "stat": "DEF",
+                                "delta": 400,
+                                "deltaValue": null
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "CONTINUOUS",
+                        "limits": [],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "d790ceee09a8de4f"
+        },
+        {
+            "id": "old-twin",
+            "name": "アララギの巫女",
+            "kind": "MONSTER",
+            "imagePath": null,
+            "categoryIds": [
+                "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+            ],
+            "level": 3,
+            "attributeId": "2c426490-3cb5-418c-b4ac-330ea6b5d3a0",
+            "raceId": "946df4bd-6ec3-4be3-9fe3-d7c4d34f7595",
+            "atk": 1200,
+            "def": 1000,
+            "flavor": "",
+            "textOverride": "①：【任意】 ／ 【条件】このカードが召喚・特殊召喚された場合 ⇒ 自分のデッキの「アララギ」モンスター1体を選んで手札に加える。この効果は同名カードを含めて1ターンに1度しか発動できない。（手直し）",
+            "isToken": false,
+            "cannotNormalSummon": false,
+            "cannotSpecialSummon": false,
+            "uniqueOnField": null,
+            "specialSummonOnlyBy": [],
+            "selfRestrictions": [],
+            "selfPermissions": [],
+            "effect": {
+                "locations": [],
+                "conditions": [],
+                "costs": [],
+                "limits": [],
+                "summonLocks": [],
+                "playLocks": [],
+                "noResponseFrom": null,
+                "afterActivation": null,
+                "clauses": [
+                    {
+                        "timing": "ON_ACTIVATE",
+                        "locations": [],
+                        "conditions": [
+                            {
+                                "type": "event",
+                                "event": "SUMMONED",
+                                "who": "OPPONENT",
+                                "selfOnly": true,
+                                "filters": [],
+                                "cause": "ANY",
+                                "window": "IMMEDIATE",
+                                "sourceFilters": []
+                            }
+                        ],
+                        "costs": [],
+                        "actions": [
+                            {
+                                "type": "toHand",
+                                "scope": {
+                                    "who": "SELF",
+                                    "zone": "DECK",
+                                    "filters": [
+                                        {
+                                            "type": "category",
+                                            "categoryId": "f959a6ec-24be-4efd-a291-9a7a5ef9329b"
+                                        },
+                                        {
+                                            "type": "kind",
+                                            "kind": "MONSTER"
+                                        }
+                                    ],
+                                    "count": 1,
+                                    "selection": "CHOOSE",
+                                    "selfOnly": false,
+                                    "countSpec": null,
+                                    "upTo": false,
+                                    "excludeSelf": false,
+                                    "triggerCard": null,
+                                    "zones": []
+                                }
+                            }
+                        ],
+                        "branches": [],
+                        "branchMode": "FIRST_MATCH",
+                        "mode": "OPTIONAL",
+                        "limits": [
+                            {
+                                "scope": "SAME_NAME",
+                                "times": 1,
+                                "categoryId": null,
+                                "clauseIndices": [],
+                                "applies": "TOGETHER"
+                            }
+                        ],
+                        "afterActivation": null,
+                        "quick": false,
+                        "optionalSteps": [],
+                        "linkedSteps": [],
+                        "summonLocks": [],
+                        "playLocks": [],
+                        "noResponseFrom": null,
+                        "oncePerTurn": false
+                    }
+                ]
+            },
+            "continuous": [],
+            "textOverrideBasis": "94f6ad03febc93ab"
+        }
+    ],
+    "decks": [
+        {
+            "id": "old-twin-deck",
+            "name": "双子のデッキ",
+            "cardIds": [
+                "c5022848-fb45-4e80-9b2d-eb678f2af19d",
+                "c5022848-fb45-4e80-9b2d-eb678f2af19d",
+                "c5022848-fb45-4e80-9b2d-eb678f2af19d",
+                "old-twin",
+                "old-twin",
+                "old-twin",
+                "a2bd0174-4e8f-4503-aed5-1ab9cf595915",
+                "a2bd0174-4e8f-4503-aed5-1ab9cf595915",
+                "a2bd0174-4e8f-4503-aed5-1ab9cf595915",
+                "c3c6605e-bb5b-40b2-9911-4c4afa80dd6f",
+                "c3c6605e-bb5b-40b2-9911-4c4afa80dd6f",
+                "c3c6605e-bb5b-40b2-9911-4c4afa80dd6f",
+                "ba2e8602-1f91-4022-915b-a2ecbc9af207",
+                "ba2e8602-1f91-4022-915b-a2ecbc9af207",
+                "ba2e8602-1f91-4022-915b-a2ecbc9af207",
+                "378b5a45-62c3-4610-b176-6d2a200a46bd",
+                "378b5a45-62c3-4610-b176-6d2a200a46bd",
+                "378b5a45-62c3-4610-b176-6d2a200a46bd",
+                "b5d395b7-5c28-4422-b24d-455c90812371",
+                "b5d395b7-5c28-4422-b24d-455c90812371",
+                "b5d395b7-5c28-4422-b24d-455c90812371",
+                "24fb8c9c-b4bf-48d6-a143-6c60a245e9b5",
+                "24fb8c9c-b4bf-48d6-a143-6c60a245e9b5",
+                "24fb8c9c-b4bf-48d6-a143-6c60a245e9b5",
+                "0e83bee4-3146-463f-aa31-896b43afbb0b",
+                "0e83bee4-3146-463f-aa31-896b43afbb0b",
+                "0e83bee4-3146-463f-aa31-896b43afbb0b",
+                "7c2a0aa6-767c-4835-a568-bf97c0b81668",
+                "7c2a0aa6-767c-4835-a568-bf97c0b81668",
+                "7c2a0aa6-767c-4835-a568-bf97c0b81668"
+            ]
+        }
+    ],
+    "images": {
+        "/tmp/claude-0/s/377355903388/scratchpad/b11/old/out-a143743/files/images/old-picture.png": "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAAAAADcV1ARAAAADUlEQVR4nGPgCljwAQADTQHrzfrjmwAAAABJRU5ErkJggg=="
+    }
+}
