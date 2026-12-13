@@ -46,19 +46,23 @@ fun GameState.ownerIndexOf(inst: CardInstance): Int? {
 // ===========================================================================
 
 /** 1つの判断で「もしも」を試す回数の上限（何もしない盤面を読む1回は別）。 */
-internal const val MAX_SIMS_PER_DECISION = 12
+internal const val MAX_SIMS_PER_DECISION = 8
+
+/** 1つの判断に使った手間：「もしも」の盤面を作った回数、エンジンへの問い合わせの回数、かかった時間（マイクロ秒）。 */
+internal data class CpuDecisionWork(val sims: Int, val queries: Int, val micros: Long)
 
 /**
- * CPU が判断ごとに使った手間を数える。[sims] は「もしも」の盤面を作った回数、[queries] はエンジンの問い合わせの回数。
- * テストが「1つの判断でどれだけ使ったか」の上限を確かめるのに使う（[perDecision]）。
+ * CPU が判断ごとに使った手間を数える。テストが「1つの判断でどれだけ使ったか」の上限を回数で確かめ（[perDecision]）、
+ * 対戦の記録が時間を報告するのに使う。時間は数えるだけで、判断には使わない。
  */
 internal class CpuWork {
-    /** 判断ごとの（もしもの回数, 問い合わせの回数）。古いものから捨てる。 */
-    val perDecision = ArrayDeque<Pair<Int, Int>>()
+    /** 判断ごとの手間。古いものから捨てる。 */
+    val perDecision = ArrayDeque<CpuDecisionWork>()
     var queries = 0L
         private set
     private var simsAtStart = 0L
     private var queriesAtStart = 0L
+    private var startedAt = 0L
     private var open = false
 
     fun query() {
@@ -70,12 +74,15 @@ internal class CpuWork {
         open = true
         simsAtStart = sims
         queriesAtStart = queries
+        startedAt = System.nanoTime()
     }
 
     fun end(sims: Long) {
         if (!open) return
         open = false
-        perDecision.addLast((sims - simsAtStart).toInt() to (queries - queriesAtStart).toInt())
+        perDecision.addLast(
+            CpuDecisionWork((sims - simsAtStart).toInt(), (queries - queriesAtStart).toInt(), (System.nanoTime() - startedAt) / 1000)
+        )
         while (perDecision.size > 10_000) perDecision.removeFirst()
     }
 }
@@ -186,7 +193,12 @@ class AiInteraction internal constructor(
         val source = info.subject ?: state.activating.lastOrNull()
         val toOpponent = prompt.startsWith("特殊召喚する") && CpuEffectSense.summonsToOpponent(source)
         fun benefit(card: CardInstance): Double? {
-            val value = worth(card, info)
+            var value = worth(card, info)
+            // 手札に加えるモンスターは、すぐ出せるものほど役に立つ。リリースが足りない上級モンスターは値を下げる
+            // （出せないまま手札に残ると、場が空のまま攻められる）。
+            if (prompt.startsWith("手札に加える") && mine(card) && card.card.kind == CardKind.MONSTER &&
+                card.card.tributesRequired > me.monsters.size
+            ) value *= 0.4
             return when (CpuEffectSense.aimOf(prompt, source, card, state)) {
                 // 特殊召喚は、出す先（ふつうは自分）の得。ほかは、そのカードの持ち主の得。
                 CpuEffectSense.Aim.HELP -> {
@@ -218,7 +230,8 @@ class AiInteraction internal constructor(
 
     /**
      * 相手の行動に答えるか。ふだんは答えない。答えないと困るとき（[threatOf] が重いとき）だけ答える：
-     * 「無効にする」カードは、重さが [NEGATE_AT] 以上（そのカードが最後の1枚なら [LAST_NEGATE_AT] 以上、または致命）のとき。
+     * 「無効にする」カードは、重さが [NEGATE_AT] 以上（そのカードが最後の1枚なら [LAST_NEGATE_AT] 以上）のとき。ただし、
+     * このターンの相手の見えている攻め手だけで自分のライフが尽きるとき（[inDanger]）は、致命の行動のために残す。
      * ほかの効果は、その効果の値が [OTHER_RESPONSE_AT] 以上で、答える相手の行動に重さがあるとき。
      */
     private fun respond(candidates: List<CardInstance>, info: PromptInfo): List<CardInstance> {
@@ -226,10 +239,11 @@ class AiInteraction internal constructor(
         val threat = threatOf(trigger)
         if (threat <= 0.0) return emptyList()
         val negators = (me.spellsAndTraps + me.hand).count { CpuEffectSense.negates(it) }
+        val keepForLethal = threat < CpuEffectSense.DECISIVE && inDanger()
         val best = candidates.map { card ->
             card to if (CpuEffectSense.negates(card)) {
                 val need = if (negators <= 1) LAST_NEGATE_AT else NEGATE_AT
-                if (threat >= need) threat else 0.0
+                if (threat >= need && !keepForLethal) threat else 0.0
             } else {
                 val effect = card.card.effect
                 val value = effect?.clauses?.indices?.maxOfOrNull {
@@ -239,6 +253,19 @@ class AiInteraction internal constructor(
             }
         }.filter { it.second > 0.0 }.maxByOrNull { it.second }
         return best?.let { listOf(it.first) } ?: emptyList()
+    }
+
+    /**
+     * 相手のターンで、自分の場にモンスターがおらず、相手の見えている攻撃表示のまだ攻撃していないモンスターだけで、
+     * このターンに自分のライフが尽きるか。そうなら「無効にする」は、その攻撃のために残す。
+     */
+    private fun inDanger(): Boolean {
+        if (state.turnPlayerIndex == aiIndex || me.hasMonsters) return false
+        if (state.phase != Phase.DRAW && state.phase != Phase.MAIN1 && state.phase != Phase.BATTLE) return false
+        val reach = state.players[1 - aiIndex].monsters
+            .filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }
+            .sumOf { it.atkValue }
+        return reach >= me.life
     }
 
     /**
@@ -427,10 +454,10 @@ class AiInteraction internal constructor(
 
     private companion object {
         /** 「無効にする」を使う、相手の行動の重さ。 */
-        const val NEGATE_AT = 1500.0
+        const val NEGATE_AT = 700.0
 
         /** 最後の1枚の「無効にする」を使う重さ（致命はいつでも）。 */
-        const val LAST_NEGATE_AT = 2500.0
+        const val LAST_NEGATE_AT = 1100.0
 
         /** 「無効にする」以外の効果で応答する、その効果の値。 */
         const val OTHER_RESPONSE_AT = 800.0
@@ -611,39 +638,74 @@ class AiController(
     }
 
     /**
-     * 試す手の候補。多すぎるときは、発動（罠は後ろ）、通常召喚（攻撃力の高い2体の表とセット）、表示形式の変更の順に
-     * [MAX_SIMS_PER_DECISION] 個まで。
+     * 試す手の候補。重さの上限（[MAX_SIMS_PER_DECISION]）の中に収まるよう、意味のありそうな手だけを、この順に並べる：
+     * 1. 発動（罠以外）：効果の文から読んだ値の大きいものから [MAX_ACTIVATION_SIMS] 枚まで。
+     * 2. 通常召喚：リリースの要らない（またはリリースする価値のある）攻撃力の高いモンスター2体の表と、召喚されて働く
+     *    効果を持つモンスターの表、それに守備力が攻撃力より高いか、相手の見えている攻め手に攻撃力で負けるモンスター1体の
+     *    セット。
+     * 3. 表示形式の変更：メインフェイズ1は守備表示・裏側のモンスターを攻撃表示に（このターンに攻撃するため）、
+     *    メインフェイズ2は相手の見えている攻め手に攻撃力で負ける攻撃表示のモンスターを守備表示に。
+     * 4. 罠：自分のメインフェイズに使うのは、よほど得なときだけ（[TRAP_HOLD]）。1枚まで。
      */
     private fun mainMoves(spent: Set<String>): List<Move> {
         val moves = ArrayList<Move>()
+        fun add(move: Move) {
+            if (move.key !in spent && moves.none { it.key == move.key }) moves += move
+        }
         val activatable = ask { activatableCards(me) }
-        for (card in activatable.sortedBy { it.card.kind == CardKind.TRAP }) {
-            // 罠は相手のターンの応答に残しておく価値があるので、自分のメインフェイズにはよほど得なときだけ。
-            val trap = card.card.kind == CardKind.TRAP
-            moves += Move("activate:${card.uid}", AiStep.ACTIVATE, if (trap) TRAP_HOLD else MIN_GAIN) { p -> activateCard(card, p) }
+        val (traps, others) = activatable.partition { it.card.kind == CardKind.TRAP }
+        for (card in others.sortedByDescending { staticValue(it) }.take(MAX_ACTIVATION_SIMS)) {
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, MIN_GAIN) { p -> activateCard(card, p) })
         }
-        val summons = me.hand.filter { it.card.kind == CardKind.MONSTER }
-            .sortedByDescending { it.card.atk }
+
+        val threat = opponent.monsters.filter { !it.faceDown && it.position == Position.ATTACK }.maxOfOrNull { ask { atkOf(it) } }
+        val monsters = me.hand.filter { it.card.kind == CardKind.MONSTER }
             .filter { it.card.tributesRequired == 0 || tributeWorthIt(it) }
-        var summonMoves = 0
-        for (monster in summons) {
-            if (summonMoves >= MAX_SUMMON_SIMS) break
-            if (ask { canNormalSummon(monster, me, false) }) {
-                moves += Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN) { p -> normalSummon(monster, p, false) }
-                summonMoves++
-            }
-            if (ask { canNormalSummon(monster, me, true) }) {
-                moves += Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN) { p -> normalSummon(monster, p, true) }
-                summonMoves++
-            }
+        val faceUp = monsters.filter { ask { canNormalSummon(it, me, false) } }
+        val chosen = faceUp.sortedByDescending { it.card.atk }.take(2) + faceUp.filter { summonTrigger(it) }
+        for (monster in chosen) {
+            add(Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN) { p -> normalSummon(monster, p, false) })
         }
+        monsters
+            .filter { it.card.def > it.card.atk || (threat != null && threat > it.card.atk) || !ask { canNormalSummon(it, me, false) } }
+            .filter { ask { canNormalSummon(it, me, true) } }
+            .maxByOrNull { max(it.card.def, it.card.atk) }
+            ?.let { monster -> add(Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN) { p -> normalSummon(monster, p, true) }) }
+
         for (monster in me.monsters) {
-            if (ask { canChangePosition(monster, me) }) {
+            val faceUpAttack = !monster.faceDown && monster.position == Position.ATTACK
+            val useful = when (state.phase) {
+                Phase.MAIN1 -> !faceUpAttack && state.turn > 1
+                else -> faceUpAttack && threat != null && threat > ask { atkOf(monster) }
+            }
+            if (useful && ask { canChangePosition(monster, me) }) {
                 // 表示形式の変更（裏側からは反転召喚）。見せ方は召喚と同じ種類の手。
-                moves += Move("position:${monster.uid}", AiStep.SUMMON, MIN_GAIN, turns = monster) { p -> changePosition(monster, p) }
+                add(Move("position:${monster.uid}", AiStep.SUMMON, MIN_GAIN, turns = monster) { p -> changePosition(monster, p) })
             }
         }
-        return moves.filter { it.key !in spent }.take(MAX_SIMS_PER_DECISION)
+
+        // 罠は相手のターンの応答に残しておく価値があるので、自分のメインフェイズにはよほど得なときだけ。
+        traps.maxByOrNull { staticValue(it) }?.let { card ->
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, TRAP_HOLD) { p -> activateCard(card, p) })
+        }
+        return moves.take(MAX_SIMS_PER_DECISION)
+    }
+
+    /** 効果の文から読んだ、いちばん良い効果の値（試す順を決めるだけに使う）。 */
+    private fun staticValue(card: CardInstance): Double {
+        val effect = card.card.effect ?: return 0.0
+        return effect.clauses.indices.maxOfOrNull { CpuEffectSense.clauseValue(effect, it, aiIndex, aiIndex, state) } ?: 0.0
+    }
+
+    /** 召喚されたときに働く効果（「召喚した場合」の誘発）を持つか。そのモンスターはセットせずに表で出す価値がある。 */
+    private fun summonTrigger(monster: CardInstance): Boolean {
+        val effect = monster.card.effect ?: return false
+        return effect.clauses.indices.any { i ->
+            effect.triggersFor(i).any {
+                it.selfOnly && (it.event == com.cardforge.model.GameEventType.SUMMONED ||
+                    it.event == com.cardforge.model.GameEventType.NORMAL_SUMMONED)
+            }
+        }
     }
 
     /**
@@ -751,13 +813,13 @@ class AiController(
         }
     }
 
-    /** 伏せた魔法が、場から発動できるか。効果が無いカードは、これまでどおり伏せる。 */
+    /**
+     * 伏せた魔法が、場から発動できるか：どれかの効果の【場所】が指定なし（ふつうはフィールド）か、フィールドを含む。
+     * 効果が無いカードは、これまでどおり伏せる。
+     */
     private fun worksWhenSet(card: CardInstance): Boolean {
         val effect = card.card.effect ?: return true
         if (effect.clauses.isEmpty()) return true
-        if (effect.supportsCardActivation() && (effect.locations.isEmpty() ||
-                com.cardforge.model.ActivationLocation.FIELD in effect.locations)
-        ) return true
         return effect.clauses.indices.any { i ->
             val where = effect.locationsFor(i)
             where.isEmpty() || com.cardforge.model.ActivationLocation.FIELD in where
@@ -771,11 +833,11 @@ class AiController(
         /** 1つのメインフェイズで打つ手の上限。 */
         const val MAX_MAIN_MOVES = 16
 
-        /** 試す通常召喚（表・セット）の数の上限。 */
-        const val MAX_SUMMON_SIMS = 4
+        /** 試す発動（罠以外）の数の上限。 */
+        const val MAX_ACTIVATION_SIMS = 5
 
         /** これだけ点数が上がらなければ、その手は打たない（何も変わらない手を打たない）。 */
-        const val MIN_GAIN = 50.0
+        const val MIN_GAIN = 25.0
 
         /** 自分のメインフェイズに罠を発動する、点数の上がり幅。 */
         const val TRAP_HOLD = 800.0

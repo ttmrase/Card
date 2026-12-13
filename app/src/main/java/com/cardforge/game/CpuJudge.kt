@@ -19,8 +19,9 @@ import kotlin.math.min
 //   自分のライフ        +1 / ポイント（4000 を超えた分は +0.5）
 //   場のモンスター      ±(300 + 攻撃力と守備力×0.8 の大きいほう × 0.5)。見えない裏側は 1500/1500 とみなす
 //   手札               ±350 / 枚
-//   魔法・罠ゾーン      ±200 / 枚
-//   さらされたモンスター  相手の見えている攻撃表示のいちばん強いモンスターに、次のターンに倒される自分のモンスター：−（値の半分＋差の半分）
+//   魔法・罠ゾーン      ±350 / 枚（伏せたカード・残る魔法も、手札と同じ1枚）
+//   自分のデッキ        −40 / 枚（デッキから引き出すほど得）
+//   受けそうな損        次の相手のターンに、相手の見えている攻撃表示のモンスターから受けそうな損 × 0.5（[incoming]）
 //   このターンの打点     自分のターンでバトルの前なら、このターンにまだ与えられそうなダメージ × 0.8。相手のライフに届くなら +4000
 //   デッキ切れ          自分のデッキが3枚より少なければ −800 / 足りない枚数
 //   決着               勝ち +1,000,000、負け −1,000,000
@@ -33,7 +34,13 @@ internal object CpuJudge {
     const val WIN = 1_000_000.0
     const val LETHAL_BONUS = 4000.0
     const val HAND_CARD = CpuEffectSense.HAND_CARD
-    const val ZONE_CARD = 200.0
+    const val ZONE_CARD = CpuEffectSense.HAND_CARD
+
+    /** デッキに残っている自分のカード1枚の値（引き出すほど得）。 */
+    const val DECK_CARD = 40.0
+
+    /** 次の相手のターンに受けそうな損（[incoming]）の重み。相手が攻めないこともあり、自分が先に倒すこともある。 */
+    const val INCOMING_WEIGHT = 0.5
 
     /** ライフの値。少ないほど1ポイントが重い（4000 を超えた分は半分）。 */
     fun lifeValue(life: Int): Double {
@@ -60,7 +67,9 @@ internal object CpuJudge {
         for (m in opp.monsters) s -= worth(engine, m)
         s += HAND_CARD * (my.hand.size - opp.hand.size)
         s += ZONE_CARD * (my.spellsAndTraps.size - opp.spellsAndTraps.size)
-        s -= exposure(engine, me)
+        s -= INCOMING_WEIGHT * incoming(engine, me)
+        // デッキから引き出したカードの分だけ得（サーチ・デッキからのセットや特殊召喚）。残りが少なければデッキ切れの損。
+        s -= DECK_CARD * my.deck.size
         if (my.deck.size < 3) s -= 800.0 * (3 - my.deck.size)
         val damage = turnDamage(engine, me)
         if (damage > 0) {
@@ -82,21 +91,39 @@ internal object CpuJudge {
             .maxOfOrNull { engine.atkOf(it) }
 
     /**
-     * 次の相手のターンに、相手の見えている攻撃表示のモンスターに倒される自分のモンスターの損。
-     * 攻撃表示なら値の半分と攻撃力の差の半分（受けるダメージ）、守備表示なら値の半分。
+     * 次の相手のターンに、相手の見えている攻撃表示のモンスターから受けそうな損：倒される自分のモンスターの値と、
+     * 受ける戦闘ダメージ（ライフの値で。ライフが尽きるなら [LETHAL_BONUS] も）。相手の攻め手は強いものから順に、
+     * 倒せる自分のモンスターのうち損の大きいものを攻撃し、自分の場が空なら直接攻撃するとみなす。倒せる相手がいなければ
+     * 攻撃しない（壁で止まる）。
      */
-    fun exposure(engine: GameEngine, me: Int): Double {
-        val threat = visibleThreat(engine, me) ?: return 0.0
-        var e = 0.0
-        for (m in engine.state.players[me].monsters) {
-            if (!m.faceDown && m.position == Position.ATTACK) {
-                val atk = engine.atkOf(m)
-                if (threat > atk) e += 0.5 * worth(engine, m) + 0.5 * (threat - atk)
-            } else if (threat > engine.defOf(m)) {
-                e += 0.5 * worth(engine, m)
+    fun incoming(engine: GameEngine, me: Int): Double {
+        val state = engine.state
+        val attackers = state.players[1 - me].monsters
+            .filter { !it.faceDown && it.position == Position.ATTACK && !CpuStandIns.isStandIn(it) }
+            .map { engine.atkOf(it) }
+            .sortedDescending()
+        if (attackers.isEmpty()) return 0.0
+        val my = state.players[me]
+        val guards = my.monsters.map { m ->
+            Guard(!m.faceDown && m.position == Position.ATTACK, engine.atkOf(m), engine.defOf(m), worth(engine, m))
+        }.toMutableList()
+        var damage = 0
+        var lost = 0.0
+        for (atk in attackers) {
+            if (guards.isEmpty()) {
+                damage += atk
+                continue
             }
+            val target = guards
+                .filter { g -> if (g.attackPosition) atk > g.atk else atk > g.def }
+                .maxByOrNull { g -> g.worth + if (g.attackPosition) atk - g.atk else 0 } ?: continue
+            guards.remove(target)
+            lost += target.worth
+            if (target.attackPosition) damage += atk - target.atk
         }
-        return e
+        val life = my.life
+        val hurt = if (damage >= life) LETHAL_BONUS + lifeValue(life) else lifeValue(life) - lifeValue(life - damage)
+        return lost + hurt
     }
 
     /** 攻撃するモンスター1体（打点と、相手にモンスターがいても直接攻撃できるか）。 */
