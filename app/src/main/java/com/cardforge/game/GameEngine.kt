@@ -5228,7 +5228,10 @@ class GameEngine(
             listOfNotNull(source, levelContext, summonReserve, currentTrigger?.card, currentTrigger?.sourceCard).forEach { set += it }
         }
         val classes = LinkedHashMap<Any, MutableList<CardInstance>>()
-        for (card in pool) {
+        // デッキのカードは並び（デッキの上から）ではなく決まった順（[estimateOrder]）でまとめる。取り方は並んだ順に確かめ、
+        // 写しの上限では先の取り方が写しを使い、後の取り方は決まった1つで見るので、並びで答えが変わった：自分のデッキの
+        // 並び（誰も知らない）で光り方が変わった（レビュー b6 第9回の F9-6）。
+        for (card in estimateOrder(pool, controller)) {
             val loc = locate(card)
             val key: Any = when {
                 loc == null || card in named -> card
@@ -5755,7 +5758,8 @@ class GameEngine(
     ): Boolean {
         val need = materialNeed(action, target, controller, source)
         val chosen = mutableListOf<CardInstance>()
-        var remaining = materialPool(action, target, controller, source)
+        // デッキの素材は並びではなく決まった順で選ぶ（[estimateOrder]：F9-6。並びで選んでいたので、デッキの並びで光り方が変わった）。
+        var remaining = estimateOrder(materialPool(action, target, controller, source), controller)
         while (!meetsMaterial(action, chosen, need)) {
             val pick = materialChoices(action, chosen, remaining, need).firstOrNull() ?: break
             chosen += pick
