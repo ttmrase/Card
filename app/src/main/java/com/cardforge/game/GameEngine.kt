@@ -2170,7 +2170,7 @@ class GameEngine(
             // 送る）。
             val others = step.pool.filter { c -> reserved.none { it === c } }
             if (others.size < step.need) return null
-            return others.sortedBy { it.uid }.take(step.need)
+            return others.sortedWith(FIXED_ORDER).take(step.need)
         }
         val avail = estimateOrder(step.pool.filter { c -> reserved.none { it === c } }, controller)
         if (avail.size < step.need) return null
@@ -4096,7 +4096,7 @@ class GameEngine(
     // 出しても、カウンターを乗せても、問い合わせが終わるまで見えないカードのまま。中身を読むところ（フィルタ・数・
     // 【条件】・レベル・カードに書かれた決まり）は、見えないカードに1つの表（[BlindRead]・[unknownAnswer]・
     // [levelForValue]。引き継ぎメモ 15 章）で答える。並び（両方のデッキの上から何枚目か）は誰にも見えないので、見積もりは
-    // デッキのカードを並びではなく決まった順（uid）で取る。自分のデッキの中身は知っている（並びだけ知らない）。
+    // デッキのカードを並びではなく決まった順（[FIXED_ORDER]）で取る。自分のデッキの中身は知っている（並びだけ知らない）。
     // -----------------------------------------------------------------------
 
     /**
@@ -4315,15 +4315,27 @@ class GameEngine(
 
     /**
      * 見積もりでカードを選ぶ順。中身の分からないカード（[unknownCard]）とデッキのカードは、並び（デッキの上から）や
-     * 中身ではなく、決まった順（uid）で後ろに並べる。ほかのカードは今の並びのまま（自分の手札・場・墓地は、発動する
+     * 中身ではなく、決まった順（[FIXED_ORDER]）で後ろに並べる。ほかのカードは今の並びのまま（自分の手札・場・墓地は、発動する
      * 人が見て選べる）。
      */
     private fun estimateOrder(pool: List<CardInstance>, controller: PlayerState): List<CardInstance> {
         fun known(card: CardInstance) = !unknownCard(card) && !inDeck(card)
         if (pool.all { known(it) }) return pool
         val (known, rest) = pool.partition { known(it) }
-        return known + rest.sortedBy { it.uid }
+        return known + rest.sortedWith(FIXED_ORDER)
     }
+
+    /**
+     * 並びを読まずにカードを選ぶ、決まった順：中身の分かるカード（自分のデッキ）はカードの種類（id）の順、中身の
+     * 分からないカード（見えないカード・身代わり）はその後ろ。同じ種類どうし・分からないカードどうしは入れ替えても答えが
+     * 変わらないので、uid（でたらめな文字列）で並べる。uid だけで並べると、自分のデッキのどのカードを取るかが uid で
+     * 決まり、同じ種（シード）の対戦でも一覧が変わった（生成カードの対戦が再現しなかった）。
+     */
+    private val FIXED_ORDER: Comparator<CardInstance> = compareBy<CardInstance>(
+        { if (unknownCard(it)) 1 else 0 },
+        { if (unknownCard(it)) "" else it.card.id },
+        { it.uid }
+    )
 
     /**
      * 見積もりの盤面で [card] を [to] へ動かす（[relocate]）。[blind] なら（自分のデッキのどれになるか分からないカード）、
@@ -4357,11 +4369,11 @@ class GameEngine(
 
     /**
      * 見積もりで、[player] のデッキの上から1枚を手札に加える（[takeTopToHand]）。デッキの並びは誰にも見えないので、
-     * デッキから抜けるのは決まった順（uid）の1枚。自分のデッキなら、どれを引くか分からないので身代わりにする（14.2 の 1）。
+     * デッキから抜けるのは決まった順（[FIXED_ORDER]）の1枚。自分のデッキなら、どれを引くか分からないので身代わりにする（14.2 の 1）。
      * 相手のデッキのカードは見えないカードなので、そのまま引く（見えないカードのまま）。引いたカードを返す。
      */
     private fun estimateDrawOne(player: PlayerState): CardInstance? {
-        val victim = player.deck.minByOrNull { it.uid } ?: return null
+        val victim = player.deck.minWithOrNull(FIXED_ORDER) ?: return null
         val drawn = if (isBlind(victim)) victim else standInFor(victim)
         player.deck.remove(drawn)
         player.deck.add(0, drawn)
@@ -4370,7 +4382,7 @@ class GameEngine(
 
     /** 見積もりで、[player] のデッキの上から [n] 枚を墓地へ送る（どれを送るかは [estimateDrawOne] と同じ決まり）。 */
     private fun estimateMill(player: PlayerState, n: Int, controller: PlayerState, source: CardInstance?) {
-        player.deck.sortedBy { it.uid }.take(n).forEach {
+        player.deck.sortedWith(FIXED_ORDER).take(n).forEach {
             estimateMoveCard(it, MoveDestination.GRAVEYARD, controller, blind = !isBlind(it), source = source)
         }
     }
@@ -7325,8 +7337,10 @@ class GameEngine(
                 // 「攻撃できない」は直接攻撃にも当たる（[coversKind]）。
                 if (!coversKind(lock.kind, asked)) return@any false
                 val card = event.card ?: return@any true
-                // 中身が見えないカードは、中身を見るフィルタには当てはまらないものとして扱う（決定14）。
-                val matches = !filtersWouldReveal(card, lock.filters, event.cardHidden) && matchesAll(card, lock.filters)
+                // 中身が見えないカードは、中身を見るフィルタには当てはまらないものとして扱う（決定14）。もう起きた出来事の
+                // カードは、出来事のときの見え方で読む（[BlindRead.EVENT]：見えないカードの決まりでは読まない）。
+                val matches = !filtersWouldReveal(card, lock.filters, event.cardHidden) &&
+                    readingBlind(BlindRead.EVENT) { matchesAll(card, lock.filters) }
                 if (lock.except) !matches else matches
             }
         }

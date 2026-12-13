@@ -17,7 +17,7 @@ import kotlin.random.Random
  *
  * 替えないもの（替えると、見えるものが変わる。見えないカードの入れ替えではない）：
  *  - 手札で働く永続効果を持つカード（働いている効果は、出どころの名前を伏せて状態の一覧に出る：playerStatus）。
- *  - 「直前に扱ったカード」などで指されているカード（どこにあるかを、尋ねた人は知っている）。
+ *  - 「直前に扱ったカード」やこのターンの出来事で指されているカード（どこにあるかを、尋ねた人は知っている）。
  *  - 公開中のカード（見えないカードではない）。
  */
 internal object BlindSwapProbe {
@@ -59,11 +59,16 @@ internal object BlindSwapProbe {
     private val lastHandledField = engineField("lastHandled")
     private val affectedField = engineField("affected")
 
+    /**
+     * 尋ねた人が「どこにあるか」を知っているカード：「直前に扱ったカード」と、このターンの出来事のカード（発動した・
+     * 送られた…カードがその後どこへ行ったかは見えている）。入れ替えると、見えていることが変わる。
+     */
     @Suppress("UNCHECKED_CAST")
-    private fun named(engine: GameEngine): Set<CardInstance> {
+    private fun named(engine: GameEngine, state: GameState): Set<CardInstance> {
         val set = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
         set += lastHandledField.get(engine) as List<CardInstance>
         set += affectedField.get(engine) as List<CardInstance>
+        state.eventsThisTurn.forEach { e -> listOfNotNull(e.card, e.sourceCard).forEach { set += it }; set += e.cards }
         return set
     }
 
@@ -76,7 +81,7 @@ internal object BlindSwapProbe {
     /** 違いを [violate] に渡す。種類は blind-swap-deck-order / blind-swap-hand / blind-swap-facedown。 */
     fun check(engine: GameEngine, state: GameState, rng: Random, where: String, violate: (String, String) -> Unit) {
         if (state.finished) return
-        val named = named(engine)
+        val named = named(engine, state)
         for (p in state.players) {
             val opp = state.opponentOf(p)
             val base = view(engine, state, p)
