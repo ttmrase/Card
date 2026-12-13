@@ -5720,6 +5720,8 @@ class GameEngine(
         // 「破壊された・墓地へ送られた・場を離れた」のように1枚の移動で重なる出来事は、
         // 画面には最初の1つだけ見せる。
         val shownLeaving = mutableSetOf<CardInstance>()
+        // 同時に起きた出来事（特殊召喚された・召喚された、など）に答えるのは、そのときにいた場所にまだあるカード。
+        val places = placesNow()
         for (raw in events) {
             if (state.finished) return
             // 出来事の側で原因を指定していなければ、いま処理中の原因を付ける。
@@ -5743,7 +5745,7 @@ class GameEngine(
             }
             triggerDepth++
             try {
-                dispatch(event)
+                dispatch(event, places)
             } finally {
                 triggerDepth--
             }
@@ -5850,7 +5852,24 @@ class GameEngine(
             else -> "裏側のカード"
         }
 
-    private suspend fun dispatch(event: GameEvent) {
+    /**
+     * いま、各カードがどこにあるかの印（そのときの [CardInstance.timesMoved]）。デッキは見ない（デッキのカードは自分自身の
+     * 出来事にしか答えない）。出来事が起きたときに取り、誘発の候補を、そのときにそこにあって、まだ動いていないカードに絞る
+     * （[dispatchInner]）。
+     */
+    private fun placesNow(): java.util.IdentityHashMap<CardInstance, Int> {
+        val places = java.util.IdentityHashMap<CardInstance, Int>()
+        for (player in state.players) {
+            for (card in player.monsterZones) if (card != null) places[card] = card.timesMoved
+            for (card in player.spellTrapZones) if (card != null) places[card] = card.timesMoved
+            for (card in player.hand) places[card] = card.timesMoved
+            for (card in player.graveyard) places[card] = card.timesMoved
+            for (card in player.banished) places[card] = card.timesMoved
+        }
+        return places
+    }
+
+    private suspend fun dispatch(event: GameEvent, places: java.util.IdentityHashMap<CardInstance, Int>) {
         val previousTrigger = currentTrigger
         // 誘発した効果は、自分の「直前の処理で扱ったカード」を数え直す（[runClauseInner]）。誘発が終わったら、外側の分に
         // 戻す（それは「1つの効果の中だけで見る」もの）。戻さないと、「破壊し、破壊した数だけ〜」の途中で破壊されたカードの
@@ -5861,7 +5880,7 @@ class GameEngine(
         val outerHandled = if (costShown != null) lastHandled else null
         currentTrigger = event
         try {
-            dispatchInner(event)
+            dispatchInner(event, places)
         } finally {
             currentTrigger = previousTrigger
             affected = outerAffected
@@ -5869,7 +5888,15 @@ class GameEngine(
         }
     }
 
-    private suspend fun dispatchInner(event: GameEvent) {
+    /**
+     * [event] に答える誘発効果を、ターンプレイヤー側から順に発動させる。[places] は出来事が起きたときのカードの場所（[placesNow]）。
+     *
+     * 答えるのは、出来事が起きたときにいた場所にまだあるカード（自分自身が場を離れた・召喚された出来事は、離れる前・召喚された
+     * 場所で判定する：[leftFrom]・[summonedSelf]）。いまの場所で判定していたので、ターンプレイヤーの誘発が相手の場から墓地・
+     * 手札へ動かしたカードが、まだ場にいたときの出来事に、動いた先から答えていた（手札に戻された警告の妖精が、その特殊召喚に
+     * 手札から答えて、召喚されたモンスターを破壊した。レビュー b5 の F5-5）。
+     */
+    private suspend fun dispatchInner(event: GameEvent, places: java.util.IdentityHashMap<CardInstance, Int>) {
         // ターンプレイヤー側から順に見る。解決中に盤面が変わるので控えを取る。
         val order = listOf(state.turnPlayer, state.nonTurnPlayer)
         // 誘発の処理の中でターンが進んだら、その出来事への残りの誘発は聞かない（前のターンの出来事の誘発を、
@@ -5900,6 +5927,10 @@ class GameEngine(
                 ).toList()
 
             for (inst in candidates) {
+                // 自分自身の出来事でなければ、出来事のときにいた場所にまだあるカードだけ。
+                val selfEvent = ownEvent && event.card === inst
+                fun stillThere() = selfEvent || places[inst] == inst.timesMoved
+                if (!stillThere()) continue
                 // 下調べ：書いてある中身だけで、この種類の出来事に誘発しようがないカードは調べない。1枚動くたびに
                 // 出来事が起きるので、デッキを墓地へ送るような大きな移動では、ここが重かった（カードごと・効果ごとに
                 // いま働く永続効果を求め直していた）。
@@ -5908,6 +5939,8 @@ class GameEngine(
                 val effect = effectOf(inst) ?: continue
                 for (index in effect.clauses.indices) {
                     if (state.finished || state.turn != turn) return
+                    // 前の効果（同じカードの別の番号も）が、このカードを動かしたなら、もう答えない。
+                    if (!stillThere()) break
                     val clause = effect.clauses[index]
                     // この操作の中で一度「発動しない」と答えた任意の効果は、もう聞かない（[declinedInOperation]）。
                     val optional = clause.mode == ActivationMode.OPTIONAL
