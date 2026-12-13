@@ -1573,9 +1573,11 @@ class GameEngine(
                     condition.cmp.test(it.life, condition.value)
                 }
 
+                // 「このカードがフィールドに存在する場合」：カードのある場所はモンスターゾーンか魔法・罠ゾーンで、フィールドとは
+                // 書かれない（[locate]）。フィールドを、その2つのどちらかとして見る（b9 の依頼：決して満たされなかった）。
                 is SelfZoneCondition -> {
                     val zone = holder?.let { locate(it)?.zone }
-                    zone != null && (condition.zones.isEmpty() || zone in condition.zones)
+                    zone != null && (condition.zones.isEmpty() || condition.zones.any { zoneCovers(it, zone) })
                 }
 
                 is PhaseCondition -> {
@@ -1594,6 +1596,11 @@ class GameEngine(
                 }
             }
         }
+
+    /** 指定の領域 [listed] に、カードのある領域 [located] が入るか。フィールドはモンスターゾーンと魔法・罠ゾーンの両方。 */
+    private fun zoneCovers(listed: ZoneType, located: ZoneType): Boolean =
+        listed == located ||
+            (listed == ZoneType.FIELD && (located == ZoneType.MONSTER_ZONE || located == ZoneType.SPELL_TRAP_ZONE))
 
     /** 「自分のターン」「相手のターン」の判定。未指定なら問わない。 */
     private fun turnSideMatches(who: PlayerRef?, controller: PlayerState): Boolean = when (who) {
