@@ -125,7 +125,7 @@ internal class EngineReliedChecker(
         places: List<ActivationLocation> = emptyList()
     ) {
         when (action) {
-            is DestroyAction -> checkDestroy(action.scope, target, required, own, prefix, inGranted, selfInGraveAt)
+            is DestroyAction -> checkDestroy(action.scope, target, required, own, prefix, inGranted, selfInGraveAt, places)
             is SetSpellTrapAction ->
                 checkSetMonster(action.scope, "「魔法・罠ゾーンにセットする」", target, required, own, prefix, inGranted, places)
             is PlaceSpellTrapAction ->
@@ -154,16 +154,18 @@ internal class EngineReliedChecker(
         own: Boolean,
         prefix: String,
         inGranted: Boolean,
-        selfInGraveAt: String?
+        selfInGraveAt: String?,
+        places: List<ActivationLocation>
     ) {
         if (scope.selfOnly) {
             // 「このカードを破壊する」。【場所】が墓地・除外ゾーンだけの効果では、発動するときこのカードはそこにある。
             if (!own || !required || selfInGraveAt == null) return
+            val fromGraveOnly = places.isNotEmpty() && places.all { it == ActivationLocation.GRAVEYARD }
             warn(
                 target, IssueCode.DESTROY_UNREACHABLE,
                 prefix + "墓地・除外ゾーンのカードは破壊できません。この効果の【場所】は${selfInGraveAt}なので、発動するとき" +
                     "このカード自身はそこにあり、破壊できません。この効果は発動できません。" +
-                    "このカードを動かすなら、「破壊する」の代わりに「除外する」「デッキに戻す」などを使ってください。",
+                    "このカードを動かすなら、「破壊する」の代わりに${movesInstead(fromGraveOnly)}などを使ってください。",
                 effectNeverRuns = true
             )
             return
@@ -171,14 +173,21 @@ internal class EngineReliedChecker(
         if (scope.triggerCard != null) return
         val zones = scope.zoneList
         if (zones.isEmpty() || !zones.all { it == ZoneType.GRAVEYARD || it == ZoneType.BANISHED }) return
-        val outcome = if (required) "当てはまるカードが無いので、この効果は発動できません。" else "この処理は何も破壊しません。"
+        val outcome = if (required) "で、当てはまるカードが無いので、この効果は発動できません。" else "なので、この処理は何も破壊しません。"
         warn(
             target, IssueCode.DESTROY_UNREACHABLE,
-            prefix + "墓地・除外ゾーンのカードは破壊できません。対象の場所が${zoneText(zones)}なので、$outcome" +
-                "そこのカードを動かすなら、「破壊する」の代わりに「除外する」「デッキに戻す」などを使ってください。",
+            prefix + "墓地・除外ゾーンのカードは破壊できません。対象の場所が${zoneText(zones)}$outcome" +
+                "そこのカードを動かすなら、「破壊する」の代わりに${movesInstead(zones.all { it == ZoneType.GRAVEYARD })}などを使ってください。",
             effectNeverRuns = required, inGranted = inGranted
         )
     }
+
+    /**
+     * 墓地・除外ゾーンのカードを、「破壊する」の代わりに動かす処理の名前（編集画面の処理の種類）。除外ゾーンのカードを
+     * 「除外する」と、ログに「除外した」と出るだけでその場に残るので、墓地のカードだけのときにしか勧めない。
+     */
+    private fun movesInstead(graveyardOnly: Boolean): String =
+        if (graveyardOnly) "「除外する」「デッキに戻す」「手札に加える」" else "「デッキに戻す」「手札に加える」"
 
     /**
      * 魔法・罠ゾーンにセットする・表で置けるのは、魔法・罠カードだけ（GameEngine canHandle は、モンスターを候補から外す）。
@@ -310,13 +319,22 @@ internal class EngineReliedChecker(
     }
 
     /**
-     * このカードが、書いてあるとおりでは相手の発動への応答に決して使えないか。罠でなく、「誘発即時」・【強制】の効果が無く、
+     * このカードが、書いてあるとおりでは相手の発動への応答に決して使えないか。罠でなく、応答に使える効果が無く、
      * カードの発動もできない（モンスターか、発動時・永続の効果が無い魔法）。
+     *
+     * 応答に使える効果は、自分から発動できる効果のうち「誘発即時」か【強制】のもの（GameEngine respondableCards は
+     * activatableClauses から isQuickEffect のものを選ぶ）。誘発する効果（「〜した場合」）と、フェイズを書いた【強制】の
+     * 効果は、自分から発動できる効果に入らない（activatableClauses が外す）ので、【強制】や「誘発即時」でも数えない。
      */
     private fun cannotRespond(): Boolean {
         if (card.kind == CardKind.TRAP) return false
-        val quickOrMandatory = effect.clauses.any { it.mode.isStandalone && (it.quick || it.mode == ActivationMode.MANDATORY) }
-        if (quickOrMandatory) return false
+        val respondable = effect.clauses.indices.any { i ->
+            val clause = effect.clauses[i]
+            clause.hasWork && clause.mode.isStandalone && !effect.isTriggered(i) &&
+                !(clause.mode == ActivationMode.MANDATORY && effect.phasesFor(i).isNotEmpty()) &&
+                (clause.quick || clause.mode == ActivationMode.MANDATORY)
+        }
+        if (respondable) return false
         return card.kind == CardKind.MONSTER || !effect.supportsCardActivation()
     }
 

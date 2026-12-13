@@ -673,6 +673,76 @@ class EngineReliedWarningsTest {
         assertTrue(state.log.any { it.contains("無効にするものが無かった") })
     }
 
+    @Test
+    fun `a negation next to only a mandatory trigger can never be used and is warned like the plain monster`() = runBlocking {
+        // レビュー b5 F3：【強制】でも誘発する効果・フェイズの【強制】の効果は、自分から発動できる効果ではないので、応答にも使えない。
+        val onSummon = EventCondition(GameEventType.SUMMONED, selfOnly = true)
+        val withTrigger = monsterDef("封じの番人", effect(one(NegateAction),
+            one(DrawAction(PlayerRef.SELF, 1), mode = ActivationMode.MANDATORY, conditions = listOf(onSummon))))
+        val withQuickTrigger = monsterDef("封じの番人", effect(one(NegateAction),
+            one(DrawAction(PlayerRef.SELF, 1), quick = true, conditions = listOf(onSummon))))
+        val withPhase = monsterDef("封じの番人", effect(one(NegateAction),
+            one(DrawAction(PlayerRef.SELF, 1), mode = ActivationMode.MANDATORY, conditions = listOf(PhaseCondition(listOf(Phase.END))))))
+        for (def in listOf(withTrigger, withQuickTrigger, withPhase)) {
+            assertWarns(coded(def, IssueCode.NEGATE_OUTSIDE_RESPONSE), IssueTarget.Clause(0, EffectPart.STEP, 0), effectNeverRuns = false)
+        }
+        val scripted = Scripted()
+        scripted.cards = { asked -> if (asked.info.purpose == PromptPurpose.RESPONSE) asked.candidates.take(1) else null }
+        val (state, engine) = scriptedGame(scripted)
+        val a = state.players[0]
+        val b = state.players[1]
+        a.deck += List(5) { plain("山札$it") }
+        val cards = listOf(withTrigger, withQuickTrigger).mapIndexed { i, def -> inst(def).also { a.monsterZones[i] = it } }
+        cards.forEach { assertFalse(engine.isActivatable(it, a)) }
+        val trap = setTrap(b, inst(reply))
+        assertTrue(engine.activateCard(trap, b))
+        assertTrue(scripted.of(PromptPurpose.RESPONSE).none { asked -> asked.candidates.any { c -> cards.any { it === c } } })
+        assertEquals(7500, a.life)
+        // 自分から発動できる【強制】の効果（出来事もフェイズも書かない）がある番人は、応答に使えるので注意しない。
+        val withMandatory = monsterDef("封じの番人", effect(one(NegateAction), one(DrawAction(PlayerRef.SELF, 1), mode = ActivationMode.MANDATORY)))
+        assertTrue(coded(withMandatory, IssueCode.NEGATE_OUTSIDE_RESPONSE).isEmpty())
+    }
+
+    @Test
+    fun `the destroy texts read once and never offer banishing a card that is already banished`() = runBlocking {
+        // レビュー b5 F5 (a)：「〜なので、〜無いので」と2つ続いていた。
+        val grave = spellDef("墓暴き", effect(one(DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.GRAVEYARD, count = 1)))))
+        val graveMessage = coded(grave, IssueCode.DESTROY_UNREACHABLE).single().message
+        assertFalse(graveMessage, graveMessage.contains("なので、当てはまるカードが無いので"))
+        assertTrue(graveMessage, graveMessage.contains("対象の場所が「墓地」で、当てはまるカードが無いので、この効果は発動できません。"))
+        assertTrue(graveMessage, graveMessage.contains("「除外する」"))
+        // (b)：【場所】・対象の場所が除外ゾーンだけなら、「除外する」は勧めない（除外ゾーンのカードを除外しても、その場に残る）。
+        val banishedSelf = monsterDef("除外の残り火", effect(one(DestroyAction(CardScope(selfOnly = true)), DrawAction(PlayerRef.SELF, 1),
+            locations = listOf(ActivationLocation.BANISHED))))
+        val selfMessage = coded(banishedSelf, IssueCode.DESTROY_UNREACHABLE).single().message
+        assertFalse(selfMessage, selfMessage.contains("「除外する」"))
+        assertTrue(selfMessage, selfMessage.contains("「デッキに戻す」「手札に加える」"))
+        val banishedScope = spellDef("払いの術", effect(one(DestroyAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.BANISHED, count = 1)))))
+        val scopeMessage = coded(banishedScope, IssueCode.DESTROY_UNREACHABLE).single().message
+        assertFalse(scopeMessage, scopeMessage.contains("「除外する」"))
+        val graveSelf = monsterDef("墓の残り火", effect(one(DestroyAction(CardScope(selfOnly = true)), DrawAction(PlayerRef.SELF, 1),
+            locations = listOf(ActivationLocation.GRAVEYARD))))
+        assertTrue(coded(graveSelf, IssueCode.DESTROY_UNREACHABLE).single().message.contains("「除外する」"))
+
+        // 文のとおり「手札に加える」にすると、除外ゾーンから発動して手札に戻り、1枚ドローする。「除外する」はその場に残るだけ。
+        val toHand = banishedSelf.copy(effect = effect(one(ToHandAction(CardScope(selfOnly = true)), DrawAction(PlayerRef.SELF, 1),
+            locations = listOf(ActivationLocation.BANISHED))))
+        val reBanish = banishedSelf.copy(effect = effect(one(BanishAction(CardScope(selfOnly = true)), DrawAction(PlayerRef.SELF, 1),
+            locations = listOf(ActivationLocation.BANISHED))))
+        assertTrue(issues(toHand).none { it.code != null })
+        val (state, engine) = scriptedGame(Scripted())
+        val a = state.players[0]
+        a.deck += List(3) { plain("山札$it") }
+        val back = inst(toHand)
+        val stays = inst(reBanish)
+        a.banished += back
+        a.banished += stays
+        assertTrue(engine.activateCard(back, a))
+        assertTrue(a.hand.any { it === back })
+        assertTrue(engine.activateCard(stays, a))
+        assertTrue("「除外する」 leaves the card where it was", a.banished.any { it === stays })
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // R3-1 (b) デッキより多いドロー・デッキから送る・捨てる
     // ---------------------------------------------------------------------------------------------------------------
