@@ -72,6 +72,11 @@ fun DuelScreen(
     var round by remember { mutableIntStateOf(0) }
     key(round) {
         val controller = remember { DuelController(library, config) }
+        // コントローラを捨てるとき（デュエルの画面を出る・「もう一度」）に、動いている操作と AI の番を打ち切る。
+        // 操作の寿命はコントローラが持つので、盤面（[DuelTable]）が出入りしても打ち切られない（[DuelController.close]）。
+        DisposableEffect(controller) {
+            onDispose { controller.close() }
+        }
         DuelTable(
             controller = controller,
             master = library.master,
@@ -114,7 +119,8 @@ fun DuelTable(
     val config = controller.config
     val scope = rememberCoroutineScope()
 
-    // エンジンを動かす処理は、この画面の置き場で動かす。画面を離れれば一緒に止まる。
+    // エンジンを動かす処理は、この画面の置き場の道具で動かす。寿命はコントローラが持つので、画面が離れても止まらず、
+    // 待っている問い合わせは次に付いた画面に出る。止めるのはコントローラを捨てるとき（[DuelController.close]）。
     DisposableEffect(controller, scope) {
         controller.attach(scope)
         onDispose { controller.detach(scope) }

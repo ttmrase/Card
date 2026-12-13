@@ -200,6 +200,8 @@ fun ctrlPlay(seed: Long, library: Library, deckA: Deck, deckB: Deck, versusAi: B
                 yield()
             }
             c.detach(this)
+            // 操作の寿命はコントローラが持つ（画面の置き場の子ではない）。捨てるときと同じく閉じて止める。
+            c.close()
             coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
         }
     } catch (t: Throwable) {

@@ -201,8 +201,13 @@ class DuelControllerTest {
         assertEquals(DuelController.ACTION_FAILED_MESSAGE, c.toasts.last().text)
     }
 
+    /**
+     * レビュー b5 の RC-1 で決まりを変えた：画面が離れても、操作は打ち切らない（寿命はコントローラが持つ）。待っている問い合わせは
+     * 残り、次に付いた画面に出る。コントローラを捨てる（[DuelController.close]）と、打ち切って片付ける（それまでの、画面が
+     * 離れたときと同じ片付け：操作中の印は下り、問い合わせは残さず、お知らせにもしない）。
+     */
     @Test
-    fun `leaving the screen while a prompt is open clears the busy state`() = runBlocking {
+    fun `leaving the screen while a prompt is open keeps it, closing the controller clears the busy state`() = runBlocking {
         val c = controller()
         val screen = CoroutineScope(coroutineContext + kotlinx.coroutines.Job())
         c.attach(screen)
@@ -216,10 +221,17 @@ class DuelControllerTest {
         assertNotNull(c.pendingPrompt)
 
         screen.cancel()
+        c.detach(screen)
+        yield()
+        assertTrue("the summon still waits for its answer", c.busy)
+        assertNotNull("the prompt waits for the next screen", c.pendingPrompt)
+
+        c.close()
         yield()
         assertFalse(c.busy)
         assertNull("答える相手のいない問い合わせは残さない", c.pendingPrompt)
         assertTrue("打ち切りはお知らせにしない", c.toasts.isEmpty())
+        assertFalse("a closed controller takes no more actions", c.act { endTurnImmediately() })
     }
 
     // --- AI の番 --------------------------------------------------------------
