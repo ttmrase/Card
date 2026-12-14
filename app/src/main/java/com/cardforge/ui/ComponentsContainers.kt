@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.cardforge.audio.Sfx
 import com.cardforge.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -231,6 +232,12 @@ private fun DialogButtons(content: @Composable () -> Unit) {
 /**
  * 「本当に実行しますか」の確認。取り返しのつかない操作（削除・終了）を想定して、決定は赤いボタンになる。
  * 取り返しのつく確認に使うときは [danger] を false にする（紫のボタンになる）。
+ *
+ * 押した手応えは、ここで返す（呼ぶ側は鳴らさなくてよい）:
+ * - 決定 … [confirmSound] の音と振動（[danger] ならはっきり、そうでなければ軽く）。
+ *   削除の確認では confirmSound = Sfx.DELETE を渡す。決定のあと呼ぶ側が自分で結果の音（保存できた・できなかった）を
+ *   鳴らすときは null を渡す（2つの音が重ならないように）。
+ * - やめる（キャンセルのボタン・外側を触る・「戻る」）… 取り消しの音。
  */
 @Composable
 fun ConfirmDialog(
@@ -238,14 +245,23 @@ fun ConfirmDialog(
     message: String,
     confirmLabel: String = "OK",
     danger: Boolean = true,
+    confirmSound: Sfx? = Sfx.UI_CONFIRM,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val feedback = LocalFeedback.current
     AppDialog(
         title = title,
-        onDismiss = onDismiss,
+        onDismiss = {
+            feedback.sound(Sfx.UI_CANCEL)
+            onDismiss()
+        },
         confirmLabel = confirmLabel,
-        onConfirm = onConfirm,
+        onConfirm = {
+            if (confirmSound != null) feedback.sound(confirmSound)
+            feedback.haptic(if (danger) Haptic.HEAVY else Haptic.TAP)
+            onConfirm()
+        },
         danger = danger
     ) {
         Text(message)
@@ -538,11 +554,14 @@ fun <T> PickerSheet(
         contentPadding = PaddingValues(bottom = Space.sm),
         contentSpacing = 0.dp
     ) { close ->
+        val tick = rememberTick()
         if (items.isEmpty()) {
             AppMenuItem("項目がありません", enabled = false) { }
         }
         items.forEach { item ->
             AppMenuItem(itemLabel(item), selected = item == selected) {
+                // 選び直したときだけ、軽い手応えを返す（同じ項目を押して閉じただけなら何も変わっていない）。
+                if (item != selected) tick()
                 onSelect(item)
                 close()
             }

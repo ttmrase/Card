@@ -2,8 +2,16 @@ package render
 
 import android.content.Context
 import android.media.SfxLog
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,8 +21,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import com.cardforge.audio.Sfx
 import com.cardforge.data.LibraryRepository
 import com.cardforge.game.BoardSignalKind
@@ -27,6 +39,22 @@ import com.cardforge.ui.Feedback
 import com.cardforge.ui.LocalFeedback
 import com.cardforge.ui.SettingsSheet
 import com.cardforge.ui.SoundEngine
+import com.cardforge.ui.ActionChip
+import com.cardforge.ui.Chip
+import com.cardforge.ui.ChoiceChip
+import com.cardforge.ui.ConfirmDialog
+import com.cardforge.ui.Dropdown
+import com.cardforge.ui.FlowRowSimple
+import com.cardforge.ui.InputChip
+import com.cardforge.ui.LabeledCheckbox
+import com.cardforge.ui.LabeledSwitch
+import com.cardforge.ui.ListCard
+import com.cardforge.ui.SecondaryButton
+import com.cardforge.ui.Stepper
+import com.cardforge.ui.tapOrHold
+import com.cardforge.ui.theme.Ink
+import com.cardforge.ui.theme.OnSurface
+import com.cardforge.ui.theme.Surface2
 import java.io.File
 
 /**
@@ -66,6 +94,67 @@ object SoundScenes {
             while (true) withFrameMillis { SfxLog.now = base + it }
         }
         CompositionLocalProvider(LocalFeedback provides feedback) { content() }
+    }
+
+    /** 共通の部品を1つずつ置いた画面。押したときに出る音と振動を確かめる（snd-components）。 */
+    @Composable
+    private fun ComponentsFeedbackHost(done: (String) -> Unit) {
+        var chip by remember { mutableStateOf(false) }
+        var old by remember { mutableStateOf(false) }
+        var removed by remember { mutableStateOf(false) }
+        var switch by remember { mutableStateOf(false) }
+        var checked by remember { mutableStateOf(false) }
+        var level by remember { mutableStateOf(4) }
+        var kind by remember { mutableStateOf("魔法カード") }
+        var dialog by remember { mutableStateOf<String?>(null) }
+        Column(
+            Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                Modifier
+                    .tapOrHold(onClick = { done("tap") }, onLongClick = { done("hold") })
+                    .background(Surface2)
+                    .padding(8.dp)
+            ) { Text("長押しできる箱", color = OnSurface) }
+            ListCard(onClick = { done("row-tap") }, onLongClick = { done("row-hold") }, contentPadding = PaddingValues(8.dp)) {
+                Text("長押しできる行", color = OnSurface)
+            }
+            FlowRowSimple {
+                ChoiceChip("選ぶチップ", chip, multi = true) { chip = !chip }
+                Chip("従来のチップ", selected = old) { old = !old }
+                if (!removed) InputChip("外すチップ") { removed = true }
+                ActionChip("条件を追加") { }
+            }
+            LabeledSwitch("スイッチ", switch) { switch = it }
+            LabeledCheckbox("チェック", checked) { checked = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                Stepper(level, 1..12, label = "レベル", compact = true) { level = it }
+                Dropdown("種類", listOf("魔法カード", "罠カード"), kind, { it }, Modifier.weight(1f)) { kind = it }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("削除の確認を開く", Modifier.weight(1f)) { dialog = "delete" }
+                SecondaryButton("ふつうの確認を開く", Modifier.weight(1f)) { dialog = "plain" }
+            }
+        }
+        when (dialog) {
+            "delete" -> ConfirmDialog(
+                title = "カードを削除",
+                message = "「アララギの守護竜」を削除します。",
+                confirmLabel = "削除する",
+                confirmSound = Sfx.DELETE,
+                onConfirm = { dialog = null },
+                onDismiss = { dialog = null }
+            )
+            "plain" -> ConfirmDialog(
+                title = "効果を読み込みますか？",
+                message = "いまの効果は置き換わります。",
+                confirmLabel = "読み込む",
+                danger = false,
+                onConfirm = { dialog = null },
+                onDismiss = { dialog = null }
+            )
+        }
     }
 
     private fun dump(title: String) {
@@ -583,6 +672,69 @@ object SoundScenes {
                     val f = File(System.getProperty("cardforge.files"), "settings.json")
                     println("SFXLOG snd-settings $key settings.json = " + (if (f.exists()) f.readText().replace(Regex("\\s+"), " ") else "(missing)"))
                 }
+            }
+        },
+
+        // 共通の部品が自分で返す手応え（決定 4）: 長押しは振動、チップ・スイッチ・チェック・増減は軽い振動だけ、
+        // 確認のダイアログは決定とやめるで音。画面を移るだけのタップ（行・ボタン・メニューを開く）は何も出さない。
+        "snd-components" to {
+            engine
+            val repo = freshRepository()
+            val done = mutableListOf<String>()
+            for ((key, w, h, fs) in sizes) {
+                sceneAt("snd-components-$key", w, h, fs, content = { WithFeedback(repo) { ComponentsFeedbackHost { done += it } } }) {
+                    advance(400)
+                    shot("0")
+                    /** [act] をして、そのあいだに出た音と振動が [wanted]（順不同）とぴったり同じことを確かめる。 */
+                    fun expect(what: String, vararg wanted: String, act: () -> Unit) {
+                        advance(400)
+                        SfxLog.reset()
+                        act()
+                        advance(400)
+                        val got = SfxLog.snapshot().map { line ->
+                            val words = line.substringAfter("ms").trim().split(Regex("\\s+"))
+                            words[0] + " " + words[1]
+                        }
+                        check(got.sorted() == wanted.toList().sorted()) { "$what: 出たもの $got / 出るはずのもの ${wanted.toList()}" }
+                    }
+                    // ---- 長押し
+                    expect("箱をタップ") { node("長押しできる箱").performClick() }
+                    expect("箱を長押し", "haptic LONG_PRESS") { node("長押しできる箱").performTouchInput { longClick() } }
+                    expect("行をタップ") { node("長押しできる行").performClick() }
+                    expect("行を長押し", "haptic LONG_PRESS") { node("長押しできる行").performTouchInput { longClick() } }
+                    check(done == listOf("tap", "hold", "row-tap", "row-hold")) { "タップと長押しの届き方が違う: $done" }
+                    // ---- 切り替え・選び直し: 軽い振動だけ（音は出ない）
+                    expect("選ぶチップ", "haptic CLOCK_TICK") { node("選ぶチップ").performClick() }
+                    expect("従来のチップ", "haptic CLOCK_TICK") { node("従来のチップ").performClick() }
+                    expect("チップを外す", "haptic CLOCK_TICK") { tapDesc("「外すチップ」を外す") }
+                    expect("スイッチ", "haptic CLOCK_TICK") { node("スイッチ").performClick() }
+                    expect("チェック", "haptic CLOCK_TICK") { node("チェック").performClick() }
+                    expect("増やす", "haptic CLOCK_TICK") { tapDesc("レベルを増やす") }
+                    // ---- 開くだけ・移るだけ: 何も出さない
+                    expect("追加のチップ（ダイアログを開くもの）") { node("条件を追加").performClick() }
+                    expect("メニューを開く") { node("種類").performClick() }
+                    expect("別の項目を選ぶ", "haptic CLOCK_TICK") { node("罠カード").performClick() }
+                    expect("メニューを開く（2回目）") { node("種類").performClick() }
+                    shot("1-menu")
+                    expect("同じ項目を選ぶ（何も変わらない）") { node("罠カード", 1).performClick() }
+                    // ---- 確認のダイアログ
+                    expect("確認を開く") { node("削除の確認を開く").performClick() }
+                    shot("2-confirm")
+                    expect("削除を決定", "play DELETE", "haptic LONG_PRESS") { node("削除する").performClick() }
+                    expect("確認を開く") { node("削除の確認を開く").performClick() }
+                    expect("やめる", "play UI_CANCEL") { node("キャンセル").performClick() }
+                    expect("ふつうの確認を開く") { node("ふつうの確認を開く").performClick() }
+                    expect("ふつうの決定", "play UI_CONFIRM", "haptic VIRTUAL_KEY") { node("読み込む").performClick() }
+                    // ---- 設定で切ってあれば、どれも出ない
+                    ui { repo.updateSettings { it.copy(hapticsOn = false, soundOn = false) } }
+                    expect("振動を切って長押し") { node("長押しできる箱").performTouchInput { longClick() } }
+                    expect("振動を切ってスイッチ") { node("スイッチ").performClick() }
+                    expect("確認を開く") { node("削除の確認を開く").performClick() }
+                    expect("音と振動を切って決定") { node("削除する").performClick() }
+                    ui { repo.updateSettings { it.copy(hapticsOn = true, soundOn = true) } }
+                    println("SFXLOG snd-components $key: all checks passed")
+                }
+                done.clear()
             }
         },
 

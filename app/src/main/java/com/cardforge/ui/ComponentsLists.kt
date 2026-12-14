@@ -387,7 +387,7 @@ fun EmptyHint(text: String) {
  * 一覧の1行の入れ物。段1の色、角は 14dp。押した跡（波紋）は角の丸みの内側に収まる。
  *
  * [onClick] が null なら押せない箱になる。[onLongClick] を付けると長押しも受ける
- * （カードの行では長押し＝詳細、が全画面共通）。[onClickLabel] [onLongClickLabel] は読み上げ用で、
+ * （カードの行では長押し＝詳細、が全画面共通。長押しが効いた瞬間に振動を1回返す）。[onClickLabel] [onLongClickLabel] は読み上げ用で、
  * 「編集」「1枚追加」「詳細を表示」のように「〜するにはダブルタップ」の「〜」に入る言い方にする。
  * [selected] の行は段2の色に紫の縁になる。
  */
@@ -405,6 +405,7 @@ fun ListCard(
     content: @Composable () -> Unit
 ) {
     val shape = MaterialTheme.shapes.medium
+    val feedback = LocalFeedback.current
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -419,7 +420,8 @@ fun ListCard(
                         role = Role.Button,
                         onClickLabel = onClickLabel,
                         onLongClickLabel = onLongClickLabel,
-                        onLongClick = onLongClick,
+                        // 長押しが効いた瞬間に振動を返す（tapOrHold と同じ手応え）。
+                        onLongClick = onLongClick?.let { held -> { feedback.haptic(Haptic.HEAVY); held() } },
                         onClick = onClick
                     )
                 } else Modifier

@@ -290,6 +290,9 @@ private fun ChoiceChipBody(
 ) {
     val inGroup = LocalChipGroup.current
     val bright = textVariantOf(color)
+    // 選ぶチップは、押すと必ず何かが切り替わる。軽い振動だけ返す（音は付けない）。
+    val tick = rememberTick()
+    val press = { tick(); onClick() }
     val spec = tween<Color>(Motion.Fast)
     val container by animateColorAsState(
         if (selected) color.copy(alpha = if (enabled) 0.24f else 0.12f) else Color.Transparent, spec, label = "chipFill"
@@ -312,11 +315,11 @@ private fun ChoiceChipBody(
     )
     val click = when (role) {
         // 1つ選ぶ群: 「選択中／未選択」と読まれる。
-        ChipRole.Single -> Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+        ChipRole.Single -> Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = press)
         // いくつも選ぶ群: 「チェックあり／なし」と読まれる。
-        ChipRole.Multi -> Modifier.toggleable(selected, enabled = enabled, role = Role.Checkbox) { onClick() }
+        ChipRole.Multi -> Modifier.toggleable(selected, enabled = enabled, role = Role.Checkbox) { press() }
         // 従来の Chip: 群の種類が分からないので、ボタンとして読ませ、選択中だけを伝える。
-        ChipRole.Plain -> Modifier.selectable(selected, enabled = enabled, role = Role.Button, onClick = onClick)
+        ChipRole.Plain -> Modifier.selectable(selected, enabled = enabled, role = Role.Button, onClick = press)
     }
     val reserve = when {
         // 何段にも並ぶ群では場所を確保しない（段の間が空きすぎるため）。
@@ -380,8 +383,11 @@ private fun InputChipBody(
 ) {
     val inGroup = LocalChipGroup.current
     val bright = textVariantOf(color)
+    // 外すと中身が1つ減る。軽い振動だけ返す（本体を押して編集を開くほうは、画面が移るだけなので何も返さない）。
+    val tick = rememberTick()
+    val remove = { tick(); onRemove() }
     val whole = when {
-        wholeChipRemoves -> Modifier.clickable(onClickLabel = "外す", role = Role.Button, onClick = onRemove)
+        wholeChipRemoves -> Modifier.clickable(onClickLabel = "外す", role = Role.Button, onClick = remove)
         onBodyClick != null -> Modifier.clickable(role = Role.Button, onClick = onBodyClick)
         else -> Modifier
     }
@@ -400,7 +406,7 @@ private fun InputChipBody(
             // （群の中では 48dp を確保しない決まりなので、チップの中で取れる最大にしている）
             Box(
                 modifier = if (wholeChipRemoves) Modifier
-                else Modifier.clickable(onClickLabel = "外す", role = Role.Button, onClick = onRemove),
+                else Modifier.clickable(onClickLabel = "外す", role = Role.Button, onClick = remove),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

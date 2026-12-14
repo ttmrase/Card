@@ -127,6 +127,7 @@ fun LabeledCheckbox(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val tick = rememberTick()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -136,7 +137,8 @@ fun LabeledCheckbox(
                 value = checked,
                 enabled = enabled,
                 role = Role.Checkbox,
-                onValueChange = onCheckedChange
+                // 切り替えには軽い振動だけを返す（音は付けない）。
+                onValueChange = { tick(); onCheckedChange(it) }
             )
             .padding(vertical = 6.dp),
         verticalAlignment = if (supporting == null) Alignment.CenterVertically else Alignment.Top
@@ -163,6 +165,7 @@ fun LabeledSwitch(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val tick = rememberTick()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -172,7 +175,8 @@ fun LabeledSwitch(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                onValueChange = onCheckedChange
+                // 切り替えには軽い振動だけを返す（音は付けない）。先に返すので、「振動」の設定を切る操作にも手応えがある。
+                onValueChange = { tick(); onCheckedChange(it) }
             )
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -623,6 +627,7 @@ fun <T> Dropdown(
     var boxWidth by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val scroll = rememberScrollState()
+    val tick = rememberTick()
     SelectFieldLayout(
         label = label,
         valueText = selected?.let(itemLabel),
@@ -652,6 +657,8 @@ fun <T> Dropdown(
             }
             items.forEach { item ->
                 AppMenuItem(itemLabel(item), selected = item == selected) {
+                    // 選び直したときだけ、軽い手応えを返す。
+                    if (item != selected) tick()
                     onSelect(item)
                     expanded = false
                 }
@@ -773,6 +780,8 @@ private fun StepButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val step by rememberUpdatedState(onStep)
+    // 1回押して1つ進んだときは、軽い振動を返す。押し続けて連続で進む間は返さない（うなりっぱなしになる）。
+    val tick = rememberTick()
     // 押し続けて連続で進んだあと、指を離したときの1回分を数えないための印。
     var repeated by remember { mutableStateOf(false) }
     LaunchedEffect(pressed, enabled) {
@@ -794,7 +803,13 @@ private fun StepButton(
                 indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Button,
-                onClick = { if (repeated) repeated = false else step() }
+                onClick = {
+                    if (repeated) repeated = false
+                    else {
+                        tick()
+                        step()
+                    }
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
