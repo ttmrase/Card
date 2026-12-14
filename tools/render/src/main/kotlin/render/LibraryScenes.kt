@@ -77,7 +77,9 @@ object LibraryScenes {
         // 60枚のデッキに入れようとしたとき。
         "lib-deck-build" to { deckBuild() },
         // デッキの一覧: 行の状態、使えない理由、対戦・書き出し・複製・削除と元に戻す、保存して戻ったときの知らせ。
-        "lib-decks" to { deckList() }
+        "lib-decks" to { deckList() },
+        // 属性・種族・カテゴリ: タブ、使っているカードの数、消すと何が起きるか、元に戻す、名前を変える。
+        "lib-master" to { masterUsageScene() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -991,35 +993,103 @@ object LibraryScenes {
     }
 
     private fun masterNames() {
-        for ((tag, size) in listOf("400" to Triple(400, 860, 1f), "360fs13" to Triple(360, 640, 1.3f))) {
+        for ((tag, w, h, fs) in threeSizes + Quad("400", 400, 860, 1f)) {
             val repo = freshRepository()
             repo.addMasterEntry(MasterKind.ATTRIBUTE, "Light")
-            val (w, h, fs) = size
             sceneAt("lib-master-names-$tag", w, h, fs, content = { MasterDataScreen(repo, {}) }) {
                 shot("0")
-                tapDesc("属性を追加"); advance(300)
+                // まったく同じ名前: 入力欄の下に理由が出て、「追加」は押せない。
+                tapNow("属性を追加"); advance(400)
                 type("闇", intoNodeWithText = "名前"); advance(200)
                 shot("1-exact-duplicate")
-                out.println("CHECK $tag exact duplicate shown: ${exists("同じ名前がすでにあります")}")
-                tapNow("保存"); advance(300)
-                out.println("CHECK $tag exact duplicate not added: ${repo.library.master.attributes.count { it.name == "闇" } == 1}")
+                out.println("CHECK $tag exact duplicate: reason shown: ${exists("同じ名前の属性「闇」がすでにあります。")}")
+                tapNow("追加"); advance(300)
+                out.println("CHECK $tag exact duplicate not added: ${repo.library.master.attributes.count { it.name == "闇" } == 1} dialog still open: ${exists("名前")}")
                 tapNow("キャンセル"); advance(300)
 
-                tapDesc("属性を追加"); advance(300)
+                // 全角・半角や大文字・小文字だけが違う名前: 以前は何も言わずに入力が閉じなかった。理由が出る。
+                tapNow("属性を追加"); advance(400)
                 type("ＬＩＧＨＴ", intoNodeWithText = "名前"); advance(200)
-                tapNow("保存"); advance(300)
-                shot("2-width-duplicate-stays-open")
+                shot("2-width-duplicate")
+                out.println("CHECK $tag width / case duplicate: reason shown: ${exists("同じ名前の属性「Light」がすでにあります。全角と半角、大文字と小文字の違いは同じ名前として扱います。")}")
+                tapNow("追加"); advance(300)
                 out.println("CHECK $tag width duplicate not added: ${repo.library.master.attributes.none { it.name == "ＬＩＧＨＴ" }}")
-                out.println("CHECK $tag dialog still open: ${exists("属性を追加")}")
                 tapNow("キャンセル"); advance(300)
 
-                tapDesc("属性を追加"); advance(300)
+                tapNow("属性を追加"); advance(400)
                 type("雷", intoNodeWithText = "名前"); advance(200)
-                tapNow("保存"); advance(300)
+                tapNow("追加"); advance(400)
                 shot("3-new-name-added")
-                out.println("CHECK $tag new name added: ${repo.library.master.attributes.any { it.name == "雷" }} dialog closed: ${!exists("属性を追加")}")
+                out.println("CHECK $tag new name added: ${repo.library.master.attributes.any { it.name == "雷" }} dialog closed: ${!exists("キャンセル")}")
                 out.println("USAGE $tag " + repo.library.masterUsage(MasterKind.ATTRIBUTE).joinToString { "${it.entry.name}=${it.label}" })
             }
+        }
+    }
+
+    /**
+     * 属性・種族・カテゴリの画面（lib-18）。タブで種類を切り替える。行に使っているカードの数。使っている項目を消すときは
+     * 何が起きるかが出て、消したあとに戻せる。使っていない項目は聞かずに消える。名前を変えると、カードの側も変わる。
+     */
+    private fun masterUsageScene() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            repo.addMasterEntry(MasterKind.ATTRIBUTE, "雷")
+            val start = repo.library
+            val dark = start.master.attributes.first { it.name == "闇" }
+            val darkCards = start.cards.count { it.attributeId == dark.id }
+            sceneAt("lib-master-$tag", w, h, fs, content = { MasterDataScreen(repo, {}) }) {
+                shot("0-attributes")
+                val texts = dumpTexts()
+                out.println("CHECK lib-master-$tag usage on the rows: in use=${texts.any { it.endsWith("枚で使用中") }} unused=${texts.contains("使っているカードはありません")}")
+
+                // 使っている属性を消す: 何が起きるかが出る。
+                tapDesc("「闇」の操作"); advance(300)
+                shot("1-menu")
+                tapNow("削除する"); advance(400)
+                shot("2-delete-asked")
+                out.println("CHECK lib-master-$tag in use: asked with what happens: ${exists("属性を削除") && dumpTexts().any { it.contains("${darkCards}枚のカードの属性が「なし」になります") }}")
+                tapNow("削除"); advance(500)
+                shot("3-deleted")
+                out.println("CHECK lib-master-$tag deleted: gone=${repo.library.master.attributes.none { it.id == dark.id }} cards cleared=${repo.library.cards.none { it.attributeId == dark.id }} told=${dumpTexts().any { it.startsWith("属性「闇」を削除しました") }}")
+                tapNow("元に戻す"); advance(500)
+                out.println("CHECK lib-master-$tag undo: everything as before: ${repo.library == start}")
+                advance(3500)
+
+                // 使っていない属性は、聞かずに消える。
+                reachRow("「雷」の操作")
+                tapDesc("「雷」の操作"); advance(300)
+                tapNow("削除する"); advance(400)
+                out.println("CHECK lib-master-$tag unused: no question: ${!exists("属性を削除")} gone: ${repo.library.master.attributes.none { it.name == "雷" }} undo offered: ${exists("元に戻す")}")
+                advance(9000)
+
+                // 名前を変える（行を押す）。
+                swipe(wDp / 2f, hDp * 0.4f, wDp / 2f, hDp * 0.8f); advance(1200)
+                tap("闇"); advance(400)
+                type("やみ", intoNodeWithText = "名前"); advance(200)
+                shot("4-rename")
+                tapNow("保存"); advance(400)
+                out.println("CHECK lib-master-$tag rename: ${repo.library.master.attributes.any { it.id == dark.id && it.name == "やみ" }}")
+
+                // ほかのタブ。
+                tapNow("種族"); advance(400)
+                shot("5-races")
+                out.println("CHECK lib-master-$tag race tab: button follows=${exists("種族を追加")} rows=${dumpTexts().count { it.endsWith("族") } >= 3}")
+                tapNow("カウンター"); advance(400)
+                shot("6-counters")
+                out.println("CHECK lib-master-$tag counter tab: ${exists("カウンターを追加")}")
+            }
+        }
+    }
+
+    /** 一覧を上へ送って、その説明（contentDescription）の要素を画面の中に入れる。 */
+    private fun Scene.reachRow(description: String) {
+        repeat(12) {
+            val found = ui().onAllNodes(androidx.compose.ui.test.hasContentDescription(description)).fetchSemanticsNodes()
+            val n = found.firstOrNull()
+            if (n != null && n.boundsInWindow.height >= n.size.height - 1f &&
+                (n.positionInWindow.y + n.size.height) / density < hDp - 100f
+            ) return
+            swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.45f, ms = 400); advance(1200)
         }
     }
 }
