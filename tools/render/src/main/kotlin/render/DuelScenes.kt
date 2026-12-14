@@ -1201,6 +1201,13 @@ object DuelScenes {
             tapNow("宵の帰還")
             advance(400)
             check(!exists("自分の手札")) { "$name: the panel did not close on a second tap" }
+            // 盤面の何も無い所（ここでは相手の手札の行）を押しても、欄が閉じる。
+            tapNow("アララギの巫女")
+            advance(400)
+            check(exists("自分の手札")) { "$name: the panel did not open again" }
+            tapNow("手札 0")
+            advance(400)
+            check(!exists("自分の手札")) { "$name: the panel did not close on a tap on the empty board" }
 
             // 場のモンスター：攻守の内訳。
             tapNow("アララギの守護竜")
@@ -2116,6 +2123,9 @@ object DuelScenes {
             var stage = 0
             var tries = 0
             var spellsThisTurn = 0
+            // このターン、攻撃をやめたモンスター（見通しが悪かった）。
+            val heldBack = mutableSetOf<CardInstance>()
+            var attacksCalledOff = 0
             var iterations = 0
             var conceded = false
             while (!s.finished && iterations++ < 40_000) {
@@ -2131,6 +2141,7 @@ object DuelScenes {
                     stage = 0
                     tries = 0
                     spellsThisTurn = 0
+                    heldBack.clear()
                     advance(300)
                     if (s.turn % 5 == 0) once("turn-${s.turn}")
                     continue
@@ -2220,7 +2231,8 @@ object DuelScenes {
                     }
 
                     4 -> {
-                        val attacker = if (s.phase != Phase.BATTLE) null else ui { player.monsters.firstOrNull { c.engine.canStartAttack(it) } }
+                        val attacker = if (s.phase != Phase.BATTLE) null
+                        else ui { player.monsters.firstOrNull { it !in heldBack && c.engine.canStartAttack(it) } }
                         if (attacker == null) {
                             stage = 5; tries = 0
                         } else {
@@ -2228,17 +2240,33 @@ object DuelScenes {
                             advance(250)
                             if (exists("攻撃する相手を選ぶ")) {
                                 once("attack-panel")
+                                val logged = s.logEntries.size
                                 if (exists("直接攻撃")) {
                                     once("attack-direct")
                                     tapNow("直接攻撃")
                                 } else {
-                                    val target = ui { c.engine.attackTargets().first() }
-                                    if (ui { s.mayKnow(target, me) }) tapLast(target.card.name)
+                                    // 欄に出ている見通しを読んで決める（人が読むのと同じ文のもと）：自分のモンスターだけが
+                                    // 破壊される・自分だけがダメージを受ける攻撃は、やめる。
+                                    val targets = ui { c.engine.attackTargets() }
+                                    val target = targets.firstOrNull { candidate ->
+                                        when (val preview = ui { c.engine.previewAttack(attacker, candidate, me) }) {
+                                            is com.cardforge.game.AttackPreview.Battle ->
+                                                preview.result.destroyed.none { it === attacker } && preview.result.damagedPlayer != me
+                                            is com.cardforge.game.AttackPreview.Unknown -> true
+                                            else -> false
+                                        }
+                                    }
+                                    if (target == null) {
+                                        once("attack-called-off")
+                                        heldBack += attacker
+                                        attacksCalledOff++
+                                        tapNow("やめる")
+                                    } else if (ui { s.mayKnow(target, me) }) tapLast(target.card.name)
                                     else tapNow(ui { s.hiddenLabel(target) })
                                 }
                                 advance(150)
-                                if (c.busy || attacker.hasAttacked) attacks++
-                                else runCatching { tapNow("やめる") }
+                                // 攻撃を宣言したら、ログに攻撃の行が増える（攻撃したモンスターが破壊されて場を離れても数えられる）。
+                                if (s.logEntries.drop(logged).any { it.kind == com.cardforge.game.LogKind.ATTACK }) attacks++
                             } else closePanel()
                         }
                     }
@@ -2275,7 +2303,7 @@ object DuelScenes {
             val outcome = s.outcome
             notes += "finished on turn ${s.turn}: winner=${s.winnerIndex?.let { s.players[it].name }} reason=${outcome?.text} " +
                 "life=${s.players.map { "${it.name} ${it.life}" }} conceded by the pilot=$conceded"
-            notes += "through the UI: summons=$summons spells=$spells sets=$sets attacks=$attacks prompts answered=$prompts " +
+            notes += "through the UI: summons=$summons spells=$spells sets=$sets attacks=$attacks (called off after reading the preview: $attacksCalledOff) prompts answered=$prompts " +
                 "(answered without the UI: $fallbackAnswers) end-turn confirmations=$endTurnConfirms hand-over covers=$covers"
             notes += "hidden-information checks: ${watch.checks} (under the cover: ${watch.underCover}), all clean"
             notes += "shots: ${taken.sorted()}"

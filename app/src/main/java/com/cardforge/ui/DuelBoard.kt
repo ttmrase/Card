@@ -101,6 +101,8 @@ enum class SlotKind { MONSTER, SPELL_TRAP }
  * - [statusCount] は、その人にいま掛かっている効果（「〜できない」など）の数。1つ以上あれば印を出し、
  *   名前のあたりを押すと [onOpenStatus] で中身を見られる。
  * - [graveUsable] は、墓地に、いま発動できるカードがあるか。あれば墓地の札を金色に光らせる（開かないと気付けないため）。
+ * - [onDirectAttack] は、攻撃の相手を選んでいて、このプレイヤーに直接攻撃できるときだけ渡す。欄が赤く縁取られ、
+ *   名前とライフのあたりを押すと直接攻撃になる（相手そのものを押して攻撃する、という分かりやすさのため）。
  */
 @Composable
 fun PlayerPanel(
@@ -113,7 +115,8 @@ fun PlayerPanel(
     summonsLeft: Int? = null,
     statusCount: Int = 0,
     onOpenStatus: (() -> Unit)? = null,
-    graveUsable: Boolean = false
+    graveUsable: Boolean = false,
+    onDirectAttack: (() -> Unit)? = null
 ) {
     val index = player.index
     val life by animateIntAsState(fx.shownLife(index), tween(700), label = "life")
@@ -133,8 +136,12 @@ fun PlayerPanel(
             .clip(shape)
             .background(if (isTurnPlayer) Surface2 else Surface1)
             .border(
-                if (isTurnPlayer) 1.5.dp else Dimens.hairline,
-                if (isTurnPlayer) Gold else OutlineVariant,
+                if (isTurnPlayer || onDirectAttack != null) 1.5.dp else Dimens.hairline,
+                when {
+                    onDirectAttack != null -> MarkTarget
+                    isTurnPlayer -> Gold
+                    else -> OutlineVariant
+                },
                 shape
             )
             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -146,11 +153,17 @@ fun PlayerPanel(
             Modifier
                 .weight(1f)
                 .then(
-                    if (onOpenStatus != null && statusCount > 0) {
-                        Modifier
+                    when {
+                        onDirectAttack != null -> Modifier
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .clickable(onClickLabel = "直接攻撃する", role = Role.Button, onClick = onDirectAttack)
+
+                        onOpenStatus != null && statusCount > 0 -> Modifier
                             .clip(MaterialTheme.shapes.extraSmall)
                             .clickable(onClickLabel = "掛かっている効果を見る", role = Role.Button, onClick = onOpenStatus)
-                    } else Modifier
+
+                        else -> Modifier
+                    }
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)

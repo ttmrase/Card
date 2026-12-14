@@ -383,11 +383,14 @@ private fun SelectionPanel(
                 Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
                     PromptContext(prompt.info, master, onPreview)
                     if (empty) {
-                        Text(
-                            "ここで選べるカードはありません。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OnSurfaceVariant
-                        )
+                        // 誘発の空の窓は、見出しがもう「ここで発動できる効果はありません。」と言っている。
+                        if (prompt.info.purpose != PromptPurpose.OPTIONAL_TRIGGER) {
+                            Text(
+                                "ここで選べるカードはありません。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OnSurfaceVariant
+                            )
+                        }
                     } else {
                         Text(
                             "選択 ${picks.size} / ${prompt.max}　（長押しで効果を確認）",
@@ -494,7 +497,8 @@ private fun CandidateTile(
                 style = MaterialTheme.typography.labelSmall,
                 color = OnSurfaceMuted,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
+                // 「モンスター 4列目」の列の番号まで出す（1行で切ると、いちばん要る番号が消える）。
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

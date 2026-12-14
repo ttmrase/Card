@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
@@ -308,6 +310,10 @@ fun DuelTable(
     val attackTargets: List<CardInstance> = remember(attacker, revision, state.phase) {
         if (attacker != null) engine.attackTargets() else emptyList()
     }
+    // 攻撃の相手を選んでいて、直接攻撃もできるか。できるなら、相手の欄そのものも押して攻撃できるようにする。
+    val directAttacker: CardInstance? = remember(attacker, revision, state.phase) {
+        attacker?.takeIf { engine.canAttackDirectlyWith(it) }
+    }
     // カードを選ぶ問い合わせの候補。盤面にある候補は光らせ、押して選べる（欄をたたんで盤面で選ぶこともできる）。
     val candidates: List<CardInstance> = (prompt as? DuelPrompt.CardSelection)?.candidates.orEmpty()
 
@@ -445,6 +451,14 @@ fun DuelTable(
                                     translationX = shake
                                     translationY = shake * 0.4f
                                 }
+                                // 盤面の何も無い所（空いた枠・すき間）を押したら、開いているカードの欄を閉じる。
+                                // カードやボタンを押したときは、そちらが先に受けるので、ここには来ない。
+                                .pointerInput(Unit) {
+                                    detectTapGestures {
+                                        selected = null
+                                        statusFor = null
+                                    }
+                                }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -466,7 +480,8 @@ fun DuelTable(
                                 fx = fx,
                                 onOpenZone = openZone,
                                 statusCount = topStatus,
-                                onOpenStatus = { statusFor = top; selected = null }
+                                onOpenStatus = { statusFor = top; selected = null },
+                                onDirectAttack = directAttacker?.takeIf { interactive }?.let { by -> { declare(by, null) } }
                             )
                             OpponentHand(
                                 player = top,
