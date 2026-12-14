@@ -738,6 +738,47 @@ object SoundScenes {
             }
         },
 
+        // 2人対戦の受け渡しの設定: 「必ず渡す」は「渡す確認」が入のときだけ出て、切り替えが保存される。
+        // 決定 11 の2通りと、狭くて文字の大きい 360x640・1.3倍で、説明の長い行が切れずに読めて押せることを見る。
+        "snd-settings-handover" to {
+            engine
+            val strict = "応答の機会ごとに、必ず渡す"
+            val handover = "2人対戦で画面を渡す確認を出す"
+            for ((key, w, h, fs) in listOf(Variant("360x640-1.0", 360, 640, 1f), Variant("400x860-1.3", 400, 860, 1.3f), Variant("360x640-1.3", 360, 640, 1.3f))) {
+                val repo = freshRepository()
+                sceneAt("snd-settings-handover-$key", w, h, fs, content = { WithFeedback(repo) { SettingsSheet(repo) {} } }) {
+                    advance(600)
+                    shot("1-top")
+                    check(repo.settings.hotseatHandover && !repo.settings.hotseatStrictWindows) { "初めの値が違う" }
+                    SfxLog.reset()
+                    tapRow(strict)
+                    advance(200)
+                    shot("2-strict-on")
+                    check(repo.settings.hotseatStrictWindows) { "「必ず渡す」を押しても、設定が変わらない" }
+                    check(onScreen(strict)) { "「必ず渡す」の行が、画面に収まっていない" }
+                    // 切り替えは軽い振動だけ（音は出さない）。
+                    val log = SfxLog.snapshot()
+                    check(log.count { "CLOCK_TICK" in it } == 1 && log.none { "play" in it }) { "切り替えの手応えが違う: $log" }
+                    // 渡す確認を切ると、「必ず渡す」は引っ込む（値は残る）。渡す確認の行は上にあるので、戻して押す。
+                    tapRow(handover, up = true)
+                    advance(300)
+                    shot("3-handover-off")
+                    check(!repo.settings.hotseatHandover) { "「渡す確認」を押しても、設定が変わらない" }
+                    check(!exists(strict)) { "渡す確認を切っても、「必ず渡す」が出たまま" }
+                    tapRow(handover)
+                    advance(300)
+                    check(exists(strict) && repo.settings.hotseatStrictWindows) { "渡す確認を入れ直したら、「必ず渡す」が戻らない" }
+                    tapRow(strict)
+                    advance(200)
+                    check(!repo.settings.hotseatStrictWindows) { "「必ず渡す」を切れない" }
+                    shot("4-strict-off")
+                    Thread.sleep(300)
+                    val f = File(System.getProperty("cardforge.files"), "settings.json")
+                    println("SFXLOG snd-settings-handover $key settings.json = " + (if (f.exists()) f.readText().replace(Regex("\\s+"), " ") else "(missing)"))
+                }
+            }
+        },
+
         // 音を切った状態のサウンドテスト（行は押せず、理由を書く）。
         "snd-settings-off" to {
             engine
@@ -786,19 +827,22 @@ object SoundScenes {
 
     /**
      * 遅延リストの行をタップする。リストは画面に出ている行しか作らないので、
-     * 出てくるまで少しずつ上へなぞって送ってから押す。
+     * 出てくるまで少しずつ上へなぞって送ってから押す（[up] なら逆向きに戻す）。
      *
      * なぞったあとの惰性のスクロールが続いている間に押すと、実機と同じく
      * 「スクロールを止める」だけでタップにならない。止まるのを待ってから押す。
      */
-    private fun Scene.tapRow(text: String, max: Int = 24) {
+    private fun Scene.tapRow(text: String, max: Int = 24, up: Boolean = false) {
         repeat(max) {
             if (onScreen(text) && settled(text)) {
                 node(text).performClick()
                 advance(150)
                 return
             }
-            swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.45f, ms = 500)
+            // ふつうは下へ送る（上へなぞる）。[up] なら、上にある行へ戻す（下へなぞる。一覧が先頭でなければ、
+            // シートではなく一覧が動く）。
+            if (up) swipe(wDp / 2f, hDp * 0.45f, wDp / 2f, hDp * 0.7f, ms = 500)
+            else swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.45f, ms = 500)
         }
         println("tapRow: never came on screen: " + text.map { "u%04x".format(it.code) }.joinToString(""))
     }
