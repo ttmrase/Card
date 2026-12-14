@@ -660,6 +660,14 @@ object LibraryScenes {
                 out.println("CHECK lib-cards-return-$tag duplicate: made=${copy != null} told=${exists("「できたての竜（2）」を作りました。")} row on screen=${wholeOnScreen("できたての竜（2）")}")
                 tapNow("開く"); advance(300)
                 out.println("CHECK lib-cards-return-$tag 「開く」 opens the copy: ${opened == copy?.id}")
+                // 絵を押すと内容のシート。そこから編集へ。
+                opened = null
+                advance(6000)
+                tapDesc("「できたての竜（2）」の内容を見る"); advance(700)
+                shot("3-card-sheet")
+                val sheet = exists("編集する") && exists("複製する")
+                tapNow("編集する"); advance(700)
+                out.println("CHECK lib-cards-return-$tag picture opens the card sheet: $sheet 「編集する」 opens the editor: ${opened == copy?.id}")
             }
         }
     }
@@ -775,6 +783,22 @@ object LibraryScenes {
                 type("守護竜", intoNodeWithText = HINT); advance(800)
                 shot("1-searching")
                 out.println("CHECK lib-deck-ime the found row is on screen above the save bar: ${wholeOnScreen("アララギの守護竜") && node("アララギの守護竜").fetchSemanticsNode().let { (it.positionInWindow.y + it.size.height) / density } <= node("保存").fetchSemanticsNode().positionInWindow.y / density}")
+            }
+        }
+        // カードの内容のシートから枚数を変える。
+        for ((tag, w, h, fs) in listOf(Quad("360", 360, 640, 1f), Quad("360fs13", 360, 640, 1.3f))) {
+            val repo = freshRepository()
+            val deck = repo.library.decks.first()
+            val first = repo.library.cards.last().name
+            sceneAt("lib-deck-sheet-$tag", w, h, fs, content = { DeckEditScreen(repo, deck.id, {}) }) {
+                tapDesc("「$first」の内容を見る"); advance(700)
+                shot("0-three")
+                val full = exists("このデッキに 3枚")
+                tapNow("1枚減らす"); advance(300)
+                val two = exists("このデッキに 2枚")
+                shot("1-two")
+                tapNow("1枚入れる"); advance(300)
+                out.println("CHECK lib-deck-sheet-$tag count from the card sheet: 3=$full → 2=$two → 3=${exists("このデッキに 3枚")} reason at the limit (the deck is full again): ${exists("デッキは60枚までです。")}")
             }
         }
         // 60枚のデッキには、もう入らない。押すと理由が出る。カードの内容のシートでも同じ。
