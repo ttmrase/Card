@@ -379,6 +379,14 @@ internal fun CardPanel(
             }
         }
 
+        // できない操作とその理由は、カードの絵のすぐ下に置く。効果の文より下に置くと、低い画面では欄の外に
+        // 隠れて、「ボタンが出ない理由」が送らないと読めなかった（360x640・文字1.3倍）。
+        if (refused.isNotEmpty()) {
+            PanelSection("いまはできないこと") {
+                refused.forEach { action -> RefusedLine(action.label, action.refusal!!) }
+            }
+        }
+
         // いまの状態：攻守の内訳と、掛かっている効果。
         if (isMonster && onField) {
             val atkParts = remember(card, revision) { engine.statBreakdown(card, StatKind.ATK, viewer) }
@@ -396,6 +404,16 @@ internal fun CardPanel(
             }
         }
 
+        if (remaining != null) {
+            Text(
+                "【制限】このターンの残り発動回数: $remaining",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (remaining > 0) AccentBright else OnSurfaceMuted
+            )
+        }
+
+        // 効果の文はいちばん下。長い文が欄からはみ出しても、上の「いまの状態」は隠れない
+        // （文の途中で切れるので、続きがあることも分かる）。
         val text = remember(def, master) { EffectTextRenderer.render(def, master) }
         if (text.isBlank()) {
             Text(
@@ -405,19 +423,6 @@ internal fun CardPanel(
             )
         } else {
             EffectTextView(text, style = MaterialTheme.typography.bodySmall)
-        }
-
-        if (remaining != null) {
-            Text(
-                "【制限】このターンの残り発動回数: $remaining",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (remaining > 0) AccentBright else OnSurfaceMuted
-            )
-        }
-        if (refused.isNotEmpty()) {
-            PanelSection("いまはできないこと") {
-                refused.forEach { action -> RefusedLine(action.label, action.refusal!!) }
-            }
         }
     }
 }
