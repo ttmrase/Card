@@ -4,8 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -32,12 +35,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.cardforge.audio.Sfx
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.MasterKind
@@ -49,8 +54,11 @@ import com.cardforge.data.withoutOwnEntry
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.*
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 確かめの一覧を、何のために開いたか。 */
 private enum class CheckSheet {
@@ -197,18 +205,50 @@ fun CardEditScreen(
         onBack()
     }
 
+    // 新しく作ったカードを初めて保存できたときに、できあがった札を一瞬見せる（その札。null なら出していない）。
+    var finishedCard by remember { mutableStateOf<CardDef?>(null) }
+    // 保存を始めたら、もう一度は始めない（書き終わりを待つ間に「保存」を続けて押しても、二重に閉じないように）。
+    var committing by remember { mutableStateOf(false) }
+
+    /** できあがりの一瞬を終えて、画面を閉じる（時間が来たとき・どこかを押したとき・「戻る」のどれで呼ばれても1回だけ）。 */
+    fun closeFinished() {
+        val done = finishedCard ?: return
+        finishedCard = null
+        finish(done)
+    }
+
     /** 確かめを通ったカードを保存して閉じる。 */
     fun commit() {
+        if (committing) return
+        committing = true
         // 保存する形（前後の空白を除いた名前）。保存前の確かめ（checkBeforeSave）も同じ形を見ている。
         val saved = card.asSaved()
         repository.upsertCard(saved)
-        // 端末に書けたのを確かめてから、保存の音を返す（この画面はすぐ閉じるが、書くのは数ミリ秒で済む）。
-        // 書けなかったときは、戻った先の一覧に「保存できませんでした」の帯が出る。
-        scope.launch {
-            if (repository.awaitSaved()) feedback.both(Sfx.SAVE, Haptic.CONFIRM)
-            else feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+        checkSheet = null
+        if (original != null) {
+            // いつもの保存は、待たせずにすぐ戻る。端末に書けたのを確かめてから、保存の音を返す（書くのは数ミリ秒で済む）。
+            // 画面が閉じるとこの画面の仕事は取り消されるので、音を返す所だけは取り消されないようにして、その場で始める。
+            // 書けなかったときは、戻った先の一覧に「保存できませんでした」の帯が出る。
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) {
+                    if (repository.awaitSaved()) feedback.both(Sfx.SAVE, Haptic.CONFIRM)
+                    else feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+                }
+            }
+            finish(saved)
+            return
         }
-        finish(saved)
+        // 新しく作ったカードの最初の保存だけは、書けたのを確かめてから、できあがった札を一瞬見せて戻る
+        // （書けなかったのに「できました」とは言わない。そのときは一覧の帯に任せて、すぐ戻る）。
+        scope.launch {
+            if (repository.awaitSaved()) {
+                feedback.both(Sfx.SAVE, Haptic.CONFIRM)
+                finishedCard = saved
+            } else {
+                feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+                finish(saved)
+            }
+        }
     }
 
     /** 保存のボタン。保存できない問題があれば一覧を出して止め、まだ見せていない注意があれば見せてから保存する。 */
@@ -247,7 +287,14 @@ fun CardEditScreen(
     val unsaved = card != initial
     var confirmingLeave by remember { mutableStateOf(false) }
     fun leave() {
-        if (unsaved) confirmingLeave = true else finish(original)
+        when {
+            // できあがりの一瞬の間の「戻る」は、先へ進むだけ。
+            finishedCard != null -> closeFinished()
+            // 保存を始めたあと（書き終わりを待っている数ミリ秒）は、保存の側が閉じる。
+            committing -> Unit
+            unsaved -> confirmingLeave = true
+            else -> finish(original)
+        }
     }
     // 変えていなくても、この編集で作った絵があれば「戻る」を受けて片付ける（取り込んだ絵を削除した、など）。
     BackHandler(enabled = unsaved || createdImages.isNotEmpty()) { leave() }
@@ -588,8 +635,69 @@ fun CardEditScreen(
         error?.let { message ->
             AppDialog(title = "お知らせ", onDismiss = { error = null }, dismissLabel = "閉じる") { Text(message) }
         }
+
+        // ---- 初めて保存できたときの、できあがりの一瞬 ----
+        finishedCard?.let { done -> FinishedCardMoment(done, master, onDone = ::closeFinished) }
     }
 }
+
+/** できあがった札を見せておく長さ。待たせるのはここまで（これより前でも、どこかを押せば先へ進む）。 */
+private const val FINISHED_MOMENT_MILLIS = 450L
+
+/**
+ * 新しく作ったカードを初めて保存できたときに、できあがった札を画面いっぱいの上に一瞬見せる。
+ * 何度も保存し直す人を待たせないよう、出すのは最初の1回だけで、[FINISHED_MOMENT_MILLIS] で自分から閉じる。
+ * どこを押しても、「戻る」でも、すぐ [onDone]。
+ */
+@Composable
+private fun FinishedCardMoment(card: CardDef, master: MasterData, onDone: () -> Unit) {
+    val scale = remember { Animatable(0.9f) }
+    LaunchedEffect(Unit) { scale.animateTo(1f, tween(Motion.Base, easing = Motion.Enter)) }
+    LaunchedEffect(Unit) {
+        delay(FINISHED_MOMENT_MILLIS)
+        onDone()
+    }
+    Dialog(onDismissRequest = onDone, properties = FullScreenDialogProperties) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Ink.copy(alpha = 0.9f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = "一覧へ戻る",
+                    onClick = onDone
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                Modifier.padding(Space.lg),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.lg)
+            ) {
+                FullCard(
+                    card,
+                    master,
+                    Modifier
+                        .width(FINISHED_CARD_WIDTH)
+                        .graphicsLayer {
+                            scaleX = scale.value
+                            scaleY = scale.value
+                        }
+                )
+                Text(
+                    "カードができました",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = GoldBright,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+/** できあがりの一瞬に見せる札の幅（360x640dp の画面でも、札と下の一言が収まる大きさ）。 */
+private val FINISHED_CARD_WIDTH = 220.dp
 
 /** 「その欄へ」で、タブと箱が組まれるのを待つ長さ。 */
 private const val JUMP_DELAY_MILLIS = 350L

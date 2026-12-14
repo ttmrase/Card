@@ -991,14 +991,29 @@ object EditorScenes {
                 out.println("$name カードに出る文: $line")
                 check("the effect box shows the printed line", exists(line))
 
-                pressNow("保存")
+                // 新しいカードの最初の保存: 端末に書けたら、できあがった札が一瞬出て、それから戻る。
+                tapNow("保存"); taps++
+                var shown = false
+                repeat(60) { if (!shown) { if (exists("カードができました")) shown = true else advance(16) } }
+                check("the finished card is shown after the first save, before the screen closes", shown && saves == 0)
+                shot("8-finished")
+                if (size.tag == "400fs13") {
+                    // どこかを押せば、待たずに先へ進む。
+                    tapAt(wDp / 2f, 40f); advance(50)
+                    check("a tap skips the finished card", saves == 1)
+                } else {
+                    // 押さなくても、450ミリ秒で自分から閉じる。
+                    advance(500)
+                    check("the finished card closes by itself within 450 ms", saves == 1)
+                }
+                advance(300)
                 val stored = repo.library.cards.firstOrNull { it.name == "見習いの竜" }
                 out.println("$name 押した回数（名前の入力を除く）: $taps")
                 if (stored != null && stored.effect != wanted) out.println("$name 保存された効果: ${stored.effect}")
                 check("saved with exactly the effect that was composed", saves == 1 && stored?.effect == wanted)
                 check("the saved card has no problem and no note", stored != null && checkBeforeSave(stored, repo.library).issues.isEmpty())
             }
-            if (done != 3) failures += "$name: 確かめた数が $done / 3（途中で止まった）"
+            if (done != 5) failures += "$name: 確かめた数が $done / 5（途中で止まった）"
         }
         if (failures.isNotEmpty()) throw AssertionError("editor-compose FAILED (${failures.size}):\n" + failures.joinToString("\n"))
     }
