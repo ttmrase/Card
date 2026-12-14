@@ -353,10 +353,19 @@ fun CardListScreen(
                         onAction = ::clearFilters
                     )
 
-                    else -> EmptyState(
+                    showTokens -> EmptyState(
                         kind = CardKind.MONSTER,
                         title = "トークンがまだありません",
                         body = "カードを作る画面の「召喚のしかた」で「トークンにする」を選ぶと、トークンになります。",
+                        actionLabel = "カードを作る",
+                        onAction = ::create
+                    )
+
+                    // トークンだけがあるライブラリ（ふつうのカードは、まだ1枚も無い）。
+                    else -> EmptyState(
+                        kind = CardKind.MONSTER,
+                        title = "カードがまだありません",
+                        body = "いまあるのはトークンだけです（「トークン」を選ぶと並びます）。デッキに入れるカードを作りましょう。",
                         actionLabel = "カードを作る",
                         onAction = ::create
                     )

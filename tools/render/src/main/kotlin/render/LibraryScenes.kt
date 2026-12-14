@@ -83,7 +83,11 @@ object LibraryScenes {
         // カード一覧を絵で並べる（切り替え・押す・長押し・複製・絞り込み）。
         "lib-cards-grid" to { cardsGrid() },
         // カード一覧: 書き出す内容を選ぶシート → 書き出す。外したカードが自動で入るときの知らせ。
-        "lib-cards-export" to { cardsExport() }
+        "lib-cards-export" to { cardsExport() },
+        // 一覧の画面の音と振動: 状態が変わる操作にだけ付くこと（デッキの ±・入れられない・保存・削除・元に戻す・デュエル開始）。
+        "lib-sounds" to { librarySounds() },
+        // カードが1枚も無いとき（作る・取り込む）、トークンだけがあるとき。
+        "lib-cards-empty" to { cardsEmpty() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -938,6 +942,149 @@ object LibraryScenes {
                 shot("2-written")
                 val written = android.content.FakeFiles.written.singleOrNull()?.decodeToString().orEmpty()
                 out.println("CHECK lib-cards-export-$tag file written with all 20 cards: ${repo.library.cards.all { written.contains("\"" + it.name + "\"") }} told: ${exists("カード20枚とデッキ1個を書き出しました。")}")
+            }
+        }
+    }
+
+    /** 頼まれた音と振動を、順に書き留めるだけの出力（本物の音は鳴らさない）。 */
+    private class Heard : com.cardforge.ui.SoundOutput {
+        val log = mutableListOf<String>()
+        var clock = 0L
+        override fun prepare() = Unit
+        override fun play(sfx: com.cardforge.audio.Sfx, volume: Float, rate: Float, limited: Boolean): Boolean {
+            log += sfx.name + if (rate != 1f) "@" + "%.2f".format(rate) else ""
+            return true
+        }
+        override val preparing: Boolean = false
+
+        /** ここまでに出たものを返して、空にする。 */
+        fun take(): List<String> = log.toList().also { log.clear() }
+    }
+
+    /** [heard] に音と振動を書き留めるようにして [content] を置く。振動の間引きの時計は、画面のコマに合わせて進める。 */
+    @Composable
+    private fun Listening(repo: com.cardforge.data.LibraryRepository, heard: Heard, content: @Composable () -> Unit) {
+        val feedback = androidx.compose.runtime.remember {
+            com.cardforge.ui.Feedback(
+                heard,
+                { constant: Int -> heard.log += "haptic " + (android.view.HapticFeedbackConstants.NAMES[constant] ?: constant); Unit },
+                { repo.settings },
+                { heard.clock }
+            )
+        }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            while (true) androidx.compose.runtime.withFrameMillis { heard.clock = it }
+        }
+        CompositionLocalProvider(com.cardforge.ui.LocalFeedback provides feedback) { content() }
+    }
+
+    /**
+     * 一覧の画面の音と振動（lib-23）。状態が変わる操作にだけ付く: デッキに入れる・外す（枚数で高さが変わる）、入れられないとき、
+     * 保存、削除、元に戻す、複製、デュエル開始。画面を移るだけの操作や、絞り込みのチップ（振動だけ）には音を付けない。
+     */
+    private fun librarySounds() {
+        val heardAll = mutableListOf<Pair<String, List<String>>>()
+        fun Scene.step(heard: Heard, label: String, act: Scene.() -> Unit) {
+            advance(300); heard.take()
+            act()
+            advance(300); Thread.sleep(150); advance(300)
+            val got = heard.take()
+            heardAll += label to got
+            out.println("SFX lib-sounds $label: $got")
+        }
+        run {
+            val repo = freshRepository()
+            val heard = Heard()
+            sceneAt("lib-sounds-deck", 360, 640, 1f, content = { Listening(repo, heard) { DeckEditScreen(repo, null, {}) } }) {
+                step(heard, "deck +1") { tapDesc("1枚増やす", 0) }
+                step(heard, "deck +2") { tapDesc("1枚増やす", 0) }
+                step(heard, "deck +3") { tapDesc("1枚増やす", 0) }
+                step(heard, "deck 4th refused") { tapDesc("1枚増やす", 0) }
+                step(heard, "deck -1") { tapDesc("1枚減らす", 0) }
+                step(heard, "filter chip") { tap("モンスター") }
+                step(heard, "deck save") { tapNow("保存") }
+            }
+        }
+        run {
+            val repo = freshRepository()
+            repo.upsertCard(CardDef(id = newId(), name = "試しの剣士", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000))
+            val heard = Heard()
+            sceneAt("lib-sounds-cards", 360, 640, 1f, content = { Listening(repo, heard) { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) } }) {
+                step(heard, "card duplicate") { tapDesc("「試しの剣士」の操作"); advance(300); tapNow("複製する") }
+                step(heard, "card delete at once") { tapDesc("「試しの剣士（2）」の操作"); advance(300); tapNow("削除する") }
+                step(heard, "undo") { tapNow("元に戻す") }
+                advance(4000)
+                search("守護竜")
+                step(heard, "card delete asked") { tapDesc("「アララギの守護竜」の操作"); advance(300); tapNow("削除する") }
+                step(heard, "card delete confirmed") { tapNow("削除") }
+                step(heard, "open a card (navigation)") { search(""); tap("試しの剣士") }
+            }
+        }
+        run {
+            val repo = freshRepository()
+            val heard = Heard()
+            sceneAt("lib-sounds-setup", 360, 640, 1f, content = { Listening(repo, heard) { DuelSetupScreen(repo, {}, {}) } }) {
+                step(heard, "setup start") { tapNow("デュエル開始") }
+            }
+        }
+        val got = heardAll.toMap()
+        fun check(label: String, vararg wanted: String) =
+            out.println("CHECK lib-sounds $label: ${got[label]?.sorted() == wanted.toList().sorted()} (${got[label]})")
+        check("deck +1", "CARD_SELECT")
+        check("deck +2", "CARD_SELECT@1.12")
+        check("deck +3", "CARD_SELECT@1.24")
+        check("deck 4th refused", "UI_ERROR", "haptic REJECT")
+        check("deck -1", "CARD_SELECT@0.84")
+        check("filter chip", "haptic CLOCK_TICK")
+        check("deck save", "SAVE", "haptic CONFIRM")
+        check("card duplicate", "SAVE", "haptic CONFIRM")
+        check("card delete at once", "DELETE", "haptic LONG_PRESS")
+        check("undo", "UI_CONFIRM")
+        check("card delete asked")
+        check("card delete confirmed", "DELETE", "haptic LONG_PRESS")
+        check("open a card (navigation)")
+        check("setup start", "DUEL_START", "haptic CONFIRM")
+    }
+
+    /**
+     * カードが無いとき（lib-14）。次の一歩が2つ出る: 作る、ファイルから取り込む（そのまま下見が開く）。
+     * トークンだけがあるときは、そう言う。
+     */
+    private fun cardsEmpty() {
+        run {
+            val full = freshRepository()
+            val file = full.exportAll()
+            val repo = freshRepository()
+            repo.library.decks.forEach { repo.deleteDeck(it.id) }
+            repo.library.cards.forEach { repo.deleteCard(it.id) }
+            repo.forgetUndo()
+            var creates = 0
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.nextOpen = file.toByteArray()
+            sceneAt("lib-cards-empty", 360, 640, 1.3f, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, onCreate = { creates++ }) }) {
+                shot("0")
+                tap("カードを作る"); advance(200)
+                tap("ファイルから取り込む"); advance(900)
+                shot("1-import-preview")
+                out.println("CHECK lib-cards-empty offers both ways: create=${creates == 1} import preview opened=${exists("取り込む内容を選ぶ") && dumpTexts().any { it.contains("新しいカード20枚") }}")
+                tapNow("取り込む"); advance(600)
+                Thread.sleep(400); advance(600)
+                tapNow("OK"); advance(400)
+                shot("2-imported")
+                out.println("CHECK lib-cards-empty imported into the empty library: cards=${repo.library.cards.size} decks=${repo.library.decks.size} list shown=${exists("20枚")}")
+            }
+        }
+        run {
+            val repo = freshRepository()
+            repo.library.decks.forEach { repo.deleteDeck(it.id) }
+            repo.library.cards.forEach { repo.deleteCard(it.id) }
+            repo.upsertCard(CardDef(id = newId(), name = "羊トークン", kind = CardKind.MONSTER, isToken = true))
+            sceneAt("lib-cards-tokens-only", 360, 640, 1f, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                shot("0")
+                out.println("CHECK lib-cards-tokens-only says that only tokens exist: ${exists("いまあるのはトークンだけです")}")
+                tap("トークン"); advance(400)
+                shot("1-tokens")
+                out.println("CHECK lib-cards-tokens-only token mode lists it: ${exists("羊トークン") && exists("1枚")}")
             }
         }
     }
