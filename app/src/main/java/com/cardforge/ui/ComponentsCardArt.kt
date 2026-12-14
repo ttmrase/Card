@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -207,12 +208,15 @@ internal class CardArtPlan(val kind: CardKind, seed: String?, attribute: String?
         var deepShift = 20f
         if (tone != null) {
             deepShift = tone.deepShift
-            // 属性の色からは少しだけずらす（色で属性が分かることを優先する）。
-            hue = wrapHue(tone.hue + shift * 18f)
+            // 色相は属性の色から少しだけずらす（色で属性が分かることを優先する）。
+            // 鮮やかさと明るさは札ごとに広めに振る。属性も種族も同じ札（同じテーマで組んだデッキの手札）は、
+            // 紋章も色相も同じになるので、ここが狭いと名前を読むまで見分けがつかない。
+            // 明るさで分けている属性どうし（光と地）が入れ替わって見えない幅にとどめてある。
+            hue = wrapHue(tone.hue + shift * ToneHueSpread)
             top = Color.hsv(
                 hue,
-                (tone.saturation + (s - 0.5f) * 0.14f).coerceIn(0f, 1f),
-                (tone.value + (v - 0.5f) * 0.12f).coerceIn(0f, 1f)
+                (tone.saturation + (s - 0.5f) * ToneSaturationSpread).coerceIn(0.2f, 1f),
+                (tone.value + (v - 0.5f) * ToneValueSpread).coerceIn(0.16f, 1f)
             )
         } else if (kind == CardKind.MONSTER) {
             // 属性を引けないモンスターは、これまでどおり種類の色を中心に少し振る。
@@ -230,6 +234,11 @@ internal class CardArtPlan(val kind: CardKind, seed: String?, attribute: String?
         motifTurn = rng.nextFloat()
     }
 }
+
+/** 属性の色の中で、札ごとに振る色相（度）・鮮やかさ・明るさの幅（±半分ずつ）。 */
+private const val ToneHueSpread = 26f
+private const val ToneSaturationSpread = 0.30f
+private const val ToneValueSpread = 0.30f
 
 private fun wrapHue(hue: Float): Float = ((hue % 360f) + 360f) % 360f
 
@@ -291,10 +300,14 @@ fun SigilArt(
 ) {
     val plan = remember(kind, seed, attribute, race) { CardArtPlan(kind, seed, attribute, race) }
     Spacer(
-        modifier.drawWithCache {
-            val picture = ArtPicture(plan, size, this)
-            onDrawBehind { picture.draw(this) }
-        }
+        modifier
+            // 背景の柄（光の筋・弧・山・月）は、枠より大きく作ってある。枠の外へはみ出して隣の絵に重ならないよう、
+            // ここで切る（描く範囲を絞るだけで、層は増えない）。
+            .clipToBounds()
+            .drawWithCache {
+                val picture = ArtPicture(plan, size, this)
+                onDrawBehind { picture.draw(this) }
+            }
     )
 }
 
@@ -312,7 +325,7 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     private val line = Stroke(lineWidth)
 
     // 手札の大きさでは、多角形を1本の太めの線で見せる（三角・四角・五角…の形が、札ごとの目印になる）。
-    private val sealLine = if (fine) line else Stroke(max(hair * 1.6f, r * 0.055f))
+    private val sealLine = if (fine) line else Stroke(max(hair * 1.6f, r * 0.065f))
 
     private val glow = Brush.radialGradient(
         listOf(Glyph.copy(alpha = 0.26f), Color.Transparent),
@@ -328,9 +341,10 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     // ---- 背景の柄 ----
     private val motifPath: Path? = motifPath()
 
-    // 魔法・罠は紋章が種類ごとに1つしか無く、小さな札どうしの違いは色と柄だけになるので、柄を少し濃くする。
+    // 小さな札では、柄を少し濃くする。魔法・罠は紋章が種類ごとに1つしか無く、モンスターも属性と種族が同じなら
+    // 紋章と色みが同じになるので、札どうしの違いは色の濃淡と柄だけになる。
     // 大きく見せるときは星形や頂点の点でも見分けられるので、濃くしない（濃い柄は大きいとうるさい）。
-    private val boldMotif = plan.kind != CardKind.MONSTER && !fine
+    private val boldMotif = !fine
     private val motifLight = if (boldMotif) MotifLightBold else MotifLight
     private val motifDark = if (boldMotif) MotifDarkBold else MotifDark
     private val motifStroke = Stroke(w * 0.07f)
@@ -497,7 +511,7 @@ private val GlyphColor = Glyph.copy(alpha = 0.92f)
 private val RingColor = Glyph.copy(alpha = 0.3f)
 private val InnerRingColor = Glyph.copy(alpha = 0.18f)
 private val PolygonColor = Glyph.copy(alpha = 0.42f)
-private val SealColor = Glyph.copy(alpha = 0.5f)
+private val SealColor = Glyph.copy(alpha = 0.6f)
 private val StarColor = Glyph.copy(alpha = 0.22f)
 private val DotColor = Glyph.copy(alpha = 0.7f)
 private val MotifLight = Color.White.copy(alpha = 0.12f)

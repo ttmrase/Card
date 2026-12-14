@@ -1307,12 +1307,51 @@ object ComponentScenes {
                         }
                     }
                 }
-                else -> {
+                4 -> CompositionLocalProvider(LocalMasterData provides null) {
                     // 名前を引けない場所（LocalMasterData が無い）では、種類の色と盾になる。
                     Caption("属性・種族の名前を引けない場所（幅 62dp）")
                     Faces(a.cards, 62)
                 }
+                else -> ThumbRowsPage(a)
             }
+        }
+    }
+
+    /** 小さな絵（CardThumb）を、一覧の行・選ぶ行に置いたところ。呼ぶ側は1行で、属性の色と種族の紋章が付く。 */
+    @Composable
+    private fun ThumbRowsPage(a: ArtSamples) {
+        val monsters = a.cards.filter { it.kind == CardKind.MONSTER }
+        val picks = listOf(monsters[2], monsters[4], a.cards.first { it.kind == CardKind.SPELL }, a.cards.first { it.kind == CardKind.TRAP })
+        // 取り込むファイルの中のカード: 属性・種族のIDが手元の一覧には無い。ファイルの一覧を渡すと、色と紋章が付く。
+        val fileMaster = MasterData(
+            attributes = listOf(NamedEntry("file-a", "水")),
+            races = listOf(NamedEntry("file-r", "機械族"))
+        )
+        val fileCard = CardDef(
+            id = "file-card", name = "ファイルの中のカード", kind = CardKind.MONSTER, level = 4,
+            attributeId = "file-a", raceId = "file-r", atk = 1500, def = 1200
+        )
+        Caption("名前を引く先を渡す: CardThumb(card, master = ファイルの属性・種族)。左は渡さないとき")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WithMaster(a.master) { CardThumb(fileCard); CardThumb(fileCard, ThumbSize.L) }
+            CardThumb(fileCard, master = fileMaster)
+            CardThumb(fileCard, ThumbSize.L, master = fileMaster)
+        }
+        WithMaster(a.master) {
+            Caption("一覧の行: ListRow(leading = { CardThumb(card) })")
+            picks.forEach { card ->
+                ListRow(
+                    title = card.name,
+                    supporting = EffectTextRenderer.summary(card, a.master),
+                    leading = { CardThumb(card) },
+                    tags = { Tag(card.kind.label, color = kindColor(card.kind)); if (card.hasEffect) Tag("効果") },
+                    trailing = { RowMenu(listOf(MenuAction("複製") {}, MenuAction("削除", danger = true) {}), description = "${card.name}の操作") },
+                    onClick = {}
+                )
+            }
+            Caption("選ぶ行: CardThumb(card, ThumbSize.S)。見せられないカードは CardBackThumb(ThumbSize.S)")
+            ListRow(title = monsters[0].name, supporting = "手札", leading = { CardThumb(monsters[0], ThumbSize.S) }, onClick = {})
+            ListRow(title = "裏側のカード", supporting = "相手の魔法・罠ゾーン", leading = { CardBackThumb(ThumbSize.S) }, onClick = {})
         }
     }
 
@@ -1501,6 +1540,52 @@ object ComponentScenes {
         return dropped
     }
 
+
+    // ------------------------------------------------------------------ 似た札の見分け（数字で確かめる）
+
+    /** sRGB の色を CIE L*a*b* に直す（色の「見た目の差」を数字にするため）。 */
+    private fun labOf(r: Double, g: Double, b: Double): DoubleArray {
+        fun lin(c: Double): Double { val v = c / 255.0; return if (v <= 0.04045) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4) }
+        val rl = lin(r); val gl = lin(g); val bl = lin(b)
+        val x = (0.4124 * rl + 0.3576 * gl + 0.1805 * bl) / 0.95047
+        val y = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+        val z = (0.0193 * rl + 0.1192 * gl + 0.9505 * bl) / 1.08883
+        fun f(t: Double) = if (t > 0.008856) Math.cbrt(t) else 7.787 * t + 16.0 / 116.0
+        return doubleArrayOf(116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z)))
+    }
+
+    /** 2つの色の差（CIE76）。2〜3 でやっと分かる差、10 を超えると一目で違う色。 */
+    private fun deltaE(a: DoubleArray, b: DoubleArray): Double =
+        Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]))
+
+    /** 画面の四角（dp）の中の色の平均を L*a*b* で返す。 */
+    private fun Scene.meanLab(leftDp: Float, topDp: Float, rightDp: Float, bottomDp: Float): DoubleArray {
+        val map = pixels()
+        var r = 0.0; var g = 0.0; var b = 0.0; var n = 0
+        for (y in (topDp * density).toInt() until (bottomDp * density).toInt()) {
+            for (x in (leftDp * density).toInt() until (rightDp * density).toInt()) {
+                val p = map.buffer[map.bufferOffset + y * map.stride + x]
+                r += (p shr 16 and 0xFF); g += (p shr 8 and 0xFF); b += (p and 0xFF); n++
+            }
+        }
+        return labOf(r / n, g / n, b / n)
+    }
+
+    /** 明るさ（相対輝度）。縁の見分けを比べるのに使う。 */
+    private fun luminanceOf(lab: DoubleArray): Double {
+        val fy = (lab[0] + 16) / 116
+        return if (fy > 0.206893) fy * fy * fy else (fy - 16.0 / 116.0) / 7.787
+    }
+
+    /** 属性・種族が同じモンスターを [count] 枚（IDだけが違う。IDは決まった文字列なので、何度撮っても同じ絵になる）。 */
+    private fun alikeCards(a: ArtSamples, attribute: String, race: String, count: Int, level: (Int) -> Int = { 2 + it % 5 }) =
+        List(count) { i ->
+            CardDef(
+                id = "alike-$attribute-$race-$i", name = "$attribute$race${i + 1}", kind = CardKind.MONSTER, level = level(i),
+                attributeId = a.attribute.getValue(attribute), raceId = a.race.getValue(race),
+                atk = 800 + i * 100, def = 600 + i * 100
+            )
+        }
 
     fun all(): Map<String, () -> Unit> = linkedMapOf(
         "components-buttons" to {
@@ -1855,6 +1940,83 @@ object ComponentScenes {
                     page = 2; advance(300); shot("3-races")
                     page = 3; advance(300); shot("4-custom-token-photo")
                     page = 4; advance(300); shot("5-no-master")
+                    page = 5; advance(300); shot("6-thumb-rows")
+                }
+            }
+        },
+        // 属性も種族も同じモンスターの見分けと、レベル7以上の金の縁の見分け（R2-6・R2-7）。見本と数字の両方を出す。
+        "card-art-alike" to {
+            val a = artSamples()
+            val groups = listOf("光" to "天使族", "闇" to "魔法使い族", "地" to "岩石族", "水" to "海竜族")
+            for (v in allSizes) {
+                sceneAt("card-art-alike-${v.key}", v.w, v.h, v.fs, content = {
+                    WithMaster(a.master) {
+                        Column(
+                            Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Caption("属性も種族も同じ札（幅 62dp）。1枚ずつ見分けられるか")
+                            groups.take(2).forEach { (attribute, race) -> Faces(alikeCards(a, attribute, race, 10), 62) }
+                            Caption("同じものを CardThumb M / S で")
+                            Wrap(6) { alikeCards(a, "光", "天使族", 7).forEach { CardThumb(it, ThumbSize.M) } }
+                            Wrap(6) { alikeCards(a, "闇", "魔法使い族", 9).forEach { CardThumb(it, ThumbSize.S) } }
+                            Caption("レベル6まで（ふつうの縁）と、7から（金の縁）")
+                            Faces(alikeCards(a, "地", "岩石族", 10) { 4 + it % 6 }.sortedBy { it.level }, 62)
+                            Wrap(6) { alikeCards(a, "地", "岩石族", 8) { 5 + it % 4 }.sortedBy { it.level }.forEach { CardThumb(it, ThumbSize.M) } }
+                            Wrap(6) { alikeCards(a, "水", "海竜族", 8) { 5 + it % 4 }.sortedBy { it.level }.forEach { CardThumb(it, ThumbSize.S) } }
+                        }
+                    }
+                }) { shot("1") }
+            }
+            // ---- 数字: 同じ属性・種族の札どうしの、絵の色の差（平均の色の CIE76）。
+            val count = 16
+            for ((attribute, race) in groups) {
+                val cards = alikeCards(a, attribute, race, count)
+                var index by mutableIntStateOf(0)
+                sceneAt("card-art-alike-measure-$attribute", 100, 120, content = {
+                    WithMaster(a.master) {
+                        Box(Modifier.fillMaxSize().background(Ink).padding(10.dp)) {
+                            CardFace(cards[index], Modifier.width(62.dp).aspectRatio(CARD_ASPECT))
+                        }
+                    }
+                }) {
+                    val means = cards.indices.map { i ->
+                        index = i; advance(64)
+                        // 札（幅 62dp）の中の絵のあたり。名前の帯と数字の帯は避ける。
+                        meanLab(10f + 8f, 10f + 18f, 10f + 54f, 10f + 68f)
+                    }
+                    val pairs = buildList { for (i in means.indices) for (j in i + 1 until means.size) add(deltaE(means[i], means[j])) }.sorted()
+                    println(
+                        "card-art-alike %s/%s: pairs=%d median dE=%.1f p10=%.1f min=%.1f under5=%d%%".format(
+                            attribute, race, pairs.size, pairs[pairs.size / 2], pairs[pairs.size / 10], pairs.first(),
+                            pairs.count { it < 5.0 } * 100 / pairs.size
+                        )
+                    )
+                }
+            }
+            // ---- 数字: ふつうの縁と金の縁の、明るさの比（左の縁の列の平均）。
+            run {
+                val normal = alikeCards(a, "地", "岩石族", 1) { 6 }.first()
+                val premium = normal.copy(id = normal.id + "-p", level = 7)
+                var shown by mutableStateOf(normal)
+                var thumb by mutableStateOf(false)
+                sceneAt("card-art-alike-frame", 100, 120, content = {
+                    WithMaster(a.master) {
+                        Box(Modifier.fillMaxSize().background(Ink).padding(10.dp)) {
+                            if (thumb) CardThumb(shown, ThumbSize.S) else CardFace(shown, Modifier.width(62.dp).aspectRatio(CARD_ASPECT))
+                        }
+                    }
+                }) {
+                    for (small in listOf(false, true)) {
+                        thumb = small
+                        // 左の縁の、いちばん外の 1dp（どちらの縁もここは縁の色）。
+                        fun edge(): Double { advance(64); return luminanceOf(meanLab(10f, 10f + 20f, 10f + 1f, 10f + 40f)) }
+                        shown = normal; val dull = edge()
+                        shown = premium; val gold = edge()
+                        val ratio = (maxOf(dull, gold) + 0.05) / (minOf(dull, gold) + 0.05)
+                        println("card-art-alike frame ${if (small) "thumb S" else "face 62dp"}: normal=%.3f premium=%.3f contrast=%.2f".format(dull, gold, ratio))
+                        if (!small) shot("face-premium")
+                    }
                 }
             }
         },
@@ -1986,6 +2148,42 @@ object ComponentScenes {
                             check(h >= cardH * 0.3f) { "$key: 絵が小さすぎる（高さ ${h}px / 札 ${cardH.toInt()}px）" }
                         }
                     }
+                }
+            }
+
+            // ---- 紋様の絵（SigilArt）を直接置いても、枠の外へはみ出さない（背景の柄は枠より大きく作ってある）。
+            run {
+                val tile = 56
+                val gap = 20
+                val kinds = CardKind.entries
+                sceneAt("card-art-full-checks-bleed", 400, 340, content = {
+                    Column(
+                        Modifier.fillMaxSize().background(Color.Black).padding(gap.dp),
+                        verticalArrangement = Arrangement.spacedBy(gap.dp)
+                    ) {
+                        // 柄は6種類（月・光の筋・帯・山・弧・地平線）。IDを変えて、どれも出るだけの枚数を並べる。
+                        repeat(4) { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(gap.dp)) {
+                                repeat(4) { col ->
+                                    val i = row * 4 + col
+                                    SigilArt(kinds[i % kinds.size], "bleed-$i", Modifier.width(tile.dp).aspectRatio(1f))
+                                }
+                            }
+                        }
+                    }
+                }) {
+                    shot("1")
+                    val map = pixels()
+                    var outside = 0
+                    for (y in 0 until map.height) for (x in 0 until map.width) {
+                        // 並べた枠の中かどうか（dp に直して、枠＋すき間の周期で見る）。
+                        val dx = (x / density - gap) % (tile + gap)
+                        val dy = (y / density - gap) % (tile + gap)
+                        val inTile = x / density >= gap && y / density >= gap && dx < tile && dy < tile &&
+                            (x / density - gap) / (tile + gap) < 4 && (y / density - gap) / (tile + gap) < 4
+                        if (!inTile && (map.buffer[map.bufferOffset + y * map.stride + x] and 0xFFFFFF) != 0) outside++
+                    }
+                    check(outside == 0) { "紋様の絵が、自分の枠の外に ${outside}px 描いている" }
                 }
             }
 
