@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -323,6 +324,10 @@ fun AppSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
  * タップと長押しを両方受ける修飾子。
  * どの画面でも「長押しでカードの効果を確認できる」ようにするために使う。
  *
+ * 長押しが効いた瞬間に、はっきりした振動を1回返す（指を置いたまま、いつ効いたのかが分かるように。
+ * 設定で振動を切っていれば何もしない）。タップには音も振動も付けない（何が起きるかは場所ごとに違うので、
+ * 値が変わる操作の手応えは、それぞれの部品や画面が返す）。
+ *
  * [onClickLabel] [onLongClickLabel] は画面の読み上げ用で、「ダブルタップで〜」「ダブルタップして長押しで〜」の
  * 「〜」に入る言い方。何も渡さなければ「選択」と「詳細を表示」になる。
  * タップが別の意味を持つ場所では onClickLabel を渡す（「編集」「1枚追加」など）。
@@ -333,12 +338,18 @@ fun Modifier.tapOrHold(
     onLongClick: () -> Unit,
     onClickLabel: String? = "選択",
     onLongClickLabel: String? = "詳細を表示"
-): Modifier = this.combinedClickable(
-    onClickLabel = onClickLabel,
-    onLongClickLabel = onLongClickLabel,
-    onLongClick = onLongClick,
-    onClick = onClick
-)
+): Modifier = composed {
+    val feedback = LocalFeedback.current
+    combinedClickable(
+        onClickLabel = onClickLabel,
+        onLongClickLabel = onLongClickLabel,
+        onLongClick = {
+            feedback.haptic(Haptic.HEAVY)
+            onLongClick()
+        },
+        onClick = onClick
+    )
+}
 
 /**
  * 縦に送れる領域の上下の端を、地の色 [color] へぼかす。まだ続きがある側だけに出るので、

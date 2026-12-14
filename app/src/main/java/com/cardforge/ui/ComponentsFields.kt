@@ -77,9 +77,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -127,6 +129,7 @@ fun LabeledCheckbox(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val tick = rememberTick()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -136,7 +139,8 @@ fun LabeledCheckbox(
                 value = checked,
                 enabled = enabled,
                 role = Role.Checkbox,
-                onValueChange = onCheckedChange
+                // 切り替えには軽い振動だけを返す（音は付けない）。
+                onValueChange = { tick(); onCheckedChange(it) }
             )
             .padding(vertical = 6.dp),
         verticalAlignment = if (supporting == null) Alignment.CenterVertically else Alignment.Top
@@ -163,6 +167,7 @@ fun LabeledSwitch(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val tick = rememberTick()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -172,7 +177,8 @@ fun LabeledSwitch(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                onValueChange = onCheckedChange
+                // 切り替えには軽い振動だけを返す（音は付けない）。先に返すので、「振動」の設定を切る操作にも手応えがある。
+                onValueChange = { tick(); onCheckedChange(it) }
             )
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -288,7 +294,8 @@ fun AppTextField(
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier,
+        // エラーは、文として読まれるだけでなく「入力の誤り」として伝える（読み上げが、欄に来たときに知らせる）。
+        modifier = if (error != null) modifier.semantics { error(error) } else modifier,
         enabled = enabled,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) OnSurface else Disabled),
         keyboardOptions = keyboardOptions,
@@ -337,7 +344,8 @@ fun AppTextField(
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier,
+        // エラーは、文として読まれるだけでなく「入力の誤り」として伝える（読み上げが、欄に来たときに知らせる）。
+        modifier = if (error != null) modifier.semantics { error(error) } else modifier,
         enabled = enabled,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) OnSurface else Disabled),
         keyboardOptions = keyboardOptions,
@@ -426,7 +434,8 @@ fun SearchField(
     BasicTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = modifier,
+        // 欄の名前。入力が入ると案内の文（placeholder）は消えるので、何の欄かは別に名乗らせる。
+        modifier = modifier.semantics { contentDescription = placeholder },
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = OnSurface),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = {
@@ -541,13 +550,19 @@ private fun SelectFieldLayout(
     val turn by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.Fast), label = "chevron")
     // ラベルも含めた全体を1つの押す先にする（読み上げは「ラベル、値、ドロップダウン」）。波紋は箱の中だけに出す。
     Column(
-        modifier.clickable(
-            interactionSource = interaction,
-            indication = null,
-            enabled = enabled,
-            role = Role.DropdownList,
-            onClick = onClick
-        )
+        modifier
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.DropdownList,
+                onClickLabel = "選ぶ",
+                onClick = onClick
+            )
+            .semantics {
+                if (expanded) stateDescription = "開いています"
+                if (error != null) error(error)
+            }
     ) {
         FieldLabel(label, error = error != null, enabled = enabled)
         Box {
@@ -623,6 +638,7 @@ fun <T> Dropdown(
     var boxWidth by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val scroll = rememberScrollState()
+    val tick = rememberTick()
     SelectFieldLayout(
         label = label,
         valueText = selected?.let(itemLabel),
@@ -652,6 +668,8 @@ fun <T> Dropdown(
             }
             items.forEach { item ->
                 AppMenuItem(itemLabel(item), selected = item == selected) {
+                    // 選び直したときだけ、軽い手応えを返す。
+                    if (item != selected) tick()
                     onSelect(item)
                     expanded = false
                 }
@@ -773,6 +791,8 @@ private fun StepButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val step by rememberUpdatedState(onStep)
+    // 1回押して1つ進んだときは、軽い振動を返す。押し続けて連続で進む間は返さない（うなりっぱなしになる）。
+    val tick = rememberTick()
     // 押し続けて連続で進んだあと、指を離したときの1回分を数えないための印。
     var repeated by remember { mutableStateOf(false) }
     LaunchedEffect(pressed, enabled) {
@@ -794,7 +814,13 @@ private fun StepButton(
                 indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Button,
-                onClick = { if (repeated) repeated = false else step() }
+                onClick = {
+                    if (repeated) repeated = false
+                    else {
+                        tick()
+                        step()
+                    }
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -859,6 +885,20 @@ internal fun filterNumber(raw: String, allowNegative: Boolean): String {
         }
     }
     return (if (minus && allowNegative) "-" else "") + digits
+}
+
+/**
+ * [typed] が、[shown]（いま欄に出ている数字）に小数点（「.」「．」）を1つ打ち足しただけのものか。
+ *
+ * 数字の途中に点を打つと（「100」→「1.00」）、[filterNumber] には貼り付けた「1.00」と見分けがつかず、欄を空にする。
+ * 空になった欄で次の数字を打つと、それまでの値が置き換わってしまう（100 に 5 を足したつもりが 5 になる）。
+ * 整数の欄で点のキーに触れただけなので、欄はそのままにする。貼り付けた小数（「1.5」）は、打ち足しではないので
+ * これまでどおり空になる。
+ */
+internal fun isOneDotTypedInto(shown: String, typed: String): Boolean {
+    if (shown.isEmpty() || typed.length != shown.length + 1) return false
+    val at = typed.indices.firstOrNull { it >= shown.length || typed[it] != shown[it] } ?: return false
+    return (typed[at] == '.' || typed[at] == '．') && typed.removeRange(at, at + 1) == shown
 }
 
 /**
@@ -965,7 +1005,9 @@ fun NumberField(
                 BasicTextField(
                     value = text,
                     onValueChange = { raw ->
-                        val filtered = filterNumber(raw, allowNegative)
+                        // 数字の途中に点を1つ打ち足しただけなら、その点は無かったことにする（下の説明を参照）。
+                        val typed = if (isOneDotTypedInto(text, raw)) text else raw
+                        val filtered = filterNumber(typed, allowNegative)
                         text = filtered
                         filtered.toLongOrNull()?.let { onValueChange(clamp(it)) }
                     },
@@ -1119,6 +1161,8 @@ private class NumberBoxPolicy(private val steppers: Boolean, private val neededW
 /**
  * 小さな範囲の数を − ＋ で選ぶ（レベル 1〜12 など）。キーボードは出ない。
  * [valueText] で表示を変えられる（例: { "★$it" }）。
+ * [compact] を true にすると、数字の欄を文字の幅まで詰める（一覧の行の右に置く枚数の ± など、横幅を取れない所で使う。
+ * − と ＋ の押せる幅 48dp は変わらない）。
  */
 @Composable
 fun Stepper(
@@ -1128,6 +1172,7 @@ fun Stepper(
     label: String = "",
     step: Int = 1,
     valueText: (Int) -> String = { it.toString() },
+    compact: Boolean = false,
     onValueChange: (Int) -> Unit
 ) {
     val name = label.ifBlank { "値" }
@@ -1151,8 +1196,8 @@ fun Stepper(
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 modifier = Modifier
-                    .widthIn(min = 64.dp)
-                    .padding(horizontal = Space.sm)
+                    .widthIn(min = if (compact) 28.dp else 64.dp)
+                    .padding(horizontal = if (compact) Space.xxs else Space.sm)
                     // 値が変わったら読み上げる。
                     .semantics { liveRegion = LiveRegionMode.Polite }
             )

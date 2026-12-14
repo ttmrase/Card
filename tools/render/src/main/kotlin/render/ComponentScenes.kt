@@ -39,17 +39,32 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.MasterKind
+import com.cardforge.data.checkName
+import com.cardforge.data.deckProblems
 import com.cardforge.game.BoardSignalKind
 import com.cardforge.model.CardDef
+import com.cardforge.model.CardIssue
 import com.cardforge.model.CardKind
+import com.cardforge.model.Deck
+import com.cardforge.model.EffectPart
+import com.cardforge.model.IssueCode
+import com.cardforge.model.IssueSeverity
+import com.cardforge.model.IssueTarget
+import com.cardforge.model.Library
+import com.cardforge.model.SaveCheck
+import com.cardforge.model.checkBeforeSave
 import com.cardforge.model.MasterData
 import com.cardforge.model.NamedEntry
 import com.cardforge.model.Phase
@@ -66,11 +81,27 @@ import kotlinx.coroutines.launch
  * 切り替えながら撮る（ファイル名は <場面>-<大きさ>-<ページ>-<背景>.png）。
  */
 object ComponentScenes {
+    init {
+        // 場面が失敗したときの理由は日本語で書いてある。標準出力が既定の文字コードのままだと「?」の並びになって
+        // 読めないので、UTF-8 にする（場面の一覧を作るときに1度だけ。ほかの場面の出力も読めるようになる）。
+        System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, "UTF-8"))
+    }
+
     private data class Variant(val key: String, val w: Int, val h: Int, val fs: Float)
 
     private val variants = listOf(
         Variant("400", 400, 860, 1.0f),
         Variant("360fs13", 360, 640, 1.3f)
+    )
+
+    /**
+     * 上の2通りに、決定 11 の2通り（360x640・文字1.0倍、400x860・文字1.3倍）を足した4通り。
+     * カードの絵と、作り直した部品の場面はこちらで撮る（狭くて文字の大きい 360x640・1.3倍で、押すものが
+     * 画面の外へ出ていないかまで見る）。
+     */
+    private val allSizes = variants + listOf(
+        Variant("360", 360, 640, 1.0f),
+        Variant("400fs13", 400, 860, 1.3f)
     )
 
     private val backgrounds: List<Pair<String, Color>> = listOf("ink" to Ink, "s1" to Surface1, "s2" to Surface2)
@@ -854,6 +885,188 @@ object ComponentScenes {
         }
     }
 
+    // ------------------------------------------------------------------ 全画面のダイアログ（キーボードが出た高さ）
+
+    private const val FsdBreadcrumb = "アララギの守護竜 › 効果① › 効果の文 2"
+    private const val FsdHint = "対象が選ばれていません。「だれに」を選ぶと決定できます。"
+
+    /** 全画面のダイアログを、開いたままの形で置く。[blocked] なら決定は押せず、理由が出る。 */
+    @Composable
+    private fun FullScreenHost(blocked: Boolean, result: (String) -> Unit) {
+        var amount by remember { mutableIntStateOf(500) }
+        var note by remember { mutableStateOf("") }
+        var open by remember { mutableStateOf(true) }
+        Box(Modifier.fillMaxSize().background(Ink)) { Text("後ろの画面", color = OnSurfaceMuted) }
+        if (!open) return
+        FullScreenDialog(
+            title = "効果の文を編集",
+            breadcrumb = FsdBreadcrumb,
+            preview = {
+                EffectTextView(
+                    "【効果】相手に${amount}ダメージを与える。その後、自分はデッキから1枚ドローする。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmEnabled = !blocked,
+            confirmHint = FsdHint,
+            onCancel = { result("やめた"); open = false },
+            onConfirm = { result("${amount}ダメージ／メモ「$note」"); open = false }
+        ) {
+            NumberField("与える量", amount, step = 100, min = 0) { amount = it }
+            AppTextField(note, { note = it }, "メモ", placeholder = "自分用の覚え書き")
+            Text(
+                "ここから下は、本文が長いときに送れることを確かめるための文です。".repeat(6),
+                style = MaterialTheme.typography.bodySmall,
+                color = OnSurfaceVariant
+            )
+        }
+    }
+
+    /** いちばん手前の窓の中で、縦に送れる領域の高さ（dp）。上から順。全画面のダイアログでは、最後が本文。 */
+    private fun Scene.scrollAreaHeights(): List<Float> =
+        ui().onAllNodes(androidx.compose.ui.test.SemanticsMatcher("scrolls") {
+            it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange)
+        }).fetchSemanticsNodes().map { it.size.height / density }
+
+    /** その要素が、切れずに全部画面に出ているか。 */
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.fullyShown(): Boolean {
+        val n = fetchSemanticsNode()
+        return n.size.height > 0 && kotlin.math.abs(n.boundsInWindow.height - n.size.height) < 1f &&
+            kotlin.math.abs(n.boundsInWindow.width - n.size.width) < 1f
+    }
+
+    // ------------------------------------------------------------------ 確かめの一覧（カード・デッキ）
+
+    /** 効果の中の長い注意の文（確かめの側が実際に出す文）。行が3〜4行に折り返しても読めるかを見る。 */
+    private fun longIssues(): List<CardIssue> = listOf(
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Clause(1, EffectPart.COST, 0),
+            "「この効果を持つカード自身」を「カードを動かす」【コスト】にすることはできません（払えません）。この効果は発動できません。" +
+                "このカード自身をコストにするなら、コストの種類を「このカードを墓地へ送る」か「このカードを除外する」にしてください。",
+            IssueCode.SELF_MOVE_COST, effectNeverRuns = true
+        ),
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Clause(0, EffectPart.STEP, 1),
+            "決まった枚数のドローが、デッキの上限（60枚）より多くなっています。最後まで処理できないので、この効果は発動できません。",
+            IssueCode.COUNT_OVER_DECK, effectNeverRuns = true
+        ),
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Clause(0, EffectPart.LIMIT),
+            "この効果は【強制】で回数の【制限】（「1ターンに1度」など）が無く、自分の処理で起きる出来事にまた誘発します。" +
+                "続けて何度も発動します。止めたいときは、回数の【制限】を付けるか、【任意】にするか、「何が原因で起きたか」を" +
+                "「相手の効果によって」などにしてください。",
+            IssueCode.SELF_FEEDING_TRIGGER
+        ),
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Common(EffectPart.CONDITION, 0),
+            "この【条件】は、相手の手札・デッキのカードを中身で数えます。相手のカードが公開されている間だけ満たされます。",
+            IssueCode.HIDDEN_CONDITION
+        )
+    )
+
+    /** カードの確かめとデッキの確かめの見本。[page] 0 = カード、1 = デッキ、2 = 問題なし。 */
+    @Composable
+    private fun ChecksHost(page: Int, library: Library, jumped: (String) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        ScreenScaffold(title = "確かめの一覧の見本", onBack = {}) { padding ->
+            Column(
+                Modifier.padding(padding).fillMaxSize().verticalScroll(remember(page) { ScrollState(0) }).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                when (page) {
+                    0 -> {
+                        // 名前が空で、効果の無い魔法カード: 本物の確かめが「保存できない」を2つ返す。そこへ、効果の中の長い注意を足す。
+                        val broken = CardDef(id = "broken", name = " ", kind = CardKind.SPELL)
+                        val check = SaveCheck(checkBeforeSave(broken, library).issues + longIssues())
+                        Caption("CheckSummaryBanner（一覧を開く前の1行）")
+                        CheckSummaryBanner(check.issues.map { it.toCheckItem() }) { open = true }
+                        Caption("CardCheckList（行を押すと、その欄へ）")
+                        CardCheckList(check) { target -> jumped(target.label) }
+                    }
+                    1 -> {
+                        // 3枚しか無く、同名カードが4枚、トークン入り、もう無いカード入りのデッキ。
+                        val token = CardDef(id = "token-1", name = "羊トークン", kind = CardKind.MONSTER, isToken = true)
+                        val twin = library.cards.first { it.kind == CardKind.MONSTER }
+                        val lib = library.copy(cards = library.cards + token)
+                        val deck = Deck(id = "d", name = "確かめるデッキ", cardIds = List(4) { twin.id } + token.id + "gone-1" + "gone-2")
+                        Caption("DeckCheckList（デュエルに使えない理由）")
+                        DeckCheckList(lib.deckProblems(deck)) { problem -> jumped(problem.short) }
+                        Caption("注意だけのとき（働かない設定・確かめておきたいこと）")
+                        val notes = longIssues().map { it.toCheckItem() }
+                        CheckSummaryBanner(notes)
+                        CheckList(notes.takeLast(2))
+                    }
+                    else -> {
+                        Caption("問題が無いデッキ")
+                        DeckCheckList(emptyList())
+                        Caption("問題が無いカード（何も出さない）")
+                        CardCheckList(SaveCheck(emptyList()))
+                        Text("（ここまで）", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
+                    }
+                }
+            }
+        }
+        if (open) {
+            AppSheet(onDismiss = { open = false }, title = "カードの確かめ") {
+                CardCheckList(SaveCheck(longIssues())) { target -> jumped(target.label) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 読み上げ（役割・状態・ひとまとまりで読まれるか）
+
+    /** 読み上げ用の印を確かめる見本。部品を1つずつ置く。 */
+    @Composable
+    private fun SemanticsHost(card: CardDef, master: MasterData, naming: Boolean, named: (String) -> Unit) {
+        var on by remember { mutableStateOf(true) }
+        var query by remember { mutableStateOf("竜") }
+        Column(
+            Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LabeledSwitch("効果音を鳴らす", on, supporting = "召喚や攻撃で鳴ります。") { on = it }
+            LabeledCheckbox("効果を持つ", !on) { on = !it }
+            FlowRowSimple {
+                ChoiceChip("1つ選ぶ", selected = true) {}
+                ChoiceChip("いくつも選ぶ", selected = true, multi = true) {}
+                InputChip("闇属性") {}
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton("保存している", Modifier.weight(1f), loading = true) {}
+                SelectField("種族", "ドラゴン族", Modifier.weight(1f), expanded = true, error = "種族を選び直してください") {}
+            }
+            AppTextField("", {}, "カード名", error = "カード名を入力してください")
+            SearchField(query, { query = it }, placeholder = "名前・効果・種族で検索")
+            InfoBanner("カード名が入っていません。", tone = BannerTone.Danger)
+            ListRow(title = "選ばれた行", supporting = "40枚", selected = true, onClickLabel = "開く", onLongClick = {}, onClick = {})
+            WithMaster(master) {
+                // 盤面のスロットのように、押せる枠にカードの表を入れた形。枠の中身としてまとめて読まれる。
+                Box(Modifier.tapOrHold(onClick = {}, onLongClick = {}, onClickLabel = "行動を選ぶ")) {
+                    CardFace(card, Modifier.width(72.dp).aspectRatio(CARD_ASPECT))
+                }
+            }
+            CheckList(listOf(CheckItem(CheckLevel.Blocking, "カード名が空です。", place = "カード名") {}))
+        }
+        if (naming) {
+            NameInputDialog(
+                title = "属性を追加",
+                initial = "",
+                label = "属性の名前",
+                // 保存する側と同じ決まりで確かめる（全角と半角の違いは同じ名前として扱う）。
+                validate = { master.checkName(MasterKind.ATTRIBUTE, it) },
+                onDismiss = { named("やめた") },
+                onConfirm = { named(it) }
+            )
+        }
+    }
+
+    /** その文字を含む、まとめて読まれる要素の印の一覧。 */
+    private fun Scene.configOf(text: String, index: Int = 0): androidx.compose.ui.semantics.SemanticsConfiguration =
+        node(text, index).fetchSemanticsNode().config
+
+    private fun androidx.compose.ui.semantics.SemanticsConfiguration.spoken(): List<String> =
+        getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty()
+
     // ------------------------------------------------------------------ セクション・案内・空の状態・一覧の行
 
     /** セクション・案内の帯・一覧の行・空の状態の見本。[page] で切り替える。 */
@@ -943,7 +1156,15 @@ object ComponentScenes {
                                 titleMaxLines = 2,
                                 supporting = "デッキに${copies}枚",
                                 leading = { CardThumb(cards[3]) },
-                                trailing = { Stepper(copies, 0..3, valueText = { "×$it" }) { copies = it } },
+                                // 右の操作が幅を取る行。タグは入りきらなければ折り返す（黙って消えない）。
+                                tags = {
+                                    Tag(cards[3].kind.label, color = kindTextColor(cards[3].kind))
+                                    Tag("永続")
+                                },
+                                // 行の右に置くので、数字の欄を詰めた形にする（題に幅を残す）。
+                                trailing = { Stepper(copies, 0..3, valueText = { "×$it" }, compact = true) { copies = it } },
+                                // 縁のある箱を右に置くときは、右の余白をほかの三辺と同じにする。
+                                trailingInset = Space.md,
                                 onClickLabel = "1枚追加",
                                 onLongClick = { last = "${cards[3].name}の詳細" },
                                 onClick = { if (copies < 3) copies++ }
@@ -1127,44 +1348,59 @@ object ComponentScenes {
         return ArtSamples(library.master, library.cards.sortedBy { it.kind.ordinal })
     }
 
-    /** 見本の絵（写真の代わり）。明るい空と暗い地面のある、にぎやかな絵。印が写真の上でも読めるかを見る。 */
-    private fun fakePhoto(): androidx.compose.ui.graphics.ImageBitmap {
-        val w = 320
-        val h = 320
-        val image = androidx.compose.ui.graphics.ImageBitmap(w, h)
+    /**
+     * 見本の絵（写真の代わり）。明るい空と暗い地面のある、にぎやかな絵。印が写真の上でも読めるかを見る。
+     * アプリで取り込んだイラストと同じ 3:4（縦長）にしてある。
+     * [framed] にすると四辺に縁を描く（絵がまるごと見えているかを、縁が上下左右とも写っているかで確かめる）。
+     */
+    private fun fakePhoto(framed: Boolean = false): androidx.compose.ui.graphics.ImageBitmap {
+        val image = androidx.compose.ui.graphics.ImageBitmap(PhotoW, PhotoH)
         val canvas = androidx.compose.ui.graphics.Canvas(image)
         val paint = androidx.compose.ui.graphics.Paint()
         fun rect(color: Long, l: Float, t: Float, r: Float, b: Float) {
             paint.color = Color(color)
             canvas.drawRect(l, t, r, b, paint)
         }
-        rect(0xFFF6F1D8, 0f, 0f, 320f, 150f)          // 明るい空
-        rect(0xFFFFE27A, 200f, 10f, 300f, 110f)       // 太陽
-        rect(0xFF9FD3F2, 0f, 60f, 140f, 150f)         // 空の青
-        rect(0xFF3D6B3A, 0f, 150f, 320f, 320f)        // 草地
-        rect(0xFF7A3B2E, 110f, 90f, 210f, 250f)       // 建物
-        rect(0xFFEDE7E0, 140f, 130f, 180f, 250f)      // 扉
-        rect(0xFF1E2A1C, 0f, 260f, 320f, 320f)        // 手前の影
+        rect(0xFFF6F1D8, 0f, 0f, 300f, 190f)          // 明るい空
+        rect(0xFFFFE27A, 190f, 30f, 275f, 115f)       // 太陽
+        rect(0xFF9FD3F2, 0f, 80f, 130f, 190f)         // 空の青
+        rect(0xFF3D6B3A, 0f, 190f, 300f, 400f)        // 草地
+        rect(0xFF7A3B2E, 100f, 120f, 200f, 320f)      // 建物
+        rect(0xFFEDE7E0, 130f, 170f, 170f, 320f)      // 扉
+        rect(0xFF1E2A1C, 0f, 335f, 300f, 400f)        // 手前の影
+        if (framed) {
+            val f = 10f
+            rect(PhotoFrame, 0f, 0f, 300f, f)
+            rect(PhotoFrame, 0f, 400f - f, 300f, 400f)
+            rect(PhotoFrame, 0f, 0f, f, 400f)
+            rect(PhotoFrame, 300f - f, 0f, 300f, 400f)
+        }
         return image
     }
+
+    private const val PhotoW = 300
+    private const val PhotoH = 400
+
+    /** 縁の色。画面のほかの所では使っていない色（撮った絵から縁を探すため）。 */
+    private const val PhotoFrame = 0xFFFF2E93
 
     /**
      * [path] を「読み込み済みのイラスト」として置いておく。
      * ハーネスでは画像ファイルを読めない（BitmapFactory が空）ので、置き場に直接入れて、
      * イラスト付きのカードの見た目を確かめられるようにする。アプリのコードは変えない。
      */
-    private fun seedImage(path: String) {
+    private fun seedImage(path: String, photo: androidx.compose.ui.graphics.ImageBitmap = fakePhoto()) {
         val cache = Class.forName("com.cardforge.ui.CardImageCache")
         val instance = cache.getField("INSTANCE").get(null)
         val entries = cache.getDeclaredField("entries").apply { isAccessible = true }.get(instance)
         val entry = Class.forName("com.cardforge.ui.CardImageCache\$Entry").declaredConstructors.first().apply { isAccessible = true }
-        val photo = fakePhoto()
         @Suppress("UNCHECKED_CAST")
         val map = entries as MutableMap<String, Any>
-        for (size in listOf(160, 320, 640)) map["$size|$path"] = entry.newInstance(photo, 0L, 320L * 320 * 4)
+        for (size in listOf(160, 320, 640)) map["$size|$path"] = entry.newInstance(photo, 0L, PhotoW.toLong() * PhotoH * 4)
     }
 
     private const val PhotoPath = "/harness/photo.png"
+    private const val FramedPhotoPath = "/harness/photo-framed.png"
 
     @Composable
     private fun Faces(cards: List<CardDef>, widthDp: Int, gap: Int = 6) {
@@ -1279,12 +1515,51 @@ object ComponentScenes {
                         }
                     }
                 }
-                else -> {
+                4 -> CompositionLocalProvider(LocalMasterData provides null) {
                     // 名前を引けない場所（LocalMasterData が無い）では、種類の色と盾になる。
                     Caption("属性・種族の名前を引けない場所（幅 62dp）")
                     Faces(a.cards, 62)
                 }
+                else -> ThumbRowsPage(a)
             }
+        }
+    }
+
+    /** 小さな絵（CardThumb）を、一覧の行・選ぶ行に置いたところ。呼ぶ側は1行で、属性の色と種族の紋章が付く。 */
+    @Composable
+    private fun ThumbRowsPage(a: ArtSamples) {
+        val monsters = a.cards.filter { it.kind == CardKind.MONSTER }
+        val picks = listOf(monsters[2], monsters[4], a.cards.first { it.kind == CardKind.SPELL }, a.cards.first { it.kind == CardKind.TRAP })
+        // 取り込むファイルの中のカード: 属性・種族のIDが手元の一覧には無い。ファイルの一覧を渡すと、色と紋章が付く。
+        val fileMaster = MasterData(
+            attributes = listOf(NamedEntry("file-a", "水")),
+            races = listOf(NamedEntry("file-r", "機械族"))
+        )
+        val fileCard = CardDef(
+            id = "file-card", name = "ファイルの中のカード", kind = CardKind.MONSTER, level = 4,
+            attributeId = "file-a", raceId = "file-r", atk = 1500, def = 1200
+        )
+        Caption("名前を引く先を渡す: CardThumb(card, master = ファイルの属性・種族)。左は渡さないとき")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WithMaster(a.master) { CardThumb(fileCard); CardThumb(fileCard, ThumbSize.L) }
+            CardThumb(fileCard, master = fileMaster)
+            CardThumb(fileCard, ThumbSize.L, master = fileMaster)
+        }
+        WithMaster(a.master) {
+            Caption("一覧の行: ListRow(leading = { CardThumb(card) })")
+            picks.forEach { card ->
+                ListRow(
+                    title = card.name,
+                    supporting = EffectTextRenderer.summary(card, a.master),
+                    leading = { CardThumb(card) },
+                    tags = { Tag(card.kind.label, color = kindColor(card.kind)); if (card.hasEffect) Tag("効果") },
+                    trailing = { RowMenu(listOf(MenuAction("複製") {}, MenuAction("削除", danger = true) {}), description = "${card.name}の操作") },
+                    onClick = {}
+                )
+            }
+            Caption("選ぶ行: CardThumb(card, ThumbSize.S)。見せられないカードは CardBackThumb(ThumbSize.S)")
+            ListRow(title = monsters[0].name, supporting = "手札", leading = { CardThumb(monsters[0], ThumbSize.S) }, onClick = {})
+            ListRow(title = "裏側のカード", supporting = "相手の魔法・罠ゾーン", leading = { CardBackThumb(ThumbSize.S) }, onClick = {})
         }
     }
 
@@ -1369,6 +1644,156 @@ object ComponentScenes {
             "sheet" -> CardDetailSheet(card, master, onDismiss = onClose)
         }
     }
+
+    // ------------------------------------------------------------------ 1枚の札（FullCard）の確かめ
+
+    /** いまの画面の画素（ARGB）。同じ絵かどうかを比べたり、色を探したりするのに使う。 */
+    private fun Scene.pixels(): androidx.compose.ui.graphics.PixelMap = ui().captureToImage().toPixelMap()
+
+    /** [color] に近い色の画素を囲む四角（左・上・右・下、px）。無ければ null。 */
+    private fun androidx.compose.ui.graphics.PixelMap.boundsOf(color: Long, tolerance: Int = 30): IntArray? {
+        val r = (color shr 16 and 0xFF).toInt()
+        val g = (color shr 8 and 0xFF).toInt()
+        val b = (color and 0xFF).toInt()
+        var left = Int.MAX_VALUE; var top = Int.MAX_VALUE; var right = -1; var bottom = -1
+        for (y in 0 until height) for (x in 0 until width) {
+            val p = buffer[bufferOffset + y * stride + x]
+            if (kotlin.math.abs((p shr 16 and 0xFF) - r) <= tolerance &&
+                kotlin.math.abs((p shr 8 and 0xFF) - g) <= tolerance &&
+                kotlin.math.abs((p and 0xFF) - b) <= tolerance
+            ) {
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+            }
+        }
+        return if (right < 0) null else intArrayOf(left, top, right + 1, bottom + 1)
+    }
+
+    /** 「外に出す=はい／いいえ」と出ている、いまの知らせ。 */
+    private fun Scene.toldOutside(): Boolean = when {
+        exists("外に出す=はい") -> true
+        exists("外に出す=いいえ") -> false
+        else -> error("知らせの表示が見つからない")
+    }
+
+    /**
+     * FullCard を1枚、幅 [widthDp] で出し、効果の文を外にも出すべきかの知らせを下に書く。
+     * 呼ぶ側の状態はカードごとに持ち直す（札が知らせ直さなければ「いいえ」のままになる形）。
+     */
+    @Composable
+    private fun ToldHost(card: CardDef, master: MasterData, widthDp: Int, sheen: Boolean = false, onDraw: () -> Unit = {}) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            var outside by remember(card.id) { mutableStateOf(false) }
+            // 層の中に置いた描画の回数を数える。中身（札）が描き直されたときにだけ増える。
+            Box(
+                Modifier
+                    .graphicsLayer()
+                    .drawWithContent { onDraw(); drawContent() }
+            ) {
+                FullCard(card, master, Modifier.width(widthDp.dp), sheen = sheen, onTextOverflow = { outside = it })
+            }
+            Text(if (outside) "外に出す=はい" else "外に出す=いいえ", style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
+        }
+    }
+
+    /**
+     * 行の欠けを確かめる文（初期データのカードの効果の文）と、密度・札の幅（dp）の組み合わせ。
+     * 余白を「まとめて丸めた幅」と「1つずつ丸めた幅」が 1px ずれる組み合わせを選んである
+     * （密度 2.0 では幅 244dp、2.625 と 3.0 では詳細の札の幅 280dp）。3.5・4.0 でも同じずれが起きるが、
+     * 1文字ずつ撮るので時間がかかる。丸め方を直したときは、ここに足して確かめる。
+     */
+    private val LineCheckCards = listOf("アララギの守護竜", "嘆きの巫子", "残響の巨神")
+    private val LineCheckSizes = listOf(2f to 244, 2.625f to 280, 3f to 280)
+    private const val LineCheckToEnd = false
+
+    /** 文だけを自由に変えられるカード（効果なし。文はフレーバーとして札に載る）。 */
+    private fun textCard(a: ArtSamples, text: String) = CardDef(
+        id = "full-text", name = "文の見本", kind = CardKind.MONSTER, level = 4,
+        attributeId = a.attribute.getValue("地"), raceId = a.race.getValue("戦士族"), atk = 1600, def = 1800, flavor = text
+    )
+
+    /**
+     * [text] を1文字ずつ伸ばしながら札に載せ、どの文字も「描かれる」か「外に出すよう知らされる」かのどちらかであることを確かめる。
+     * 1文字足しても絵が変わらず、知らせも無ければ、その文字（その行）は黙って欠けている。
+     * 欠けた文（そこまでの文）の一覧を返す（[limit] 個で打ち切る）。
+     *
+     * 知らせが来たら、そこで終える（文は長くなる一方なので、その先はずっと知らせが来たままで、確かめるものが無い）。
+     * [toEnd] を true にすると、終わりまで続ける（時間がかかるので、丸め方を調べ直すときだけ使う）。
+     */
+    private fun Scene.silentDrops(text: String, setText: (String) -> Unit, limit: Int = 3, toEnd: Boolean = false): List<String> {
+        val dropped = mutableListOf<String>()
+        var before: IntArray? = null
+        for (end in 1..text.length) {
+            setText(text.substring(0, end))
+            // 2コマ: 文を測り直して描くコマと、札の知らせが下の表示に届くコマ。
+            advance(32)
+            val told = toldOutside()
+            if (told && !toEnd) break
+            val now = pixels().buffer
+            val same = before != null && now.contentEquals(before)
+            if (same && !told && !text[end - 1].isWhitespace()) {
+                dropped += text.substring(0, end)
+                if (dropped.size >= limit) break
+            }
+            before = now
+        }
+        return dropped
+    }
+
+
+    // ------------------------------------------------------------------ 似た札の見分け（数字で確かめる）
+
+    /** sRGB の色を CIE L*a*b* に直す（色の「見た目の差」を数字にするため）。 */
+    private fun labOf(r: Double, g: Double, b: Double): DoubleArray {
+        fun lin(c: Double): Double { val v = c / 255.0; return if (v <= 0.04045) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4) }
+        val rl = lin(r); val gl = lin(g); val bl = lin(b)
+        val x = (0.4124 * rl + 0.3576 * gl + 0.1805 * bl) / 0.95047
+        val y = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+        val z = (0.0193 * rl + 0.1192 * gl + 0.9505 * bl) / 1.08883
+        fun f(t: Double) = if (t > 0.008856) Math.cbrt(t) else 7.787 * t + 16.0 / 116.0
+        return doubleArrayOf(116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z)))
+    }
+
+    /** 2つの色の差（CIE76）。2〜3 でやっと分かる差、10 を超えると一目で違う色。 */
+    private fun deltaE(a: DoubleArray, b: DoubleArray): Double =
+        Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]))
+
+    /** 画面の四角（dp）の中の色の平均を L*a*b* で返す。 */
+    private fun Scene.meanLab(leftDp: Float, topDp: Float, rightDp: Float, bottomDp: Float): DoubleArray {
+        val map = pixels()
+        var r = 0.0; var g = 0.0; var b = 0.0; var n = 0
+        for (y in (topDp * density).toInt() until (bottomDp * density).toInt()) {
+            for (x in (leftDp * density).toInt() until (rightDp * density).toInt()) {
+                val p = map.buffer[map.bufferOffset + y * map.stride + x]
+                r += (p shr 16 and 0xFF); g += (p shr 8 and 0xFF); b += (p and 0xFF); n++
+            }
+        }
+        return labOf(r / n, g / n, b / n)
+    }
+
+    /** 明るさ（相対輝度）。縁の見分けを比べるのに使う。 */
+    private fun luminanceOf(lab: DoubleArray): Double {
+        val fy = (lab[0] + 16) / 116
+        return if (fy > 0.206893) fy * fy * fy else (fy - 16.0 / 116.0) / 7.787
+    }
+
+    /** 属性・種族が同じモンスターを [count] 枚（IDだけが違う。IDは決まった文字列なので、何度撮っても同じ絵になる）。 */
+    private fun alikeCards(a: ArtSamples, attribute: String, race: String, count: Int, level: (Int) -> Int = { 2 + it % 5 }) =
+        List(count) { i ->
+            CardDef(
+                id = "alike-$attribute-$race-$i", name = "$attribute$race${i + 1}", kind = CardKind.MONSTER, level = level(i),
+                attributeId = a.attribute.getValue(attribute), raceId = a.race.getValue(race),
+                atk = 800 + i * 100, def = 600 + i * 100
+            )
+        }
 
     fun all(): Map<String, () -> Unit> = linkedMapOf(
         "components-buttons" to {
@@ -1674,6 +2099,13 @@ object ComponentScenes {
                     tapDesc("${cards[0].name}の操作"); advance(300); shot("rows-3-menu")
                     tapNow("複製"); advance(300); shot("rows-4-menu-picked")
                     drag("並べる部品の見本", hDp * 0.8f, hDp * 0.2f); shot("rows-5-more")
+                    // 右に ± を置いた行（R2-8）: タグは2つとも幅を持ち、± の箱の右は行の右端から 12dp。
+                    val tagWidths = widthsOf("永続")
+                    check(tagWidths.isNotEmpty() && tagWidths.all { it > 0 }) { "± のある行で、2つ目のタグの幅が無い: $tagWidths" }
+                    check(shownInFull("永続")) { "± のある行で、2つ目のタグが切れている" }
+                    val plusRight = described("値を増やす").fetchSemanticsNode().boundsInWindow.right / density
+                    val inset = wDp - 16f - plusRight
+                    check(inset in 11f..13.5f) { "± の箱の右の余白が ${inset}dp（12dp のはず）" }
                     page = 2; advance(300)
                     shot("empty-1")
                     dumpClickables("empty")
@@ -1683,6 +2115,192 @@ object ComponentScenes {
             }
         },
         // カードの小さな絵・表・詳細の見本。
+        // 全画面のダイアログ: ふつうの高さと、キーボードが出たときの高さ（窓の高さで代える。ハーネスのダイアログは
+        // キーボードの分を知らない）。高さが足りないときに、入力欄が見えて、決定まで操作できることを確かめる。
+        "components-fullscreen" to {
+            // ふつうの高さ（決定 11 の2通りと、狭くて文字の大きい 360x640・1.3倍）: 題の上の道筋も、理由も、そのまま出る。
+            for (v in listOf(Variant("360", 360, 640, 1.0f), Variant("400fs13", 400, 860, 1.3f), Variant("360fs13", 360, 640, 1.3f))) {
+                for (blocked in listOf(false, true)) {
+                    var result by mutableStateOf("")
+                    sceneAt("components-fullscreen-${v.key}${if (blocked) "-blocked" else ""}", v.w, v.h, v.fs, content = {
+                        FullScreenHost(blocked) { result = it }
+                    }) {
+                        advance(300)
+                        shot("1")
+                        check(exists(FsdBreadcrumb)) { "ふつうの高さなのに、題の上の道筋が出ていない" }
+                        check(described("与える量を100増やす").fullyShown()) { "入力欄の ＋ が見えていない" }
+                        if (blocked) {
+                            check(shownInFull(FsdHint)) { "押せない理由が切れている" }
+                            check(
+                                node("決定").fetchSemanticsNode().config
+                                    .getOrNull(androidx.compose.ui.semantics.SemanticsProperties.StateDescription) == FsdHint
+                            ) { "決定のボタンが、押せない理由を伝えていない" }
+                            tapNow("決定")
+                            check(result.isEmpty()) { "押せないはずの決定が押せた" }
+                        } else {
+                            described("与える量を100増やす").performClick(); advance(150)
+                            tapNow("決定"); advance(300)
+                            check(result.startsWith("600")) { "決定の結果が違う: $result" }
+                            shot("2-confirmed")
+                        }
+                    }
+                }
+            }
+            // キーボードが出た高さ。360x640 の端末（上下のバー 72dp、キーボード 280dp）で 288dp、バーを引かなければ 360dp。
+            // 400x860・文字1.3倍の端末（キーボード 300dp）で 488dp。
+            for ((w, h, fs) in listOf(Triple(360, 288, 1.0f), Triple(360, 288, 1.3f), Triple(360, 360, 1.3f), Triple(400, 488, 1.3f))) {
+                for (blocked in listOf(false, true)) {
+                    var result by mutableStateOf("")
+                    val name = "components-fullscreen-ime-${w}x$h-fs${(fs * 10).toInt()}${if (blocked) "-blocked" else ""}"
+                    sceneAt(name, w, h, fs, content = { FullScreenHost(blocked) { result = it } }) {
+                        advance(300)
+                        shot("1")
+                        val body = scrollAreaHeights().last()
+                        println("$name: body=%.0fdp of %ddp".format(body, h))
+                        // ラベル付きの入力欄1つ（文字1.3倍で 90dp ほど）が、切れずに見える高さ。
+                        check(body >= 96f) { "本文の見える高さが ${body.toInt()}dp しかない" }
+                        check(!exists(FsdBreadcrumb)) { "高さが足りないのに、題の上の道筋を出したまま" }
+                        check(described("与える量を100増やす").fullyShown()) { "入力欄の ＋ が見えていない" }
+                        check(node("決定").fullyShown()) { "決定のボタンが切れている" }
+                        if (blocked) {
+                            check(exists(FsdHint)) { "押せない理由が出ていない" }
+                            tapNow("決定")
+                            check(result.isEmpty()) { "押せないはずの決定が押せた" }
+                        } else {
+                            // その場で値を変え、見本の文が追従し、メモを打って、決定まで行ける。
+                            described("与える量を100増やす").performClick(); advance(150)
+                            check(exists("600ダメージ")) { "＋ を押しても、見本の文が変わらない" }
+                            reveal("効果の文を編集") { field("メモ") }
+                            field("メモ").performTextReplacement("あとで直す"); advance(150)
+                            shot("2-edited")
+                            tapNow("決定"); advance(300)
+                            check(result == "600ダメージ／メモ「あとで直す」") { "決定の結果が違う: $result" }
+                        }
+                    }
+                }
+            }
+        },
+        // 確かめの一覧（カード・デッキ）。長い文が折り返して全部読めること、行を押すと行き先が届くことを見る。
+        "components-checks" to {
+            val library = freshRepository().library
+            for (v in listOf(Variant("360", 360, 640, 1.0f), Variant("400fs13", 400, 860, 1.3f), Variant("360fs13", 360, 640, 1.3f))) {
+                var page by mutableIntStateOf(0)
+                val jumped = mutableListOf<String>()
+                sceneAt("components-checks-${v.key}", v.w, v.h, v.fs, content = { ChecksHost(page, library) { jumped += it } }) {
+                    advance(300)
+                    shot("1-card")
+                    dumpClickables("card")
+                    // 行を押すと、その問題の場所が届く。
+                    tapNow("カード名が空です。カード名を入力してください。")
+                    check(jumped == listOf("カード名")) { "行を押しても、行き先が届かない: $jumped" }
+                    // 長い文は、切れずに全部出ている（下の方の行は送って確かめる）。
+                    drag("確かめの一覧の見本", hDp * 0.8f, hDp * 0.25f); shot("2-card-more")
+                    drag("確かめの一覧の見本", hDp * 0.8f, hDp * 0.25f); shot("3-card-end")
+                    for (text in listOf("続けて何度も発動します", "公開されている間だけ満たされます", "このカードを除外する")) {
+                        check(shownInFull(text)) { "文が切れている: $text" }
+                    }
+                    // 要約の1行から、一覧のシートを開ける。
+                    drag("確かめの一覧の見本", hDp * 0.25f, hDp * 0.8f); drag("確かめの一覧の見本", hDp * 0.25f, hDp * 0.8f)
+                    advance(1200)
+                    tapNow("確かめる"); advance(500)
+                    shot("4-sheet")
+                    check(exists("カードの確かめ")) { "「確かめる」を押しても、一覧が開かない" }
+                    dragDown("カードの確かめ"); advance(600)
+                    page = 1; advance(300)
+                    shot("5-deck")
+                    dumpClickables("deck")
+                    jumped.clear()
+                    tapNow("同じカードは3枚まで")
+                    check(jumped.size == 1 && jumped[0].endsWith("が4枚")) { "同名カードの行を押しても届かない: $jumped" }
+                    drag("確かめの一覧の見本", hDp * 0.8f, hDp * 0.25f); shot("6-deck-more")
+                    page = 2; advance(300)
+                    shot("7-ok")
+                    check(exists("デュエルで使えます。")) { "問題の無いデッキに、使えることが出ていない" }
+                }
+            }
+        },
+        // 読み上げ（TalkBack）に渡す印: 役割・状態・ひとまとまりで読まれる中身。実機の読み上げそのものは確かめられないので、
+        // 部品が出している印を、ここで見張る。
+        "components-semantics" to {
+            val a = artSamples()
+            val card = a.card("岩石の門番")
+            var naming by mutableStateOf(false)
+            val named = mutableListOf<String>()
+            sceneAt("components-semantics", 360, 640, 1.3f, content = { SemanticsHost(card, a.master, naming) { named += it; naming = false } }) {
+                val p = androidx.compose.ui.semantics.SemanticsProperties
+                val act = androidx.compose.ui.semantics.SemanticsActions
+                advance(300)
+                shot("1")
+                // スイッチ・チェック: 役割と入切、説明もひとまとまり。
+                configOf("効果音を鳴らす").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.Switch) { "スイッチの役割が無い" }
+                    check(it.getOrNull(p.ToggleableState) == androidx.compose.ui.state.ToggleableState.On) { "スイッチの入切が伝わらない" }
+                    check(it.getOrNull(p.Text).orEmpty().any { t -> t.text == "召喚や攻撃で鳴ります。" }) { "スイッチの説明が一緒に読まれない" }
+                }
+                check(configOf("効果を持つ").getOrNull(p.Role) == androidx.compose.ui.semantics.Role.Checkbox) { "チェックの役割が無い" }
+                // チップ: 1つ選ぶ群は「選択中」、いくつも選ぶ群は「チェックあり」。外すボタンは名前つき。
+                configOf("1つ選ぶ").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.RadioButton && it.getOrNull(p.Selected) == true) { "1つ選ぶチップの印が違う" }
+                }
+                configOf("いくつも選ぶ").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.Checkbox) { "いくつも選ぶチップの役割が違う" }
+                    check(it.getOrNull(p.ToggleableState) == androidx.compose.ui.state.ToggleableState.On) { "いくつも選ぶチップの入切が伝わらない" }
+                }
+                check(described("「闇属性」を外す").fetchSemanticsNode().config.contains(act.OnClick)) { "チップを外すボタンに名前が無い" }
+                // ボタン: 処理中は「処理中」と伝え、押せない。
+                configOf("保存している").let {
+                    check(it.getOrNull(p.StateDescription) == "処理中") { "処理中のボタンが、そう伝えていない" }
+                    check(it.contains(p.Disabled)) { "処理中のボタンが押せてしまう" }
+                }
+                // 選ぶ欄: 役割・開いていること・エラー。
+                configOf("種族").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.DropdownList) { "選ぶ欄の役割が無い" }
+                    check(it.getOrNull(p.StateDescription) == "開いています") { "選ぶ欄が、開いていることを伝えていない" }
+                    check(it.getOrNull(p.Error) == "種族を選び直してください") { "選ぶ欄のエラーが伝わらない" }
+                }
+                // 入力欄: エラーが「入力の誤り」として伝わる。検索欄は、入力があっても何の欄か名乗る。
+                check(field("カード名").fetchSemanticsNode().config.getOrNull(p.Error) == "カード名を入力してください") { "入力欄のエラーが伝わらない" }
+                check(field("竜").fetchSemanticsNode().config.spoken().contains("名前・効果・種族で検索")) { "検索欄が名乗らない" }
+                // 赤い帯: エラーと言葉で伝え、出たときに読まれる。
+                configOf("カード名が入っていません。").let {
+                    check(it.spoken().contains("エラー")) { "赤い帯が、エラーだと言葉で伝えていない" }
+                    check(it.getOrNull(p.LiveRegion) != null) { "赤い帯が、出たときに読まれない" }
+                }
+                // 行: 選ばれていること、タップと長押しで何が起きるか。
+                configOf("選ばれた行").let {
+                    check(it.getOrNull(p.Selected) == true) { "選ばれた行が、そう伝えていない" }
+                    check(it.getOrNull(act.OnClick)?.label == "開く") { "行のタップの説明が無い" }
+                    check(it.getOrNull(act.OnLongClick)?.label == "詳細を表示") { "行の長押しの説明が無い" }
+                }
+                // カードの表: 押せる枠の中身として、名前・属性・レベル・攻守が言葉で読まれる。
+                configOf(card.name).let {
+                    val spoken = it.spoken()
+                    check(spoken.containsAll(listOf(card.name, "地属性", "レベル${card.level}", "攻撃力 ${card.atk}、守備力 ${card.def}"))) {
+                        "カードの表の読み方が足りない: $spoken"
+                    }
+                    check(it.getOrNull(act.OnClick)?.label == "行動を選ぶ" && it.getOrNull(act.OnLongClick)?.label == "詳細を表示") { "カードの枠の説明が違う" }
+                }
+                // 確かめの一覧: 見出しは見出しとして、行は場所と文をまとめて、押すと何が起きるかも伝える。
+                check(configOf("このままでは保存できません").contains(p.Heading)) { "確かめの見出しが、見出しになっていない" }
+                configOf("カード名が空です。").let {
+                    check(it.getOrNull(p.Text).orEmpty().map { t -> t.text }.containsAll(listOf("カード名", "カード名が空です。"))) { "確かめの行が、場所と文をまとめて読まない" }
+                    check(it.getOrNull(act.OnClick)?.label == "その欄へ") { "確かめの行の、押したときの説明が無い" }
+                }
+                // 名前の入力: 保存する側と同じ決まりで、打っているうちに理由が出る。
+                naming = true; advance(400)
+                check(!exists("名前を入れてください")) { "まだ何も打っていないのに、理由が出ている" }
+                field("属性の名前").performTextReplacement("ｌｉｇｈｔ"); advance(200)
+                check(!exists("すでにあります")) { "重なっていない名前に、理由が出ている" }
+                field("属性の名前").performTextReplacement("　闇 "); advance(200)
+                shot("2-name-refused")
+                check(exists("同じ名前の属性「闇」がすでにあります。")) { "重なる名前の理由が出ない" }
+                tapNow("保存"); advance(200)
+                check(named.isEmpty()) { "付けられない名前のまま保存できた" }
+                field("属性の名前").performTextReplacement("幻"); advance(200)
+                tapNow("保存"); advance(300)
+                check(named == listOf("幻")) { "付けられる名前が保存されない: $named" }
+            }
+        },
         "components-cards" to {
             val samples = cardSamples()
             // 文字 2.0 倍でも、カードの表の中の文字は変わらない（詳細の文は設定どおりに大きくなる）。
@@ -1715,7 +2333,7 @@ object ComponentScenes {
         "card-art-hand" to {
             val samples = artSamples()
             seedImage(PhotoPath)
-            for (v in variants) {
+            for (v in allSizes) {
                 var page by mutableIntStateOf(0)
                 sceneAt("card-art-hand-${v.key}", v.w, v.h, v.fs, content = { ArtHandHost(page, samples) }) {
                     shot("1-hand")
@@ -1723,6 +2341,83 @@ object ComponentScenes {
                     page = 2; advance(300); shot("3-races")
                     page = 3; advance(300); shot("4-custom-token-photo")
                     page = 4; advance(300); shot("5-no-master")
+                    page = 5; advance(300); shot("6-thumb-rows")
+                }
+            }
+        },
+        // 属性も種族も同じモンスターの見分けと、レベル7以上の金の縁の見分け（R2-6・R2-7）。見本と数字の両方を出す。
+        "card-art-alike" to {
+            val a = artSamples()
+            val groups = listOf("光" to "天使族", "闇" to "魔法使い族", "地" to "岩石族", "水" to "海竜族")
+            for (v in allSizes) {
+                sceneAt("card-art-alike-${v.key}", v.w, v.h, v.fs, content = {
+                    WithMaster(a.master) {
+                        Column(
+                            Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Caption("属性も種族も同じ札（幅 62dp）。1枚ずつ見分けられるか")
+                            groups.take(2).forEach { (attribute, race) -> Faces(alikeCards(a, attribute, race, 10), 62) }
+                            Caption("同じものを CardThumb M / S で")
+                            Wrap(6) { alikeCards(a, "光", "天使族", 7).forEach { CardThumb(it, ThumbSize.M) } }
+                            Wrap(6) { alikeCards(a, "闇", "魔法使い族", 9).forEach { CardThumb(it, ThumbSize.S) } }
+                            Caption("レベル6まで（ふつうの縁）と、7から（金の縁）")
+                            Faces(alikeCards(a, "地", "岩石族", 10) { 4 + it % 6 }.sortedBy { it.level }, 62)
+                            Wrap(6) { alikeCards(a, "地", "岩石族", 8) { 5 + it % 4 }.sortedBy { it.level }.forEach { CardThumb(it, ThumbSize.M) } }
+                            Wrap(6) { alikeCards(a, "水", "海竜族", 8) { 5 + it % 4 }.sortedBy { it.level }.forEach { CardThumb(it, ThumbSize.S) } }
+                        }
+                    }
+                }) { shot("1") }
+            }
+            // ---- 数字: 同じ属性・種族の札どうしの、絵の色の差（平均の色の CIE76）。
+            val count = 16
+            for ((attribute, race) in groups) {
+                val cards = alikeCards(a, attribute, race, count)
+                var index by mutableIntStateOf(0)
+                sceneAt("card-art-alike-measure-$attribute", 100, 120, content = {
+                    WithMaster(a.master) {
+                        Box(Modifier.fillMaxSize().background(Ink).padding(10.dp)) {
+                            CardFace(cards[index], Modifier.width(62.dp).aspectRatio(CARD_ASPECT))
+                        }
+                    }
+                }) {
+                    val means = cards.indices.map { i ->
+                        index = i; advance(64)
+                        // 札（幅 62dp）の中の絵のあたり。名前の帯と数字の帯は避ける。
+                        meanLab(10f + 8f, 10f + 18f, 10f + 54f, 10f + 68f)
+                    }
+                    val pairs = buildList { for (i in means.indices) for (j in i + 1 until means.size) add(deltaE(means[i], means[j])) }.sorted()
+                    println(
+                        "card-art-alike %s/%s: pairs=%d median dE=%.1f p10=%.1f min=%.1f under5=%d%%".format(
+                            attribute, race, pairs.size, pairs[pairs.size / 2], pairs[pairs.size / 10], pairs.first(),
+                            pairs.count { it < 5.0 } * 100 / pairs.size
+                        )
+                    )
+                }
+            }
+            // ---- 数字: ふつうの縁と金の縁の、明るさの比（左の縁の列の平均）。
+            run {
+                val normal = alikeCards(a, "地", "岩石族", 1) { 6 }.first()
+                val premium = normal.copy(id = normal.id + "-p", level = 7)
+                var shown by mutableStateOf(normal)
+                var thumb by mutableStateOf(false)
+                sceneAt("card-art-alike-frame", 100, 120, content = {
+                    WithMaster(a.master) {
+                        Box(Modifier.fillMaxSize().background(Ink).padding(10.dp)) {
+                            if (thumb) CardThumb(shown, ThumbSize.S) else CardFace(shown, Modifier.width(62.dp).aspectRatio(CARD_ASPECT))
+                        }
+                    }
+                }) {
+                    for (small in listOf(false, true)) {
+                        thumb = small
+                        // 左の縁の、いちばん外の 1dp（どちらの縁もここは縁の色）。
+                        fun edge(): Double { advance(64); return luminanceOf(meanLab(10f, 10f + 20f, 10f + 1f, 10f + 40f)) }
+                        shown = normal; val dull = edge()
+                        shown = premium; val gold = edge()
+                        val ratio = (maxOf(dull, gold) + 0.05) / (minOf(dull, gold) + 0.05)
+                        println("card-art-alike frame ${if (small) "thumb S" else "face 62dp"}: normal=%.3f premium=%.3f contrast=%.2f".format(dull, gold, ratio))
+                        if (!small) shot("face-premium")
+                    }
                 }
             }
         },
@@ -1731,7 +2426,7 @@ object ComponentScenes {
             val a = artSamples()
             seedImage(PhotoPath)
             val samples = fullCardSamples(a)
-            for (v in variants) {
+            for (v in allSizes) {
                 var index by mutableIntStateOf(0)
                 var wide by mutableStateOf(false)
                 var sheen by mutableStateOf(false)
@@ -1763,12 +2458,184 @@ object ComponentScenes {
                 }
             }
         },
+        // 1枚の札（FullCard）の約束ごとを数字で確かめる（見本を撮るだけでは、崩れが戻っても気付けない）。
+        "card-art-full-checks" to {
+            val a = artSamples()
+            seedImage(PhotoPath)
+            seedImage(FramedPhotoPath, fakePhoto(framed = true))
+            val master = a.master
+            val long = a.card("残響の巨神")
+            val dragon = a.card("アララギの守護竜")
+
+            // ---- カードを差し替えても、全文が出たままになる（どちらも文が入りきらないカード）。
+            run {
+                var card by mutableStateOf(long)
+                var direct by mutableStateOf(false)
+                sceneAt("card-art-full-checks-swap", content = {
+                    if (direct) ToldHost(card, master, 280)
+                    else Column(Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                        CardDetail(card, master)
+                    }
+                }) {
+                    check(exists("効果の全文")) { "文が入りきらないカードなのに、全文が出ていない" }
+                    shot("1-first")
+                    card = long.copy(id = "swap-b", name = "残響の巨神・改"); advance(200)
+                    shot("2-swapped")
+                    check(exists("効果の全文")) { "別の（同じく入りきらない）カードに差し替えたら、全文が消えた" }
+                    // 文が短く、札の上で読めるカードに替えれば、全文は引っ込む。
+                    card = a.card("岩石の門番"); advance(200)
+                    shot("3-short")
+                    check(!exists("効果の全文")) { "札の上で読めるカードなのに、全文が出たまま" }
+                    // 呼ぶ側がカードごとに状態を持ち直す形でも、差し替えのたびに知らせが届く。
+                    direct = true; card = long; advance(200)
+                    check(toldOutside()) { "入りきらないカードで知らせが来ない" }
+                    card = long.copy(id = "swap-c", name = "残響の巨神・真"); advance(200)
+                    check(toldOutside()) { "差し替えたあと、知らせが来ない（札がカードごとに知らせ直していない）" }
+                    shot("4-direct-swapped")
+                }
+            }
+
+            // ---- 収めるために小さくしすぎた文（13dp 未満）も、外に出すよう知らせる。切れていなくても。
+            run {
+                var card by mutableStateOf(a.card("警告の妖精"))
+                sceneAt("card-art-full-checks-small", 360, 640, content = { ToldHost(card, master, 272) }) {
+                    shot("1-shrunk")
+                    check(toldOutside()) { "小さくして収めた文（警告の妖精・幅272dp）で、外に出す知らせが来ない" }
+                    card = a.card("岩石の門番"); advance(200)
+                    shot("2-readable")
+                    check(!toldOutside()) { "じゅうぶん読める大きさの文（岩石の門番）まで、外に出すよう知らせている" }
+                }
+                // CardDetail では、その知らせで「効果の全文」が札の下に出る。
+                sceneAt("card-art-full-checks-small-detail", 360, 640, content = {
+                    Column(Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                        CardDetail(a.card("警告の妖精"), master, heroWidth = 272.dp)
+                    }
+                }) {
+                    shot("1")
+                    check(exists("効果の全文")) { "小さくして収めた文なのに、札の下に全文が出ない" }
+                }
+            }
+
+            // ---- 付けたイラスト（3:4）は、切らずにまるごと見える。
+            run {
+                val framed = dragon.copy(id = "full-framed", name = "縁のある絵", imagePath = FramedPhotoPath)
+                val cards = listOf(
+                    "effect" to framed,
+                    "long" to long.copy(id = "full-framed-long", imagePath = FramedPhotoPath),
+                    "vanilla" to CardDef(
+                        id = "full-framed-vanilla", name = "絵だけのカード", kind = CardKind.MONSTER, level = 3,
+                        attributeId = a.attribute.getValue("風"), raceId = a.race.getValue("獣族"), atk = 1400, def = 900,
+                        imagePath = FramedPhotoPath
+                    ),
+                    "spell" to CardDef(id = "full-framed-spell", name = "絵のある魔法", kind = CardKind.SPELL, imagePath = FramedPhotoPath)
+                )
+                for (v in allSizes) {
+                    var index by mutableIntStateOf(0)
+                    sceneAt("card-art-full-checks-photo-${v.key}", v.w, v.h, v.fs, content = {
+                        ToldHost(cards[index].second, master, 272)
+                    }) {
+                        cards.forEachIndexed { i, (key, _) ->
+                            index = i; advance(200)
+                            shot("${i + 1}-$key")
+                            val box = pixels().boundsOf(PhotoFrame)
+                            check(box != null) { "$key: 絵の縁が見つからない" }
+                            val w = box!![2] - box[0]
+                            val h = box[3] - box[1]
+                            check(kotlin.math.abs(w.toFloat() / h - PhotoW.toFloat() / PhotoH) < 0.03f) {
+                                "$key: 絵がまるごと見えていない（縁の見えている範囲 ${w}x${h}px。3:4 のはず）"
+                            }
+                            // まるごと見せても、絵が小さくなりすぎない（札の高さの 3 割は絵に使う）。
+                            val cardH = 272f / CARD_ASPECT * density
+                            check(h >= cardH * 0.3f) { "$key: 絵が小さすぎる（高さ ${h}px / 札 ${cardH.toInt()}px）" }
+                        }
+                    }
+                }
+            }
+
+            // ---- 紋様の絵（SigilArt）を直接置いても、枠の外へはみ出さない（背景の柄は枠より大きく作ってある）。
+            run {
+                val tile = 56
+                val gap = 20
+                val kinds = CardKind.entries
+                sceneAt("card-art-full-checks-bleed", 400, 340, content = {
+                    Column(
+                        Modifier.fillMaxSize().background(Color.Black).padding(gap.dp),
+                        verticalArrangement = Arrangement.spacedBy(gap.dp)
+                    ) {
+                        // 柄は6種類（月・光の筋・帯・山・弧・地平線）。IDを変えて、どれも出るだけの枚数を並べる。
+                        repeat(4) { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(gap.dp)) {
+                                repeat(4) { col ->
+                                    val i = row * 4 + col
+                                    SigilArt(kinds[i % kinds.size], "bleed-$i", Modifier.width(tile.dp).aspectRatio(1f))
+                                }
+                            }
+                        }
+                    }
+                }) {
+                    shot("1")
+                    val map = pixels()
+                    var outside = 0
+                    for (y in 0 until map.height) for (x in 0 until map.width) {
+                        // 並べた枠の中かどうか（dp に直して、枠＋すき間の周期で見る）。
+                        val dx = (x / density - gap) % (tile + gap)
+                        val dy = (y / density - gap) % (tile + gap)
+                        val inTile = x / density >= gap && y / density >= gap && dx < tile && dy < tile &&
+                            (x / density - gap) / (tile + gap) < 4 && (y / density - gap) / (tile + gap) < 4
+                        if (!inTile && (map.buffer[map.bufferOffset + y * map.stride + x] and 0xFFFFFF) != 0) outside++
+                    }
+                    check(outside == 0) { "紋様の絵が、自分の枠の外に ${outside}px 描いている" }
+                }
+            }
+
+            // ---- 光沢: 横切り終えてから次に横切るまでの間は、何も描き直さない。
+            run {
+                var draws = 0
+                sceneAt("card-art-full-checks-sheen", 300, 460, content = {
+                    ToldHost(long, master, 280, sheen = true, onDraw = { draws++ })
+                }) {
+                    val start = draws
+                    advance(800)
+                    shot("1-sweeping")
+                    check(draws > start) { "光が横切っている間に、描き直しが起きていない（光沢が動いていない）" }
+                    advance(1000)          // 1.8 秒: 横切り終えている
+                    val rested = draws
+                    advance(3000)          // 4.8 秒: まだ休んでいる
+                    check(draws == rested) { "光が見えていない間にも、札を ${draws - rested} 回描き直している" }
+                    advance(1000)          // 5.8 秒: 次の横切りが始まっている
+                    shot("2-next-sweep")
+                    check(draws > rested) { "休んだあと、次の光が横切らない" }
+                }
+            }
+        },
+        // 効果の文の最後の行が、黙って欠けないこと。1文字ずつ伸ばして撮り比べるので、2分ほどかかる。
+        // FullCard の寸法や、文を測る手順を変えたときに回す。
+        "card-art-full-lines" to {
+            val a = artSamples()
+            val master = a.master
+            // 余白を px に丸めるときの端数は、画面の細かさ（密度）と札の幅で変わる。
+            // 「まとめて丸めた幅」と「実際に並ぶ幅」が 1px ずれる組み合わせを通す。
+            val texts = LineCheckCards.map { EffectTextRenderer.render(a.card(it), master) }
+            for ((density, widthDp) in LineCheckSizes) {
+                var shown by mutableStateOf("")
+                sceneAt("card-art-full-lines-d$density", 300, 440, density = density, content = {
+                    ToldHost(textCard(a, shown), master, widthDp)
+                }) {
+                    val dropped = texts.flatMap { silentDrops(it, { t -> shown = t }, toEnd = LineCheckToEnd) }
+                    shot(if (dropped.isEmpty()) "last" else "dropped")
+                    check(dropped.isEmpty()) {
+                        "密度 $density・幅 ${widthDp}dp で、文の終わりが黙って欠けた（${dropped.size} 件）。例:「${dropped.first().takeLast(24)}」"
+                    }
+                    println("card-art-full-lines: 密度 $density・幅 ${widthDp}dp 欠け 0")
+                }
+            }
+        },
         // カードの詳細（CardDetail）。ダイアログとシート。
         "card-art-detail" to {
             val a = artSamples()
             seedImage(PhotoPath)
             val cards = fullCardSamples(a).toMap() + ("dragon" to a.card("アララギの守護竜"))
-            for (v in variants) {
+            for (v in allSizes) {
                 var open by mutableStateOf<String?>(null)
                 sceneAt(
                     "card-art-detail-${v.key}", v.w, v.h, v.fs,

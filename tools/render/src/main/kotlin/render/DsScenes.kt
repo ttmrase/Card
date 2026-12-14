@@ -1,5 +1,6 @@
 package render
 
+import androidx.compose.ui.test.performSemanticsAction
 import com.cardforge.ui.*
 
 /** design-system 監査用の場面。 */
@@ -116,18 +117,20 @@ object DsScenes {
             run {
                 val repo = freshRepository()
                 sceneAt("ds-dlg-cards", content = { CardListScreen(repo, {}, {}, {}) }) {
-                    tapDesc("削除", 0); advance(300); shot("0-confirm-delete")
-                    tap("キャンセル"); advance(200)
-                    longPress("アララギの守護竜"); advance(300); shot("1-preview")
-                    tap("閉じる"); advance(200)
-                    tapDesc("エクスポート"); advance(300); shot("2-export")
+                    // 削除・書き出しは、行と上のバーの「その他」のメニューの中にある。
+                    tapDesc("の操作", 0); advance(300); tapNow("削除する"); advance(300); shot("0-confirm-delete")
+                    tapNow("キャンセル"); advance(200)
+                    longPress(repo.library.cards.last().name); advance(600); shot("1-preview")
+                    tapNow("閉じる"); advance(600)
+                    tapDesc("取り込み・書き出し"); advance(300); tapNow("ファイルに書き出す"); advance(300); shot("2-export")
                 }
             }
             run {
                 val repo = freshRepository()
                 val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
                 sceneAt("ds-dlg-edit", content = { CardEditScreen(repo, id, {}) }) {
-                    tap("★★★★★★★"); advance(300); shot("0-dropdown-level")
+                    // レベルは − ＋ で選ぶ欄になった。一覧から選ぶ欄は、属性（下から出る一覧）。
+                    tap("属性"); advance(600); shot("0-dropdown-level")
                 }
             }
             run {
@@ -174,7 +177,11 @@ object DsScenes {
                     val repo = freshRepository()
                     val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
                     sceneAt("ds-$key-dlg-effect", w, h, fs, content = { CardEditScreen(repo, id, {}) }) {
-                        tap("効果の文を追加"); advance(300); shot("0")
+                        // 効果の欄は「効果」のタブの中。横長の画面では、下のバーの上をなぞっても送れないので、
+                        // 追加のチップは押す操作を直接呼ぶ。
+                        tapNow("効果"); advance(300)
+                        node("効果の文を追加").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                        advance(300); shot("0")
                     }
                 }
                 run {
@@ -189,7 +196,7 @@ object DsScenes {
                 run {
                     val repo = freshRepository()
                     sceneAt("ds-$key-dlg-cards", w, h, fs, content = { CardListScreen(repo, {}, {}, {}) }) {
-                        tapDesc("削除", 0); advance(300); shot("0-confirm")
+                        tapDesc("の操作", 0); advance(300); tapNow("削除する"); advance(300); shot("0-confirm")
                     }
                 }
             }

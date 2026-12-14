@@ -7,9 +7,11 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.cardforge.audio.Sfx
 import com.cardforge.audio.SoundLimiter
@@ -470,3 +472,14 @@ class Feedback internal constructor(
 
 /** いまの画面で使う [Feedback]。MainActivity が本物を入れる。入っていなければ何もしない。 */
 val LocalFeedback = staticCompositionLocalOf { Feedback.Silent }
+
+/**
+ * 切り替え・選び直しへの、ごく軽い手応え（振動だけ。音は出さない）を返す。
+ * チップ・スイッチ・チェック・増減のボタンなど、押すと値が変わる共通の部品が使う。
+ * 画面を移るだけのタップ（一覧の行・戻る・メニューを開く）には使わない（動かないものは鳴らさない・震わせない）。
+ */
+@Composable
+internal fun rememberTick(): () -> Unit {
+    val feedback = LocalFeedback.current
+    return remember(feedback) { { feedback.haptic(Haptic.TICK) } }
+}

@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -256,6 +258,8 @@ private fun ButtonBody(
                     role = Role.Button,
                     onClick = onClick
                 )
+                // 回る印は目にしか見えない。読み上げには「処理中」と伝える（ただの「無効」と区別がつくように）。
+                .then(if (loading) Modifier.semantics { stateDescription = "処理中" } else Modifier)
                 .padding(horizontal = horizontalPadding, vertical = 6.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically

@@ -1,21 +1,34 @@
 package com.cardforge.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.*
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.EffectNumbers
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
-import com.cardforge.ui.theme.Gold
-import com.cardforge.ui.theme.Surface2
+import com.cardforge.ui.theme.*
 
 /**
  * 編集する場所。
@@ -30,20 +43,71 @@ private data class EditSlot(
 )
 
 /**
+ * 効果の欄の開け閉めの状態（どの効果の箱を畳んだか、「詳しい設定」を開いたか）。
+ *
+ * カード編集画面が持ち、確かめの「その欄へ」で畳んである箱を開ける（[reveal]）。
+ * 何も決めていない箱は、中身から決める（効果の箱は開いている。共通の指定と「詳しい設定」は、中に何か書いてあれば開いている）。
+ */
+@Stable
+internal class EffectEditorState {
+    /** 効果を足した・消した・並べ替えたたびに増える（番号がずれるので、番号で覚えた開け閉めを捨てる）。 */
+    var generation by mutableIntStateOf(0)
+        private set
+
+    var commonOpen by mutableStateOf<Boolean?>(null)
+    var commonDetailOpen by mutableStateOf<Boolean?>(null)
+    private val clauseOpen = mutableStateMapOf<Int, Boolean>()
+    private val clauseDetailOpen = mutableStateMapOf<Int, Boolean>()
+
+    fun clauseOpen(index: Int): Boolean? = clauseOpen[index]
+    fun setClauseOpen(index: Int, open: Boolean) {
+        clauseOpen[index] = open
+    }
+
+    fun clauseDetailOpen(index: Int): Boolean? = clauseDetailOpen[index]
+    fun setClauseDetailOpen(index: Int, open: Boolean) {
+        clauseDetailOpen[index] = open
+    }
+
+    fun structureChanged() {
+        clauseOpen.clear()
+        clauseDetailOpen.clear()
+        generation++
+    }
+
+    /** [plan] の場所が見えるように、畳んである箱を開ける。 */
+    fun reveal(plan: JumpPlan) {
+        if (plan.openCommon) commonOpen = true
+        if (plan.openCommonDetail) commonDetailOpen = true
+        plan.openClause?.let { clause ->
+            clauseOpen[clause] = true
+            if (plan.openClauseDetail) clauseDetailOpen[clause] = true
+        }
+    }
+}
+
+/**
  * 効果テキストのエディタ。
  *
- * 上段が効果番号より前に書かれる共通の【場所】【条件】【コスト】【制限】、
- * 下段が ①②… の各効果。各効果は自前の指定と、場合分け（●）を持てる。
- * 追加済みの項目はタップすると編集できる。
+ * 上から、①②… の効果の箱、効果を足すボタン、全ての効果に共通する指定の箱。
+ * 効果の箱は、カードに出る順に 【条件】【コスト】【制限】【効果】 の欄が並び、あまり使わない指定は
+ * 「詳しい設定」に畳んである。追加済みの項目は、行を押すと編集できる。
+ *
+ * - [issues] は確かめで見つかったこと。指している行・欄のすぐ下に出す。
+ * - [clauseLines] は、各効果がカードにどう書かれるか（[clauseLines] 関数の結果）。箱の上に出す。
+ * - [onChange] の2つ目は、消す操作のときの「元に戻す」の知らせの文（消す操作でなければ null）。
  */
 @Composable
-fun EffectEditorSection(
+internal fun EffectEditorSection(
     kind: CardKind,
     effect: EffectText,
     master: MasterData,
     /** 「トークンを特殊召喚する」で選べるトークンのカード。 */
     tokenCards: List<CardDef> = emptyList(),
-    onChange: (EffectText) -> Unit
+    issues: EditorIssues = EditorIssues.None,
+    state: EffectEditorState = remember { EffectEditorState() },
+    clauseLines: Map<Int, String> = emptyMap(),
+    onChange: (EffectText, undoMessage: String?) -> Unit
 ) {
     var conditionSlot by remember { mutableStateOf<EditSlot?>(null) }
     var costSlot by remember { mutableStateOf<EditSlot?>(null) }
@@ -51,125 +115,68 @@ fun EffectEditorSection(
     var actionSlot by remember { mutableStateOf<EditSlot?>(null) }
     var lockSlot by remember { mutableStateOf<EditSlot?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    /** 効果の数や順番が変わる書き換え。番号で覚えた開け閉めを捨てる。 */
+    fun restructure(next: EffectText, undoMessage: String? = null) {
+        state.structureChanged()
+        onChange(next, undoMessage)
+    }
 
-        // ---- 効果番号より前の共通指定 -----------------------------------
-        SectionCard(title = "全ての効果に共通する指定") {
-            Text(
-                "ここに書いた指定は、このカードの全ての効果の発動に必要になります。" +
-                    "追加済みの項目はタップすると編集できます。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            LocationPicker(
-                kind = kind,
-                selected = effect.locations,
-                onChange = { onChange(effect.copy(locations = it)) }
-            )
-
-            ConditionList(
-                conditions = effect.conditions,
-                master = master,
-                onAdd = { conditionSlot = EditSlot() },
-                onEdit = { conditionSlot = EditSlot(itemIndex = it) },
-                onRemove = { index ->
-                    onChange(effect.copy(conditions = effect.conditions.removedAt(index)))
-                }
-            )
-
-            CostList(
-                costs = effect.costs,
-                master = master,
-                onAdd = { costSlot = EditSlot() },
-                onEdit = { costSlot = EditSlot(itemIndex = it) },
-                onRemove = { index ->
-                    onChange(effect.copy(costs = effect.costs.removedAt(index)))
-                }
-            )
-
-            LimitList(
-                limits = effect.limits,
-                master = master,
-                label = "【制限】カード全体の発動回数",
-                cardWide = true,
-                onAdd = { limitSlot = EditSlot() },
-                onEdit = { limitSlot = EditSlot(itemIndex = it) },
-                onRemove = { index ->
-                    onChange(effect.copy(limits = effect.limits.removedAt(index)))
-                }
-            )
-
-            PlayLockList(
-                locks = effect.playLocks,
-                master = master,
-                label = "【制限】発動に付く縛り（効果ではないので無効にされても残る）",
-                onAdd = { lockSlot = EditSlot() },
-                onEdit = { lockSlot = EditSlot(itemIndex = it) },
-                onRemove = { index ->
-                    onChange(effect.copy(playLocks = effect.playLocks.removedAt(index)))
-                }
-            )
-
-            NoResponsePicker(
-                selected = effect.noResponseFrom,
-                label = "【制限】この発動に対して効果を発動できない側"
-            ) { onChange(effect.copy(noResponseFrom = it)) }
-
-            HorizontalDivider()
-            Text(
-                "【発動後】",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Dropdown(
-                label = "",
-                items = AfterActivation.all,
-                selected = effect.afterActivation ?: EffectText.defaultAfterActivation(kind),
-                itemLabel = { it.label }
-            ) { onChange(effect.copy(afterActivation = it)) }
-            Text(
-                if (kind == CardKind.MONSTER)
-                    "発動して解決したあと、このカードをどうするか。指定しない場合はそのまま残ります。"
-                else
-                    "発動して解決したあと、このカードをどうするか。" +
-                        "指定しない場合は「墓地へ送る」になります。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
 
         // ---- 各効果 -----------------------------------------------------
         effect.clauses.forEachIndexed { clauseIndex, clause ->
-            // あとから前に効果を差し込めるようにする。
-            InsertClauseButton(clauseIndex) { onChange(effect.insertClause(clauseIndex)) }
-
-            ClauseEditor(
-                index = clauseIndex,
-                clause = clause,
-                kind = kind,
-                master = master,
-                onChange = { updated ->
-                    onChange(effect.copy(clauses = effect.clauses.replacedAt(clauseIndex, updated)))
-                },
-                onDelete = { onChange(effect.removeClause(clauseIndex)) },
-                slot = { branchIndex, itemIndex -> EditSlot(clauseIndex, branchIndex, itemIndex) },
-                onConditionSlot = { conditionSlot = it },
-                onCostSlot = { costSlot = it },
-                onLimitSlot = { limitSlot = it },
-                onActionSlot = { actionSlot = it },
-                onLockSlot = { lockSlot = it }
-            )
+            key(clauseIndex, state.generation) {
+                val number = EffectNumbers.circled(clauseIndex)
+                ClauseEditor(
+                    index = clauseIndex,
+                    count = effect.clauses.size,
+                    clause = clause,
+                    kind = kind,
+                    master = master,
+                    issues = issues,
+                    state = state,
+                    line = clauseLines[clauseIndex],
+                    onChange = { updated, undo ->
+                        onChange(effect.copy(clauses = effect.clauses.replacedAt(clauseIndex, updated)), undo)
+                    },
+                    onDelete = { restructure(effect.removeClause(clauseIndex), "効果${number}を削除しました。") },
+                    onMove = { to -> restructure(effect.moveClause(clauseIndex, to)) },
+                    onDuplicate = { restructure(effect.duplicateClause(clauseIndex)) },
+                    // あとから前に効果を差し込めるようにする。
+                    onInsertBefore = { restructure(effect.insertClause(clauseIndex)) },
+                    slot = { branchIndex, itemIndex -> EditSlot(clauseIndex, branchIndex, itemIndex) },
+                    onConditionSlot = { conditionSlot = it },
+                    onCostSlot = { costSlot = it },
+                    onLimitSlot = { limitSlot = it },
+                    onActionSlot = { actionSlot = it },
+                    onLockSlot = { lockSlot = it }
+                )
+            }
         }
 
-        OutlinedButton(
-            onClick = { onChange(effect.copy(clauses = effect.clauses + EffectClause())) },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("効果 ${EffectNumbers.circled(effect.clauses.size)} を追加")
+        if (effect.clauses.isEmpty()) {
+            HelpLine("まだ効果がありません。下のボタンで、効果①を作ります。")
         }
+
+        OutlineButton(
+            "効果 ${EffectNumbers.circled(effect.clauses.size)} を追加",
+            Modifier.fillMaxWidth(),
+            icon = Icons.Rounded.Add
+        ) { restructure(effect.copy(clauses = effect.clauses + EffectClause())) }
+
+        // ---- 効果番号より前の共通指定 -----------------------------------
+        CommonEditor(
+            kind = kind,
+            effect = effect,
+            master = master,
+            issues = issues,
+            state = state,
+            onChange = onChange,
+            onConditionSlot = { conditionSlot = it },
+            onCostSlot = { costSlot = it },
+            onLimitSlot = { limitSlot = it },
+            onLockSlot = { lockSlot = it }
+        )
     }
 
     // ---- ダイアログ -------------------------------------------------------
@@ -178,12 +185,13 @@ fun EffectEditorSection(
         ConditionDialog(
             master = master,
             initial = slot.itemIndex?.let { effect.conditionsAt(slot).getOrNull(it) },
+            breadcrumb = breadcrumbOf(slot, "【条件】"),
             onDismiss = { conditionSlot = null },
             onConfirm = { condition ->
                 val before = slot.itemIndex?.let { effect.conditionsAt(slot).getOrNull(it) }
                 // 何も変えずに「決定」したときは、書き方の違いだけでカードを書き換えない。
                 if (before == null || !before.sameMeaningAs(condition)) {
-                    onChange(effect.withConditions(slot) { it.upsert(slot.itemIndex, condition) })
+                    onChange(effect.withConditions(slot) { it.upsert(slot.itemIndex, condition) }, null)
                 }
                 conditionSlot = null
             }
@@ -194,11 +202,12 @@ fun EffectEditorSection(
         CostDialog(
             master = master,
             initial = slot.itemIndex?.let { effect.costsAt(slot).getOrNull(it) },
+            breadcrumb = breadcrumbOf(slot, "【コスト】"),
             onDismiss = { costSlot = null },
             onConfirm = { cost ->
                 val before = slot.itemIndex?.let { effect.costsAt(slot).getOrNull(it) }
                 if (before == null || !before.sameMeaningAs(cost)) {
-                    onChange(effect.withCosts(slot) { it.upsert(slot.itemIndex, cost) })
+                    onChange(effect.withCosts(slot) { it.upsert(slot.itemIndex, cost) }, null)
                 }
                 costSlot = null
             }
@@ -214,7 +223,7 @@ fun EffectEditorSection(
             onDismiss = { limitSlot = null },
             onConfirm = { limit ->
                 val before = slot.itemIndex?.let { effect.limitsAt(slot).getOrNull(it) }
-                if (before != limit) onChange(effect.withLimits(slot) { it.upsert(slot.itemIndex, limit) })
+                if (before != limit) onChange(effect.withLimits(slot) { it.upsert(slot.itemIndex, limit) }, null)
                 limitSlot = null
             }
         )
@@ -227,7 +236,7 @@ fun EffectEditorSection(
             onDismiss = { lockSlot = null },
             onConfirm = { lock ->
                 val before = slot.itemIndex?.let { effect.locksAt(slot).getOrNull(it) }
-                if (before != lock) onChange(effect.withLocks(slot) { it.upsert(slot.itemIndex, lock) })
+                if (before != lock) onChange(effect.withLocks(slot) { it.upsert(slot.itemIndex, lock) }, null)
                 lockSlot = null
             }
         )
@@ -238,16 +247,46 @@ fun EffectEditorSection(
             initial = slot.itemIndex?.let { effect.actionsAt(slot).getOrNull(it) },
             master = master,
             tokenCards = tokenCards,
+            breadcrumb = breadcrumbOf(slot, "【効果】"),
             onDismiss = { actionSlot = null },
             onConfirm = { action ->
                 val before = slot.itemIndex?.let { effect.actionsAt(slot).getOrNull(it) }
                 if (before == null || !before.sameMeaningAs(action)) {
-                    onChange(effect.withActions(slot) { it.upsert(slot.itemIndex, action) })
+                    onChange(effect.withActions(slot) { it.upsert(slot.itemIndex, action) }, null)
                 }
                 actionSlot = null
             }
         )
     }
+}
+
+/** 編集ダイアログの題の上に出す、いまどこを編集しているか（「効果① › 場合分けの2つ目 › 【効果】」）。 */
+private fun breadcrumbOf(slot: EditSlot, part: String): String = listOfNotNull(
+    if (slot.clauseIndex == null) "共通の指定" else "効果" + EffectNumbers.circled(slot.clauseIndex),
+    slot.branchIndex?.let { "場合分けの${it + 1}つ目" },
+    part
+).joinToString(" › ")
+
+/**
+ * 各効果が、カードのテキストにどう書かれるか。効果の番号（0 始まり）→ その効果の行（場合分けの行も含む）。
+ * 処理の無い効果は、テキストに出ないので入らない。手直しした文ではなく、いまの効果データから組み立てた文を見る。
+ */
+internal fun clauseLines(card: CardDef, master: MasterData): Map<Int, String> {
+    val effect = card.effect ?: return emptyMap()
+    val heads = effect.clauses.indices.associateBy { EffectTextRenderer.circledNumber(it) + "：" }
+    val lines = HashMap<Int, StringBuilder>()
+    var current: Int? = null
+    EffectTextRenderer.renderGenerated(card, master).lines().forEach { line ->
+        val head = heads.entries.firstOrNull { line.startsWith(it.key) }
+        if (head != null) {
+            current = head.value
+            lines[head.value] = StringBuilder(line)
+        } else {
+            // 番号の付かない行は、直前の効果の続き（場合分け）。効果より前の行（共通の指定）は入れない。
+            current?.let { lines[it]?.append('\n')?.append(line) }
+        }
+    }
+    return lines.mapValues { it.value.toString() }
 }
 
 // ---------------------------------------------------------------------------
@@ -280,7 +319,7 @@ internal fun counterKindAtOpen(initial: Any?, master: MasterData): String? = whe
 private fun <T> List<T>.removedAt(index: Int): List<T> =
     toMutableList().also { it.removeAt(index) }
 
-// 効果の差し込み・削除と、処理の削除は model/EffectEdits.kt の関数を使う
+// 効果の差し込み・削除・並べ替え・複製と、処理の削除・並べ替え・複製は model/EffectEdits.kt の関数を使う
 // （【制限】の効果番号や「任意」「一体」の番号の付け替えを、テストのある1か所にまとめるため）。
 
 /** 任意にする処理の番号を入れ替える。 */
@@ -379,14 +418,45 @@ private fun <T> List<T>.replacedAt(index: Int, block: (T) -> T): List<T> =
 // 効果1つ分のエディタ
 // ---------------------------------------------------------------------------
 
+/** 発動タイプの短い名前（チップに出す）。「任意（発動するか選べる）」→「任意」。 */
+private fun ActivationMode.shortLabel(): String = label.substringBefore("（")
+
+/** 発動タイプの説明（選んだものだけ、チップの下に出す）。「任意（発動するか選べる）」→「発動するか選べる」。 */
+private fun ActivationMode.explanation(): String = label.substringAfter("（", "").removeSuffix("）")
+
+/** この効果に、「詳しい設定」に畳んである指定が何か書いてあるか。 */
+private fun EffectClause.hasDetail(): Boolean =
+    locations.isNotEmpty() || quick || playLocks.isNotEmpty() || noResponseFrom != null ||
+        afterActivation != null || branches.isNotEmpty()
+
+/** 畳んだ「詳しい設定」に添える、いまの中身。 */
+private fun EffectClause.detailSummary(): String {
+    val set = listOfNotNull(
+        "場所".takeIf { locations.isNotEmpty() },
+        "誘発即時".takeIf { quick },
+        "縛り${playLocks.size}".takeIf { playLocks.isNotEmpty() },
+        "割り込めない側".takeIf { noResponseFrom != null },
+        "発動後".takeIf { afterActivation != null },
+        "場合分け${branches.size}".takeIf { branches.isNotEmpty() }
+    )
+    return if (set.isNotEmpty()) set.joinToString("・") else "場所・誘発即時・縛り・発動後・場合分け"
+}
+
 @Composable
 private fun ClauseEditor(
     index: Int,
+    count: Int,
     clause: EffectClause,
     kind: CardKind,
     master: MasterData,
-    onChange: (EffectClause) -> Unit,
+    issues: EditorIssues,
+    state: EffectEditorState,
+    line: String?,
+    onChange: (EffectClause, undoMessage: String?) -> Unit,
     onDelete: () -> Unit,
+    onMove: (to: Int) -> Unit,
+    onDuplicate: () -> Unit,
+    onInsertBefore: () -> Unit,
     slot: (branchIndex: Int?, itemIndex: Int?) -> EditSlot,
     onConditionSlot: (EditSlot) -> Unit,
     onCostSlot: (EditSlot) -> Unit,
@@ -394,245 +464,570 @@ private fun ClauseEditor(
     onActionSlot: (EditSlot) -> Unit,
     onLockSlot: (EditSlot) -> Unit
 ) {
+    val number = EffectNumbers.circled(index)
+    val open = state.clauseOpen(index) ?: true
+    val all = issues.inClause(index)
+    fun at(part: EffectPart?, item: Int? = null, branch: Int? = null) =
+        issues.at(IssueTarget.Clause(index, part, item, branch))
+
+    fun anchorOf(part: EffectPart?, item: Int? = null, branch: Int? = null) =
+        anchorKeys(IssueTarget.Clause(index, part, item, branch)).first()
+
     SectionCard(
-        title = "効果 ${EffectNumbers.circled(index)}",
+        title = "効果 $number",
+        modifier = Modifier.editorAnchor(anchorOf(null)),
+        // 畳んだ箱は、カードに出る文を2行まで見せる。
+        subtitle = if (open) null else line ?: "（まだ【効果】がありません）",
         trailing = {
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "この効果を削除",
-                    tint = MaterialTheme.colorScheme.error
+            // 畳んであっても、中に確かめの問題があると分かるように。
+            if (!open) EditorIssues.worst(all)?.let { IssueMark(it, all.size) }
+            RowMenu(
+                listOf(
+                    MenuAction("上へ移動", Icons.Rounded.ArrowUpward, enabled = index > 0) { onMove(index - 1) },
+                    MenuAction("下へ移動", Icons.Rounded.ArrowDownward, enabled = index < count - 1) { onMove(index + 1) },
+                    MenuAction("複製する", Icons.Rounded.ContentCopy) { onDuplicate() },
+                    MenuAction("この上に効果を追加", Icons.Rounded.Add) { onInsertBefore() },
+                    MenuAction("削除する", Icons.Rounded.Delete, danger = true) { onDelete() }
+                ),
+                description = "効果${number}の操作"
+            )
+        },
+        collapsible = true,
+        expanded = open,
+        onExpandedChange = { state.setClauseOpen(index, it) }
+    ) {
+        // ---- カードに出る文 ----
+        if (line != null) {
+            EffectTextView(
+                line,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(Surface2)
+                    .padding(Space.md)
+            )
+        }
+        // 効果そのものの問題（処理が無い、など）。置き場所の無い問題（もう無い行を指すものなど）も、ここに出す。
+        IssueNotes(at(null) + all.filterNot { clause.hasPlaceFor(it.target as IssueTarget.Clause) })
+
+        // ---- 発動タイプ ----
+        Column(
+            Modifier.editorAnchor(anchorOf(EffectPart.MODE)),
+            verticalArrangement = Arrangement.spacedBy(Space.xs)
+        ) {
+            ChoiceChipRow(
+                items = ActivationMode.all,
+                selected = clause.mode,
+                itemLabel = { it.shortLabel() },
+                label = "発動タイプ"
+            ) { onChange(clause.copy(mode = it), null) }
+            HelpLine(clause.mode.explanation() + modeHint(clause.mode))
+            IssueNotes(at(EffectPart.MODE))
+        }
+
+        // ---- 【条件】 ----
+        Slot(
+            tag = "【条件】",
+            addLabel = "条件を追加",
+            anchor = anchorOf(EffectPart.CONDITION),
+            notes = at(EffectPart.CONDITION),
+            empty = clause.conditions.isEmpty(),
+            onAdd = { onConditionSlot(slot(null, null)) }
+        ) {
+            clause.conditions.forEachIndexed { i, condition ->
+                ItemRow(
+                    text = EffectTextRenderer.conditionToText(condition, master),
+                    anchor = anchorOf(EffectPart.CONDITION, i),
+                    notes = at(EffectPart.CONDITION, i),
+                    onEdit = { onConditionSlot(slot(null, i)) },
+                    onRemove = {
+                        onChange(clause.copy(conditions = clause.conditions.removedAt(i)), "効果${number}の【条件】を1つ削除しました。")
+                    }
                 )
             }
         }
-    ) {
-        Dropdown(
-            label = "発動タイプ",
-            items = ActivationMode.all,
-            selected = clause.mode,
-            itemLabel = { it.label }
-        ) { onChange(clause.copy(mode = it)) }
-        Text(
-            "「発動時」はこのカード自体を発動したときにだけ処理されます。" +
-                "「永続」は発動せず、このカードが【場所】にある限り適用されます。\n" +
-                "【条件】に「〜した場合」を入れると、その出来事で発動する効果になり、" +
-                "カードには【任意】【強制】と表示されます。" +
-                "「強制」は誘発即時効果と同じ扱いになり、相手ターンでも発動します。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
-                checked = clause.quick,
-                onCheckedChange = { onChange(clause.copy(quick = it)) }
-            )
-            Text("誘発即時（相手のターンや、相手の行動への割り込みでも発動できる）")
-        }
-        Text(
-            "罠カードは、チェックを入れなくても割り込めます。" +
-                "【条件】に「〜した場合」を書いた効果は、チェックが無くても" +
-                "その出来事が起きた瞬間に発動します（手札誘発はこの形です）。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        LocationPicker(
-            kind = kind,
-            selected = clause.locations,
-            label = "この効果だけの【場所】",
-            onChange = { onChange(clause.copy(locations = it)) }
-        )
-
-        ConditionList(
-            conditions = clause.conditions,
-            master = master,
-            label = "この効果だけの【条件】",
-            onAdd = { onConditionSlot(slot(null, null)) },
-            onEdit = { onConditionSlot(slot(null, it)) },
-            onRemove = { onChange(clause.copy(conditions = clause.conditions.removedAt(it))) }
-        )
-
-        CostList(
-            costs = clause.costs,
-            master = master,
-            label = "この効果だけの【コスト】",
-            onAdd = { onCostSlot(slot(null, null)) },
-            onEdit = { onCostSlot(slot(null, it)) },
-            onRemove = { onChange(clause.copy(costs = clause.costs.removedAt(it))) }
-        )
-
-        LimitList(
-            limits = clause.limits,
-            master = master,
-            label = "この効果だけの【制限】",
-            cardWide = false,
-            onAdd = { onLimitSlot(slot(null, null)) },
-            onEdit = { onLimitSlot(slot(null, it)) },
-            onRemove = { onChange(clause.copy(limits = clause.limits.removedAt(it))) }
-        )
-
-        PlayLockList(
-            locks = clause.playLocks,
-            master = master,
-            label = "この効果だけの【制限】発動に付く縛り",
-            onAdd = { onLockSlot(slot(null, null)) },
-            onEdit = { onLockSlot(slot(null, it)) },
-            onRemove = { onChange(clause.copy(playLocks = clause.playLocks.removedAt(it))) }
-        )
-
-        NoResponsePicker(
-            selected = clause.noResponseFrom,
-            label = "この効果だけの【制限】この発動に対して効果を発動できない側"
-        ) { onChange(clause.copy(noResponseFrom = it)) }
-
-        Text(
-            "この効果だけの【発動後】",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Dropdown(
-            label = "",
-            items = AfterActivation.all,
-            selected = clause.afterActivation,
-            itemLabel = { it.label },
-            placeholder = "カード共通の指定に従う"
-        ) { onChange(clause.copy(afterActivation = it)) }
-        if (clause.afterActivation != null) {
-            TextButton(onClick = { onChange(clause.copy(afterActivation = null)) }) {
-                Text("指定を解除")
+        // ---- 【コスト】 ----
+        Slot(
+            tag = "【コスト】",
+            addLabel = "コストを追加",
+            anchor = anchorOf(EffectPart.COST),
+            notes = at(EffectPart.COST),
+            empty = clause.costs.isEmpty(),
+            onAdd = { onCostSlot(slot(null, null)) }
+        ) {
+            clause.costs.forEachIndexed { i, cost ->
+                ItemRow(
+                    text = EffectTextRenderer.costToText(cost, master),
+                    anchor = anchorOf(EffectPart.COST, i),
+                    notes = at(EffectPart.COST, i),
+                    onEdit = { onCostSlot(slot(null, i)) },
+                    onRemove = {
+                        onChange(clause.copy(costs = clause.costs.removedAt(i)), "効果${number}の【コスト】を1つ削除しました。")
+                    }
+                )
             }
         }
 
-        HorizontalDivider()
-        ActionList(
+        // ---- 【制限】発動回数 ----
+        Slot(
+            tag = "【制限】",
+            addLabel = "回数制限を追加",
+            anchor = anchorOf(EffectPart.LIMIT),
+            notes = at(EffectPart.LIMIT),
+            empty = clause.limits.isEmpty(),
+            onAdd = { onLimitSlot(slot(null, null)) }
+        ) {
+            clause.limits.forEachIndexed { i, limit ->
+                ItemRow(
+                    text = EffectTextRenderer.limitToText(limit, master, cardWide = false),
+                    anchor = anchorOf(EffectPart.LIMIT, i),
+                    notes = at(EffectPart.LIMIT, i),
+                    onEdit = { onLimitSlot(slot(null, i)) },
+                    onRemove = {
+                        onChange(clause.copy(limits = clause.limits.removedAt(i)), "効果${number}の回数制限を1つ削除しました。")
+                    }
+                )
+            }
+        }
+
+        // ---- 【効果】 ----
+        StepSlot(
+            tag = "【効果】",
+            anchor = anchorOf(EffectPart.STEP),
+            notes = at(EffectPart.STEP),
             actions = clause.actions,
             optionalSteps = clause.optionalSteps,
             linkedSteps = clause.linkedSteps,
             master = master,
-            label = "【効果】",
+            rowAnchor = { anchorOf(EffectPart.STEP, it) },
+            rowNotes = { at(EffectPart.STEP, it) },
             onAdd = { onActionSlot(slot(null, null)) },
             onEdit = { onActionSlot(slot(null, it)) },
-            onRemove = { onChange(clause.removeStep(it)) },
-            onToggleOptional = {
-                onChange(clause.copy(optionalSteps = clause.optionalSteps.toggled(it)))
-            },
-            onToggleLinked = {
-                onChange(clause.copy(linkedSteps = clause.linkedSteps.toggled(it)))
-            }
+            onRemove = { onChange(clause.removeStep(it), "効果${number}の処理を1つ削除しました。") },
+            onMove = { from, to -> onChange(clause.moveStep(from, to), null) },
+            onDuplicate = { onChange(clause.duplicateStep(it), null) },
+            onToggleOptional = { onChange(clause.copy(optionalSteps = clause.optionalSteps.toggled(it)), null) },
+            onToggleLinked = { onChange(clause.copy(linkedSteps = clause.linkedSteps.toggled(it)), null) }
         )
 
-        // ---- 場合分け ---------------------------------------------------
-        HorizontalDivider()
+        // ---- 詳しい設定 ----
+        val hadDetail = remember { clause.hasDetail() }
+        val detailOpen = state.clauseDetailOpen(index) ?: hadDetail
+        val detailIssues = issues.inClauseDetail(index)
+        Fold(
+            title = "詳しい設定",
+            open = detailOpen,
+            onToggle = { state.setClauseDetailOpen(index, !detailOpen) },
+            summary = clause.detailSummary(),
+            mark = if (detailOpen) null else EditorIssues.worst(detailIssues)
+        ) {
+            LocationPicker(
+                selected = clause.locations,
+                label = "この効果だけの【場所】",
+                emptyHint = "選ばなければ、共通の指定（無ければ「フィールド」）に従います。",
+                modifier = Modifier.editorAnchor(anchorOf(EffectPart.LOCATION)),
+                notes = at(EffectPart.LOCATION),
+                onChange = { onChange(clause.copy(locations = it), null) }
+            )
+
+            Column(Modifier.editorAnchor(anchorOf(EffectPart.QUICK)), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                LabeledCheckbox(
+                    "誘発即時にする",
+                    clause.quick,
+                    supporting = "相手のターンや、相手の行動への割り込みでも発動できます。" +
+                        "罠カードと、【条件】に「〜した場合」を書いた効果は、チェックが無くても割り込めます。"
+                ) { onChange(clause.copy(quick = it), null) }
+                IssueNotes(at(EffectPart.QUICK))
+            }
+
+            Slot(
+                tag = "【制限】発動するターンの縛り",
+                addLabel = "縛りを追加",
+                anchor = anchorOf(EffectPart.PLAY_LOCK),
+                notes = at(EffectPart.PLAY_LOCK),
+                empty = clause.playLocks.isEmpty(),
+                small = true,
+                onAdd = { onLockSlot(slot(null, null)) }
+            ) {
+                clause.playLocks.forEachIndexed { i, lock ->
+                    ItemRow(
+                        text = EffectTextRenderer.playLockToText(lock, master),
+                        anchor = anchorOf(EffectPart.PLAY_LOCK, i),
+                        notes = at(EffectPart.PLAY_LOCK, i),
+                        onEdit = { onLockSlot(slot(null, i)) },
+                        onRemove = {
+                            onChange(clause.copy(playLocks = clause.playLocks.removedAt(i)), "効果${number}の縛りを1つ削除しました。")
+                        }
+                    )
+                }
+            }
+
+            NoResponsePicker(
+                selected = clause.noResponseFrom,
+                label = "【制限】この発動に割り込めない側",
+                modifier = Modifier.editorAnchor(anchorOf(EffectPart.NO_RESPONSE)),
+                notes = at(EffectPart.NO_RESPONSE)
+            ) { onChange(clause.copy(noResponseFrom = it), null) }
+
+            Column(
+                Modifier.editorAnchor(anchorOf(EffectPart.AFTER_ACTIVATION)),
+                verticalArrangement = Arrangement.spacedBy(Space.xs)
+            ) {
+                // 先頭の「共通の指定に従う」は、この効果だけの指定を外す。
+                val choices: List<AfterActivation?> = listOf<AfterActivation?>(null) + AfterActivation.all
+                Dropdown(
+                    label = "この効果だけの【発動後】",
+                    items = choices,
+                    selected = clause.afterActivation,
+                    itemLabel = { it?.label ?: FOLLOW_COMMON_LABEL },
+                    placeholder = FOLLOW_COMMON_LABEL
+                ) { onChange(clause.copy(afterActivation = it), null) }
+                IssueNotes(at(EffectPart.AFTER_ACTIVATION))
+            }
+
+            // ---- 場合分け ----
+            BranchEditor(
+                index = index,
+                clause = clause,
+                master = master,
+                issues = issues,
+                onChange = onChange,
+                slot = slot,
+                onConditionSlot = onConditionSlot,
+                onActionSlot = onActionSlot
+            )
+        }
+    }
+}
+
+private const val FOLLOW_COMMON_LABEL = "共通の指定に従う"
+
+/** 発動タイプの説明に添える、ひとこと。 */
+private fun modeHint(mode: ActivationMode): String = when (mode) {
+    ActivationMode.OPTIONAL, ActivationMode.MANDATORY ->
+        "。【条件】に「〜した場合」を入れると、その出来事で発動する効果になります。"
+
+    ActivationMode.ON_ACTIVATION, ActivationMode.CONTINUOUS -> "。"
+}
+
+/** 場合分け（●）の欄。「詳しい設定」の中に出す。 */
+@Composable
+private fun BranchEditor(
+    index: Int,
+    clause: EffectClause,
+    master: MasterData,
+    issues: EditorIssues,
+    onChange: (EffectClause, undoMessage: String?) -> Unit,
+    slot: (branchIndex: Int?, itemIndex: Int?) -> EditSlot,
+    onConditionSlot: (EditSlot) -> Unit,
+    onActionSlot: (EditSlot) -> Unit
+) {
+    val number = EffectNumbers.circled(index)
+    fun at(part: EffectPart?, item: Int? = null, branch: Int? = null) =
+        issues.at(IssueTarget.Clause(index, part, item, branch))
+
+    fun anchorOf(part: EffectPart?, item: Int? = null, branch: Int? = null) =
+        anchorKeys(IssueTarget.Clause(index, part, item, branch)).first()
+
+    fun updateBranch(branchIndex: Int, undo: String? = null, block: (EffectBranch) -> EffectBranch) =
+        onChange(clause.copy(branches = clause.branches.replacedAt(branchIndex, block)), undo)
+
+    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
         Text(
             "場合分け（●）",
-            style = MaterialTheme.typography.labelMedium,
-            color = Gold,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.labelLarge,
+            color = GoldBright,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.semantics { heading() }
         )
-        Text(
-            "条件ごとに違う処理をしたいときに使います。" +
-                "「送られた場所によって」のような効果が作れます。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        HelpLine("条件ごとに違う処理をしたいときに使います。「送られた場所によって」のような効果が作れます。")
 
         if (clause.branches.isNotEmpty()) {
-            Dropdown(
-                label = "当てはまるものの扱い",
-                items = BranchMode.all,
-                selected = clause.branchMode,
-                itemLabel = { it.label }
-            ) { onChange(clause.copy(branchMode = it)) }
+            ChoiceField("当てはまるものの扱い", BranchMode.all, clause.branchMode, { it.label }) {
+                onChange(clause.copy(branchMode = it), null)
+            }
         }
 
         clause.branches.forEachIndexed { branchIndex, branch ->
-            Surface(
-                color = Surface2,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .editorAnchor(anchorOf(EffectPart.BRANCH, branchIndex))
+                    .clip(MaterialTheme.shapes.small)
+                    .background(Ink)
+                    .padding(start = Space.md, end = Space.xs, bottom = Space.md),
+                verticalArrangement = Arrangement.spacedBy(Space.sm)
             ) {
-                Column(
-                    Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "● ${branchIndex + 1}つ目",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Gold,
-                            modifier = Modifier.weight(1f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "● ${branchIndex + 1}つ目",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = GoldBright,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = {
+                        onChange(
+                            clause.copy(branches = clause.branches.removedAt(branchIndex)),
+                            "効果${number}の場合分けを1つ削除しました。"
                         )
-                        IconButton(onClick = {
-                            onChange(clause.copy(branches = clause.branches.removedAt(branchIndex)))
-                        }) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = "この場合分けを削除",
-                                tint = MaterialTheme.colorScheme.error
+                    }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "この場合分けを削除", tint = OnSurfaceVariant)
+                    }
+                }
+                Column(Modifier.padding(end = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    IssueNotes(at(EffectPart.BRANCH, branchIndex))
+
+                    Slot(
+                        tag = "この場合の【条件】",
+                        addLabel = "条件を追加",
+                        anchor = null,
+                        notes = emptyList(),
+                        empty = branch.conditions.isEmpty(),
+                        small = true,
+                        onAdd = { onConditionSlot(slot(branchIndex, null)) }
+                    ) {
+                        branch.conditions.forEachIndexed { i, condition ->
+                            ItemRow(
+                                text = EffectTextRenderer.conditionToText(condition, master),
+                                anchor = anchorOf(EffectPart.CONDITION, i, branchIndex),
+                                notes = at(EffectPart.CONDITION, i, branchIndex),
+                                onEdit = { onConditionSlot(slot(branchIndex, i)) },
+                                onRemove = {
+                                    updateBranch(branchIndex, "場合分けの【条件】を1つ削除しました。") {
+                                        it.copy(conditions = it.conditions.removedAt(i))
+                                    }
+                                }
                             )
                         }
                     }
 
-                    ConditionList(
-                        conditions = branch.conditions,
-                        master = master,
-                        label = "この場合の【条件】",
-                        onAdd = { onConditionSlot(slot(branchIndex, null)) },
-                        onEdit = { onConditionSlot(slot(branchIndex, it)) },
-                        onRemove = { conditionIndex ->
-                            onChange(
-                                clause.copy(
-                                    branches = clause.branches.replacedAt(branchIndex) {
-                                        it.copy(conditions = it.conditions.removedAt(conditionIndex))
-                                    }
-                                )
-                            )
-                        }
-                    )
-
-                    ActionList(
+                    StepSlot(
+                        tag = "この場合の【効果】",
+                        anchor = null,
+                        notes = emptyList(),
+                        small = true,
                         actions = branch.actions,
                         optionalSteps = branch.optionalSteps,
                         linkedSteps = branch.linkedSteps,
                         master = master,
-                        label = "この場合の【効果】",
+                        rowAnchor = { anchorOf(EffectPart.STEP, it, branchIndex) },
+                        rowNotes = { at(EffectPart.STEP, it, branchIndex) },
                         onAdd = { onActionSlot(slot(branchIndex, null)) },
                         onEdit = { onActionSlot(slot(branchIndex, it)) },
-                        onRemove = { actionIndex ->
-                            onChange(
-                                clause.copy(
-                                    branches = clause.branches.replacedAt(branchIndex) {
-                                        it.removeStep(actionIndex)
-                                    }
-                                )
-                            )
+                        onRemove = { i -> updateBranch(branchIndex, "場合分けの処理を1つ削除しました。") { it.removeStep(i) } },
+                        onMove = { from, to -> updateBranch(branchIndex) { it.moveStep(from, to) } },
+                        onDuplicate = { i -> updateBranch(branchIndex) { it.duplicateStep(i) } },
+                        onToggleOptional = { i ->
+                            updateBranch(branchIndex) { it.copy(optionalSteps = it.optionalSteps.toggled(i)) }
                         },
-                        onToggleOptional = { actionIndex ->
-                            onChange(
-                                clause.copy(
-                                    branches = clause.branches.replacedAt(branchIndex) {
-                                        it.copy(optionalSteps = it.optionalSteps.toggled(actionIndex))
-                                    }
-                                )
-                            )
-                        },
-                        onToggleLinked = { actionIndex ->
-                            onChange(
-                                clause.copy(
-                                    branches = clause.branches.replacedAt(branchIndex) {
-                                        it.copy(linkedSteps = it.linkedSteps.toggled(actionIndex))
-                                    }
-                                )
-                            )
+                        onToggleLinked = { i ->
+                            updateBranch(branchIndex) { it.copy(linkedSteps = it.linkedSteps.toggled(i)) }
                         }
                     )
                 }
             }
         }
 
-        Chip("＋ 場合分けを追加") {
-            onChange(clause.copy(branches = clause.branches + EffectBranch()))
+        ActionChip("場合分けを追加") {
+            onChange(clause.copy(branches = clause.branches + EffectBranch()), null)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 全ての効果に共通する指定
+// ---------------------------------------------------------------------------
+
+/** 共通の指定に、何か書いてあるか。 */
+private fun EffectText.hasCommon(): Boolean =
+    locations.isNotEmpty() || conditions.isNotEmpty() || costs.isNotEmpty() || limits.isNotEmpty() ||
+        playLocks.isNotEmpty() || noResponseFrom != null || afterActivation != null
+
+/** 共通の指定の「詳しい設定」に、何か書いてあるか。 */
+private fun EffectText.hasCommonDetail(): Boolean =
+    playLocks.isNotEmpty() || noResponseFrom != null || afterActivation != null
+
+/** 畳んだ共通の指定に添える、いまの中身。 */
+private fun EffectText.commonSummary(): String {
+    val set = listOfNotNull(
+        "【場所】".takeIf { locations.isNotEmpty() },
+        "【条件】${conditions.size}".takeIf { conditions.isNotEmpty() },
+        "【コスト】${costs.size}".takeIf { costs.isNotEmpty() },
+        "【制限】${limits.size + playLocks.size + if (noResponseFrom != null) 1 else 0}".takeIf {
+            limits.isNotEmpty() || playLocks.isNotEmpty() || noResponseFrom != null
+        },
+        "【発動後】".takeIf { afterActivation != null }
+    )
+    return if (set.isEmpty()) "指定なし" else set.joinToString(" ") + " を指定"
+}
+
+@Composable
+private fun CommonEditor(
+    kind: CardKind,
+    effect: EffectText,
+    master: MasterData,
+    issues: EditorIssues,
+    state: EffectEditorState,
+    onChange: (EffectText, undoMessage: String?) -> Unit,
+    onConditionSlot: (EditSlot) -> Unit,
+    onCostSlot: (EditSlot) -> Unit,
+    onLimitSlot: (EditSlot) -> Unit,
+    onLockSlot: (EditSlot) -> Unit
+) {
+    val hadCommon = remember { effect.hasCommon() }
+    val open = state.commonOpen ?: hadCommon
+    val all = issues.inCommon()
+    fun at(part: EffectPart, item: Int? = null) = issues.at(IssueTarget.Common(part, item))
+    fun anchorOf(part: EffectPart, item: Int? = null) = anchorKeys(IssueTarget.Common(part, item)).first()
+
+    SectionCard(
+        title = "全ての効果に共通する指定",
+        modifier = Modifier.editorAnchor("common"),
+        subtitle = if (open) null else effect.commonSummary(),
+        trailing = { if (!open) EditorIssues.worst(all)?.let { IssueMark(it, all.size) } },
+        collapsible = true,
+        expanded = open,
+        onExpandedChange = { state.commonOpen = it }
+    ) {
+        HelpLine("ここに書いた指定は、このカードの全ての効果の発動に必要になります。")
+        // 置き場所の無い問題（もう無い行を指すものなど）は、ここにまとめて出す。
+        IssueNotes(all.filterNot { effect.hasPlaceFor(it.target as IssueTarget.Common) })
+
+        LocationPicker(
+            selected = effect.locations,
+            label = "【場所】発動できる場所",
+            emptyHint = "未指定のときは「フィールドで発動」になります。",
+            modifier = Modifier.editorAnchor(anchorOf(EffectPart.LOCATION)),
+            notes = at(EffectPart.LOCATION),
+            onChange = { onChange(effect.copy(locations = it), null) }
+        )
+
+        Slot(
+            tag = "【条件】",
+            addLabel = "条件を追加",
+            anchor = anchorOf(EffectPart.CONDITION),
+            notes = at(EffectPart.CONDITION),
+            empty = effect.conditions.isEmpty(),
+            onAdd = { onConditionSlot(EditSlot()) }
+        ) {
+            effect.conditions.forEachIndexed { i, condition ->
+                ItemRow(
+                    text = EffectTextRenderer.conditionToText(condition, master),
+                    anchor = anchorOf(EffectPart.CONDITION, i),
+                    notes = at(EffectPart.CONDITION, i),
+                    onEdit = { onConditionSlot(EditSlot(itemIndex = i)) },
+                    onRemove = {
+                        onChange(effect.copy(conditions = effect.conditions.removedAt(i)), "共通の【条件】を1つ削除しました。")
+                    }
+                )
+            }
+        }
+
+        Slot(
+            tag = "【コスト】",
+            addLabel = "コストを追加",
+            anchor = anchorOf(EffectPart.COST),
+            notes = at(EffectPart.COST),
+            empty = effect.costs.isEmpty(),
+            onAdd = { onCostSlot(EditSlot()) }
+        ) {
+            effect.costs.forEachIndexed { i, cost ->
+                ItemRow(
+                    text = EffectTextRenderer.costToText(cost, master),
+                    anchor = anchorOf(EffectPart.COST, i),
+                    notes = at(EffectPart.COST, i),
+                    onEdit = { onCostSlot(EditSlot(itemIndex = i)) },
+                    onRemove = {
+                        onChange(effect.copy(costs = effect.costs.removedAt(i)), "共通の【コスト】を1つ削除しました。")
+                    }
+                )
+            }
+        }
+
+        Slot(
+            tag = "【制限】カード全体の発動回数",
+            addLabel = "回数制限を追加",
+            anchor = anchorOf(EffectPart.LIMIT),
+            notes = at(EffectPart.LIMIT),
+            empty = effect.limits.isEmpty(),
+            onAdd = { onLimitSlot(EditSlot()) }
+        ) {
+            effect.limits.forEachIndexed { i, limit ->
+                ItemRow(
+                    text = EffectTextRenderer.limitToText(limit, master, cardWide = true),
+                    anchor = anchorOf(EffectPart.LIMIT, i),
+                    notes = at(EffectPart.LIMIT, i),
+                    onEdit = { onLimitSlot(EditSlot(itemIndex = i)) },
+                    onRemove = {
+                        onChange(effect.copy(limits = effect.limits.removedAt(i)), "共通の回数制限を1つ削除しました。")
+                    }
+                )
+            }
+        }
+
+        val hadDetail = remember { effect.hasCommonDetail() }
+        val detailOpen = state.commonDetailOpen ?: hadDetail
+        Fold(
+            title = "詳しい設定",
+            open = detailOpen,
+            onToggle = { state.commonDetailOpen = !detailOpen },
+            summary = listOfNotNull(
+                "縛り${effect.playLocks.size}".takeIf { effect.playLocks.isNotEmpty() },
+                "割り込めない側".takeIf { effect.noResponseFrom != null },
+                "発動後".takeIf { effect.afterActivation != null }
+            ).ifEmpty { listOf("縛り・割り込めない側・発動後") }.joinToString("・"),
+            mark = if (detailOpen) null else EditorIssues.worst(issues.inCommonDetail())
+        ) {
+            Slot(
+                tag = "【制限】発動するターンの縛り",
+                addLabel = "縛りを追加",
+                anchor = anchorOf(EffectPart.PLAY_LOCK),
+                notes = at(EffectPart.PLAY_LOCK),
+                empty = effect.playLocks.isEmpty(),
+                small = true,
+                onAdd = { onLockSlot(EditSlot()) }
+            ) {
+                effect.playLocks.forEachIndexed { i, lock ->
+                    ItemRow(
+                        text = EffectTextRenderer.playLockToText(lock, master),
+                        anchor = anchorOf(EffectPart.PLAY_LOCK, i),
+                        notes = at(EffectPart.PLAY_LOCK, i),
+                        onEdit = { onLockSlot(EditSlot(itemIndex = i)) },
+                        onRemove = {
+                            onChange(effect.copy(playLocks = effect.playLocks.removedAt(i)), "共通の縛りを1つ削除しました。")
+                        }
+                    )
+                }
+            }
+            HelpLine("縛りは効果ではなく発動そのものに付くので、効果を無効にされても残ります。")
+
+            NoResponsePicker(
+                selected = effect.noResponseFrom,
+                label = "【制限】この発動に割り込めない側",
+                modifier = Modifier.editorAnchor(anchorOf(EffectPart.NO_RESPONSE)),
+                notes = at(EffectPart.NO_RESPONSE)
+            ) { onChange(effect.copy(noResponseFrom = it), null) }
+
+            Column(
+                Modifier.editorAnchor(anchorOf(EffectPart.AFTER_ACTIVATION)),
+                verticalArrangement = Arrangement.spacedBy(Space.xs)
+            ) {
+                Dropdown(
+                    label = "【発動後】",
+                    items = AfterActivation.all,
+                    selected = effect.afterActivation ?: EffectText.defaultAfterActivation(kind),
+                    itemLabel = { it.label }
+                ) { onChange(effect.copy(afterActivation = it), null) }
+                HelpLine(
+                    if (kind == CardKind.MONSTER)
+                        "発動して解決したあと、このカードをどうするか。指定しない場合はそのまま残ります。"
+                    else
+                        "発動して解決したあと、このカードをどうするか。指定しない場合は「墓地へ送る」になります。"
+                )
+                IssueNotes(at(EffectPart.AFTER_ACTIVATION))
+            }
         }
     }
 }
@@ -641,239 +1036,239 @@ private fun ClauseEditor(
 // 一覧の部品
 // ---------------------------------------------------------------------------
 
+/**
+ * 【条件】【コスト】…の欄。見出しの右に追加のボタン、下に項目の行が並ぶ。空なら「なし」と出す。
+ * [small] は「詳しい設定」や場合分けの中の欄（見出しを少し控えめにする）。
+ */
+@Composable
+private fun Slot(
+    tag: String,
+    addLabel: String,
+    anchor: String?,
+    notes: List<CardIssue>,
+    empty: Boolean,
+    small: Boolean = false,
+    tagColor: Color = AccentBright,
+    onAdd: () -> Unit,
+    rows: @Composable ColumnScope.() -> Unit
+) {
+    Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // 見出しが長いとき（「【制限】カード全体の発動回数」）や文字が大きいときは、見出しのほうを折り返す
+            // （追加のチップは、いつも全部見えて押せるように幅を譲らない）。
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tag,
+                    style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                    color = tagColor,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() }
+                )
+                if (empty) Text("なし", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
+            }
+            Spacer(Modifier.width(Space.sm))
+            ActionChip(addLabel, onClick = onAdd)
+        }
+        rows()
+        IssueNotes(notes)
+    }
+}
+
+/** 欄の中の1行（条件・コスト・制限・縛り）。行を押すと編集、右の ✕ で消す。確かめの注意は行のすぐ下に出す。 */
+@Composable
+private fun ItemRow(
+    text: String,
+    anchor: String?,
+    notes: List<CardIssue>,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
+                .background(Surface2)
+                .clickable(role = Role.Button, onClickLabel = "編集", onClick = onEdit)
+                .padding(start = Space.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = OnSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = Space.md)
+            )
+            IconButton(onClick = onRemove) {
+                Icon(Icons.Rounded.Close, contentDescription = "削除", tint = OnSurfaceVariant)
+            }
+        }
+        IssueNotes(notes)
+    }
+}
+
+/**
+ * 処理の行に出す文。カードのテキストと同じ言い方で、まとまりの最後の処理に「ことができる」を付ける。
+ * （「前の処理と一体」は、行の下のチップが示す。）
+ */
+internal fun stepRowTexts(
+    actions: List<Action>,
+    optionalSteps: List<Int>,
+    linkedSteps: List<Int>,
+    master: MasterData
+): List<String> {
+    val units = stepUnits(actions.size, optionalSteps, linkedSteps)
+    return actions.mapIndexed { index, action ->
+        val unit = units.firstOrNull { index in it.indices }
+        val tail =
+            if (unit != null && unit.optional && index == unit.endInclusive) EffectTextRenderer.optionalStepText("") + "。"
+            else "。"
+        EffectTextRenderer.actionToText(action, master) + tail
+    }
+}
+
+/** 処理の行のチップ。まとまりの先頭に出す「行うか選べる」と、2つ目以降に出す「前の処理と一体」。 */
+internal const val OPTIONAL_STEP_LABEL = "行うか選べる"
+internal const val LINKED_STEP_LABEL = "前の処理と一体"
+
+/** 【効果】の欄。処理を順に並べ、行ごとに「行うか選べる」「前の処理と一体」の切り替えと、並べ替え・複製・削除を付ける。 */
+@Composable
+private fun StepSlot(
+    tag: String,
+    anchor: String?,
+    notes: List<CardIssue>,
+    small: Boolean = false,
+    actions: List<Action>,
+    optionalSteps: List<Int>,
+    linkedSteps: List<Int>,
+    master: MasterData,
+    rowAnchor: (Int) -> String,
+    rowNotes: (Int) -> List<CardIssue>,
+    onAdd: () -> Unit,
+    onEdit: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onMove: (from: Int, to: Int) -> Unit,
+    onDuplicate: (Int) -> Unit,
+    onToggleOptional: (Int) -> Unit,
+    onToggleLinked: (Int) -> Unit
+) {
+    val units = stepUnits(actions.size, optionalSteps, linkedSteps)
+    val texts = stepRowTexts(actions, optionalSteps, linkedSteps, master)
+    Slot(
+        tag = tag,
+        addLabel = "効果の文を追加",
+        anchor = anchor,
+        notes = notes,
+        empty = actions.isEmpty(),
+        small = small,
+        tagColor = GoldBright,
+        onAdd = onAdd
+    ) {
+        actions.indices.forEach { index ->
+            val unit = units.firstOrNull { index in it.indices }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .editorAnchor(rowAnchor(index))
+                    .clip(MaterialTheme.shapes.small)
+                    .background(Surface2)
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClickLabel = "編集") { onEdit(index) }
+                        .padding(start = Space.md),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // 何番目の処理か。並べ替えたときに、どれが動いたか分かるように。
+                    Text(
+                        "${index + 1}",
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = GoldBright,
+                        modifier = Modifier.padding(end = Space.sm)
+                    )
+                    Text(
+                        texts[index],
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OnSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = Space.md)
+                    )
+                    RowMenu(
+                        listOf(
+                            MenuAction("上へ移動", Icons.Rounded.ArrowUpward, enabled = index > 0) { onMove(index, index - 1) },
+                            MenuAction("下へ移動", Icons.Rounded.ArrowDownward, enabled = index < actions.size - 1) {
+                                onMove(index, index + 1)
+                            },
+                            MenuAction("複製する", Icons.Rounded.ContentCopy) { onDuplicate(index) },
+                            MenuAction("削除する", Icons.Rounded.Delete, danger = true) { onRemove(index) }
+                        ),
+                        description = "${index + 1}つ目の処理の操作"
+                    )
+                }
+                // この2つは、カードの文（「〜し、〜する」「〜することができる」）を変える。見えるところに置く。
+                val showLinked = index > 0
+                val showOptional = unit == null || index == unit.start
+                if (showLinked || showOptional) {
+                    FlowRowSimple(Modifier.padding(start = Space.md, end = Space.md, bottom = Space.sm)) {
+                        if (showOptional) {
+                            ChoiceChip(OPTIONAL_STEP_LABEL, selected = index in optionalSteps, multi = true) {
+                                onToggleOptional(index)
+                            }
+                        }
+                        if (showLinked) {
+                            ChoiceChip(LINKED_STEP_LABEL, selected = index in linkedSteps, multi = true) {
+                                onToggleLinked(index)
+                            }
+                        }
+                    }
+                }
+                val found = rowNotes(index)
+                if (found.isNotEmpty()) {
+                    IssueNotes(found, Modifier.padding(start = Space.sm, end = Space.sm, bottom = Space.sm))
+                }
+            }
+        }
+        if (actions.size > 1) {
+            HelpLine(
+                "「$LINKED_STEP_LABEL」にした処理は、前の処理とまとめて行います（片方だけは行えません）。" +
+                    "まとまりの先頭を「$OPTIONAL_STEP_LABEL」にすると、まとめて行うかどうかを一度だけ選びます。"
+            )
+        }
+    }
+}
+
+/** 【場所】のチップ。いくつでも選べる。 */
 @Composable
 private fun LocationPicker(
-    kind: CardKind,
     selected: List<ActivationLocation>,
-    label: String = "【場所】発動できる場所",
+    label: String,
+    emptyHint: String,
+    modifier: Modifier = Modifier,
+    notes: List<CardIssue> = emptyList(),
     onChange: (List<ActivationLocation>) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = MaterialTheme.typography.labelMedium,
+            color = AccentBright,
+            fontWeight = FontWeight.Bold
         )
         FlowRowSimple {
             ActivationLocation.all.forEach { location ->
-                Chip(location.label, selected = location in selected) {
+                ChoiceChip(location.label, selected = location in selected, multi = true) {
                     onChange(
                         if (location in selected) selected - location else selected + location
                     )
                 }
             }
         }
-        if (selected.isEmpty()) {
-            Text(
-                "未指定のときは「フィールドで発動」になります。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun ConditionList(
-    conditions: List<Condition>,
-    master: MasterData,
-    label: String = "【条件】",
-    onAdd: () -> Unit,
-    onEdit: (Int) -> Unit,
-    onRemove: (Int) -> Unit
-) {
-    EditableList(
-        label = label,
-        lines = conditions.map { EffectTextRenderer.conditionToText(it, master) },
-        addLabel = "＋ 条件を追加",
-        onAdd = onAdd,
-        onEdit = onEdit,
-        onRemove = onRemove
-    )
-}
-
-@Composable
-private fun CostList(
-    costs: List<Cost>,
-    master: MasterData,
-    label: String = "【コスト】",
-    onAdd: () -> Unit,
-    onEdit: (Int) -> Unit,
-    onRemove: (Int) -> Unit
-) {
-    EditableList(
-        label = label,
-        lines = costs.map { EffectTextRenderer.costToText(it, master) },
-        addLabel = "＋ コストを追加",
-        onAdd = onAdd,
-        onEdit = onEdit,
-        onRemove = onRemove
-    )
-}
-
-@Composable
-private fun LimitList(
-    limits: List<UsageLimit>,
-    master: MasterData,
-    label: String,
-    cardWide: Boolean,
-    onAdd: () -> Unit,
-    onEdit: (Int) -> Unit,
-    onRemove: (Int) -> Unit
-) {
-    EditableList(
-        label = label,
-        lines = limits.map { EffectTextRenderer.limitToText(it, master, cardWide) },
-        addLabel = "＋ 制限を追加",
-        onAdd = onAdd,
-        onEdit = onEdit,
-        onRemove = onRemove
-    )
-}
-
-@Composable
-private fun PlayLockList(
-    locks: List<PlayLock>,
-    master: MasterData,
-    label: String,
-    onAdd: () -> Unit,
-    onEdit: (Int) -> Unit,
-    onRemove: (Int) -> Unit
-) {
-    EditableList(
-        label = label,
-        lines = locks.map { EffectTextRenderer.playLockToText(it, master) },
-        addLabel = "＋ 制限を追加",
-        onAdd = onAdd,
-        onEdit = onEdit,
-        onRemove = onRemove
-    )
-}
-
-@Composable
-private fun ActionList(
-    actions: List<Action>,
-    optionalSteps: List<Int>,
-    linkedSteps: List<Int>,
-    master: MasterData,
-    label: String,
-    onAdd: () -> Unit,
-    onEdit: (Int) -> Unit,
-    onRemove: (Int) -> Unit,
-    onToggleOptional: (Int) -> Unit,
-    onToggleLinked: (Int) -> Unit
-) {
-    val units = stepUnits(actions.size, optionalSteps, linkedSteps)
-    val unitOf = HashMap<Int, StepUnit>()
-    units.forEach { unit -> unit.indices.forEach { unitOf[it] = unit } }
-
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        EditableList(
-            label = label,
-            lines = actions.mapIndexed { index, action ->
-                val text = EffectTextRenderer.actionToText(action, master)
-                val unit = unitOf[index]
-                val head = if (index > 0 && index in linkedSteps) "（前の処理と一体）" else ""
-                val tail = when {
-                    unit != null && unit.optional && index == unit.endInclusive ->
-                        EffectTextRenderer.optionalStepText("") + "。"
-
-                    else -> "。"
-                }
-                head + text + tail
-            },
-            addLabel = "＋ 効果の文を追加",
-            emptyHint = "まだ効果がありません。",
-            onAdd = onAdd,
-            onEdit = onEdit,
-            onRemove = onRemove,
-            rowTrailing = { index ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (index > 0) {
-                        Chip(
-                            if (index in linkedSteps) "一体" else "別",
-                            selected = index in linkedSteps
-                        ) { onToggleLinked(index) }
-                    }
-                    val unit = unitOf[index]
-                    if (unit == null || index == unit.start) {
-                        Chip(
-                            if (index in optionalSteps) "任意" else "強制",
-                            selected = index in optionalSteps
-                        ) { onToggleOptional(index) }
-                    }
-                }
-            }
-        )
-        if (actions.size > 1) {
-            Text(
-                "「一体」にした処理は前の処理とまとめて扱われ、" +
-                    "まとまりの先頭を「任意」にすると、まとめて行うかどうかを一度だけ選びます。" +
-                    "「手札を見せ、デッキから墓地へ送ることができる」のように、" +
-                    "片方だけを行えない処理を作れます。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-/** タップで編集、ゴミ箱で削除できる一覧。 */
-@Composable
-private fun EditableList(
-    label: String,
-    lines: List<String>,
-    addLabel: String,
-    emptyHint: String? = null,
-    onAdd: () -> Unit,
-    onEdit: (Int) -> Unit,
-    onRemove: (Int) -> Unit,
-    /** 行ごとに出す追加のボタン。任意／強制の切り替えなどに使う。 */
-    rowTrailing: (@Composable (Int) -> Unit)? = null
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (lines.isEmpty() && emptyHint != null) {
-            Text(
-                emptyHint,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        lines.forEachIndexed { index, line ->
-            Surface(
-                color = Surface2,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    Modifier.padding(start = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        line,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onEdit(index) }
-                            .padding(vertical = 10.dp)
-                    )
-                    rowTrailing?.invoke(index)
-                    IconButton(onClick = { onRemove(index) }) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = "削除",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            }
-        }
-        Chip(addLabel, onClick = onAdd)
+        if (selected.isEmpty()) HelpLine(emptyHint)
+        IssueNotes(notes)
     }
 }
 
@@ -882,36 +1277,24 @@ private fun EditableList(
 private fun NoResponsePicker(
     selected: PlayerRef?,
     label: String,
+    modifier: Modifier = Modifier,
+    notes: List<CardIssue> = emptyList(),
     onChange: (PlayerRef?) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = MaterialTheme.typography.labelMedium,
+            color = AccentBright,
+            fontWeight = FontWeight.Bold
         )
-        FlowRowSimple {
-            Chip("制限なし", selected = selected == null) { onChange(null) }
+        FlowRowSimple(Modifier.selectableGroup()) {
+            ChoiceChip("制限なし", selected = selected == null) { onChange(null) }
             PlayerRef.all.forEach { candidate ->
-                Chip(candidate.label, selected = selected == candidate) { onChange(candidate) }
+                ChoiceChip(candidate.label, selected = selected == candidate) { onChange(candidate) }
             }
         }
-        if (selected != null) {
-            Text(
-                EffectTextRenderer.noResponseToText(selected) + "。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-/** 効果と効果のあいだに、新しい効果を差し込むボタン。 */
-@Composable
-private fun InsertClauseButton(index: Int, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Icon(Icons.Default.Add, contentDescription = null)
-        Spacer(Modifier.width(6.dp))
-        Text("ここに効果 ${EffectNumbers.circled(index)} を差し込む")
+        if (selected != null) HelpLine(EffectTextRenderer.noResponseToText(selected) + "。")
+        IssueNotes(notes)
     }
 }

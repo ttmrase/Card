@@ -12,27 +12,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -42,8 +30,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -51,35 +40,50 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import com.cardforge.audio.Sfx
 import com.cardforge.data.AppSettings
 import com.cardforge.data.FxSpeed
 import com.cardforge.data.LibraryRepository
+import com.cardforge.ui.theme.*
 import kotlin.math.roundToInt
 
+// ===========================================================================
+// 設定
+//
+// 音・振動・演出の速さ・デュエルの確認と、効果音の試聴。変えた瞬間に保存され、すぐに効く。
+// ここの説明の文は「いまアプリが実際にすること」だけを書く。動きを変えたら、文も直すこと:
+//   振動          … Feedback.haptic を呼ぶ所（盤面の当たり・長押し・共通部品の切り替え）
+//   演出の速さ    … DuelFx.speed と DuelController.aiPauseScale（どちらも fxSpeed.factor）
+//   ターン終了の前 … GameEngine.endTurnCheck（攻撃できるモンスターが残っているときだけ）
+//   画面を渡す確認 … DuelController.handoverEnabled / waitingFor（ターンの替わり目と、相手への問い合わせ）
+//   必ず渡す      … DuelController.hotseatStrictWindows（選べるものが無い窓でも渡す。自動対戦の計測で 35 回 → 171 回）
+// ===========================================================================
+
+/** 行の左右の余白。 */
+private val RowInset: Dp = 20.dp
+
 /**
- * 設定のシート。音・振動・演出の速さ・デュエルの確認と、効果音の試聴。
- *
- * 変えた瞬間に保存され、すぐに効く。デュエル中でも、ホームからでも同じものを開く。
+ * 設定のシート。デュエル中でも、ほかの画面からでも同じものを開く。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(repository: LibraryRepository, onDismiss: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    AppSheet(
+        onDismiss = onDismiss,
+        // 中身（SettingsContent）が自分で送れる一覧なので、シートの側では送らない。
+        scrollable = false,
+        contentPadding = PaddingValues(0.dp)
     ) {
         SettingsContent(
             settings = repository.settings,
-            onChange = repository::updateSettings
+            onChange = repository::updateSettings,
+            modifier = Modifier.weight(1f, fill = false)
         )
     }
 }
 
 /** 設定の中身。シートの外（設定だけの画面など）にもそのまま置ける。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsContent(
     settings: AppSettings,
@@ -88,24 +92,21 @@ fun SettingsContent(
 ) {
     val feedback = LocalFeedback.current
     var showSoundTest by rememberSaveable { mutableStateOf(false) }
-
-    // スイッチの切り替えには軽い振動だけを返す（音は付けない）。
-    fun toggle(change: (AppSettings) -> AppSettings) {
-        onChange(change)
-        feedback.haptic(Haptic.TICK)
-    }
+    // スイッチや選ぶチップは、切り替えの軽い振動を自分で返す（LabeledSwitch・ChoiceChip）。ここでは足さない。
+    val row = Modifier.padding(horizontal = RowInset)
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = Space.xl)
     ) {
         item {
             Text(
                 "設定",
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.headlineSmall,
+                color = OnSurface,
                 modifier = Modifier
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 8.dp)
+                    .padding(horizontal = RowInset)
+                    .padding(bottom = Space.sm)
                     .semantics { heading() }
             )
         }
@@ -113,18 +114,14 @@ fun SettingsContent(
         // ---- 音と振動 ----
         item { SectionLabel("音と振動") }
         item {
-            SwitchRow(
-                title = "効果音",
-                checked = settings.soundOn,
-                onCheckedChange = { on ->
-                    toggle { it.copy(soundOn = on) }
-                    if (on) {
-                        // 入れた瞬間から音の用意を始め、その音で確かめられるようにする。
-                        feedback.warmUp()
-                        feedback.sound(Sfx.UI_CONFIRM)
-                    }
+            LabeledSwitch("効果音", settings.soundOn, row) { on ->
+                onChange { it.copy(soundOn = on) }
+                if (on) {
+                    // 入れた瞬間から音の用意を始め、その音で確かめられるようにする。
+                    feedback.warmUp()
+                    feedback.sound(Sfx.UI_CONFIRM)
                 }
-            )
+            }
         }
         item {
             VolumeRow(
@@ -138,59 +135,70 @@ fun SettingsContent(
             )
         }
         item {
-            SwitchRow(
-                title = "振動",
-                description = "攻撃が当たったときや長押しのときに、短く震えます。",
-                checked = settings.hapticsOn,
-                onCheckedChange = { on ->
-                    onChange { it.copy(hapticsOn = on) }
-                    // 入れたときは、その振動で確かめられるようにする。
-                    if (on) feedback.haptic(Haptic.TAP)
-                }
-            )
+            LabeledSwitch(
+                "振動",
+                settings.hapticsOn,
+                row,
+                supporting = "攻撃が当たったとき、カードを長押ししたとき、スイッチやチップを切り替えたときなどに、短く震えます。"
+            ) { on ->
+                onChange { it.copy(hapticsOn = on) }
+                // 入れたときは、その振動で確かめられるようにする（切り替えの軽い振動は、まだ切のうちに出るので届かない）。
+                if (on) feedback.haptic(Haptic.TAP)
+            }
         }
 
         // ---- デュエル ----
-        item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
+        item { SectionDivider() }
         item { SectionLabel("デュエル") }
         item {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text("演出の速さ", style = MaterialTheme.typography.bodyLarge)
+            Column(Modifier.padding(horizontal = RowInset, vertical = Space.sm)) {
+                Text("演出の速さ", style = MaterialTheme.typography.bodyLarge, color = OnSurface)
                 Text(
-                    "召喚や攻撃などの演出の速さです。",
+                    "召喚や攻撃などの演出と、CPU が次の手を打つまでの間が短くなります。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = OnSurfaceVariant
                 )
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    FxSpeed.entries.forEachIndexed { index, speed ->
-                        SegmentedButton(
-                            selected = settings.fxSpeed == speed,
-                            onClick = { if (settings.fxSpeed != speed) toggle { it.copy(fxSpeed = speed) } },
-                            shape = SegmentedButtonDefaults.itemShape(index, FxSpeed.entries.size)
-                        ) { Text(speed.label, maxLines = 1) }
-                    }
-                }
+                ChoiceChipRow(
+                    items = FxSpeed.entries,
+                    selected = settings.fxSpeed,
+                    itemLabel = { it.label },
+                    modifier = Modifier.padding(top = Space.sm)
+                ) { speed -> if (settings.fxSpeed != speed) onChange { it.copy(fxSpeed = speed) } }
             }
         }
         item {
-            SwitchRow(
-                title = "ターン終了の前に確認する",
-                description = "攻撃できるモンスターが残っているときに、確かめます。",
-                checked = settings.confirmEndTurn,
-                onCheckedChange = { on -> toggle { it.copy(confirmEndTurn = on) } }
-            )
+            LabeledSwitch(
+                "ターン終了の前に確認する",
+                settings.confirmEndTurn,
+                row,
+                supporting = "攻撃できるモンスターが残っているのに「ターン終了」を押したとき、終えてよいかを確かめます。"
+            ) { on -> onChange { it.copy(confirmEndTurn = on) } }
         }
         item {
-            SwitchRow(
-                title = "2人対戦で画面を渡す確認を出す",
-                description = "手番が替わるとき、相手に手札が見えないように確認を挟みます。",
-                checked = settings.hotseatHandover,
-                onCheckedChange = { on -> toggle { it.copy(hotseatHandover = on) } }
-            )
+            LabeledSwitch(
+                "2人対戦で画面を渡す確認を出す",
+                settings.hotseatHandover,
+                row,
+                supporting = "2人で1台を使うとき、ターンが替わるたびと、相手が応答を選ぶたびに、盤面と手札を隠して" +
+                    "「端末を渡してください」と出します。受け取った人が押すと続きます。"
+            ) { on -> onChange { it.copy(hotseatHandover = on) } }
+        }
+        // 渡す確認を出しているときだけ意味のある設定なので、そのときだけ出す（一段下げて、上の設定の続きだと分かるようにする）。
+        if (settings.hotseatHandover) {
+            item(key = "strict-handover") {
+                LabeledSwitch(
+                    "応答の機会ごとに、必ず渡す",
+                    settings.hotseatStrictWindows,
+                    Modifier.padding(start = RowInset + Space.lg, end = RowInset),
+                    supporting = "入にすると、召喚・発動・攻撃・フェイズの変わり目などのたびに、相手に応答できるカードが無くても" +
+                        "端末を渡します。渡されたかどうかで伏せカードや手札を読まれなくなる代わりに、渡す回数が5倍ほどに増えます。" +
+                        "切のあいだは、相手が応答できるときだけ渡します（渡された時点で、応答できると分かります）。"
+                ) { on -> onChange { it.copy(hotseatStrictWindows = on) } }
+            }
         }
 
         // ---- 効果音の試聴 ----
-        item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
+        item { SectionDivider() }
         item {
             Row(
                 Modifier
@@ -199,21 +207,24 @@ fun SettingsContent(
                         role = Role.Button,
                         onClickLabel = if (showSoundTest) "閉じる" else "開く"
                     ) { showSoundTest = !showSoundTest }
+                    .semantics { stateDescription = if (showSoundTest) "開いています" else "閉じています" }
                     .heightIn(min = 56.dp)
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(horizontal = RowInset, vertical = Space.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("サウンドテスト", style = MaterialTheme.typography.bodyLarge)
+                    Text("サウンドテスト", style = MaterialTheme.typography.bodyLarge, color = OnSurface)
                     Text(
                         "効果音を1つずつ鳴らして確かめます。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = OnSurfaceVariant
                     )
                 }
                 Icon(
-                    if (showSoundTest) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null
+                    Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = OnSurfaceVariant,
+                    modifier = Modifier.graphicsLayer { rotationZ = if (showSoundTest) 180f else 0f }
                 )
             }
         }
@@ -227,8 +238,8 @@ fun SettingsContent(
                 Text(
                     note,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    color = OnSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = RowInset, vertical = Space.xs)
                 )
             }
             Sfx.Group.entries.sortedByDescending { it.ordinal }.forEach { group ->
@@ -247,48 +258,22 @@ fun SettingsContent(
     }
 }
 
+/** 設定のまとまりの見出し。セクション（SectionCard）の見出しと同じ金の文字。 */
 @Composable
 private fun SectionLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.titleSmall,
+        color = Gold,
         modifier = Modifier
-            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .padding(horizontal = RowInset, vertical = 6.dp)
             .semantics { heading() }
     )
 }
 
-/** 行のどこを押しても切り替わるスイッチの行。 */
 @Composable
-private fun SwitchRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    description: String? = null
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (description != null) {
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        // 切り替えは行が受ける。スイッチ自身は見た目だけ。
-        Switch(checked = checked, onCheckedChange = null)
-    }
+private fun SectionDivider() {
+    HorizontalDivider(Modifier.padding(vertical = Space.sm), thickness = Dimens.hairline, color = OutlineVariant)
 }
 
 /** 音量のつまみ。動かしている間は保存せず、離したときに1回だけ保存する。 */
@@ -299,15 +284,19 @@ private fun VolumeRow(volume: Float, enabled: Boolean, onCommit: (Float) -> Unit
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .alpha(if (enabled) 1f else 0.5f)
+            .padding(horizontal = RowInset, vertical = Space.xs)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("音量", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(
+                "音量",
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) OnSurface else Disabled,
+                modifier = Modifier.weight(1f)
+            )
             Text(
                 "$percent%",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodyMedium.tabular(),
+                color = if (enabled) OnSurfaceVariant else Disabled
             )
         }
         Slider(
@@ -315,6 +304,14 @@ private fun VolumeRow(volume: Float, enabled: Boolean, onCommit: (Float) -> Unit
             onValueChange = { dragging = it },
             onValueChangeFinished = { onCommit(dragging) },
             enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = Accent,
+                activeTrackColor = Accent,
+                inactiveTrackColor = Surface3,
+                disabledThumbColor = Disabled,
+                disabledActiveTrackColor = Disabled,
+                disabledInactiveTrackColor = Surface3
+            ),
             modifier = Modifier.semantics {
                 contentDescription = "効果音の音量"
                 stateDescription = "$percent%"
@@ -326,27 +323,33 @@ private fun VolumeRow(volume: Float, enabled: Boolean, onCommit: (Float) -> Unit
 /** 効果音1つぶんの行。押すと鳴る。 */
 @Composable
 private fun SoundTestRow(sfx: Sfx, enabled: Boolean, onPlay: () -> Unit) {
+    val name = sfxLabel(sfx)
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, role = Role.Button, onClickLabel = "鳴らす", onClick = onPlay)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .alpha(if (enabled) 1f else 0.5f),
+            .heightIn(min = Dimens.touchMin)
+            .padding(horizontal = RowInset, vertical = Space.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(12.dp))
-        Text(sfxLabel(sfx), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(8.dp))
-        // 開発者に伝えるときの名前。
+        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = if (enabled) AccentBright else Disabled)
+        Spacer(Modifier.width(Space.md))
+        Text(
+            name,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) OnSurface else Disabled,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(Space.sm))
+        // 開発者に伝えるときの名前。読み上げでは日本語の名前だけで足りるので、英字は読ませない。
         Text(
             sfx.name,
             style = MaterialTheme.typography.labelSmall,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            color = if (enabled) OnSurfaceMuted else Disabled,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics { }
         )
     }
 }
@@ -408,56 +411,45 @@ internal fun sfxLabel(sfx: Sfx): String = when (sfx) {
 fun LoadProblemDialog(repository: LibraryRepository, onQuit: (() -> Unit)? = null) {
     val problem = repository.loadProblem ?: return
     val hasCopy = problem.backupFileName != null
-    AlertDialog(
-        onDismissRequest = {},
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-        // 文字を大きくしている端末でも本文が画面に収まるよう、見出しは標準より一回り小さくする。
-        title = { Text("カードデータを読み込めませんでした", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // 「初期データで始める」を押したのに書けなかったとき（端末の空きが無いなど）。
-                // 知らせは閉じずに残し、元のファイルもそのまま守っている。押した直後に目に入るよう、いちばん上に出す。
-                if (repository.saveFailed) {
-                    Text(
-                        "初期データを保存できませんでした。端末の空き容量を確かめてから、もう一度押してください。",
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                Text(
-                    "保存してあるカードとデッキを開けませんでした。" +
-                        if (hasCopy) "元のファイルはそのまま残してあり、写しも取りました。"
-                        else "元のファイルはそのまま残してありますが、写しは作れませんでした。"
-                )
-                Text(
-                    "「初期データで始める」を押すと、元のファイルを初期データで置き換えます" +
-                        (if (hasCopy) "（写しは残ります）。" else "。作ったカードとデッキは取り戻せなくなります。") +
-                        if (onQuit != null) "置き換えたくなければ「アプリを閉じる」を押してください。" else ""
-                )
-                // 問い合わせのときに伝えてもらうための控え。
-                Text(
-                    listOfNotNull(problem.backupFileName?.let { "写し: $it" }, problem.detail).joinToString("\n"),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    maxLines = 5,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { repository.acknowledgeLoadProblem() }) {
-                Text(
-                    "初期データで始める",
-                    // 写しが無いときは、押すと取り戻せない。色で念を押す。
-                    color = if (hasCopy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                )
-            }
-        },
-        dismissButton = if (onQuit == null) null else {
-            { TextButton(onClick = onQuit) { Text("アプリを閉じる") } }
+    AppDialog(
+        title = "カードデータを読み込めませんでした",
+        // 「戻る」では閉じない（どちらかのボタンで選んでもらう）。
+        onDismiss = {},
+        dismissOnOutsideTap = false,
+        buttons = {
+            val wide = Modifier.fillMaxWidth()
+            // 写しが無いときは、押すと取り戻せない。赤いボタンで念を押す。
+            if (hasCopy) PrimaryButton("初期データで始める", wide.heightIn(min = Dimens.button)) { repository.acknowledgeLoadProblem() }
+            else DangerButton("初期データで始める", wide) { repository.acknowledgeLoadProblem() }
+            if (onQuit != null) OutlineButton("アプリを閉じる", wide, onClick = onQuit)
         }
-    )
+    ) {
+        // 「初期データで始める」を押したのに書けなかったとき（端末の空きが無いなど）。
+        // 知らせは閉じずに残し、元のファイルもそのまま守っている。押した直後に目に入るよう、いちばん上に出す。
+        if (repository.saveFailed) {
+            InfoBanner(
+                "初期データを保存できませんでした。端末の空き容量を確かめてから、もう一度押してください。",
+                tone = BannerTone.Danger
+            )
+        }
+        Text(
+            "保存してあるカードとデッキを開けませんでした。" +
+                if (hasCopy) "元のファイルはそのまま残してあり、写しも取りました。"
+                else "元のファイルはそのまま残してありますが、写しは作れませんでした。"
+        )
+        Text(
+            "「初期データで始める」を押すと、元のファイルを初期データで置き換えます" +
+                (if (hasCopy) "（写しは残ります）。" else "。作ったカードとデッキは取り戻せなくなります。") +
+                if (onQuit != null) "置き換えたくなければ「アプリを閉じる」を押してください。" else ""
+        )
+        // 問い合わせのときに伝えてもらうための控え。
+        Text(
+            listOfNotNull(problem.backupFileName?.let { "写し: $it" }, problem.detail).joinToString("\n"),
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = OnSurfaceMuted,
+            maxLines = 5,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

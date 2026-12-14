@@ -6,14 +6,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Style
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.*
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -25,71 +31,122 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.cardforge.data.LastSetup
+import com.cardforge.data.duelReadyDecks
+import com.cardforge.data.resolveSetup
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import com.cardforge.model.Library
 import com.cardforge.ui.theme.*
 
+/**
+ * 最初の画面。デュエル、カード、デッキ、属性などへの入口と、遊び方・設定への入口。
+ *
+ * 遊び方と設定は、アプリの土台（[LocalAppNav]）が開く。上のバーのボタンと、いちばん下の2つの箱の、どちらからでも行ける
+ * （上のバーは慣れた人の近道、下の箱は文字で読める入口）。
+ *
+ * [lastSetup] は前回のデュエルの設定。渡すと、「デュエルを始める」の下に前回の組み合わせを出す。
+ */
 @Composable
 fun HomeScreen(
     library: Library,
     onOpenCards: () -> Unit,
     onOpenDecks: () -> Unit,
     onOpenMaster: () -> Unit,
-    onStartDuel: () -> Unit
+    onStartDuel: () -> Unit,
+    lastSetup: LastSetup? = null
 ) {
-    ScreenScaffold(title = "カードフォージ") { padding ->
+    val nav = LocalAppNav.current
+    ScreenScaffold(
+        title = "カードフォージ",
+        actions = {
+            IconButton(onClick = { nav.openHelp() }) {
+                Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = "遊び方")
+            }
+            IconButton(onClick = { nav.openSettings() }) {
+                Icon(Icons.Rounded.Settings, contentDescription = "設定")
+            }
+        }
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = Space.lg, vertical = Space.md),
+            verticalArrangement = Arrangement.spacedBy(Space.md)
         ) {
             HomeHero(library)
 
-            Text(
-                "自分だけのカードを作って戦う",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                "属性・種族・カテゴリから効果テキストまで、全てを自由に作成できます。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("カード", library.cards.count { !it.isToken }, Modifier.weight(1f))
-                StatTile("デッキ", library.decks.size, Modifier.weight(1f))
-                StatTile("カテゴリ", library.master.categories.size, Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                Text("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "属性・種族・カテゴリから効果の文まで、すべて自分で決められます。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OnSurfaceVariant
+                )
             }
 
-            DuelButton(onClick = onStartDuel)
-            MenuButton(
-                icon = Icons.Default.Style,
+            val ready = remember(library.decks, library.cards) { library.duelReadyDecks() }
+            DuelButton(
+                subtitle = when {
+                    // 使えるデッキが無ければ、押した先（デュエル準備）でデッキごとの理由が出る。ここでは次にすることを言う。
+                    ready.isEmpty() -> "デュエルに使えるデッキがまだありません。20枚以上のデッキを組みましょう。"
+                    lastSetup != null -> lastDuelLine(library, lastSetup)
+                    else -> "ライフ8000。作ったデッキで対戦します。"
+                },
+                onClick = onStartDuel
+            )
+
+            val cards = library.cards.count { !it.isToken }
+            HomeRow(
+                icon = Icons.Rounded.Style,
                 title = "カードを作る",
-                subtitle = "モンスター・魔法・罠を作成／編集する。",
+                subtitle = "モンスター・魔法・罠を作る、直す。",
+                count = "${cards}枚",
                 onClick = onOpenCards
             )
-            MenuButton(
-                icon = Icons.Default.Layers,
+            HomeRow(
+                icon = Icons.Rounded.Layers,
                 title = "デッキを組む",
-                subtitle = "作ったカードからデッキを構築する。",
+                // デュエルに使えないデッキがあれば、ここで言う（デュエル準備で選べずに戸惑う前に気付ける）。
+                subtitle = if (ready.size < library.decks.size) {
+                    "${library.decks.size}個のうち、デュエルに使えるのは${ready.size}個です。"
+                } else "作ったカードからデッキを組む。",
+                count = "${library.decks.size}個",
                 onClick = onOpenDecks
             )
-            MenuButton(
-                icon = Icons.Default.Tune,
+            HomeRow(
+                icon = Icons.Rounded.Tune,
                 title = "属性・種族・カテゴリ",
-                subtitle = "カードの構成要素そのものを編集する。",
+                subtitle = "カードに付ける属性・種族・カテゴリを作る、直す。",
+                count = null,
                 onClick = onOpenMaster
             )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                HomeTile(Icons.AutoMirrored.Rounded.MenuBook, "遊び方", "ルールと画面の見方", Modifier.weight(1f)) {
+                    nav.openHelp()
+                }
+                HomeTile(Icons.Rounded.Settings, "設定", "音・振動・演出の速さ", Modifier.weight(1f)) {
+                    nav.openSettings()
+                }
+            }
+            Spacer(Modifier.height(Space.sm))
         }
     }
+}
+
+/** 「前回：スターターデッキ vs AI（スターターデッキ）」。前回のデッキが使えなくなっていれば、いま選ばれるデッキで言う。 */
+private fun lastDuelLine(library: Library, lastSetup: LastSetup): String {
+    val choice = library.resolveSetup(lastSetup)
+    val mine = choice.deckA?.name?.ifBlank { "名前なし" } ?: return "ライフ8000。作ったデッキで対戦します。"
+    val theirs = choice.deckB?.name?.ifBlank { "名前なし" } ?: mine
+    return if (choice.versusAi) "前回：「$mine」で AI（「$theirs」）と対戦"
+    else "前回：2人で交代（「$mine」と「$theirs」）"
 }
 
 /** 自分のカードを3枚、扇に広げて見せる。 */
@@ -106,8 +163,8 @@ private fun HomeHero(library: Library) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(200.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .height(184.dp)
+            .clip(MaterialTheme.shapes.large)
             .background(Brush.verticalGradient(listOf(Surface2, Ink))),
         contentAlignment = Alignment.Center
     ) {
@@ -118,11 +175,11 @@ private fun HomeHero(library: Library) {
                 size.height * 0.8f,
                 center
             )
-            drawCircle(Gold.copy(alpha = 0.18f), size.height * 0.42f, center, style = Stroke(2f))
-            drawCircle(Accent.copy(alpha = 0.12f), size.height * 0.6f, center, style = Stroke(1.5f))
+            drawCircle(Gold.copy(alpha = 0.18f), size.height * 0.42f, center, style = Stroke(1.dp.toPx()))
+            drawCircle(Accent.copy(alpha = 0.12f), size.height * 0.6f, center, style = Stroke(1.dp.toPx()))
         }
         if (picks.isEmpty()) {
-            Text("まだカードがありません", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("まだカードがありません", style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
         }
         picks.forEachIndexed { i, card ->
             val middle = i == picks.size / 2 && picks.size == 3
@@ -130,88 +187,107 @@ private fun HomeHero(library: Library) {
             CardFace(
                 card,
                 Modifier
-                    .size(width = 92.dp, height = 128.dp)
+                    .size(width = 86.dp, height = 120.dp)
                     .graphicsLayer {
                         rotationZ = side * 13f
-                        translationX = side * 70.dp.toPx()
+                        translationX = side * 66.dp.toPx()
                         translationY = if (middle) -6.dp.toPx() else 10.dp.toPx()
                         val s = if (middle) 1.12f else 1f
                         scaleX = s
                         scaleY = s
-                        shadowElevation = 18f
+                        shadowElevation = 9.dp.toPx()
                     }
             )
         }
     }
 }
 
+/** いちばん目立たせる「デュエルを始める」。この画面だけの見た目（紫から紅へのグラデーションに金の縁）。 */
 @Composable
-private fun StatTile(label: String, value: Int, modifier: Modifier = Modifier) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Surface1)
-            .padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(value.toString(), fontSize = 22.sp, fontWeight = FontWeight.Black, color = Gold)
-        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** いちばん目立たせる「デュエルを始める」。 */
-@Composable
-private fun DuelButton(onClick: () -> Unit) {
+private fun DuelButton(subtitle: String, onClick: () -> Unit) {
+    val shape = MaterialTheme.shapes.medium
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Brush.horizontalGradient(listOf(Accent.darken(0.25f), TrapColor)))
-            .border(1.dp, Gold.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 18.dp),
+            .clip(shape)
+            .background(BrushDuelCta)
+            .border(1.dp, Gold.copy(alpha = 0.6f), shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = Space.lg, vertical = Space.lg),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+        horizontalArrangement = Arrangement.spacedBy(Space.lg)
     ) {
-        Icon(Icons.Default.Bolt, contentDescription = null, tint = Gold, modifier = Modifier.size(30.dp))
+        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = GoldBright, modifier = Modifier.size(30.dp))
         Column(Modifier.weight(1f)) {
-            Text("デュエルを始める", fontSize = 18.sp, fontWeight = FontWeight.Black, color = Color.White)
+            Text("デュエルを始める", style = MaterialTheme.typography.titleLarge, color = Color.White)
             Text(
-                "ライフ8000。作ったデッキで対戦する。",
+                subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.8f)
+                color = Color.White.copy(alpha = 0.86f)
             )
         }
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = Color.White.copy(alpha = 0.86f))
     }
 }
 
+/** 一覧への入口の1行。右に、いまある数（[count]）と矢印。 */
 @Composable
-private fun MenuButton(
+private fun HomeRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    count: String?,
     onClick: () -> Unit
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() },
-        colors = CardDefaults.cardColors(containerColor = Surface1)
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+    ListRow(
+        title = title,
+        supporting = subtitle,
+        leading = { Icon(icon, contentDescription = null, tint = AccentBright) },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (count != null) {
+                    Text(
+                        count,
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = GoldBright,
+                        maxLines = 1
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = OnSurfaceVariant
+                )
+            }
+        },
+        trailingInset = Space.sm,
+        // 文字を大きくした狭い画面でも、行き先の名前は切らない。
+        titleMaxLines = 2,
+        onClick = onClick
+    )
+}
+
+/** 遊び方・設定への入口。2つを横に並べる小さな箱。 */
+@Composable
+private fun HomeTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    ListCard(onClick = onClick, modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = AccentBright)
+            Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = OnSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

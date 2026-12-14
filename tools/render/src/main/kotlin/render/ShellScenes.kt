@@ -83,6 +83,13 @@ object ShellScenes {
         advance(200)
     }
 
+    /**
+     * カード一覧が古い順（作った順）に並ぶライブラリ。一覧の最初の画面に「アララギの巫女」「アララギの守護竜」が
+     * 出ていることを当てにした場面で使う（一覧の既定は新しい順で、その2枚は下のほうになる）。
+     */
+    private fun oldestFirstRepository(): com.cardforge.data.LibraryRepository =
+        freshRepository().also { repo -> repo.updateSettings { it.copy(cardSort = com.cardforge.data.CardSort.OLDEST) } }
+
     /** 押すだけ。時間は進めない。 */
     private fun Scene.press(text: String, index: Int = 0) {
         node(text, index).performClick()
@@ -315,7 +322,7 @@ object ShellScenes {
         // ホーム → カード一覧 → カード編集 → 戻る（上の矢印）→ 戻る（端末の戻る）。
         // 止まった画面を撮り、1枚にまとめる。動きの途中は shell-nav-motion で見る。
         "shell-nav" to {
-            val repo = freshRepository()
+            val repo = oldestFirstRepository()
             scene("shell-nav", { AppRoot(repo) }) {
                 shot("0-home")
                 tap("カードを作る"); advance(400)
@@ -390,7 +397,7 @@ object ShellScenes {
         // 本物の画面で。カード一覧を下へ送ってからカードを開き、戻る。一覧は同じ位置のまま。
         // （検索の文字や絞り込みは、一覧の画面が rememberSaveable に替えたあとで残るようになる。）
         "shell-state-cards" to {
-            val repo = freshRepository()
+            val repo = oldestFirstRepository()
             val names = repo.library.cards.map { it.name }.toSet()
             scene("shell-state-cards", { AppRoot(repo) }) {
                 tap("カードを作る"); advance(400)
@@ -412,7 +419,7 @@ object ShellScenes {
 
         // 画面を作り直されても、同じ画面・同じ重なりに戻る。デュエルの途中だった場合は「デュエル準備」に戻る。
         "shell-recreate" to {
-            val repo = freshRepository()
+            val repo = oldestFirstRepository()
             val names = repo.library.cards.map { it.name }.toSet()
             val recreator = Recreator()
             scene("shell-recreate", { Recreatable(recreator) { AppRoot(repo) } }) {
@@ -466,7 +473,7 @@ object ShellScenes {
                     // 自分で受けるもので、ハーネスの BackPresses には出てこない。）
                     drag("設定", 500f)
                     shot("2-closed")
-                    note("${size.key}: still on the card list: ${exists("カード名で検索")}, sheet gone: ${!exists("サウンドテスト")}")
+                    note("${size.key}: still on the card list: ${exists("名前・効果・種族で検索")}, sheet gone: ${!exists("サウンドテスト")}")
                     nav!!.openSettings(); advance(700)
                     shot("3-open-again")
                     note("${size.key}: the switch is still off after reopening: ${!repo.settings.hapticsOn}")
@@ -636,7 +643,7 @@ object ShellScenes {
                     note("${size.key}: help is open: ${exists("勝ち負け")}, sheet gone: ${!exists("サウンドテスト")}")
                     note("${size.key}: back handled: ${back()}"); advance(400)
                     shot("2-back-on-cards")
-                    note("${size.key}: back on the card list: ${exists("カード名で検索")}")
+                    note("${size.key}: back on the card list: ${exists("名前・効果・種族で検索")}")
                 }
             }
         },
@@ -744,7 +751,7 @@ object ShellScenes {
         // 以前は去る画面が手前に残り、その操作を全部止めていたので、約 220ms の間は押しても何も起きなかった。
         // （査読 r7 の場面 r7-pop-tap を元にしたもの）
         "shell-pop-tap" to {
-            val repo = freshRepository()
+            val repo = oldestFirstRepository()
             var stack: NavStack? = null
             scene("shell-pop-tap", { ShellWithDuel(repo, null) { _, s -> stack = s } }) {
                 press("カードを作る"); advance(600)
@@ -769,7 +776,7 @@ object ShellScenes {
         // 以前は、間の段（二度と画面に出ない）の状態が残り続け、アプリを裏で止められても持ち越されていた。
         // （査読 r7 の場面 r7-nav-double-back を元にしたもの）
         "shell-nav-double-back" to {
-            val repo = freshRepository()
+            val repo = oldestFirstRepository()
             val registry = SaveableStateRegistry(restoredValues = null, canBeSaved = { true })
             var stack: NavStack? = null
             scene("shell-nav-double-back", {
@@ -826,7 +833,7 @@ object ShellScenes {
         // カードの編集中に遊び方を開く。編集の画面は残したまま上に重なり、閉じれば書きかけがそのまま残っている。
         // （編集の画面は書きかけを remember で持っている。画面として開くと、戻ったときには消えている。）
         "shell-help-editor" to {
-            val repo = freshRepository()
+            val repo = oldestFirstRepository()
             var nav: AppNav? = null
             scene("shell-help-editor", { SoundScenes.WithFeedback(repo) { AppWithNav(repo) { nav = it } } }) {
                 tap("カードを作る"); advance(400)
@@ -902,7 +909,7 @@ object ShellScenes {
                 note("still on the chapter that was switched to: ${exists("番号の前に書くか") && !exists("お互いのライフ")}, " +
                     "at the same position (${before}px): ${scrollOf(anchor).first == before}")
                 note("back handled: ${back()}"); advance(400)
-                note("under it is the card list: ${exists("カード名で検索")}")
+                note("under it is the card list: ${exists("名前・効果・種族で検索")}")
                 strip(scale = 0.3f)
             }
         }

@@ -5,6 +5,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import com.cardforge.model.*
@@ -23,6 +25,7 @@ import java.io.FileOutputStream
 import java.io.PrintStream
 
 /** カード編集の場面。書き方は Scenes.kt と README を参照。 */
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 object EditorScenes {
     fun all(): Map<String, () -> Unit> = linkedMapOf(
         // 初期データの20枚を1枚ずつ本物の編集画面で開き、何も変えずに保存して、
@@ -60,10 +63,62 @@ object EditorScenes {
         "editor-count-start" to { ValueBoundsScenes.countStart() },
         // レビュー b4 F6: ほかの数え方（直前の処理で扱った枚数・カウンターの数・レベル）も「1枚あたり」が欄の意味で始まり、
         // 「決まった数」から別の決め方へ切り替えて戻すと、前の数に戻る（以前は ×1 と 0）。
-        "editor-value-start" to { ValueBoundsScenes.valueStart() }
+        "editor-value-start" to { ValueBoundsScenes.valueStart() },
+        // 確かめ（checkBeforeSave）の見え方。保存できない問題2つと注意3つを持つカードを3つの大きさで開き、
+        // 欄のそばの注意・タブの印・上のバーの件数を撮り、保存が止まること、「その欄へ」でその欄が画面に出ること、
+        // 直すと件数が減り「元に戻す」で戻ることを確かめる。
+        "editor-checks" to { editorChecks() },
+        // 注意だけのカードは、注意を一度見せてから保存できる。画面の操作で注意を3つ作り（名前・数・コスト）、
+        // 保存 → 一覧 →「編集に戻る」→ 保存 →「このまま保存」。開き直して保存すると、もう聞かれない。
+        "editor-checks-save" to { editorChecksSave() },
+        // 編集中のカードの小さな絵（基本のタブの絵・下のバーの絵）と、カードの全体の見本が、属性・種族・レベルを
+        // 変えるとすぐ変わる。3つの大きさで、変える前と後の絵の違いを画素で比べる。
+        "editor-art-follows" to { editorArtFollows() },
+        // 作り直した編集画面と編集ダイアログを、3つの大きさでひととおり撮る（見た目の確認用。操作もして、欄が押せることを見る）。
+        "editor-look" to { editorLook() },
+        // 新しいモンスターに、誘発効果（条件1つ・コスト1つ・処理2つ）を、指で押す操作だけで作って保存する。
+        // 3つの大きさで、どの欄・どのボタンにも届くことと、保存したカードが狙いどおりであることを確かめる。押した回数も出す。
+        "editor-compose" to { editorCompose() }
     )
 
     private val json = Json { encodeDefaults = true }
+
+    // ---- 作り直したカード編集画面を動かす道具 --------------------------------
+    //
+    // 画面は「基本」「効果」「テキスト」のタブに分かれ、保存は下のバーの「保存」のボタン（以前は上のバーのチェックの印）。
+    // 保存できるが、まだ見せていない注意があるときは、確かめの一覧が出て「このまま保存」を待つ。
+
+    /** 場面の中の、部品を探す口。Scene.test は private なので、反射で取り出す（LibraryScenes と同じやり方）。 */
+    private fun Scene.compose(): androidx.compose.ui.test.DesktopComposeUiTest =
+        Scene::class.java.getDeclaredField("test").apply { isAccessible = true }.get(this)
+            as androidx.compose.ui.test.DesktopComposeUiTest
+
+    /** 編集画面の下のバーの「保存」を押す。注意の一覧が出たら「このまま保存」で通す。 */
+    private fun Scene.saveCard() {
+        tapNow("保存"); advance(300)
+        if (exists("このまま保存")) {
+            tapNow("このまま保存"); advance(400)
+        }
+    }
+
+    /**
+     * その文言の、いちばん手前（最後に開いたダイアログ）の押せる要素を押す。名前の入力ダイアログの「保存」のように、
+     * 後ろの画面にも同じ文言のボタンがあるときに使う。
+     */
+    private fun Scene.tapLast(text: String) {
+        val nodes = compose().onAllNodes(
+            androidx.compose.ui.test.hasText(text, substring = false) and androidx.compose.ui.test.hasClickAction()
+        )
+        val count = nodes.fetchSemanticsNodes().size
+        require(count > 0) { "「$text」を押せる要素が無い" }
+        nodes[count - 1].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        advance(150)
+    }
+
+    /** 「効果」のタブを開く。 */
+    private fun Scene.openEffectTab() {
+        tapNow("効果"); advance(300)
+    }
 
     /**
      * 分かっている不具合。直るまでは FAIL ではなく KNOWN として出す。直ったら NOW-PASSES と出るので、ここから消す。
@@ -92,8 +147,7 @@ object EditorScenes {
                 currentId = original.id
                 advance(300)
                 val before = saves
-                tapDesc("保存")
-                advance(300)
+                saveCard()
                 val problem = storedProblem(repo.library.card(original.id), original, saved = saves == before + 1) {
                     dumpTexts().take(6).toString()
                 }
@@ -111,9 +165,9 @@ object EditorScenes {
             advance(100)
             currentId = control.id
             advance(300)
-            type("!", intoNodeWithText = control.name)
-            tapDesc("保存")
-            advance(300)
+            // 名前の欄は、ラベルで指す（カード名そのものは、下のバーにも出ている）。
+            type("!", intoNodeWithText = "カード名")
+            saveCard()
             val stored = repo.library.card(control.id)
             controlCaught = stored != null && differences(control, stored).any { it.startsWith("card.name") }
             out.println(if (controlCaught) "CONTROL ok: a changed name is reported" else "CONTROL FAILED: a changed name was not reported")
@@ -129,21 +183,20 @@ object EditorScenes {
     /** 編集画面の効果の欄に並ぶ1行（タップすると編集ダイアログが開く）。 */
     private data class Row(val where: String, val text: String)
 
-    /** EffectSection が並べる順に、タップできる行の文言を作る。 */
+    /**
+     * EffectSection が並べる順に、タップできる行の文言を作る。同じ文言の行は上から何番目かで指すので、画面の並びと同じ順にする:
+     * 効果①②…（条件 → コスト → 回数の制限 → 処理 →「詳しい設定」の中の縛り → 場合分け）、そのあと共通の指定。
+     */
     private fun rowsOf(card: CardDef, master: MasterData): List<Row> {
         val effect = card.effect ?: return emptyList()
         val rows = mutableListOf<Row>()
-        effect.conditions.forEachIndexed { i, c -> rows += Row("共通の条件${i + 1}", EffectTextRenderer.conditionToText(c, master)) }
-        effect.costs.forEachIndexed { i, c -> rows += Row("共通のコスト${i + 1}", EffectTextRenderer.costToText(c, master)) }
-        effect.limits.forEachIndexed { i, l -> rows += Row("共通の制限${i + 1}", EffectTextRenderer.limitToText(l, master, cardWide = true)) }
-        effect.playLocks.forEachIndexed { i, l -> rows += Row("共通の縛り${i + 1}", EffectTextRenderer.playLockToText(l, master)) }
         effect.clauses.forEachIndexed { c, clause ->
             val head = "効果${EffectTextRenderer.circledNumber(c)}"
             clause.conditions.forEachIndexed { i, x -> rows += Row("$head 条件${i + 1}", EffectTextRenderer.conditionToText(x, master)) }
             clause.costs.forEachIndexed { i, x -> rows += Row("$head コスト${i + 1}", EffectTextRenderer.costToText(x, master)) }
             clause.limits.forEachIndexed { i, x -> rows += Row("$head 制限${i + 1}", EffectTextRenderer.limitToText(x, master, cardWide = false)) }
-            clause.playLocks.forEachIndexed { i, x -> rows += Row("$head 縛り${i + 1}", EffectTextRenderer.playLockToText(x, master)) }
             stepRows(clause.actions, clause.optionalSteps, clause.linkedSteps, master).forEachIndexed { i, t -> rows += Row("$head 処理${i + 1}", t) }
+            clause.playLocks.forEachIndexed { i, x -> rows += Row("$head 縛り${i + 1}", EffectTextRenderer.playLockToText(x, master)) }
             clause.branches.forEachIndexed { b, branch: EffectBranch ->
                 branch.conditions.forEachIndexed { i, x -> rows += Row("$head 場合分け${b + 1} 条件${i + 1}", EffectTextRenderer.conditionToText(x, master)) }
                 stepRows(branch.actions, branch.optionalSteps, branch.linkedSteps, master).forEachIndexed { i, t ->
@@ -151,17 +204,23 @@ object EditorScenes {
                 }
             }
         }
+        effect.conditions.forEachIndexed { i, c -> rows += Row("共通の条件${i + 1}", EffectTextRenderer.conditionToText(c, master)) }
+        effect.costs.forEachIndexed { i, c -> rows += Row("共通のコスト${i + 1}", EffectTextRenderer.costToText(c, master)) }
+        effect.limits.forEachIndexed { i, l -> rows += Row("共通の制限${i + 1}", EffectTextRenderer.limitToText(l, master, cardWide = true)) }
+        effect.playLocks.forEachIndexed { i, l -> rows += Row("共通の縛り${i + 1}", EffectTextRenderer.playLockToText(l, master)) }
         return rows
     }
 
-    /** EffectSection の ActionList と同じ組み立てで、処理の行の文言を作る。 */
+    /**
+     * EffectSection の処理の行と同じ組み立てで、行の文言を作る（まとまりの最後の処理に「ことができる」が付く。
+     * 「前の処理と一体」は行の下のチップが示すので、文には入らない）。
+     */
     private fun stepRows(actions: List<com.cardforge.model.Action>, optional: List<Int>, linked: List<Int>, master: MasterData): List<String> {
         val units = stepUnits(actions.size, optional, linked)
         return actions.mapIndexed { index, action ->
             val unit = units.firstOrNull { index in it.indices }
-            val head = if (index > 0 && index in linked) "（前の処理と一体）" else ""
             val tail = if (unit != null && unit.optional && index == unit.endInclusive) EffectTextRenderer.optionalStepText("") + "。" else "。"
-            head + EffectTextRenderer.actionToText(action, master) + tail
+            EffectTextRenderer.actionToText(action, master) + tail
         }
     }
 
@@ -184,6 +243,7 @@ object EditorScenes {
                 if (rows.isEmpty()) return@forEachIndexed
                 currentId = original.id
                 advance(300)
+                openEffectTab()
                 val seen = mutableMapOf<String, Int>()
                 rows.forEach { row ->
                     // 同じ文言の行が複数あるときは、上から何番目かで指す。
@@ -196,8 +256,7 @@ object EditorScenes {
                         tapNow("決定")
                         advance(300)
                         val before = saves
-                        tapDesc("保存")
-                        advance(300)
+                        saveCard()
                         storedProblem(repo.library.card(original.id), original, saved = saves == before + 1) { "" }
                     }.getOrElse { "操作に失敗: ${it::class.simpleName}: ${it.message?.lineSequence()?.firstOrNull()}" }
                     checked++
@@ -213,10 +272,11 @@ object EditorScenes {
                     }
                     if (problem != null) {
                         // 次の行を元のカードから確かめられるよう、保存したカードと画面を元に戻す。
-                        if (exists("キャンセル")) runCatching { tapNow("キャンセル") }
+                        // 開いたままのダイアログは、画面を作り直すと一緒に消える。
                         repo.upsertCard(original)
                         generation++
                         advance(300)
+                        openEffectTab()
                     }
                 }
             }
@@ -345,14 +405,14 @@ object EditorScenes {
                 type("闇", intoNodeWithText = "属性名"); advance(200)
                 shot("1-exact-duplicate")
                 check("exact duplicate shown", exists("同じ名前がすでにあります"))
-                tapNow("保存"); advance(300)
+                tapLast("保存"); advance(300)
                 check("exact duplicate not added", attributes("闇") == 1)
                 tapNow("キャンセル"); advance(300)
 
                 // 全角・大文字だけが違う同じ名前: 足されず、入力欄は開いたまま（属性・種族・カテゴリの画面と同じ）。
                 press("属性を追加")
                 type("ＬＩＧＨＴ", intoNodeWithText = "属性名"); advance(200)
-                tapNow("保存"); advance(300)
+                tapLast("保存"); advance(300)
                 shot("2-width-duplicate-stays-open")
                 check("width duplicate not added", repo.library.master.attributes.none { it.name == "ＬＩＧＨＴ" })
                 check("name field still open", exists("属性名"))
@@ -361,7 +421,7 @@ object EditorScenes {
                 // 新しい名前（前後の空白は除いて保存）: 足され、編集中のカードの属性になる。
                 press("属性を追加")
                 type("　雷 ", intoNodeWithText = "属性名"); advance(200)
-                tapNow("保存"); advance(300)
+                tapLast("保存"); advance(300)
                 shot("3-new-name-added")
                 val thunder = repo.library.master.attributes.firstOrNull { it.name == "雷" }
                 check("new name added once, trimmed", thunder != null && attributes("雷") == 1)
@@ -371,7 +431,7 @@ object EditorScenes {
                 val fireIndex = repo.library.master.attributes.indexOfFirst { it.name == "炎" }
                 tapDesc("名前を変更", fireIndex); advance(300)
                 type("light", intoNodeWithText = "属性名"); advance(200)
-                tapNow("保存"); advance(300)
+                tapLast("保存"); advance(300)
                 shot("4-rename-to-duplicate-stays-open")
                 check("rename to a case duplicate refused", repo.library.master.attributes.any { it.name == "炎" } &&
                     repo.library.master.attributes.none { it.name == "light" })
@@ -379,12 +439,12 @@ object EditorScenes {
                 tapNow("キャンセル"); advance(300)
                 tapDesc("名前を変更", fireIndex); advance(300)
                 type("火", intoNodeWithText = "属性名"); advance(200)
-                tapNow("保存"); advance(300)
+                tapLast("保存"); advance(300)
                 check("rename to a new name done", repo.library.master.attributes.any { it.name == "火" } &&
                     repo.library.master.attributes.none { it.name == "炎" })
 
                 tapNow("閉じる"); advance(300)
-                tapDesc("保存"); advance(300)
+                saveCard()
                 check("the card took the added attribute", thunder != null && repo.library.card(card.id)?.attributeId == thunder.id)
             }
             // 途中で操作に失敗すると場面はそこで止まる（scene が例外を受け止める）。確かめた数で見張る。
@@ -440,10 +500,11 @@ object EditorScenes {
                     currentId = target.id
                     generation++
                     advance(300)
-                    tap("保存した効果"); advance(300)
-                    tapNow("効果を追加"); advance(300)
+                    openEffectTab()
+                    tap("保存した効果"); advance(500)
+                    tapNow("効果を追加"); advance(600)
                     val before = saves
-                    tapDesc("保存"); advance(300)
+                    saveCard()
                     val stored = repo.library.card(target.id)
                     when {
                         saves != before + 1 -> "保存されなかった"
@@ -473,6 +534,555 @@ object EditorScenes {
             advance(100)
         }
         finish("editor-preset-append", sources.size, failures)
+    }
+
+    // -----------------------------------------------------------------------
+    // 確かめの見え方
+    // -----------------------------------------------------------------------
+
+    private class ScreenSize(val tag: String, val w: Int, val h: Int, val fontScale: Float)
+
+    /** 画面を確かめる3つの大きさ（決定 11 と、小さい画面・大きい文字）。 */
+    private val threeSizes = listOf(
+        ScreenSize("360", 360, 640, 1f),
+        ScreenSize("400fs13", 400, 860, 1.3f),
+        ScreenSize("360fs13", 360, 640, 1.3f)
+    )
+
+    /** 要素の全体が、上のバーとタブの下・下のバーの上に見えているか。 */
+    private fun Scene.inView(text: String, index: Int = 0): Boolean {
+        val n = runCatching { node(text, index).fetchSemanticsNode() }.getOrNull() ?: return false
+        val top = n.positionInWindow.y / density
+        val bottom = top + n.size.height / density
+        // 上のバー 56dp + タブ 48dp、下のバーはおよそ 76dp（文字が大きいと少し増える）。
+        return top >= 100f && bottom <= hDp - 70f
+    }
+
+    /** 説明（contentDescription）にその文言を含む要素があるか。 */
+    private fun Scene.existsDesc(description: String): Boolean =
+        compose().onAllNodes(androidx.compose.ui.test.hasContentDescription(description, substring = true))
+            .fetchSemanticsNodes().isNotEmpty()
+
+    /** ラベル [label] の入力欄の中身を、[text] に置き換える。 */
+    private fun Scene.replaceText(label: String, text: String) {
+        val fields = compose().onAllNodes(
+            androidx.compose.ui.test.hasText(label, substring = false) and androidx.compose.ui.test.hasSetTextAction()
+        )
+        val count = fields.fetchSemanticsNodes().size
+        require(count > 0) { "入力欄「$label」が無い" }
+        fields[count - 1].performTextReplacement(text)
+        advance(200)
+    }
+
+    /** 保存できない問題2つと、注意3つ（決して働かない設定1つ・確かめておきたいこと2つ）を持つカード。 */
+    private fun cardWithTwoProblemsAndThreeNotes(library: Library): CardDef {
+        val master = library.master
+        return CardDef(
+            id = "card-checks",
+            // 注意1: ほかのカードと同じ名前。
+            name = library.cards.first { it.name == "岩石の門番" }.name,
+            kind = CardKind.MONSTER, level = 4,
+            attributeId = master.attributes.first().id, raceId = master.races.first().id, atk = 1600, def = 1000,
+            effect = EffectText(
+                clauses = listOf(
+                    EffectClause(
+                        // 注意2（決して働かない）: この効果を持つカード自身を動かすコストは払えない。
+                        costs = listOf(MoveCost(CardScope(selfOnly = true), MoveDestination.GRAVEYARD)),
+                        actions = listOf(
+                            // 問題1: 出すトークンを選んでいない。
+                            CreateTokenAction(null),
+                            // 注意3: 0ポイントのダメージ。
+                            DamageAction(PlayerRef.OPPONENT, 0)
+                        )
+                    ),
+                    // 問題2: 処理の無い効果。
+                    EffectClause()
+                )
+            )
+        )
+    }
+
+    private fun editorChecks() {
+        val failures = mutableListOf<String>()
+        for (size in threeSizes) {
+            val name = "editor-checks-${size.tag}"
+            val repo = freshRepository()
+            val card = cardWithTwoProblemsAndThreeNotes(repo.library)
+            repo.upsertCard(card)
+            val found = checkBeforeSave(card, repo.library)
+            var saves = 0
+            var done = 0
+            fun check(label: String, ok: Boolean) {
+                out.println("CHECK $name $label: $ok")
+                done++
+                if (!ok) failures += "$name $label"
+            }
+            out.println("$name: 確かめの結果 = 問題 ${found.blocking.size}・注意 ${found.warnings.size}")
+            found.issues.forEach { out.println("  [${if (it.blocksSaving) "問題" else if (it.neverWorks) "働かない" else "注意"}] ${it.text}") }
+            check("the sample has two problems and three notes", found.blocking.size == 2 && found.warnings.size == 3)
+
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, onBack = { saves++ }) }) {
+                advance(300)
+                // ---- 基本のタブ: 名前の注意が欄の下に、件数が上のバーに、印がタブに出る ----
+                shot("0-basic")
+                check("badge counts all five", existsDesc("カードの確かめ（5件）"))
+                val nameNote = found.issues.first { it.target == IssueTarget.Field(CardField.NAME) }
+                check("the name note is under the name field, in view", inView(nameNote.message))
+
+                // ---- 効果のタブ: 行のすぐ下に、その行の問題・注意が出る ----
+                openEffectTab()
+                shot("1-effect")
+                val inEffect = found.issues.filter { it.target != IssueTarget.Field(CardField.NAME) }
+                check("every effect issue is written on the effect tab", inEffect.all { exists(it.message) })
+                swipe(wDp / 2f, hDp * 0.75f, wDp / 2f, hDp * 0.3f); advance(900)
+                shot("2-effect-more")
+                swipe(wDp / 2f, hDp * 0.75f, wDp / 2f, hDp * 0.3f); advance(900)
+                shot("3-effect-end")
+
+                // ---- 保存: 問題があるので保存されず、一覧が出る ----
+                tapNow("保存"); advance(700)
+                shot("4-save-blocked")
+                check("save is stopped and says why", saves == 0 && exists("まだ保存できません") && !exists("このまま保存"))
+                check("the list names all five", found.issues.all { exists(it.message) })
+
+                // ---- 「その欄へ」: 効果②（処理が無い）へ。一覧が閉じ、効果②の箱が画面に出る ----
+                val noSteps = found.blocking.first { it.target == IssueTarget.Clause(1) }
+                tapLast(noSteps.message); advance(1500)
+                shot("5-jumped-to-effect-2")
+                check("the list closed and effect ② is in view", !exists("まだ保存できません") && inView("効果 ②"))
+
+                // ---- 直すと減る: 効果②を消すと4件。「元に戻す」で5件に戻る ----
+                tapDesc("効果②の操作"); advance(300)
+                tapNow("削除する"); advance(400)
+                shot("6-effect-2-removed")
+                check("removing effect ② leaves four", existsDesc("カードの確かめ（4件）") && exists("効果②を削除しました。"))
+                tapNow("元に戻す"); advance(400)
+                check("undo brings it back", existsDesc("カードの確かめ（5件）") && exists("効果 ②"))
+
+                // ---- 上のバーから一覧を開き、カード名の注意の「その欄へ」: 基本のタブに替わり、名前の欄に入る ----
+                tapDesc("カードの確かめ"); advance(700)
+                shot("7-list")
+                check("the list opens from the top bar", exists("カードの確かめ") && exists("行を押すと、その欄へ行きます。"))
+                tapLast(nameNote.message); advance(1500)
+                shot("8-jumped-to-name")
+                val focused = compose().onAllNodes(
+                    androidx.compose.ui.test.hasText("カード名", substring = false) and androidx.compose.ui.test.isFocused()
+                ).fetchSemanticsNodes().isNotEmpty()
+                check("the basic tab is shown and the name field has the focus", exists("基本情報") && focused)
+            }
+            if (done != 11) failures += "$name: 確かめた数が $done / 11（途中で止まった）"
+        }
+        if (failures.isNotEmpty()) throw AssertionError("editor-checks FAILED (${failures.size}):\n" + failures.joinToString("\n"))
+    }
+
+    private fun editorChecksSave() {
+        val failures = mutableListOf<String>()
+        for (size in threeSizes) {
+            val name = "editor-checks-save-${size.tag}"
+            val repo = freshRepository()
+            val master = repo.library.master
+            val taken = repo.library.cards.first { it.name == "岩石の門番" }.name
+            // 開いたときは、問題も注意も無いカード。
+            val clean = CardDef(
+                id = "card-notes", name = "見本の竜", kind = CardKind.MONSTER, level = 4,
+                attributeId = master.attributes.first().id, raceId = master.races.first().id, atk = 1600, def = 1000,
+                effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, 500)))))
+            )
+            repo.upsertCard(clean)
+            var saves = 0
+            var generation by mutableStateOf(0)
+            var done = 0
+            fun check(label: String, ok: Boolean) {
+                out.println("CHECK $name $label: $ok")
+                done++
+                if (!ok) failures += "$name $label"
+            }
+            check("the card starts clean", checkBeforeSave(clean, repo.library).issues.isEmpty())
+
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                key(generation) { CardEditScreen(repo, clean.id, onBack = { saves++ }) }
+            }) {
+                advance(300)
+                check("no badge on a clean card", existsDesc("カードの確かめ（見つかったことはありません）"))
+
+                // ---- 注意1: 名前を、ほかのカードと同じにする。打ったそばから、欄の下に注意が出る ----
+                replaceText("カード名", taken); advance(300)
+                shot("0-name-note")
+                check("typing a taken name shows one note at once", existsDesc("カードの確かめ（1件）"))
+
+                // ---- 注意2: ダメージを 0 にする ----
+                openEffectTab()
+                tap("相手に500ポイントのダメージを与える。"); advance(400)
+                replaceText("ポイント", "0")
+                tapNow("決定"); advance(400)
+                check("a zero amount is the second note", existsDesc("カードの確かめ（2件）"))
+
+                // ---- 注意3（決して働かない）: この効果を持つカード自身を動かすコスト ----
+                // 足すときは、種類の一覧が先に開いている。一覧の項目を押す（後ろの欄ではなく）。
+                tap("コストを追加"); advance(700)
+                reachInSheet("カードを動かす（対象を自由に指定）")
+                frontNode("カードを動かす（対象を自由に指定）").performClick(); advance(800)
+                tapNow("このカード自身"); advance(300)
+                shot("1-cost-dialog")
+                tapNow("決定"); advance(400)
+                shot("2-three-notes")
+                check("a cost that cannot be paid is the third", existsDesc("カードの確かめ（3件）"))
+                val edited = checkBeforeSave(
+                    clean.copy(
+                        name = taken,
+                        effect = EffectText(
+                            clauses = listOf(
+                                EffectClause(
+                                    costs = listOf(MoveCost(CardScope(selfOnly = true), MoveDestination.GRAVEYARD)),
+                                    actions = listOf(DamageAction(PlayerRef.OPPONENT, 0))
+                                )
+                            )
+                        )
+                    ),
+                    repo.library
+                )
+                out.println("$name: 画面で作ったカードの確かめ = 問題 ${edited.blocking.size}・注意 ${edited.warnings.size}")
+                edited.issues.forEach { out.println("  [${if (it.blocksSaving) "問題" else if (it.neverWorks) "働かない" else "注意"}] ${it.text}") }
+
+                // ---- 保存: 注意の一覧が出る。「編集に戻る」なら保存しない ----
+                tapNow("保存"); advance(700)
+                shot("3-before-saving")
+                check("save shows the notes first", saves == 0 && exists("保存の前に") && edited.warnings.all { exists(it.message) })
+                tapNow("編集に戻る"); advance(700)
+                check("back to editing: nothing saved, list closed", saves == 0 && !exists("保存の前に"))
+
+                // ---- もう一度保存 →「このまま保存」で保存される ----
+                tapNow("保存"); advance(700)
+                tapNow("このまま保存"); advance(500)
+                val stored = repo.library.card(clean.id)
+                val after = stored?.let { checkBeforeSave(it, repo.library) }
+                check(
+                    "saved through the notes",
+                    saves == 1 && stored?.name == taken && after?.blocking?.isEmpty() == true && after.warnings.size == 3
+                )
+
+                // ---- 開き直して保存: 前からあった注意は、もう聞かれない（印と件数は出ている） ----
+                generation++
+                advance(400)
+                shot("4-reopened")
+                check("reopened: the three notes are still counted", existsDesc("カードの確かめ（3件）"))
+                tapNow("保存"); advance(500)
+                check("saving again does not ask again", saves == 2 && !exists("保存の前に"))
+            }
+            if (done != 10) failures += "$name: 確かめた数が $done / 10（途中で止まった）"
+        }
+        if (failures.isNotEmpty()) throw AssertionError("editor-checks-save FAILED (${failures.size}):\n" + failures.joinToString("\n"))
+    }
+
+    // -----------------------------------------------------------------------
+    // 絵が、属性・種族・レベルに付いて変わる
+    // -----------------------------------------------------------------------
+
+    /** 撮った絵の、ある範囲（dp）の画素を読む。 */
+    private fun Scene.pixels(file: java.io.File, xDp: Float, yDp: Float, wDp: Float, hDp: Float): IntArray {
+        val image = javax.imageio.ImageIO.read(file)
+        val x = (xDp * density).toInt().coerceIn(0, image.width - 1)
+        val y = (yDp * density).toInt().coerceIn(0, image.height - 1)
+        val w = (wDp * density).toInt().coerceAtMost(image.width - x)
+        val h = (hDp * density).toInt().coerceAtMost(image.height - y)
+        return image.getRGB(x, y, w, h, null, 0, w)
+    }
+
+    /** 2つの絵で、色がはっきり違う画素の割合。 */
+    private fun changed(a: IntArray, b: IntArray): Float {
+        if (a.size != b.size || a.isEmpty()) return 1f
+        var n = 0
+        for (i in a.indices) {
+            val p = a[i]
+            val q = b[i]
+            val d = kotlin.math.abs((p shr 16 and 255) - (q shr 16 and 255)) +
+                kotlin.math.abs((p shr 8 and 255) - (q shr 8 and 255)) + kotlin.math.abs((p and 255) - (q and 255))
+            if (d > 36) n++
+        }
+        return n.toFloat() / a.size
+    }
+
+    private fun editorArtFollows() {
+        val failures = mutableListOf<String>()
+        for (size in threeSizes) {
+            val name = "editor-art-follows-${size.tag}"
+            val repo = freshRepository()
+            val master = repo.library.master
+            var done = 0
+            fun check(label: String, ok: Boolean) {
+                out.println("CHECK $name $label: $ok")
+                done++
+                if (!ok) failures += "$name $label"
+            }
+            val attribute = master.attributes.first { it.name == "炎" }
+            val race = master.races.first { it.name.contains("機械") }
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, null, {}) }) {
+                advance(300)
+                /** 画面をいちばん上まで戻して撮る（欄を押すと、その欄が見える所まで画面が送られるので）。 */
+                fun shotAtTop(label: String): java.io.File {
+                    repeat(3) { swipe(wDp / 2f, hDp * 0.35f, wDp / 2f, hDp * 0.85f, ms = 200); advance(700) }
+                    return shot(label)
+                }
+                // 基本のタブの絵は、「カードの種類」の左（同じ高さから始まる）。下のバーの絵は、バーの左端。
+                fun art(file: java.io.File): IntArray {
+                    val caption = node("カードの種類").fetchSemanticsNode()
+                    return pixels(file, 32f, caption.positionInWindow.y / density, 96f, 128f)
+                }
+                fun thumb(file: java.io.File): IntArray {
+                    val bar = node("（カード名未設定）").fetchSemanticsNode()
+                    return pixels(file, bar.positionInWindow.x / density, bar.positionInWindow.y / density, 36f, 50f)
+                }
+                /** その文言を、文字か読み上げの説明に含む要素の数。 */
+                fun mentions(text: String): Int = compose().onAllNodes(
+                    androidx.compose.ui.test.hasText(text, substring = true) or
+                        androidx.compose.ui.test.hasContentDescription(text, substring = true)
+                ).fetchSemanticsNodes().size
+
+                val before = shotAtTop("0-start")
+                val artBefore = art(before)
+                val thumbBefore = thumb(before)
+                // ---- 属性を替える（闇 → 炎）: 絵の色が変わる ----
+                tap("属性"); advance(700)
+                tapNow(attribute.name); advance(900)
+                val afterAttribute = shotAtTop("1-attribute")
+                val artAttribute = art(afterAttribute)
+                val thumbAttribute = thumb(afterAttribute)
+                out.println("$name 属性を替えた: 絵 ${changed(artBefore, artAttribute)} 下のバー ${changed(thumbBefore, thumbAttribute)}")
+                check(
+                    "the attribute recolours both pictures",
+                    changed(artBefore, artAttribute) > 0.3f && changed(thumbBefore, thumbAttribute) > 0.3f
+                )
+                // ---- 種族を替える: 中央の紋章が変わる ----
+                tap("種族"); advance(700)
+                reachInSheet(race.name)
+                tapNow(race.name); advance(900)
+                val afterRace = shotAtTop("2-race")
+                val artRace = art(afterRace)
+                val thumbRace = thumb(afterRace)
+                out.println("$name 種族を替えた: 絵 ${changed(artAttribute, artRace)} 下のバー ${changed(thumbAttribute, thumbRace)}")
+                check(
+                    "the race changes the emblem in both pictures",
+                    changed(artAttribute, artRace) > 0.01f && changed(thumbAttribute, thumbRace) > 0.01f
+                )
+                // ---- レベルを 4 → 7: 下のバーの絵に金の縁が付き、要約の ★ も変わる ----
+                bringIntoView("レベル")
+                repeat(3) { tapDesc("レベルを増やす"); advance(150) }
+                val afterLevel = shotAtTop("3-level-7")
+                out.println("$name レベルを7にした: 下のバー ${changed(thumbRace, thumb(afterLevel))}")
+                check("level 7 frames the small picture in gold and the summary says ★7",
+                    changed(thumbRace, thumb(afterLevel)) > 0.02f && exists("★7 ${attribute.name}/${race.name}"))
+                // ---- 下のバーを押すと、カードの全体が同じ属性・種族・レベルで出る ----
+                // （文字の大きい端末では、カードの絵ではなく、小さな表面と文字の形で出る。どちらでも、種族とレベルが増える。）
+                val raceBefore = mentions(race.name)
+                val levelBefore = mentions("7")
+                tapNow("（カード名未設定）"); advance(900)
+                shot("4-whole-card")
+                check("the whole card shows the same race and level",
+                    mentions(race.name) > raceBefore && mentions("7") > levelBefore)
+            }
+            if (done != 4) failures += "$name: 確かめた数が $done / 4（途中で止まった）"
+        }
+        if (failures.isNotEmpty()) throw AssertionError("editor-art-follows FAILED (${failures.size}):\n" + failures.joinToString("\n"))
+    }
+
+    /**
+     * その文言ぴったりの要素のうち、いちばん手前（最後に開いた窓）のもの。
+     * 一覧の後ろの入力欄が、いま選ばれている同じ文言を出していることがある（コストの種類の「ライフを払う」など）。
+     * 先頭の要素を指すと後ろの欄の位置を押すことになり、その位置に重なった別の項目が選ばれてしまう。
+     */
+    private fun Scene.frontNode(text: String): androidx.compose.ui.test.SemanticsNodeInteraction {
+        val nodes = compose().onAllNodes(androidx.compose.ui.test.hasText(text, substring = false))
+        val count = nodes.fetchSemanticsNodes().size
+        require(count > 0) { "「$text」の要素が無い" }
+        return nodes[count - 1]
+    }
+
+    /** 下から出た一覧を、その項目が画面に入るまで送る（一覧は行をまとめて組むので、項目は最初からある）。 */
+    private fun Scene.reachInSheet(text: String) {
+        repeat(10) {
+            val n = frontNode(text).fetchSemanticsNode()
+            // 開いたばかりの一覧は先頭から並ぶので、下に隠れている項目だけを送って出す。
+            val bottom = (n.positionInWindow.y + n.size.height) / density
+            if (bottom < hDp - 40f) return
+            swipe(wDp / 2f, hDp * 0.8f, wDp / 2f, hDp * 0.5f, ms = 300)
+            advance(1000)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 効果を1つ、最初から作る
+    // -----------------------------------------------------------------------
+
+    private fun editorCompose() {
+        val failures = mutableListOf<String>()
+        for (size in threeSizes) {
+            val name = "editor-compose-${size.tag}"
+            val repo = freshRepository()
+            val master = repo.library.master
+            var saves = 0
+            var taps = 0
+            var done = 0
+            fun check(label: String, ok: Boolean) {
+                out.println("CHECK $name $label: $ok")
+                done++
+                if (!ok) failures += "$name $label"
+            }
+            // 作りたい効果: このカードが召喚・特殊召喚された場合、ライフを500払って、1枚ドローし、相手に500ダメージ。
+            val wanted = EffectText(
+                clauses = listOf(
+                    EffectClause(
+                        conditions = listOf(EventCondition(GameEventType.SUMMONED, PlayerRef.OPPONENT, selfOnly = true)),
+                        costs = listOf(PayLifeCost(500)),
+                        actions = listOf(DrawAction(PlayerRef.SELF, 1), DamageAction(PlayerRef.OPPONENT, 500))
+                    )
+                )
+            )
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, null, onBack = { saves++ }) }) {
+                /** 画面の中の要素を、見える所まで送ってから指で押す。 */
+                fun press(text: String) {
+                    tap(text); advance(300); taps++
+                }
+                /** 下に固定されたボタン・開いた一覧の項目を、その場で指で押す。 */
+                fun pressNow(text: String) {
+                    tapNow(text); advance(400); taps++
+                }
+                /** 下から出た一覧の項目を、見える所まで送ってから押す。 */
+                fun pickInSheet(text: String) {
+                    // 一覧が上がりきるのを待つ（動いている間に押すと、指の下を別の項目が通る）。
+                    advance(600)
+                    reachInSheet(text)
+                    frontNode(text).performClick(); advance(800); taps++
+                }
+                advance(300)
+                replaceText("カード名", "見習いの竜")
+                pressNow("効果")
+                shot("0-effect-tab-empty")
+                press("効果を作る")
+                shot("1-effect-1-created")
+
+                // ---- 【条件】このカードが召喚・特殊召喚された場合 ----
+                press("条件を追加")
+                shot("2-condition-types")
+                pickInSheet("〜した場合／〜したターン（出来事）")
+                press("このカード自身が対象のときだけ")
+                shot("3-condition")
+                pressNow("決定")
+
+                // ---- 【コスト】ライフを500払う ----
+                press("コストを追加")
+                pickInSheet("ライフを払う")
+                shot("4-cost")
+                pressNow("決定")
+
+                // ---- 【効果】1枚ドローする。相手に500ダメージ ----
+                press("効果の文を追加")
+                shot("5-action-types")
+                pickInSheet("ドローする")
+                pressNow("決定")
+                press("効果の文を追加")
+                pickInSheet("ダメージを与える")
+                press("相手")
+                shot("6-damage")
+                pressNow("決定")
+                shot("7-composed")
+
+                // 箱の上に、カードに出る文がそのまま出ている。
+                val draft = CardDef(id = "x", name = "見習いの竜", kind = CardKind.MONSTER, effect = wanted)
+                val line = EffectTextRenderer.renderGenerated(draft, master).lines().first { it.startsWith("①：") }
+                out.println("$name カードに出る文: $line")
+                check("the effect box shows the printed line", exists(line))
+
+                // 新しいカードの最初の保存: 端末に書けたら、できあがった札が一瞬出て、それから戻る。
+                tapNow("保存"); taps++
+                var shown = false
+                repeat(60) { if (!shown) { if (exists("カードができました")) shown = true else advance(16) } }
+                check("the finished card is shown after the first save, before the screen closes", shown && saves == 0)
+                shot("8-finished")
+                if (size.tag == "400fs13") {
+                    // どこかを押せば、待たずに先へ進む。
+                    tapAt(wDp / 2f, 40f); advance(50)
+                    check("a tap skips the finished card", saves == 1)
+                } else {
+                    // 押さなくても、450ミリ秒で自分から閉じる。
+                    advance(500)
+                    check("the finished card closes by itself within 450 ms", saves == 1)
+                }
+                advance(300)
+                val stored = repo.library.cards.firstOrNull { it.name == "見習いの竜" }
+                out.println("$name 押した回数（名前の入力を除く）: $taps")
+                if (stored != null && stored.effect != wanted) out.println("$name 保存された効果: ${stored.effect}")
+                check("saved with exactly the effect that was composed", saves == 1 && stored?.effect == wanted)
+                check("the saved card has no problem and no note", stored != null && checkBeforeSave(stored, repo.library).issues.isEmpty())
+            }
+            if (done != 5) failures += "$name: 確かめた数が $done / 5（途中で止まった）"
+        }
+        if (failures.isNotEmpty()) throw AssertionError("editor-compose FAILED (${failures.size}):\n" + failures.joinToString("\n"))
+    }
+
+    // -----------------------------------------------------------------------
+    // 見た目をひととおり撮る
+    // -----------------------------------------------------------------------
+
+    private fun editorLook() {
+        for (size in threeSizes) {
+            val name = "editor-look-${size.tag}"
+            val repo = freshRepository()
+            // 共通の指定・2つの効果・場合分けのあるカードで見る。
+            val dragon = repo.library.cards.first { it.name == "アララギの守護竜" }
+            val guardian = repo.library.cards.first { it.name == "不滅の守護者" }
+            repo.saveEffectPreset("守護竜の破壊", dragon.effect!!)
+            repo.saveEffectPreset("守護者の耐性", guardian.effect!!)
+            var currentId by mutableStateOf(dragon.id)
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                key(currentId) { CardEditScreen(repo, currentId, {}) }
+            }) {
+                fun down() {
+                    swipe(wDp / 2f, hDp * 0.78f, wDp / 2f, hDp * 0.25f); advance(900)
+                }
+                advance(300)
+                shot("basic-0"); down(); shot("basic-1"); down(); shot("basic-2")
+                // 召喚のしかたを開く。
+                tap("召喚のしかた"); advance(500); shot("basic-3-summon-open")
+                openEffectTab()
+                shot("effect-0"); down(); shot("effect-1"); down(); shot("effect-2"); down(); shot("effect-3")
+                // 処理の文のダイアログ（全画面）。
+                tap("相手モンスターゾーンのモンスター1体を選んで破壊する。"); advance(500)
+                shot("dialog-action-0")
+                swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.3f); advance(900); shot("dialog-action-1")
+                tapNow("詳しい指定"); advance(400)
+                swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.3f); advance(900); shot("dialog-action-2-detail")
+                tapDesc("閉じる"); advance(400)
+                // 種類の一覧（まとまりごとの見出し）。
+                // 足すときは、種類の一覧が先に開いている。
+                tap("効果の文を追加"); advance(900); shot("dialog-action-types")
+                reachInSheet("攻撃力・守備力を変化させる")
+                frontNode("攻撃力・守備力を変化させる").performClick(); advance(800); shot("dialog-action-stat")
+                swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.25f); advance(900); shot("dialog-action-stat-1")
+                tapDesc("閉じる"); advance(400)
+                // 条件・コスト・回数の制限。
+                tap("自分フィールドの「アララギ」モンスターが1体以上存在する"); advance(500); shot("dialog-condition")
+                tapDesc("閉じる"); advance(400)
+                tap("手札を1枚捨てる"); advance(500); shot("dialog-cost")
+                tapDesc("閉じる"); advance(400)
+                tap("この効果は1ターンに1度しか発動できない"); advance(500); shot("dialog-limit")
+                tapNow("キャンセル"); advance(400)
+                // 保存した効果。
+                tap("保存した効果"); advance(700); shot("presets")
+                tapNow("閉じる"); advance(700)
+                tapNow("テキスト"); advance(300)
+                shot("text-0"); down(); shot("text-1")
+                // 属性の管理。
+                tapNow("基本"); advance(300)
+                bringIntoView("属性")
+                tapDesc("属性を追加・編集"); advance(500); shot("master")
+                tapNow("閉じる"); advance(400)
+                // 2つの効果を持つカード。
+                currentId = guardian.id
+                advance(400)
+                openEffectTab()
+                shot("two-effects-0"); down(); shot("two-effects-1"); down(); shot("two-effects-2")
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -815,8 +1425,13 @@ private object DialogValueScene {
     /** 対象指定の欄を1つ変える（このカード自身／名指し／自身を除く）。 */
     private fun scopeEdit(scope: CardScope): Pair<Probe.() -> Unit, CardScope> = when {
         scope.triggerCard != null -> Pair({ click("指定しない", last = false) }, scope.copy(triggerCard = null))
-        scope.selfOnly -> Pair({ toggle("この効果を持つカード自身を対象にする") }, scope.copy(selfOnly = false))
-        else -> Pair({ toggle("この効果を持つカード自身を除く") }, scope.copy(excludeSelf = !scope.excludeSelf))
+        // 「このカード自身」は「誰の」の4つ目の選択肢。元の「誰の」を選び直すと、このカード自身の指定だけが外れる。
+        scope.selfOnly -> Pair({ pick("誰の", scope.who.label) }, scope.copy(selfOnly = false))
+        // 「自身を除く」は「詳しい指定」の中。畳んであれば開けてから押す。
+        else -> Pair(
+            { openFold("詳しい指定"); toggle("この効果を持つカード自身を除く") },
+            scope.copy(excludeSelf = !scope.excludeSelf)
+        )
     }
 
     private fun Action.withScope(s: CardScope): Action = when (this) {
@@ -945,7 +1560,7 @@ private object DialogValueScene {
             }
             is CounterCondition -> next(Cmp.entries, v.cmp).let { to -> listOf(edit("比較", v.copy(cmp = to)) { pick("比較", to.label) }) }
             is AnyOfCondition -> if (v.conditions.isEmpty()) emptyList()
-            else listOf(edit("1つ目を削除", v.copy(conditions = v.conditions.drop(1))) { click("削除", last = false) })
+            else listOf(edit("1つ目を削除", v.copy(conditions = v.conditions.drop(1))) { clickDesc("削除", last = false) })
 
             is PayLifeCost -> specEdit(v.amountSpec, "支払うライフ").let { (op, spec) ->
                 val (plain, s) = expectedSlots(spec, v.amount)
@@ -1234,13 +1849,44 @@ private object DialogValueScene {
             advance(200)
         }
 
-        /** その文言のすぐ左にあるチェックボックスを押す（最初に見つかった文言のもの）。 */
+        /** 説明（contentDescription）がその文言の押せる要素を押す（✕ のような、文字の無いボタン）。 */
+        fun clickDesc(description: String, last: Boolean = true) {
+            val nodes = test.onAllNodes(
+                androidx.compose.ui.test.hasContentDescription(description, substring = false) and androidx.compose.ui.test.hasClickAction()
+            )
+            val count = nodes.fetchSemanticsNodes().size
+            require(count > 0) { "「$description」の説明を持つ押せる要素が無い" }
+            nodes[if (last) count - 1 else 0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            advance(200)
+        }
+
+        /** 畳んである欄（「詳しい指定」など）を開ける。最初に見つかったもの。もう開いていれば何もしない。 */
+        fun openFold(title: String) {
+            val nodes = test.onAllNodes(exact(title) and androidx.compose.ui.test.hasClickAction())
+            val found = nodes.fetchSemanticsNodes()
+            require(found.isNotEmpty()) { "畳める欄「$title」が無い" }
+            val state = found[0].config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.StateDescription)
+            if (state == "閉じています") {
+                nodes[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                advance(300)
+            }
+        }
+
+        /**
+         * その文言のチェックを切り替える（最初に見つかった文言のもの）。行のどこを押しても切り替わる部品
+         * （LabeledCheckbox）なら、その行を押す。文言の左にチェックの箱が別にある作りなら、その箱を押す。
+         */
         fun toggle(beside: String) {
+            val toggleable = androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ToggleableState)
+            val rows = test.onAllNodes(exact(beside) and toggleable)
+            if (rows.fetchSemanticsNodes().isNotEmpty()) {
+                rows[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                advance(200)
+                return
+            }
             val label = test.onAllNodes(exact(beside)).fetchSemanticsNodes().firstOrNull()
                 ?: error("「$beside」が無い")
-            val boxes = test.onAllNodes(
-                androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ToggleableState)
-            )
+            val boxes = test.onAllNodes(toggleable)
             val found = boxes.fetchSemanticsNodes()
             // 送った先で見えていない欄は、見える範囲で切られた枠（boundsInRoot）が潰れるので、切られない位置と大きさで比べる。
             fun centerY(n: androidx.compose.ui.semantics.SemanticsNode) = n.positionInRoot.y + n.size.height / 2f
@@ -1254,17 +1900,35 @@ private object DialogValueScene {
             advance(200)
         }
 
-        /** ラベル [label] のドロップダウンを開き、[item] を選ぶ。 */
+        /**
+         * ラベル [label] の欄で [item] を選ぶ。欄は、押すとメニューや一覧が開く「選ぶ」欄か、選択肢がそのまま並ぶチップの列
+         * （選択肢が4つまでの短いもの）。チップの列は、ラベルのすぐ下に並ぶ [item] のチップを押す。
+         */
         fun pick(label: String, item: String) {
             val fields = test.onAllNodes(
                 exact(label) and androidx.compose.ui.test.SemanticsMatcher.expectValue(
                     androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.DropdownList
                 )
             )
-            require(fields.fetchSemanticsNodes().isNotEmpty()) { "ドロップダウン「$label」が無い" }
-            fields[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-            advance(300)
-            click(item, last = true)
+            if (fields.fetchSemanticsNodes().isNotEmpty()) {
+                fields[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                advance(300)
+                click(item, last = true)
+                // 下から出る一覧は、選ぶと下がってから閉じる。
+                advance(400)
+                return
+            }
+            val caption = test.onAllNodes(exact(label)).fetchSemanticsNodes().firstOrNull()
+                ?: error("欄「$label」が無い")
+            val chips = test.onAllNodes(exact(item) and androidx.compose.ui.test.hasClickAction())
+            val found = chips.fetchSemanticsNodes()
+            val top = caption.positionInRoot.y
+            // 同じ窓の中で、ラベルより下にある、いちばん近いもの。
+            val best = found.indices
+                .filter { found[it].root === caption.root && found[it].positionInRoot.y >= top - 2f }
+                .minByOrNull { found[it].positionInRoot.y - top }
+                ?: error("欄「$label」に「$item」が無い")
+            chips[best].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             advance(300)
         }
 

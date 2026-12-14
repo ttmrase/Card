@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,6 +20,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -33,6 +37,8 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -44,14 +50,18 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
+import com.cardforge.model.MasterData
 import com.cardforge.ui.theme.*
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ===========================================================================
@@ -81,6 +91,10 @@ private val ThumbArtShape = RoundedCornerShape(2.5.dp)
  * [attribute] [race] にモンスターの属性・種族の「名前」を渡すと、絵の色と紋章がそれに合う。
  * カードがそのまま手元にあるなら、名前を自分で引く [CardArt]（card を渡す形）のほうを使う。
  *
+ * [contentScale] は付けたイラストの出し方。省くと枠いっぱいに広げる（縦横比が合わないぶんは切れる）。
+ * [ContentScale.Fit]（または Inside）を渡すと絵を切らずにまるごと出し、余った所は同じ絵をぼかして暗くしたもので埋める。
+ * 1枚をじっくり見せる場所（[FullCard]）はこちらを使う。
+ *
  * [maxImagePx] はイラストを出す大きさの目安（px）。小さく出す場所では小さく渡す（[rememberCardImage]）。
  */
 @Composable
@@ -103,16 +117,67 @@ fun CardArt(
         contentAlignment = Alignment.Center
     ) {
         if (image != null) {
+            // 絵が枠を埋めない出し方のときは、余った所を同じ絵をぼかして暗くしたもので埋める
+            // （平らな色の帯にすると、小さな絵がぽつんと置かれただけに見える）。
+            val whole = contentScale == ContentScale.Fit || contentScale == ContentScale.Inside
+            val soft = if (whole) remember(image) { softCopy(image) } else null
             Image(
                 bitmap = image,
                 contentDescription = null,
                 contentScale = contentScale,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().then(if (soft != null) Modifier.softBackdrop(soft) else Modifier)
             )
         } else {
             SigilArt(kind = kind, seed = seed, modifier = Modifier.fillMaxSize(), attribute = attribute, race = race)
         }
     }
+}
+
+/** ぼかした背景にする、小さく縮めた絵の長い辺（px）。これを引き伸ばして出すと、輪郭の溶けた絵になる。 */
+private const val SOFT_COPY_SIDE = 32
+
+/** ぼかした背景の上に重ねる暗さ。手前の絵（まるごとの絵）が背景に埋もれないようにする。 */
+private val SoftBackdropShade = Color.Black.copy(alpha = 0.5f)
+
+/**
+ * [image] を、長い辺が [SOFT_COPY_SIDE] px になるまで縮めたもの。作れなければ null（背景は種類の色のままになる）。
+ *
+ * ぼかしの効果（RenderEffect）は Android 12 より前には無いので、縮めた絵を引き伸ばすことで代える。
+ * 半分ずつ縮める（1度に縮めると、元の絵の点をとびとびに拾って、ざらついた色になる）。
+ */
+private fun softCopy(image: ImageBitmap): ImageBitmap? = runCatching {
+    val paint = Paint().apply { filterQuality = FilterQuality.Medium }
+    var current = image
+    while (max(current.width, current.height) > SOFT_COPY_SIDE) {
+        val ratio = max(0.5f, SOFT_COPY_SIDE.toFloat() / max(current.width, current.height))
+        val width = max(1, (current.width * ratio).roundToInt())
+        val height = max(1, (current.height * ratio).roundToInt())
+        val next = ImageBitmap(width, height)
+        androidx.compose.ui.graphics.Canvas(next).drawImageRect(
+            current,
+            IntOffset.Zero,
+            IntSize(current.width, current.height),
+            IntOffset.Zero,
+            IntSize(width, height),
+            paint
+        )
+        current = next
+    }
+    current
+}.getOrNull()
+
+/** 枠いっぱいに [soft]（小さく縮めた絵）を引き伸ばして敷き、暗くする。はみ出す分は、外側の枠の切り抜きに任せる。 */
+private fun Modifier.softBackdrop(soft: ImageBitmap): Modifier = drawBehind {
+    val scale = max(size.width / soft.width, size.height / soft.height)
+    val width = (soft.width * scale).roundToInt()
+    val height = (soft.height * scale).roundToInt()
+    drawImage(
+        soft,
+        dstOffset = IntOffset(((size.width - width) / 2f).roundToInt(), ((size.height - height) / 2f).roundToInt()),
+        dstSize = IntSize(width, height),
+        filterQuality = FilterQuality.High
+    )
+    drawRect(SoftBackdropShade)
 }
 
 /**
@@ -296,7 +361,14 @@ fun DrawScope.drawCardBack() {
 internal class FaceLook(kind: CardKind) {
     val frame = kindColor(kind)
     val fill: Brush = Brush.verticalGradient(listOf(frame.darken(0.55f), CardInk))
-    val border: Brush = Brush.linearGradient(listOf(frame.lighten(0.35f), frame, frame.darken(0.3f)))
+
+    /**
+     * ふつうの縁。モンスターは、種類の色（金に近い黄土色）をそのまま使うとレベル7以上の金の縁と見分けがつかないので、
+     * 暗いブロンズに沈める（魔法・罠の縁と同じくらいの明るさ）。
+     */
+    val border: Brush =
+        if (kind == CardKind.MONSTER) Brush.linearGradient(listOf(frame.lighten(0.1f), frame.darken(0.25f), frame.darken(0.5f)))
+        else Brush.linearGradient(listOf(frame.lighten(0.35f), frame, frame.darken(0.3f)))
 
     /** 「魔法」「罠」の文字の色。 */
     val label: Color = frame.lighten(0.4f)
@@ -307,11 +379,22 @@ internal val FaceLooks = CardKind.entries.map { FaceLook(it) }
 /** このレベル以上のモンスターは、縁を金にする（リリースが2体要る、切り札の格）。 */
 const val PREMIUM_LEVEL = 7
 
-/** 金の縁。左上と右下が明るい、斜めのグラデーション。 */
-internal val GoldFrame: Brush = Brush.linearGradient(listOf(GoldBright, Gold, GoldDeep, Gold, GoldBright))
+/** 金の縁のいちばん明るい所。 */
+private val GoldPale = Color(0xFFFFF0B8)
+
+/**
+ * 金の縁。左上と右下が白っぽく光る、斜めのグラデーション。
+ * ふつうのモンスターの縁（暗いブロンズ）とは、色みではなく明るさと太さで見分けられるようにしてある
+ * （小さな絵札の 1〜2dp の縁では、色みの違いは見えない）。
+ */
+internal val GoldFrame: Brush = Brush.linearGradient(listOf(GoldPale, GoldBright, Gold, GoldBright, GoldPale))
 
 /** 縁を金にするカードか。 */
 internal fun CardDef.isPremium(): Boolean = kind == CardKind.MONSTER && level >= PREMIUM_LEVEL
+
+/** 表の縁の太さ。金の縁は太くして、色が見分けにくい小さな札でも「縁が太く明るい札」と分かるようにする。 */
+private val FaceBorder = 1.5.dp
+private val FacePremiumBorder = 2.5.dp
 
 /** 絵の上の印（属性の丸・トークンの「T」）と効果の点を載せる、カードの幅の下限。これより狭いと読めないので載せない。 */
 private val FaceMarksMinWidth = 56.dp
@@ -353,6 +436,9 @@ private class FaceText(unit: Float, density: Density, base: TextStyle) {
  *   レベル [PREMIUM_LEVEL] 以上は縁が金になる。
  * - 幅が 56dp 以上あるときだけ、絵の右上に属性の印、左上にトークンの「T」、★の横に「効果あり」の金の点を載せる
  *   （それより小さい札では読めず、うるさくなるだけなので載せない）。
+ * - 読み上げでは、名前・「レベル4」・「攻撃力 1800、守備力 1500」（魔法・罠は「魔法カード」「罠カード」）と読まれる。
+ *   札の中の文字（「★4」「1800/1500」）は記号なので、それぞれに読み方を付けてある。文字そのものは残してあるので、
+ *   押せる枠（盤面のスロットなど）に入れれば、その枠の中身としてまとめて読まれる。
  */
 @Composable
 fun CardFace(
@@ -369,7 +455,7 @@ fun CardFace(
         modifier
             .clip(FaceShape)
             .background(look.fill)
-            .border(if (premium) 2.dp else 1.5.dp, if (premium) GoldFrame else look.border, FaceShape)
+            .border(if (premium) FacePremiumBorder else FaceBorder, if (premium) GoldFrame else look.border, FaceShape)
     ) {
         // 幅 64dp を基準にした倍率。
         val unit = (maxWidth.value / 64f).coerceIn(0.75f, 2.4f)
@@ -391,7 +477,10 @@ fun CardFace(
                 color = Glyph,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // ほかの文字に読み方を付けているので、名前にも付けておく（読み方のある文字だけが読まれる端末でも、名前が落ちない）。
+                    .semantics { contentDescription = card.name }
             )
             Box(
                 Modifier
@@ -434,7 +523,9 @@ fun CardFace(
                     color = look.label,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = if (card.kind == CardKind.SPELL) "魔法カード" else "罠カード" }
                 )
 
                 !showStats -> Row(
@@ -459,7 +550,13 @@ fun CardFace(
                                 LevelText(card.level, text.stat)
                                 if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
                             }
-                            Text(stats, style = text.stat, maxLines = 1, softWrap = false)
+                            Text(
+                                stats,
+                                style = text.stat,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.semantics { contentDescription = "攻撃力 $atkNow、守備力 $defNow" }
+                            )
                         },
                         modifier = Modifier.fillMaxWidth(),
                         measurePolicy = StatRowPolicy
@@ -477,7 +574,8 @@ private fun LevelText(level: Int, style: TextStyle) {
         style = style,
         color = Gold,
         maxLines = 1,
-        softWrap = false
+        softWrap = false,
+        modifier = Modifier.semantics { contentDescription = "レベル$level" }
     )
 }
 
@@ -560,18 +658,28 @@ enum class ThumbSize(val width: Dp) {
 
 /**
  * 一覧に置く、小さなカードの絵。どの画面でも同じ縦横比・同じ枠で出す。
+ * 一覧の行・選ぶシート・デッキの中身など、カードを小さく見せる所はこれを使う
+ * （`ListRow(leading = { CardThumb(card) })`。[CardArt] に絵のパスと種類を渡す古い形だと、属性の色と種族の紋章が出ない）。
  *
  * S と M は名前や数字を載せない（その大きさでは読めないので、行の文字に任せる）。種類は枠の色、
- * 属性は絵の色、種族は中央の紋章で分かる。レベル [PREMIUM_LEVEL] 以上は縁が金になる。
+ * 属性は絵の色、種族は中央の紋章で分かる。レベル [PREMIUM_LEVEL] 以上は縁が太い金になる。
  * L はカードの表（[CardFace]）そのもの。
  * 飾りなので読み上げない。カードの名前は、行の文字として別に置くこと。
+ *
+ * [master] は属性・種族の名前を引く先。省くと [LocalMasterData]（アプリの画面では AppRoot が入れている）。
+ * 取り込むファイルの中のカードのように、手元とは別の属性・種族の一覧で作られたカードは、その一覧を渡す。
  */
 @Composable
 fun CardThumb(
     card: CardDef,
     size: ThumbSize = ThumbSize.M,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    master: MasterData? = LocalMasterData.current
 ) {
+    if (master !== LocalMasterData.current) {
+        CompositionLocalProvider(LocalMasterData provides master) { CardThumb(card, size, modifier, master) }
+        return
+    }
     val box = modifier
         .width(size.width)
         .aspectRatio(CARD_ASPECT)
@@ -579,16 +687,32 @@ fun CardThumb(
         CardFace(card, box.clearAndSetSemantics { })
     } else {
         val look = FaceLooks[card.kind.ordinal]
+        val premium = card.isPremium()
         Box(
             box
                 .clip(ThumbShape)
                 .background(look.fill)
-                .border(1.dp, if (card.isPremium()) GoldFrame else look.border, ThumbShape)
-                .padding(if (size == ThumbSize.S) 2.dp else 2.5.dp)
+                .border(if (premium) 2.dp else 1.dp, if (premium) GoldFrame else look.border, ThumbShape)
+                // 金の縁は太いぶん、絵との間を少し空ける（縁と絵がくっつくと、太さが分からなくなる）。
+                .padding(if (premium) 3.dp else if (size == ThumbSize.S) 2.dp else 2.5.dp)
         ) {
             CardArt(card, Modifier.fillMaxSize(), shape = ThumbArtShape, maxImagePx = 160)
         }
     }
+}
+
+/**
+ * 中身を見せてはいけないカード（相手の伏せカード・相手の手札など）の、小さな絵。[CardThumb] と同じ大きさの裏面。
+ * 選ぶ一覧に見えないカードを並べるときは、名前も絵もこれに置き換える（カードの中身は渡さない）。
+ */
+@Composable
+fun CardBackThumb(size: ThumbSize = ThumbSize.M, modifier: Modifier = Modifier) {
+    CardBack(
+        modifier
+            .width(size.width)
+            .aspectRatio(CARD_ASPECT)
+            .clearAndSetSemantics { }
+    )
 }
 
 fun Color.lighten(amount: Float): Color = Color(

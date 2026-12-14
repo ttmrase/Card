@@ -644,7 +644,8 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
             onOpenCards = { push(Screen.CardList) },
             onOpenDecks = { push(Screen.DeckList) },
             onOpenMaster = { push(Screen.MasterData) },
-            onStartDuel = { push(Screen.DuelSetup) }
+            onStartDuel = { push(Screen.DuelSetup) },
+            lastSetup = repository.settings.lastSetup
         )
 
         Screen.CardList -> CardListScreen(
@@ -666,19 +667,22 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
             repository = repository,
             onBack = ::pop,
             onEdit = { deckId -> push(Screen.DeckEdit(deckId)) },
-            onCreate = { push(Screen.DeckEdit(null)) }
+            onCreate = { push(Screen.DeckEdit(null)) },
+            onDuel = { push(Screen.DuelSetup) }
         )
 
         is Screen.DeckEdit -> DeckEditScreen(
             repository = repository,
             deckId = current.deckId,
-            onBack = ::pop
+            onBack = ::pop,
+            onCreateCard = { push(Screen.CardEdit(null)) }
         )
 
         Screen.DuelSetup -> DuelSetupScreen(
             repository = repository,
             onBack = ::pop,
-            onStart = { config -> push(Screen.Duel(config)) }
+            onStart = { config -> push(Screen.Duel(config)) },
+            onOpenDecks = { push(Screen.DeckList) }
         )
 
         is Screen.Duel -> DuelScreen(

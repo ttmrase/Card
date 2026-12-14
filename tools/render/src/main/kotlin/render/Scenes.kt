@@ -55,17 +55,18 @@ object Scenes {
         "edit-monster" to {
             val repo = freshRepository()
             val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
+            // カード編集は「基本」「効果」「テキスト」の3つのタブ。タブごとに、上と、下へ送った所を撮る。
             scene("edit-monster", { CardEditScreen(repo, id, {}) }) {
                 shot("0-top")
-                swipe(200f, 760f, 200f, 120f)
+                swipe(200f, 700f, 200f, 200f)
                 shot("1")
-                swipe(200f, 760f, 200f, 120f)
+                tapNow("効果"); advance(300)
                 shot("2")
-                swipe(200f, 760f, 200f, 120f)
+                swipe(200f, 700f, 200f, 200f)
                 shot("3")
-                swipe(200f, 760f, 200f, 120f)
+                tapNow("テキスト"); advance(300)
                 shot("4")
-                swipe(200f, 760f, 200f, 120f)
+                swipe(200f, 700f, 200f, 200f)
                 shot("5")
             }
         },
@@ -73,9 +74,9 @@ object Scenes {
             val repo = freshRepository()
             scene("edit-new", { CardEditScreen(repo, null, {}) }) {
                 shot("0-top")
-                swipe(200f, 760f, 200f, 120f)
+                swipe(200f, 700f, 200f, 200f)
                 shot("1")
-                swipe(200f, 760f, 200f, 120f)
+                tapNow("効果"); advance(300)
                 shot("2")
             }
         },
@@ -83,8 +84,10 @@ object Scenes {
             val repo = freshRepository()
             val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
             scene("edit-dialogs", { CardEditScreen(repo, id, {}) }) {
+                tapNow("効果"); advance(300)
+                // 足すときは、種類の一覧が先に開く。上がりきってから撮る。
                 tap("効果の文を追加")
-                advance(300)
+                advance(900)
                 shot("0-action-dialog")
             }
         },
@@ -97,8 +100,9 @@ object Scenes {
             val id = repo.library.decks.first().id
             scene("deck-edit", { DeckEditScreen(repo, id, {}) }) {
                 shot("0")
-                longPress("アララギの巫女")
-                advance(300)
+                // 一覧は新しい順。いちばん上の行（最後に作られたカード）を長押しする。
+                longPress(repo.library.cards.last().name)
+                advance(600)
                 shot("1-preview")
             }
         },

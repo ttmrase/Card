@@ -1,17 +1,38 @@
 package com.cardforge.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.EffectNumbers
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
-import com.cardforge.ui.theme.Surface2
+import com.cardforge.ui.theme.*
+
+// ===========================================================================
+// 効果の項目（処理・【条件】・【コスト】・【制限】）を編集するダイアログ
+//
+// 処理・条件・コストは欄が多いので、画面いっぱいに開く（FullScreenDialog）。いま組み立てている文は上に固定してあり、
+// 欄を送っても見えている。回数の制限・縛りは欄が少ないので、小さなダイアログのまま（外側を触っても消えない）。
+//
+// どのダイアログも、値の読み書きは model/DialogValues.kt の決まりに従う（見張りは editor-dialog-values）:
+//   - 何も変えずに「決定」したら、開いた値そのものを返す（keepIfUntouched）
+//   - 数は、変えていない間は元の書き方のまま（writeNumber / writeTyped）
+//   - 画面に出ていない値は残す（keepHidden）
+// ここを作り直すときは、build() の中身を変えないこと。
+// ===========================================================================
 
 // ===========================================================================
 // 述語（効果）の編集
@@ -127,6 +148,8 @@ fun ActionDialog(
     master: MasterData,
     /** 「トークンを特殊召喚する」で選べるトークンのカード。 */
     tokenCards: List<CardDef> = emptyList(),
+    /** どこの文を編集しているか（「効果① › 【効果】」）。題の上に小さく出す。 */
+    breadcrumb: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (Action) -> Unit
 ) {
@@ -240,8 +263,6 @@ fun ActionDialog(
     }
     var restrict by remember { mutableStateOf((initial as? RestrictAction) ?: RestrictAction()) }
     var permit by remember { mutableStateOf((initial as? PermitAction) ?: PermitAction()) }
-    var showPermitFilter by remember { mutableStateOf(false) }
-    var showRestrictFilter by remember { mutableStateOf(false) }
     var protectionFrom by remember {
         mutableStateOf((initial as? GrantProtectionAction)?.from ?: PlayerRef.OPPONENT)
     }
@@ -341,504 +362,251 @@ fun ActionDialog(
     // 開いたときの組み立て。「決定」のときにこれと同じなら（何も変えていなければ）、開いた処理をそのまま返す。
     val opened = remember { build() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "効果を追加" else "効果を編集") },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Dropdown(
-                    label = "述語（何をする）",
-                    items = selectableActionTypes,
-                    selected = type,
-                    itemLabel = { it.label },
-                    onSelect = { type = it }
+    FullScreenDialog(
+        title = if (initial == null) "効果の文を追加" else "効果の文を編集",
+        breadcrumb = breadcrumb,
+        preview = { SentencePreview(EffectTextRenderer.actionToText(build(), master) + "。") },
+        onCancel = onDismiss,
+        onConfirm = { onConfirm(keepIfUntouched(initial, opened, build())) }
+    ) {
+        // 遊び方の「効果の文の組み立て」と同じ順に聞く: どうする → 誰の → どこの → どう選んで何枚 → どんなカード。
+        SheetSelect(
+            label = "どうする",
+            items = selectableActionTypes,
+            selected = type,
+            itemLabel = { it.label },
+            groups = actionTypeGroups,
+            // 古い書き方は一覧に無い。開いたときは、その名前を欄に出す。
+            placeholder = type.label,
+            // 新しく足すときは、まず「どうする」の一覧から選ぶ（1回押せば、その種類の欄が出る）。
+            initiallyOpen = initial == null,
+            onSelect = { type = it }
+        )
+
+        if (type.usesScope) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
+                GroupTitle("対象")
+                CardScopeEditor(scope = scope, master = master) { scope = it }
+            }
+        }
+
+        when (type) {
+            ActionType.SPECIAL_SUMMON -> {
+                ChoiceField("特殊召喚する側", PlayerRef.all, summonController, { it.label }) {
+                    summonController = it
+                }
+                PositionChoices(summonPositions) { summonPositions = it }
+            }
+
+            ActionType.CHANGE_POSITION ->
+                ChoiceField("変更後の表示形式", Position.all, position, { it.label }) { position = it }
+
+            ActionType.MODIFY_STAT -> {
+                ChoiceField("対象の数値", StatKind.all, stat, { it.label }) { stat = it }
+                ValueSpecEditor(
+                    label = "変化量",
+                    spec = statValue,
+                    master = master,
+                    allowNegative = true,
+                    meaning = ValueMeaning.POINTS
+                ) { statValue = it }
+            }
+
+            ActionType.TO_DECK -> LabeledCheckbox("デッキの一番下に戻す", toBottom) { toBottom = it }
+
+            ActionType.DRAW, ActionType.MILL -> {
+                ChoiceField("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
+                ValueSpecEditor("枚数", countValue, master, meaning = ValueMeaning.COUNT) { countValue = it }
+            }
+
+            ActionType.DAMAGE, ActionType.RECOVER -> {
+                ChoiceField("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
+                ValueSpecEditor("ポイント", amountValue, master, meaning = ValueMeaning.POINTS) { amountValue = it }
+            }
+
+            ActionType.DISCARD -> {
+                ChoiceField("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
+                ValueSpecEditor("枚数", countValue, master, meaning = ValueMeaning.COUNT) { countValue = it }
+                LabeledCheckbox("ランダムに捨てさせる", randomDiscard) { randomDiscard = it }
+            }
+
+            ActionType.GRANT_PROTECTION -> {
+                ChoiceField("与える耐性", ProtectionKind.all, protection, { it.label }) { protection = it }
+                if (protection.usesSide) {
+                    ChoiceField("誰の効果に対する耐性か", PlayerRef.all, protectionFrom, { it.label }) {
+                        protectionFrom = it
+                    }
+                }
+                HelpLine(CONTINUOUS_OR_TURN_HELP)
+            }
+
+            ActionType.PREVENT_ATTACK -> HelpLine(CONTINUOUS_OR_TURN_HELP)
+
+            ActionType.PLACE_SPELL_TRAP -> HelpLine("発動はしないので、そのカードの永続の効果だけが働きます。")
+
+            ActionType.GRANT_EFFECT -> {
+                GroupTitle("与える効果")
+                HelpLine(
+                    "【発動タイプ】を「永続」にした効果に書いてください。" +
+                        "このカードが【場所】にある間、上で指定したカードが下の効果を持つようになります。"
                 )
+                ChoiceField(
+                    "与える効果の発動タイプ",
+                    ActivationMode.all.filter { it != ActivationMode.ON_ACTIVATION },
+                    granted.mode,
+                    { it.label }
+                ) { granted = granted.copy(mode = it) }
+                LabeledCheckbox("与える効果を誘発即時にする", granted.quick) { granted = granted.copy(quick = it) }
 
-                if (type.usesScope) {
-                    HorizontalDivider()
-                    CardScopeEditor(scope = scope, master = master) { scope = it }
+                FieldCaption("与える効果の中身")
+                granted.actions.forEachIndexed { position, given ->
+                    InnerRow(
+                        text = EffectTextRenderer.actionToText(given, master) + "。",
+                        onEdit = { showGrantedAction = position },
+                        onRemove = {
+                            granted = granted.copy(
+                                actions = granted.actions.toMutableList().also { it.removeAt(position) }
+                            )
+                        }
+                    )
                 }
+                ActionChip("与える効果の文を追加") { addingGrantedAction = true }
+            }
 
-                when (type) {
-                    ActionType.SPECIAL_SUMMON -> {
-                        HorizontalDivider()
-                        Dropdown("特殊召喚する側", PlayerRef.all, summonController, { it.label }) {
-                            summonController = it
-                        }
-                        Text(
-                            "選べる表示形式",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            Position.all.forEach { candidate ->
-                                Chip(candidate.label, selected = candidate in summonPositions) {
-                                    summonPositions =
-                                        if (candidate in summonPositions) {
-                                            (summonPositions - candidate)
-                                                .ifEmpty { listOf(candidate) }
-                                        } else {
-                                            summonPositions + candidate
-                                        }
-                                }
-                            }
-                        }
-                        Text(
-                            if (summonPositions.size > 1)
-                                "2つ以上選ぶと、効果を処理するときにプレイヤーが選びます。"
-                            else "1つだけ選ぶと、その表示形式で固定されます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            ActionType.MATERIAL_SUMMON -> {
+                HelpLine(
+                    "儀式召喚や融合召喚のように、素材を送って特殊召喚します。" +
+                        "素材の条件を満たせないと発動できません。"
+                )
+                NestedBox("特殊召喚するモンスター（どこから・どんなカード）") {
+                    CardScopeEditor(material.summon, master) { material = material.copy(summon = it) }
+                }
+                NestedBox("素材にするカード（どこから・どんなカード）") {
+                    CardScopeEditor(material.material, master, showCount = false) {
+                        material = material.copy(material = it)
                     }
-
-                    ActionType.CHANGE_POSITION ->
-                        Dropdown("変更後の表示形式", Position.all, position, { it.label }) {
-                            position = it
-                        }
-
-                    ActionType.MODIFY_STAT -> {
-                        HorizontalDivider()
-                        Dropdown("対象の数値", StatKind.all, stat, { it.label }) { stat = it }
-                        ValueSpecEditor(
-                            label = "変化量",
-                            spec = statValue,
-                            master = master,
-                            allowNegative = true,
-                            meaning = ValueMeaning.POINTS
-                        ) { statValue = it }
-                    }
-
-                    ActionType.TO_DECK -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = toBottom, onCheckedChange = { toBottom = it })
-                        Text("デッキの一番下に戻す")
-                    }
-
-                    ActionType.DRAW, ActionType.MILL -> {
-                        Dropdown("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
-                        ValueSpecEditor("枚数", countValue, master, meaning = ValueMeaning.COUNT) { countValue = it }
-                    }
-
-                    ActionType.DAMAGE, ActionType.RECOVER -> {
-                        Dropdown("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
-                        ValueSpecEditor("ポイント", amountValue, master, meaning = ValueMeaning.POINTS) { amountValue = it }
-                    }
-
-                    ActionType.DISCARD -> {
-                        Dropdown("対象プレイヤー", PlayerRef.all, who, { it.label }) { who = it }
-                        ValueSpecEditor("枚数", countValue, master, meaning = ValueMeaning.COUNT) { countValue = it }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = randomDiscard,
-                                onCheckedChange = { randomDiscard = it })
-                            Text("ランダムに捨てさせる")
-                        }
-                    }
-
-                    ActionType.GRANT_PROTECTION -> {
-                        Dropdown("与える耐性", ProtectionKind.all, protection, { it.label }) {
-                            protection = it
-                        }
-                        if (protection.usesSide) {
-                            Dropdown(
-                                "誰の効果に対する耐性か", PlayerRef.all, protectionFrom, { it.label }
-                            ) { protectionFrom = it }
-                        }
-                        Text(
-                            "【発動タイプ】を「永続」にすると常に適用され、" +
-                                "発動する効果に書くとそのターンの間だけ適用されます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    ActionType.PREVENT_ATTACK -> Text(
-                        "【発動タイプ】を「永続」にすると常に適用され、" +
-                            "発動する効果に書くとそのターンの間だけ適用されます。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    ActionType.PLACE_SPELL_TRAP -> Text(
-                        "発動はしないので、そのカードの永続の効果だけが働きます。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    ActionType.GRANT_EFFECT -> {
-                        HorizontalDivider()
-                        Text(
-                            "【発動タイプ】を「永続」にした効果に書いてください。" +
-                                "このカードが【場所】にある間、上で指定したカードが" +
-                                "下の効果を持つようになります。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Dropdown(
-                            "与える効果の発動タイプ",
-                            ActivationMode.all.filter { it != ActivationMode.ON_ACTIVATION },
-                            granted.mode,
-                            { it.label }
-                        ) { granted = granted.copy(mode = it) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = granted.quick,
-                                onCheckedChange = { granted = granted.copy(quick = it) }
-                            )
-                            Text("与える効果を誘発即時にする")
-                        }
-
-                        Text(
-                            "与える効果の中身",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        granted.actions.forEachIndexed { position, given ->
-                            Surface(
-                                color = Surface2,
-                                shape = MaterialTheme.shapes.small,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    Modifier.padding(start = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        EffectTextRenderer.actionToText(given, master) + "。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(vertical = 10.dp)
-                                    )
-                                    TextButton(onClick = { showGrantedAction = position }) {
-                                        Text("編集")
-                                    }
-                                    TextButton(onClick = {
-                                        granted = granted.copy(
-                                            actions = granted.actions.toMutableList()
-                                                .also { it.removeAt(position) }
-                                        )
-                                    }) { Text("削除") }
-                                }
-                            }
-                        }
-                        Chip("＋ 与える効果の文を追加") { addingGrantedAction = true }
-                    }
-
-                    ActionType.MATERIAL_SUMMON -> {
-                        HorizontalDivider()
-                        Text(
-                            "遊戯王の儀式召喚や融合召喚のように、素材を送って特殊召喚します。" +
-                                "素材の条件を満たせないと発動できません。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Text(
-                            "特殊召喚するモンスター（どこから・どんなカード）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        CardScopeEditor(material.summon, master) {
-                            material = material.copy(summon = it)
-                        }
-
-                        HorizontalDivider()
-                        Text(
-                            "素材にするカード（どこから・どんなカード）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        CardScopeEditor(material.material, master, showCount = false) {
-                            material = material.copy(material = it)
-                        }
-                        Dropdown(
-                            "素材の行き先",
-                            MoveDestination.all,
-                            material.destination,
-                            { it.label }
-                        ) { material = material.copy(destination = it) }
-                        Dropdown(
-                            "素材に求める条件",
-                            MaterialRequirement.all,
-                            material.requirement,
-                            { it.label }
-                        ) { material = material.copy(requirement = it) }
-                        if (material.requirement == MaterialRequirement.COUNT) {
-                            ValueSpecEditor(
-                                "必要な枚数",
-                                material.countValue ?: FixedValue(material.count),
-                                master,
-                                meaning = ValueMeaning.COUNT
-                            ) { spec ->
-                                material = if (spec is FixedValue) {
-                                    material.copy(count = spec.value.coerceIn(1, 9), countValue = null)
-                                } else {
-                                    material.copy(countValue = spec)
-                                }
-                            }
-                        }
-
-                        Text(
-                            "選べる表示形式",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            Position.all.forEach { candidate ->
-                                Chip(candidate.label, selected = candidate in material.choices) {
-                                    val current = material.choices
-                                    material = material.copy(
-                                        positionChoices =
-                                            if (candidate in current) {
-                                                (current - candidate).ifEmpty { listOf(candidate) }
-                                            } else {
-                                                current + candidate
-                                            }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    ActionType.ADD_COUNTER, ActionType.REMOVE_COUNTER -> {
-                        HorizontalDivider()
-                        CounterPicker(master, counterId) { counterId = it }
-                        ValueSpecEditor("個数", counterAmount, master, meaning = ValueMeaning.COUNT) { counterAmount = it }
-                    }
-
-                    ActionType.CREATE_TOKEN -> {
-                        HorizontalDivider()
-                        Dropdown("出す側", PlayerRef.all, who, { it.label }) { who = it }
-                        if (tokenCards.isEmpty()) {
-                            Text(
-                                "トークンのカードがまだありません。" +
-                                    "カード作成画面で「トークン」を付けたカードを作ってください。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
+                }
+                ChoiceField("素材の行き先", MoveDestination.all, material.destination, { it.label }) {
+                    material = material.copy(destination = it)
+                }
+                ChoiceField("素材に求める条件", MaterialRequirement.all, material.requirement, { it.label }) {
+                    material = material.copy(requirement = it)
+                }
+                if (material.requirement == MaterialRequirement.COUNT) {
+                    ValueSpecEditor(
+                        "必要な枚数",
+                        material.countValue ?: FixedValue(material.count),
+                        master,
+                        meaning = ValueMeaning.COUNT
+                    ) { spec ->
+                        material = if (spec is FixedValue) {
+                            material.copy(count = spec.value.coerceIn(1, 9), countValue = null)
                         } else {
-                            Dropdown(
-                                "出すトークン",
-                                tokenCards,
-                                tokenCards.firstOrNull { it.id == tokenId },
-                                { it.name }
-                            ) { tokenId = it.id }
-                        }
-                        ValueSpecEditor("体数", tokenCount, master, meaning = ValueMeaning.COUNT) { tokenCount = it }
-                        Text(
-                            "選べる表示形式",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            Position.all.forEach { candidate ->
-                                Chip(candidate.label, selected = candidate in tokenPositions) {
-                                    tokenPositions =
-                                        if (candidate in tokenPositions) {
-                                            (tokenPositions - candidate)
-                                                .ifEmpty { listOf(candidate) }
-                                        } else {
-                                            tokenPositions + candidate
-                                        }
-                                }
-                            }
+                            material.copy(countValue = spec)
                         }
                     }
-
-                    ActionType.REPLACE_DESTINATION -> {
-                        HorizontalDivider()
-                        Dropdown(
-                            "墓地へ送られる代わりに", MoveDestination.all, replaceTo, { it.label }
-                        ) { replaceTo = it }
-                        Text(
-                            "【発動タイプ】を「永続」にした効果に書いてください。" +
-                                "上で指定したカードが墓地へ送られるとき、行き先が差し替わります。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    ActionType.RESTRICT -> {
-                        HorizontalDivider()
-                        Dropdown(
-                            "制限を受ける側", PlayerRef.all, restrict.who, { it.label }
-                        ) { restrict = restrict.copy(who = it) }
-                        Dropdown(
-                            "できなくすること", RestrictionKind.all, restrict.kind, { it.label }
-                        ) { restrict = restrict.copy(kind = it) }
-                        Dropdown(
-                            "続く長さ（発動する効果のとき）",
-                            RestrictionDuration.all,
-                            restrict.duration,
-                            { it.label }
-                        ) { restrict = restrict.copy(duration = it) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = restrict.except,
-                                onCheckedChange = { restrict = restrict.copy(except = it) }
-                            )
-                            Text("指定したカード「以外」を対象にする")
-                        }
-                        Text(
-                            "対象のカードの条件（空なら${restrict.kind.defaultNoun}全体）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            restrict.filters.forEachIndexed { index, filter ->
-                                Chip(filterChipLabel(filter, master) + " ✕", selected = true) {
-                                    restrict = restrict.copy(
-                                        filters = restrict.filters.toMutableList()
-                                            .also { it.removeAt(index) }
-                                    )
-                                }
-                            }
-                            Chip("＋ 条件を追加") { showRestrictFilter = true }
-                        }
-                        Text(
-                            "【発動タイプ】を「永続」にすると、このカードが【場所】にある間ずっと" +
-                                "掛かります。発動する効果に書くと、上で選んだ長さだけ掛かります。\n" +
-                                "効果ではなく発動そのものに付けたい場合は、【制限】の欄に書いてください" +
-                                "（無効にされても残ります）。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    ActionType.PERMIT -> {
-                        HorizontalDivider()
-                        Dropdown(
-                            "許可を受ける側", PlayerRef.all, permit.who, { it.label }
-                        ) { permit = permit.copy(who = it) }
-                        Dropdown(
-                            "できるようにすること", PermissionKind.all, permit.kind, { it.label }
-                        ) { permit = permit.copy(kind = it) }
-                        Dropdown(
-                            "続く長さ（発動する効果のとき）",
-                            RestrictionDuration.all,
-                            permit.duration,
-                            { it.label }
-                        ) { permit = permit.copy(duration = it) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = permit.except,
-                                onCheckedChange = { permit = permit.copy(except = it) }
-                            )
-                            Text("指定したカード「以外」を対象にする")
-                        }
-                        Text(
-                            "対象のカードの条件（空なら${permit.kind.defaultNoun}全体）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            permit.filters.forEachIndexed { index, filter ->
-                                Chip(filterChipLabel(filter, master) + " ✕", selected = true) {
-                                    permit = permit.copy(
-                                        filters = permit.filters.toMutableList()
-                                            .also { it.removeAt(index) }
-                                    )
-                                }
-                            }
-                            Chip("＋ 条件を追加") { showPermitFilter = true }
-                        }
-                    }
-
-                    ActionType.EXTRA_SUMMON -> {
-                        HorizontalDivider()
-                        Dropdown("誰が", PlayerRef.all, who, { it.label }) { who = it }
-                        BoundedNumberField("増やす回数", extraSummons) { extraSummons = it }
-                        Text(
-                            "そのターンだけ、通常召喚・セットできる回数が増えます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    ActionType.ADVANCE_PHASE -> {
-                        HorizontalDivider()
-                        Dropdown("どう進めるか", PhaseAdvance.all, advance, { it.label }) {
-                            advance = it
-                        }
-                        Text(
-                            "効果の処理が全て終わってから適用されます。" +
-                                "相手ターンに使いたい場合は【誘発即時】を付けてください。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    ActionType.REVEAL -> {
-                        HorizontalDivider()
-                        Dropdown(
-                            "見せ方", RevealDuration.all, revealDuration, { it.label }
-                        ) { revealDuration = it }
-                        Text(
-                            "「その場だけ」は見せて終わり、それ以外は指定の間、" +
-                                "相手の画面にも中身が出たままになります。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    ActionType.NEGATE -> Text(
-                        "相手が発動したカードや、召喚・攻撃宣言に対して発動すると、" +
-                            "それを無効にして破壊します。罠カードでの使用を想定しています。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    // 古いデータの処理。エンジンはこの形の処理を何もしないので、そう伝える。
-                    ActionType.LEGACY_SUMMON_LOCK -> Text(LEGACY_SUMMON_LOCK_NOTE, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
-
-                    else -> Unit
                 }
+                PositionChoices(material.choices, showHelp = false) { material = material.copy(positionChoices = it) }
+            }
 
-                HorizontalDivider()
-                Surface(color = Surface2, shape = MaterialTheme.shapes.small) {
-                    Text(
-                        EffectTextRenderer.actionToText(build(), master) + "。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
+            ActionType.ADD_COUNTER, ActionType.REMOVE_COUNTER -> {
+                CounterPicker(master, counterId) { counterId = it }
+                ValueSpecEditor("個数", counterAmount, master, meaning = ValueMeaning.COUNT) { counterAmount = it }
+            }
+
+            ActionType.CREATE_TOKEN -> {
+                ChoiceField("出す側", PlayerRef.all, who, { it.label }) { who = it }
+                if (tokenCards.isEmpty()) {
+                    InfoBanner(
+                        "トークンのカードがまだありません。このカードを保存したあと、" +
+                            "カードを新しく作り、「召喚のしかた」で「トークンにする」を付けてください。",
+                        tone = BannerTone.Notice
                     )
+                } else {
+                    ChoiceField(
+                        "出すトークン",
+                        tokenCards,
+                        tokenCards.firstOrNull { it.id == tokenId },
+                        { it.name }
+                    ) { tokenId = it.id }
                 }
+                ValueSpecEditor("体数", tokenCount, master, meaning = ValueMeaning.COUNT) { tokenCount = it }
+                PositionChoices(tokenPositions, showHelp = false) { tokenPositions = it }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
-    )
 
-    if (showPermitFilter) {
-        FilterDialog(
-            master = master,
-            onDismiss = { showPermitFilter = false },
-            onConfirm = {
-                permit = permit.copy(filters = permit.filters + it)
-                showPermitFilter = false
+            ActionType.REPLACE_DESTINATION -> {
+                ChoiceField("墓地へ送られる代わりに", MoveDestination.all, replaceTo, { it.label }) { replaceTo = it }
+                HelpLine(
+                    "【発動タイプ】を「永続」にした効果に書いてください。" +
+                        "上で指定したカードが墓地へ送られるとき、行き先が差し替わります。"
+                )
             }
-        )
-    }
 
-    if (showRestrictFilter) {
-        FilterDialog(
-            master = master,
-            onDismiss = { showRestrictFilter = false },
-            onConfirm = {
-                restrict = restrict.copy(filters = restrict.filters + it)
-                showRestrictFilter = false
+            ActionType.RESTRICT -> {
+                ChoiceField("制限を受ける側", PlayerRef.all, restrict.who, { it.label }) {
+                    restrict = restrict.copy(who = it)
+                }
+                ChoiceField("できなくすること", RestrictionKind.all, restrict.kind, { it.label }) {
+                    restrict = restrict.copy(kind = it)
+                }
+                ChoiceField(
+                    "続く長さ（発動する効果のとき）", RestrictionDuration.all, restrict.duration, { it.label }
+                ) { restrict = restrict.copy(duration = it) }
+                LabeledCheckbox(EXCEPT_LABEL, restrict.except) { restrict = restrict.copy(except = it) }
+                FieldCaption("対象のカードの絞り込み（空なら${restrict.kind.defaultNoun}全体）")
+                FilterChips(restrict.filters, master) { restrict = restrict.copy(filters = it) }
+                HelpLine(
+                    "【発動タイプ】を「永続」にすると、このカードが【場所】にある間ずっと掛かります。" +
+                        "発動する効果に書くと、上で選んだ長さだけ掛かります。\n" +
+                        "効果ではなく発動そのものに付けたい場合は、【制限】の縛りに書いてください" +
+                        "（無効にされても残ります）。"
+                )
             }
-        )
+
+            ActionType.PERMIT -> {
+                ChoiceField("許可を受ける側", PlayerRef.all, permit.who, { it.label }) {
+                    permit = permit.copy(who = it)
+                }
+                ChoiceField("できるようにすること", PermissionKind.all, permit.kind, { it.label }) {
+                    permit = permit.copy(kind = it)
+                }
+                ChoiceField(
+                    "続く長さ（発動する効果のとき）", RestrictionDuration.all, permit.duration, { it.label }
+                ) { permit = permit.copy(duration = it) }
+                LabeledCheckbox(EXCEPT_LABEL, permit.except) { permit = permit.copy(except = it) }
+                FieldCaption("対象のカードの絞り込み（空なら${permit.kind.defaultNoun}全体）")
+                FilterChips(permit.filters, master) { permit = permit.copy(filters = it) }
+            }
+
+            ActionType.EXTRA_SUMMON -> {
+                ChoiceField("誰が", PlayerRef.all, who, { it.label }) { who = it }
+                BoundedNumberField("増やす回数", extraSummons) { extraSummons = it }
+                HelpLine("そのターンだけ、通常召喚・セットできる回数が増えます。")
+            }
+
+            ActionType.ADVANCE_PHASE -> {
+                ChoiceField("どう進めるか", PhaseAdvance.all, advance, { it.label }) { advance = it }
+                HelpLine(
+                    "効果の処理が全て終わってから適用されます。" +
+                        "相手ターンに使いたい場合は【誘発即時】を付けてください。"
+                )
+            }
+
+            ActionType.REVEAL -> {
+                ChoiceField("見せ方", RevealDuration.all, revealDuration, { it.label }) { revealDuration = it }
+                HelpLine("「その場だけ」は見せて終わり、それ以外は指定の間、相手の画面にも中身が出たままになります。")
+            }
+
+            ActionType.NEGATE -> HelpLine(
+                "相手が発動したカードや、召喚・攻撃宣言に対して発動すると、" +
+                    "それを無効にして破壊します。罠カードでの使用を想定しています。"
+            )
+
+            // 古いデータの処理。エンジンはこの形の処理を何もしないので、そう伝える。
+            ActionType.LEGACY_SUMMON_LOCK -> InfoBanner(LEGACY_SUMMON_LOCK_NOTE, tone = BannerTone.Danger)
+
+            else -> Unit
+        }
     }
 
     // 与える効果の中身は、同じダイアログをもう一段開いて組み立てる。
@@ -848,6 +616,7 @@ fun ActionDialog(
             initial = position?.let { granted.actions.getOrNull(it) },
             master = master,
             tokenCards = tokenCards,
+            breadcrumb = listOfNotNull(breadcrumb, "与える効果").joinToString(" › "),
             onDismiss = {
                 addingGrantedAction = false
                 showGrantedAction = null
@@ -861,6 +630,92 @@ fun ActionDialog(
                 showGrantedAction = null
             }
         )
+    }
+}
+
+/** 「指定したカード以外」に掛けるチェックの言い方（処理・縛りで共通）。 */
+internal const val EXCEPT_LABEL = "指定したカード「以外」を対象にする"
+
+private const val CONTINUOUS_OR_TURN_HELP =
+    "【発動タイプ】を「永続」にすると常に適用され、発動する効果に書くとそのターンの間だけ適用されます。"
+
+/** 「どうする」の一覧の区切り。30種類を1列に並べると探しにくいので、まとまりごとに見出しを付ける。 */
+private val actionTypeGroups: List<Pair<String, List<ActionType>>> = run {
+    val groups = listOf(
+        "カードを動かす" to listOf(
+            ActionType.DESTROY, ActionType.BANISH, ActionType.TO_HAND, ActionType.TO_GRAVE, ActionType.TO_DECK,
+            ActionType.SPECIAL_SUMMON, ActionType.SET_SPELL_TRAP, ActionType.PLACE_SPELL_TRAP
+        ),
+        "プレイヤーに起きること" to listOf(
+            ActionType.DRAW, ActionType.DAMAGE, ActionType.RECOVER, ActionType.DISCARD, ActionType.MILL,
+            ActionType.EXTRA_SUMMON
+        ),
+        "カードの状態を変える" to listOf(
+            ActionType.MODIFY_STAT, ActionType.CHANGE_POSITION, ActionType.ADD_COUNTER, ActionType.REMOVE_COUNTER,
+            ActionType.REVEAL, ActionType.ACTIVATE_CARD
+        ),
+        "特別な召喚" to listOf(ActionType.MATERIAL_SUMMON, ActionType.CREATE_TOKEN),
+        "進行・無効" to listOf(ActionType.ADVANCE_PHASE, ActionType.NEGATE),
+        "永続の効果向き" to listOf(
+            ActionType.GRANT_PROTECTION, ActionType.PREVENT_ATTACK, ActionType.GRANT_EFFECT,
+            ActionType.REPLACE_DESTINATION, ActionType.RESTRICT, ActionType.PERMIT
+        )
+    )
+    // 種類を足したのに、どのまとまりにも入れ忘れたときのために、残りは「そのほか」に出す（選べなくならないように）。
+    val rest = selectableActionTypes - groups.flatMap { it.second }.toSet()
+    if (rest.isEmpty()) groups else groups + ("そのほか" to rest)
+}
+
+/** 特殊召喚するときに選べる表示形式（1つ以上）。 */
+@Composable
+private fun PositionChoices(selected: List<Position>, showHelp: Boolean = true, onChange: (List<Position>) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        FieldCaption("選べる表示形式")
+        FlowRowSimple {
+            Position.all.forEach { candidate ->
+                ChoiceChip(candidate.label, selected = candidate in selected, multi = true) {
+                    onChange(
+                        if (candidate in selected) (selected - candidate).ifEmpty { listOf(candidate) }
+                        else selected + candidate
+                    )
+                }
+            }
+        }
+        if (showHelp) {
+            HelpLine(
+                if (selected.size > 1) "2つ以上選ぶと、効果を処理するときにプレイヤーが選びます。"
+                else "1つだけ選ぶと、その表示形式で固定されます。"
+            )
+        }
+    }
+}
+
+/**
+ * ダイアログの中に並べる、入れ子の項目の1行（与える効果の文、「または」でつなぐ条件）。
+ * 行を押すと編集、右の ✕ で外す。
+ */
+@Composable
+private fun InnerRow(text: String, onEdit: () -> Unit, onRemove: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(Surface2)
+            .clickable(role = Role.Button, onClickLabel = "編集", onClick = onEdit)
+            .padding(start = Space.md),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = OnSurface,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = Space.md)
+        )
+        IconButton(onClick = onRemove) {
+            Icon(Icons.Rounded.Close, contentDescription = "削除", tint = OnSurfaceVariant)
+        }
     }
 }
 
@@ -883,6 +738,8 @@ private enum class ConditionType(val label: String) {
 fun ConditionDialog(
     master: MasterData,
     initial: Condition? = null,
+    /** どこの条件を編集しているか（「効果① › 【条件】」）。題の上に小さく出す。 */
+    breadcrumb: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (Condition) -> Unit
 ) {
@@ -928,7 +785,6 @@ fun ConditionDialog(
     var eventSourceFilters by remember {
         mutableStateOf((initial as? EventCondition)?.sourceFilters ?: emptyList())
     }
-    var showSourceFilter by remember { mutableStateOf(false) }
     var anyOf by remember {
         mutableStateOf((initial as? AnyOfCondition)?.conditions ?: emptyList())
     }
@@ -941,7 +797,6 @@ fun ConditionDialog(
     var counterCmp by remember { mutableStateOf((initial as? CounterCondition)?.cmp ?: Cmp.GE) }
     var editingAnyOf by remember { mutableStateOf<Int?>(null) }
     var addingAnyOf by remember { mutableStateOf(false) }
-    var showEventFilter by remember { mutableStateOf(false) }
     var atLeast by remember { mutableIntStateOf((initial as? CardExistsCondition)?.atLeast ?: 1) }
     var negate by remember { mutableStateOf((initial as? CardExistsCondition)?.negate ?: false) }
     var who by remember {
@@ -1014,272 +869,149 @@ fun ConditionDialog(
     // 開いたときの組み立て。「決定」のときにこれと同じなら、開いた条件をそのまま返す。
     val opened = remember { build() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "【条件】を追加" else "【条件】を編集") },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Dropdown(
-                    "条件の種類", ConditionType.entries.toList(), type, { it.label }
-                ) { type = it }
+    FullScreenDialog(
+        title = if (initial == null) "【条件】を追加" else "【条件】を編集",
+        breadcrumb = breadcrumb,
+        preview = { SentencePreview(EffectTextRenderer.conditionToText(build(), master)) },
+        onCancel = onDismiss,
+        onConfirm = { onConfirm(keepIfUntouched(initial, opened, build())) }
+    ) {
+        // 新しく足すときは、まず種類の一覧から選ぶ。
+        SheetSelect(
+            "条件の種類", ConditionType.entries.toList(), type, { it.label }, initiallyOpen = initial == null
+        ) { type = it }
 
-                when (type) {
-                    ConditionType.EVENT -> {
-                        HorizontalDivider()
-                        Text(
-                            "この条件を付けると、その出来事が起きたときに発動する効果になります。" +
-                                "付けない効果は、自分のメインフェイズに手動で発動する効果です。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Dropdown("出来事", GameEventType.all, event, { it.label }) { event = it }
-                        Dropdown(
-                            "いつまで見るか", EventWindow.all, eventWindow, { it.label }
-                        ) { eventWindow = it }
-                        Dropdown(
-                            "何が原因で起きたか",
-                            CauseFilter.all,
-                            eventCause,
-                            { it.label }
-                        ) { eventCause = it }
-                        Text(
-                            "「相手・自分」は、この効果を持つカードの持ち主から見た呼び方です。" +
-                                "コストの支払いも、そのカードを発動した側の効果として扱います。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        when (type) {
+            ConditionType.EVENT -> {
+                HelpLine(
+                    "この条件を付けると、その出来事が起きたときに発動する効果になります。" +
+                        "付けない効果は、自分のメインフェイズに手動で発動する効果です。"
+                )
+                ChoiceField("出来事", GameEventType.all, event, { it.label }) { event = it }
+                ChoiceField("いつまで見るか", EventWindow.all, eventWindow, { it.label }) { eventWindow = it }
+                ChoiceField("何が原因で起きたか", CauseFilter.all, eventCause, { it.label }) { eventCause = it }
+                HelpLine(
+                    "「相手・自分」は、この効果を持つカードの持ち主から見た呼び方です。" +
+                        "コストの支払いも、そのカードを発動した側の効果として扱います。"
+                )
 
-                        Text(
-                            "出来事を起こしたカードを限定する（任意）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "「「VALIS」モンスターの効果によって」のように、" +
-                                "出来事を起こした側のカードを絞れます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            eventSourceFilters.forEachIndexed { index, filter ->
-                                Chip(filterChipLabel(filter, master) + " ✕", selected = true) {
-                                    eventSourceFilters = eventSourceFilters.toMutableList()
-                                        .also { it.removeAt(index) }
-                                }
-                            }
-                            Chip("＋ 起こした側の条件") { showSourceFilter = true }
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = eventSelfOnly,
-                                onCheckedChange = { eventSelfOnly = it }
-                            )
-                            Text(
-                                if (event.isPlayerEvent) "このカードが原因のときだけ"
-                                else "このカード自身が対象のときだけ"
-                            )
-                        }
-                        if (!eventSelfOnly || event.isPlayerEvent) {
-                            Dropdown(
-                                if (eventSelfOnly) "誰に起きた出来事か" else "誰の側の出来事か",
-                                PlayerRef.all, eventWho, { it.label }
-                            ) { eventWho = it }
-                        }
-                        if (!eventSelfOnly) {
-                            if (!event.isPlayerEvent) {
-                                Text(
-                                    "対象のカードを限定する（任意）",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                FlowRowSimple {
-                                    eventFilters.forEachIndexed { index, filter ->
-                                        Chip(
-                                            filterChipLabel(filter, master) + " ✕",
-                                            selected = true
-                                        ) {
-                                            eventFilters = eventFilters.toMutableList()
-                                                .also { it.removeAt(index) }
-                                        }
-                                    }
-                                    Chip("＋ 条件を追加") { showEventFilter = true }
-                                }
-                            }
-                        }
-                    }
-
-                    ConditionType.COUNTER -> {
-                        HorizontalDivider()
-                        CardScopeEditor(counterScope, master, showCount = false) {
-                            counterScope = it
-                        }
-                        CounterPicker(master, counterId) { counterId = it }
-                        BoundedNumberField("個数", counterValue) { counterValue = it.coerceAtLeast(0) }
-                        Dropdown("比較", Cmp.all, counterCmp, { it.label }) { counterCmp = it }
-                    }
-
-                    ConditionType.ANY_OF -> {
-                        HorizontalDivider()
-                        Text(
-                            "並べた条件のうち、どれか1つを満たせば発動できます。" +
-                                "「かつ」で結びたい条件は、条件を分けて追加してください。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        anyOf.forEachIndexed { position, inner ->
-                            Surface(
-                                color = Surface2,
-                                shape = MaterialTheme.shapes.small,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    Modifier.padding(start = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        EffectTextRenderer.conditionToText(inner, master),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(vertical = 10.dp)
-                                    )
-                                    TextButton(onClick = { editingAnyOf = position }) {
-                                        Text("編集")
-                                    }
-                                    TextButton(onClick = {
-                                        anyOf = anyOf.toMutableList().also { it.removeAt(position) }
-                                    }) { Text("削除") }
-                                }
-                            }
-                        }
-                        Chip("＋ 「または」でつなぐ条件を追加") { addingAnyOf = true }
-                    }
-
-                    ConditionType.SELF_ZONE -> {
-                        HorizontalDivider()
-                        Text(
-                            "この効果を持つカード自身がどこにあるかを見ます。" +
-                                "「送られた場所によって」のような場合分けに使います。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            ZoneType.all.forEach { candidate ->
-                                Chip(candidate.label, selected = candidate in selfZones) {
-                                    selfZones =
-                                        if (candidate in selfZones) selfZones - candidate
-                                        else selfZones + candidate
-                                }
-                            }
-                        }
-                    }
-
-                    ConditionType.PHASE -> {
-                        HorizontalDivider()
-                        Text(
-                            "指定したフェイズにだけ発動できるようになります。" +
-                                "エンドフェイズのように操作できないフェイズでも、" +
-                                "そのときに発動するか確認が出ます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            Phase.all.forEach { candidate ->
-                                Chip(candidate.label, selected = candidate in phases) {
-                                    phases =
-                                        if (candidate in phases) phases - candidate
-                                        else phases + candidate
-                                }
-                            }
-                        }
-                        Text("どちらのターンか", style = MaterialTheme.typography.labelLarge)
-                        FlowRowSimple {
-                            Chip("指定なし", selected = phaseWho == null) { phaseWho = null }
-                            Chip("自分のターン", selected = phaseWho == PlayerRef.SELF) {
-                                phaseWho = PlayerRef.SELF
-                            }
-                            Chip("相手のターン", selected = phaseWho == PlayerRef.OPPONENT) {
-                                phaseWho = PlayerRef.OPPONENT
-                            }
-                            Chip("お互いのターン", selected = phaseWho == PlayerRef.BOTH) {
-                                phaseWho = PlayerRef.BOTH
-                            }
-                        }
-                        Text(
-                            "「指定なし」なら、罠は相手ターンでも、それ以外は自分のターンに発動できます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    ConditionType.EXISTS -> {
-                        HorizontalDivider()
-                        CardScopeEditor(scope, master) { scope = it }
-                        BoundedNumberField("必要な数", atLeast) { atLeast = it }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = negate, onCheckedChange = { negate = it })
-                            Text("逆に「存在しない」ことを条件にする")
-                        }
-                    }
-
-                    ConditionType.LIFE -> {
-                        Dropdown("対象", PlayerRef.all, who, { it.label }) { who = it }
-                        BoundedNumberField("ライフ", value) { value = it }
-                        Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
-                    }
-
-                    ConditionType.ZONE_COUNT -> {
-                        Dropdown("対象", PlayerRef.all, who, { it.label }) { who = it }
-                        Dropdown("領域", ZoneType.all, zone, { it.label }) { zone = it }
-                        BoundedNumberField("枚数", value) { value = it }
-                        Dropdown("比較", Cmp.all, cmp, { it.label }) { cmp = it }
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    FieldCaption("出来事を起こしたカードを限定する（任意）")
+                    HelpLine("「闇属性モンスターの効果によって」のように、出来事を起こした側のカードを絞れます。")
+                    FilterChips(eventSourceFilters, master, addLabel = "起こした側の絞り込み") {
+                        eventSourceFilters = it
                     }
                 }
 
-                HorizontalDivider()
-                Surface(color = Surface2, shape = MaterialTheme.shapes.small) {
-                    Text(
-                        EffectTextRenderer.conditionToText(build(), master),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
+                LabeledCheckbox(
+                    if (event.isPlayerEvent) "このカードが原因のときだけ" else "このカード自身が対象のときだけ",
+                    eventSelfOnly
+                ) { eventSelfOnly = it }
+                if (!eventSelfOnly || event.isPlayerEvent) {
+                    ChoiceField(
+                        if (eventSelfOnly) "誰に起きた出来事か" else "誰の側の出来事か",
+                        PlayerRef.all, eventWho, { it.label }
+                    ) { eventWho = it }
+                }
+                if (!eventSelfOnly && !event.isPlayerEvent) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        FieldCaption("対象のカードを限定する（任意）")
+                        FilterChips(eventFilters, master) { eventFilters = it }
+                    }
+                }
+            }
+
+            ConditionType.COUNTER -> {
+                GroupTitle("カウンターが乗っているカード")
+                CardScopeEditor(counterScope, master, showCount = false) { counterScope = it }
+                CounterPicker(master, counterId) { counterId = it }
+                BoundedNumberField("個数", counterValue) { counterValue = it.coerceAtLeast(0) }
+                ChoiceField("比較", Cmp.all, counterCmp, { it.label }) { counterCmp = it }
+            }
+
+            ConditionType.ANY_OF -> {
+                HelpLine(
+                    "並べた条件のうち、どれか1つを満たせば発動できます。" +
+                        "「かつ」で結びたい条件は、条件を分けて追加してください。"
+                )
+                anyOf.forEachIndexed { position, inner ->
+                    InnerRow(
+                        text = EffectTextRenderer.conditionToText(inner, master),
+                        onEdit = { editingAnyOf = position },
+                        onRemove = { anyOf = anyOf.toMutableList().also { it.removeAt(position) } }
                     )
                 }
+                ActionChip("「または」でつなぐ条件を追加") { addingAnyOf = true }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
-    )
 
-    if (showEventFilter) {
-        FilterDialog(
-            master = master,
-            onDismiss = { showEventFilter = false },
-            onConfirm = {
-                eventFilters = eventFilters + it
-                showEventFilter = false
+            ConditionType.SELF_ZONE -> {
+                HelpLine(
+                    "この効果を持つカード自身がどこにあるかを見ます。" +
+                        "「送られた場所によって」のような場合分けに使います。"
+                )
+                FlowRowSimple {
+                    ZoneType.all.forEach { candidate ->
+                        ChoiceChip(candidate.label, selected = candidate in selfZones, multi = true) {
+                            selfZones =
+                                if (candidate in selfZones) selfZones - candidate
+                                else selfZones + candidate
+                        }
+                    }
+                }
             }
-        )
-    }
 
-    if (showSourceFilter) {
-        FilterDialog(
-            master = master,
-            onDismiss = { showSourceFilter = false },
-            onConfirm = {
-                eventSourceFilters = eventSourceFilters + it
-                showSourceFilter = false
+            ConditionType.PHASE -> {
+                HelpLine(
+                    "指定したフェイズにだけ発動できるようになります。" +
+                        "エンドフェイズのように操作できないフェイズでも、そのときに発動するか確認が出ます。"
+                )
+                FlowRowSimple {
+                    Phase.all.forEach { candidate ->
+                        ChoiceChip(candidate.label, selected = candidate in phases, multi = true) {
+                            phases =
+                                if (candidate in phases) phases - candidate
+                                else phases + candidate
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    FieldCaption("どちらのターンか")
+                    FlowRowSimple {
+                        ChoiceChip("指定なし", selected = phaseWho == null) { phaseWho = null }
+                        ChoiceChip("自分のターン", selected = phaseWho == PlayerRef.SELF) {
+                            phaseWho = PlayerRef.SELF
+                        }
+                        ChoiceChip("相手のターン", selected = phaseWho == PlayerRef.OPPONENT) {
+                            phaseWho = PlayerRef.OPPONENT
+                        }
+                        ChoiceChip("お互いのターン", selected = phaseWho == PlayerRef.BOTH) {
+                            phaseWho = PlayerRef.BOTH
+                        }
+                    }
+                    HelpLine("「指定なし」なら、罠は相手ターンでも、それ以外は自分のターンに発動できます。")
+                }
             }
-        )
+
+            ConditionType.EXISTS -> {
+                GroupTitle("存在するカード")
+                CardScopeEditor(scope, master) { scope = it }
+                BoundedNumberField("必要な数", atLeast) { atLeast = it }
+                LabeledCheckbox("逆に「存在しない」ことを条件にする", negate) { negate = it }
+            }
+
+            ConditionType.LIFE -> {
+                ChoiceField("対象", PlayerRef.all, who, { it.label }) { who = it }
+                BoundedNumberField("ライフ", value) { value = it }
+                ChoiceField("比較", Cmp.all, cmp, { it.label }) { cmp = it }
+            }
+
+            ConditionType.ZONE_COUNT -> {
+                ChoiceField("対象", PlayerRef.all, who, { it.label }) { who = it }
+                ChoiceField("領域", ZoneType.all, zone, { it.label }) { zone = it }
+                BoundedNumberField("枚数", value) { value = it }
+                ChoiceField("比較", Cmp.all, cmp, { it.label }) { cmp = it }
+            }
+        }
     }
 
     // 「または」でつなぐ条件は、同じダイアログをもう一段開いて作る。
@@ -1288,6 +1020,7 @@ fun ConditionDialog(
         ConditionDialog(
             master = master,
             initial = position?.let { anyOf.getOrNull(it) },
+            breadcrumb = listOfNotNull(breadcrumb, "または").joinToString(" › "),
             onDismiss = {
                 addingAnyOf = false
                 editingAnyOf = null
@@ -1306,21 +1039,24 @@ fun ConditionDialog(
 // コスト
 // ===========================================================================
 
+// よく使う簡単なものを先に並べる（「カードを動かす」は何でも書けるぶん、欄が多い）。
 private enum class CostType(val label: String) {
-    MOVE("カードを動かす（対象を自由に指定）"),
     PAY_LIFE("ライフを払う"),
     SELF_TO_GRAVE("このカードを墓地へ送る"),
     SELF_BANISH("このカードを除外する"),
+    TRIBUTE("自分フィールドのモンスターをリリースする"),
     MILL("自分のデッキから墓地へ送る"),
+    MOVE("カードを動かす（対象を自由に指定）"),
     REVEAL("カードを相手に見せる（公開する）"),
-    COUNTER("カウンターを取り除く"),
-    TRIBUTE("自分フィールドのモンスターをリリースする")
+    COUNTER("カウンターを取り除く")
 }
 
 @Composable
 fun CostDialog(
     master: MasterData,
     initial: Cost? = null,
+    /** どこのコストを編集しているか（「効果① › 【コスト】」）。題の上に小さく出す。 */
+    breadcrumb: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (Cost) -> Unit
 ) {
@@ -1336,6 +1072,9 @@ fun CostDialog(
                 is RevealCost -> CostType.REVEAL
                 is CounterCost -> CostType.COUNTER
                 is TributeCost -> CostType.TRIBUTE
+                // 新しく作るときは、いちばん簡単な「ライフを払う」から始める。
+                null -> CostType.PAY_LIFE
+                // 「手札を捨てる」「墓地から除外する」は一覧に種類が無いので、「カードを動かす」で開く（下の scope を参照）。
                 else -> CostType.MOVE
             }
         )
@@ -1349,7 +1088,6 @@ fun CostDialog(
     var tributeFilters by remember {
         mutableStateOf((initial as? TributeCost)?.filters ?: emptyList())
     }
-    var addingTributeFilter by remember { mutableStateOf(false) }
     var count by remember { mutableIntStateOf((initial as? MillCost)?.count ?: 1) }
     // 「手札を捨てる」（DiscardCost）と「墓地から除外する」（BanishFromGraveCost）は、この一覧に種類が無いので
     // 「カードを動かす」で開く。対象には、そのコストの本当の枚数と条件を入れておく（UnlistedCosts）。
@@ -1412,113 +1150,64 @@ fun CostDialog(
     // 開いたときの組み立て。「決定」のときにこれと同じなら、開いたコストをそのまま返す。
     val opened = remember { build() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "【コスト】を追加" else "【コスト】を編集") },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Dropdown("コストの種類", CostType.entries.toList(), type, { it.label }) { type = it }
+    FullScreenDialog(
+        title = if (initial == null) "【コスト】を追加" else "【コスト】を編集",
+        breadcrumb = breadcrumb,
+        preview = { SentencePreview(EffectTextRenderer.costToText(build(), master)) },
+        onCancel = onDismiss,
+        onConfirm = { onConfirm(keepIfUntouched(initial, opened, build())) }
+    ) {
+        // 新しく足すときは、まず種類の一覧から選ぶ。
+        SheetSelect(
+            "コストの種類", CostType.entries.toList(), type, { it.label }, initiallyOpen = initial == null
+        ) { type = it }
 
-                when (type) {
-                    CostType.MOVE -> {
-                        HorizontalDivider()
-                        Text(
-                            "効果と同じ対象指定が使えます。" +
-                                "「自分の墓地のカード1枚をデッキの一番上に戻す」のような" +
-                                "コストも書けます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        CardScopeEditor(scope, master) { scope = it }
-                        Dropdown(
-                            "動かす先", MoveDestination.all, destination, { it.label }
-                        ) { destination = it }
-                    }
+        when (type) {
+            CostType.MOVE -> {
+                HelpLine(
+                    "効果と同じ対象指定が使えます。" +
+                        "「自分の墓地のカード1枚をデッキの一番上に戻す」のようなコストも書けます。"
+                )
+                GroupTitle("動かすカード")
+                CardScopeEditor(scope, master) { scope = it }
+                ChoiceField("動かす先", MoveDestination.all, destination, { it.label }) { destination = it }
+            }
 
-                    CostType.PAY_LIFE -> ValueSpecEditor("支払うライフ", amount, master, meaning = ValueMeaning.POINTS) { amount = it }
+            CostType.PAY_LIFE ->
+                ValueSpecEditor("支払うライフ", amount, master, meaning = ValueMeaning.POINTS) { amount = it }
 
-                    CostType.TRIBUTE -> {
-                        HorizontalDivider()
-                        Text(
-                            "リリースするモンスターの条件（任意）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            tributeFilters.forEachIndexed { index, filter ->
-                                Chip(filterChipLabel(filter, master) + " ✕", selected = true) {
-                                    tributeFilters = tributeFilters.toMutableList()
-                                        .also { it.removeAt(index) }
-                                }
-                            }
-                            Chip("＋ 条件を追加") { addingTributeFilter = true }
-                        }
-                        ValueSpecEditor("体数", tributeCount, master, meaning = ValueMeaning.COUNT) { tributeCount = it }
-                    }
-
-                    CostType.REVEAL -> {
-                        HorizontalDivider()
-                        CardScopeEditor(revealScope, master) { revealScope = it }
-                        Dropdown(
-                            "見せ方", RevealDuration.all, revealDuration, { it.label }
-                        ) { revealDuration = it }
-                    }
-
-                    CostType.COUNTER -> {
-                        HorizontalDivider()
-                        CardScopeEditor(counterScope, master, showCount = false) {
-                            counterScope = it
-                        }
-                        CounterPicker(master, counterId) { counterId = it }
-                        ValueSpecEditor("取り除く個数", counterAmount, master, meaning = ValueMeaning.COUNT) { counterAmount = it }
-                    }
-
-                    CostType.SELF_TO_GRAVE, CostType.SELF_BANISH -> Text(
-                        "発動するこのカード自身をコストにします。" +
-                            "手札で発動するモンスターを、発動と同時に墓地へ送りたいときに使います。" +
-                            "効果の解決後に送りたい場合は、コストではなく【発動後】を指定してください。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    else -> BoundedNumberField("枚数／体数", count) { count = it }
+            CostType.TRIBUTE -> {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    FieldCaption("リリースするモンスターの絞り込み（任意）")
+                    FilterChips(tributeFilters, master) { tributeFilters = it }
                 }
+                ValueSpecEditor("体数", tributeCount, master, meaning = ValueMeaning.COUNT) { tributeCount = it }
+            }
 
-                HorizontalDivider()
-                Surface(color = Surface2, shape = MaterialTheme.shapes.small) {
-                    Text(
-                        EffectTextRenderer.costToText(build(), master),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                    )
+            CostType.REVEAL -> {
+                GroupTitle("見せるカード")
+                CardScopeEditor(revealScope, master) { revealScope = it }
+                ChoiceField("見せ方", RevealDuration.all, revealDuration, { it.label }) { revealDuration = it }
+            }
+
+            CostType.COUNTER -> {
+                GroupTitle("カウンターを取り除くカード")
+                CardScopeEditor(counterScope, master, showCount = false) { counterScope = it }
+                CounterPicker(master, counterId) { counterId = it }
+                ValueSpecEditor("取り除く個数", counterAmount, master, meaning = ValueMeaning.COUNT) {
+                    counterAmount = it
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
-    )
 
-    if (addingTributeFilter) {
-        FilterDialog(
-            master = master,
-            onDismiss = { addingTributeFilter = false },
-            onConfirm = {
-                tributeFilters = tributeFilters + it
-                addingTributeFilter = false
-            }
-        )
+            CostType.SELF_TO_GRAVE, CostType.SELF_BANISH -> HelpLine(
+                "発動するこのカード自身をコストにします。" +
+                    "手札で発動するモンスターを、発動と同時に墓地へ送りたいときに使います。" +
+                    "効果の解決後に送りたい場合は、コストではなく【発動後】を指定してください。"
+            )
+
+            CostType.MILL -> BoundedNumberField("枚数／体数", count) { count = it }
+        }
     }
-
-
 }
 
 // ===========================================================================
@@ -1562,82 +1251,52 @@ fun LimitDialog(
     // 開いたときの組み立て。「決定」のときにこれと同じなら、開いた制限をそのまま返す。
     val opened = remember { build() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "【制限】を追加" else "【制限】を編集") },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Dropdown("数える単位", LimitScope.all, scope, { it.label }) { scope = it }
-                BoundedNumberField("1ターンに発動できる回数", times) { times = it }
+    AppDialog(
+        title = "【制限】発動回数",
+        onDismiss = onDismiss,
+        confirmLabel = "決定",
+        onConfirm = { onConfirm(keepIfUntouched(initial, opened, build())) },
+        dismissOnOutsideTap = false
+    ) {
+        SentenceBox(EffectTextRenderer.limitToText(build(), master, cardWide = clauseCount > 0) + "。")
+        ChoiceField("数える単位", LimitScope.all, scope, { it.label }) { scope = it }
+        BoundedNumberField("1ターンに発動できる回数", times) { times = it }
 
-                if (clauseCount > 0) {
-                    HorizontalDivider()
-                    Text(
-                        "掛ける効果（選ばなければ全ての効果）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRowSimple {
-                        (0 until clauseCount).forEach { index ->
-                            Chip(
-                                EffectNumbers.circled(index),
-                                selected = index in clauseIndices
-                            ) {
-                                clauseIndices =
-                                    if (index in clauseIndices) clauseIndices - index
-                                    else clauseIndices + index
-                            }
+        if (clauseCount > 0) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                FieldCaption("掛ける効果（選ばなければ全ての効果）")
+                FlowRowSimple {
+                    (0 until clauseCount).forEach { index ->
+                        ChoiceChip(EffectNumbers.circled(index), selected = index in clauseIndices, multi = true) {
+                            clauseIndices =
+                                if (index in clauseIndices) clauseIndices - index
+                                else clauseIndices + index
                         }
                     }
-                    Dropdown("数え方", LimitApplies.all, applies, { it.label }) { applies = it }
-                    Text(
-                        "「効果ごとに別々に数える」を選ぶと、①②それぞれが1ターンに1度ずつ" +
-                            "発動できるようになります。「まとめて数える」なら、選んだ効果の" +
-                            "うちどれか1つしか発動できません。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (scope == LimitScope.CATEGORY) {
-                    Dropdown(
-                        label = "対象のカテゴリ",
-                        items = master.categories,
-                        selected = master.categories.firstOrNull { it.id == categoryId },
-                        itemLabel = { it.name },
-                        placeholder = "このカードのカテゴリ"
-                    ) { categoryId = it.id }
-                    if (categoryId != null) {
-                        TextButton(onClick = { categoryId = null }) {
-                            Text("このカードのカテゴリを使う")
-                        }
-                    }
-                }
-
-                HorizontalDivider()
-                Surface(color = Surface2, shape = MaterialTheme.shapes.small) {
-                    Text(
-                        EffectTextRenderer.limitToText(
-                            build(), master, cardWide = clauseCount > 0
-                        ) + "。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
-    )
+            ChoiceField("数え方", LimitApplies.all, applies, { it.label }) { applies = it }
+            HelpLine(
+                "「効果ごとに別々に数える」を選ぶと、①②それぞれが1ターンに1度ずつ発動できるようになります。" +
+                    "「まとめて数える」なら、選んだ効果のうちどれか1つしか発動できません。"
+            )
+        }
+
+        if (scope == LimitScope.CATEGORY) {
+            ChoiceField(
+                label = "対象のカテゴリ",
+                items = master.categories,
+                selected = master.categories.firstOrNull { it.id == categoryId },
+                itemLabel = { it.name },
+                placeholder = "このカードのカテゴリ"
+            ) { categoryId = it.id }
+            if (categoryId != null) {
+                TextAction("このカードのカテゴリを使う") { categoryId = null }
+            } else {
+                HelpLine("選ばなければ、このカードに付いているカテゴリで数えます。")
+            }
+        }
+    }
 }
 
 // ===========================================================================
@@ -1660,99 +1319,77 @@ fun PlayLockDialog(
     var kind by remember { mutableStateOf(initial?.kind ?: RestrictionKind.SPECIAL_SUMMON) }
     var filters by remember { mutableStateOf(initial?.filters ?: emptyList()) }
     var except by remember { mutableStateOf(initial?.except ?: true) }
-    var showFilter by remember { mutableStateOf(false) }
 
     fun build() = PlayLock(who, kind, filters, except)
 
     // 開いたときの組み立て。「決定」のときにこれと同じなら、開いた縛りをそのまま返す。
     val opened = remember { build() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "制限を追加" else "制限を編集") },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    "発動そのものに付く制限なので、効果を無効にされても掛かったままになります。" +
-                        "制限はこのターンの間だけ続きます。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Dropdown("制限を受ける側", PlayerRef.all, who, { it.label }) { who = it }
-                Dropdown("できなくすること", RestrictionKind.all, kind, { it.label }) { kind = it }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = except, onCheckedChange = { except = it })
-                    Text("指定したカード「以外」を対象にする")
-                }
-                Text(
-                    "対象のカードの条件（空なら${kind.defaultNoun}全体）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRowSimple {
-                    filters.forEachIndexed { index, filter ->
-                        Chip(filterChipLabel(filter, master) + " ✕", selected = true) {
-                            filters = filters.toMutableList().also { it.removeAt(index) }
-                        }
-                    }
-                    Chip("＋ 条件を追加") { showFilter = true }
-                }
-
-                HorizontalDivider()
-                Surface(color = Surface2, shape = MaterialTheme.shapes.small) {
-                    Text(
-                        EffectTextRenderer.playLockToText(build(), master) + "。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(keepIfUntouched(initial, opened, build())) }) { Text("決定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
-    )
-
-    if (showFilter) {
-        FilterDialog(
-            master = master,
-            onDismiss = { showFilter = false },
-            onConfirm = {
-                filters = filters + it
-                showFilter = false
-            }
+    AppDialog(
+        title = "【制限】発動するターンの縛り",
+        onDismiss = onDismiss,
+        confirmLabel = "決定",
+        onConfirm = { onConfirm(keepIfUntouched(initial, opened, build())) },
+        dismissOnOutsideTap = false
+    ) {
+        SentenceBox(EffectTextRenderer.playLockToText(build(), master) + "。")
+        HelpLine(
+            "発動そのものに付く縛りなので、効果を無効にされても掛かったままになります。" +
+                "縛りはこのターンの間だけ続きます。"
         )
+        ChoiceField("制限を受ける側", PlayerRef.all, who, { it.label }) { who = it }
+        ChoiceField("できなくすること", RestrictionKind.all, kind, { it.label }) { kind = it }
+        LabeledCheckbox(EXCEPT_LABEL, except) { except = it }
+        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            FieldCaption("対象のカードの絞り込み（空なら${kind.defaultNoun}全体）")
+            FilterChips(filters, master) { filters = it }
+        }
     }
 }
 
-/** カウンターの種類を選ぶ。まだ作っていない場合は案内を出す。 */
+/**
+ * カウンターの種類を作る・直す画面を開く口。カード編集画面が配る（効果の編集ダイアログの奥まで引数で渡さずに済むように）。
+ * 配られていなければ（部品だけを単独で使うとき）、種類の追加の入口は出さない。
+ */
+internal val LocalManageCounters = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** [CounterPicker] の選択肢。[id] が null なら、種類を決めない、ただの「カウンター」。 */
+private data class CounterChoice(val id: String?, val name: String)
+
+/** 種類を決めないカウンターの、選択肢での言い方。エンジンと文では「カウンター」として数える・書く。 */
+internal const val PLAIN_COUNTER_LABEL = "種類なし（カウンター）"
+
+/**
+ * カウンターの種類を選ぶ。
+ *
+ * 「種類なし（カウンター）」も選択肢に入れる（種類を作る前に書いた効果はこれになっている。以前は、いちど種類を
+ * 選ぶと「種類なし」へ戻せず、種類なしの項目を開くと欄が空に見えた）。消された種類を指している項目は、
+ * どれも選ばれていない形で出る（何も触らなければ、そのまま残る）。
+ * カード編集画面の中では、ここから種類の追加・名前の変更の画面を開ける。
+ */
 @Composable
 fun CounterPicker(
     master: MasterData,
     selected: String?,
     onSelect: (String?) -> Unit
 ) {
-    if (master.counters.isEmpty()) {
-        Text(
-            "カウンターの種類がまだありません。" +
-                "「属性・種族・カテゴリ」の画面で追加できます。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error
-        )
-        return
+    val choices = remember(master.counters) {
+        listOf(CounterChoice(null, PLAIN_COUNTER_LABEL)) + master.counters.map { CounterChoice(it.id, it.name) }
     }
-    Dropdown(
-        "カウンターの種類",
-        master.counters,
-        master.counters.firstOrNull { it.id == selected },
-        { it.name }
-    ) { onSelect(it.id) }
+    val manage = LocalManageCounters.current
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        ChoiceField(
+            "カウンターの種類",
+            choices,
+            choices.firstOrNull { it.id == selected },
+            { it.name },
+            placeholder = "（消された種類）"
+        ) { onSelect(it.id) }
+        if (master.counters.isEmpty()) {
+            HelpLine("種類を作ると、「魔力カウンター」のように名前の付いたカウンターを使い分けられます。")
+        }
+        if (manage != null) {
+            TextAction("カウンターの種類を追加・編集", icon = Icons.Rounded.Tune, onClick = manage)
+        }
+    }
 }

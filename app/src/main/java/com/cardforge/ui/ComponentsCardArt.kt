@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -22,6 +23,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -207,12 +210,15 @@ internal class CardArtPlan(val kind: CardKind, seed: String?, attribute: String?
         var deepShift = 20f
         if (tone != null) {
             deepShift = tone.deepShift
-            // 属性の色からは少しだけずらす（色で属性が分かることを優先する）。
-            hue = wrapHue(tone.hue + shift * 18f)
+            // 色相は属性の色から少しだけずらす（色で属性が分かることを優先する）。
+            // 鮮やかさと明るさは札ごとに広めに振る。属性も種族も同じ札（同じテーマで組んだデッキの手札）は、
+            // 紋章も色相も同じになるので、ここが狭いと名前を読むまで見分けがつかない。
+            // 明るさで分けている属性どうし（光と地）が入れ替わって見えない幅にとどめてある。
+            hue = wrapHue(tone.hue + shift * ToneHueSpread)
             top = Color.hsv(
                 hue,
-                (tone.saturation + (s - 0.5f) * 0.14f).coerceIn(0f, 1f),
-                (tone.value + (v - 0.5f) * 0.12f).coerceIn(0f, 1f)
+                (tone.saturation + (s - 0.5f) * ToneSaturationSpread).coerceIn(0.2f, 1f),
+                (tone.value + (v - 0.5f) * ToneValueSpread).coerceIn(0.16f, 1f)
             )
         } else if (kind == CardKind.MONSTER) {
             // 属性を引けないモンスターは、これまでどおり種類の色を中心に少し振る。
@@ -230,6 +236,11 @@ internal class CardArtPlan(val kind: CardKind, seed: String?, attribute: String?
         motifTurn = rng.nextFloat()
     }
 }
+
+/** 属性の色の中で、札ごとに振る色相（度）・鮮やかさ・明るさの幅（±半分ずつ）。 */
+private const val ToneHueSpread = 26f
+private const val ToneSaturationSpread = 0.30f
+private const val ToneValueSpread = 0.30f
 
 private fun wrapHue(hue: Float): Float = ((hue % 360f) + 360f) % 360f
 
@@ -291,10 +302,14 @@ fun SigilArt(
 ) {
     val plan = remember(kind, seed, attribute, race) { CardArtPlan(kind, seed, attribute, race) }
     Spacer(
-        modifier.drawWithCache {
-            val picture = ArtPicture(plan, size, this)
-            onDrawBehind { picture.draw(this) }
-        }
+        modifier
+            // 背景の柄（光の筋・弧・山・月）は、枠より大きく作ってある。枠の外へはみ出して隣の絵に重ならないよう、
+            // ここで切る（描く範囲を絞るだけで、層は増えない）。
+            .clipToBounds()
+            .drawWithCache {
+                val picture = ArtPicture(plan, size, this)
+                onDrawBehind { picture.draw(this) }
+            }
     )
 }
 
@@ -312,7 +327,7 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     private val line = Stroke(lineWidth)
 
     // 手札の大きさでは、多角形を1本の太めの線で見せる（三角・四角・五角…の形が、札ごとの目印になる）。
-    private val sealLine = if (fine) line else Stroke(max(hair * 1.6f, r * 0.055f))
+    private val sealLine = if (fine) line else Stroke(max(hair * 1.6f, r * 0.065f))
 
     private val glow = Brush.radialGradient(
         listOf(Glyph.copy(alpha = 0.26f), Color.Transparent),
@@ -328,9 +343,10 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     // ---- 背景の柄 ----
     private val motifPath: Path? = motifPath()
 
-    // 魔法・罠は紋章が種類ごとに1つしか無く、小さな札どうしの違いは色と柄だけになるので、柄を少し濃くする。
+    // 小さな札では、柄を少し濃くする。魔法・罠は紋章が種類ごとに1つしか無く、モンスターも属性と種族が同じなら
+    // 紋章と色みが同じになるので、札どうしの違いは色の濃淡と柄だけになる。
     // 大きく見せるときは星形や頂点の点でも見分けられるので、濃くしない（濃い柄は大きいとうるさい）。
-    private val boldMotif = plan.kind != CardKind.MONSTER && !fine
+    private val boldMotif = !fine
     private val motifLight = if (boldMotif) MotifLightBold else MotifLight
     private val motifDark = if (boldMotif) MotifDarkBold else MotifDark
     private val motifStroke = Stroke(w * 0.07f)
@@ -497,7 +513,7 @@ private val GlyphColor = Glyph.copy(alpha = 0.92f)
 private val RingColor = Glyph.copy(alpha = 0.3f)
 private val InnerRingColor = Glyph.copy(alpha = 0.18f)
 private val PolygonColor = Glyph.copy(alpha = 0.42f)
-private val SealColor = Glyph.copy(alpha = 0.5f)
+private val SealColor = Glyph.copy(alpha = 0.6f)
 private val StarColor = Glyph.copy(alpha = 0.22f)
 private val DotColor = Glyph.copy(alpha = 0.7f)
 private val MotifLight = Color.White.copy(alpha = 0.12f)
@@ -769,12 +785,24 @@ private fun buildGlyph(glyph: RaceGlyph, c: Offset, r: Float, lineWidth: Float):
 internal fun AttributeBadge(attribute: String, diameter: Dp, modifier: Modifier = Modifier) {
     val tone = remember(attribute) { attributeTone(attribute) }
     val letter = remember(attribute) { attribute.substring(0, attribute.offsetByCodePoints(0, 1)) }
-    RoundBadge(letter, tone.badgeFill, tone.badgeRing, diameter, modifier)
+    // 印に出すのは頭の1文字だけ。読み上げには、属性の名前をそのまま伝える。
+    RoundBadge(letter, tone.badgeFill, tone.badgeRing, diameter, modifier, spoken = spokenAttribute(attribute))
 }
+
+/** 属性の読み方。「闇」→「闇属性」。名前がもう「属性」で終わっていれば（自分で作った「闇属性」など）、そのまま。 */
+internal fun spokenAttribute(name: String): String = if (name.endsWith("属性")) name else "${name}属性"
 
 /** 丸い印。[fill] の地に [ring] の縁、中央に白い1文字。大きさは dp で決まり、文字の大きさの設定では変わらない。 */
 @Composable
-internal fun RoundBadge(letter: String, fill: Color, ring: Color, diameter: Dp, modifier: Modifier = Modifier) {
+internal fun RoundBadge(
+    letter: String,
+    fill: Color,
+    ring: Color,
+    diameter: Dp,
+    modifier: Modifier = Modifier,
+    /** 読み上げ用の言い方。省くと、印の文字がそのまま読まれる。 */
+    spoken: String? = null
+) {
     val density = LocalDensity.current
     val base = LocalTextStyle.current
     val style = remember(diameter, density, base) {
@@ -803,7 +831,14 @@ internal fun RoundBadge(letter: String, fill: Color, ring: Color, diameter: Dp, 
             },
         contentAlignment = Alignment.Center
     ) {
-        Text(letter, style = style, color = Glyph, maxLines = 1, softWrap = false)
+        Text(
+            letter,
+            style = style,
+            color = Glyph,
+            maxLines = 1,
+            softWrap = false,
+            modifier = if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier
+        )
     }
 }
 
@@ -856,6 +891,8 @@ internal fun TokenMark(side: Dp, corner: Dp, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .size(side * 0.62f)
+                // 「T」の1文字では伝わらないので、読み上げには言葉で伝える。
+                .semantics { contentDescription = "トークン" }
         )
     }
 }

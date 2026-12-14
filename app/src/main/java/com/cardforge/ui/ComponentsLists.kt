@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -55,11 +57,15 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.LibraryRepository
+import com.cardforge.data.SaveMessages
 import com.cardforge.model.CardKind
 import com.cardforge.ui.theme.*
 
@@ -68,6 +74,7 @@ import com.cardforge.ui.theme.*
 //
 //   SectionCard … 金の見出しが付いた、ひとまとまりの箱。畳めるようにもできる。
 //   InfoBanner  … 文の途中に置く案内・注意・エラーの帯。
+//   SaveFailedBanner … 端末に保存できなかったときの帯（もう一度保存する、のボタン付き）。
 //   EmptyState  … 一覧が空のときの案内（絵・題・説明・次にすることのボタン）。
 //   ListCard    … 一覧の1行の入れ物（押した跡が角の丸みからはみ出さない）。
 //   ListRow     … ふつうの一覧の行（左に絵、題と補足、右に操作1つ）。
@@ -86,6 +93,8 @@ import com.cardforge.ui.theme.*
  * - [trailing] は見出しの右の操作（「追加・編集」など）。
  * - [collapsible] を true にすると、見出しの行を押して開け閉めできる（右に向きの変わる矢印が出る）。
  *   最初に開いているかは [initiallyExpanded]。開け閉めの状態は、画面を行き来しても残る。
+ * - 開け閉めを呼ぶ側で決めたいとき（「その欄へ」で畳んだ箱を開けて見せる、など）は、[expanded] に今の状態を渡し、
+ *   [onExpandedChange] で見出しが押されたことを受け取る。[expanded] が null なら、これまでどおり箱が自分で覚える。
  */
 @Composable
 fun SectionCard(
@@ -95,10 +104,14 @@ fun SectionCard(
     subtitle: String? = null,
     collapsible: Boolean = false,
     initiallyExpanded: Boolean = true,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    var expandedState by rememberSaveable { mutableStateOf(initiallyExpanded) }
-    val expanded = !collapsible || expandedState
+    var ownExpanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    // 呼ぶ側が状態を持つなら、それに従う。持たないなら、ここで覚えたものを使う。
+    val expandedState = expanded ?: ownExpanded
+    val open = !collapsible || expandedState
     val shape = MaterialTheme.shapes.medium
     Column(
         modifier
@@ -112,9 +125,12 @@ fun SectionCard(
             Modifier
                 .clickable(
                     role = Role.Button,
-                    onClickLabel = if (expanded) "閉じる" else "開く"
-                ) { expandedState = !expandedState }
-                .semantics { stateDescription = if (expanded) "開いています" else "閉じています" }
+                    onClickLabel = if (open) "閉じる" else "開く"
+                ) {
+                    ownExpanded = !expandedState
+                    onExpandedChange?.invoke(!expandedState)
+                }
+                .semantics { stateDescription = if (open) "開いています" else "閉じています" }
                 .defaultMinSize(minHeight = Dimens.touchMin + Space.sm)
                 .padding(start = Space.lg, end = Space.md, top = Space.xs, bottom = Space.xs)
         } else {
@@ -151,7 +167,7 @@ fun SectionCard(
             trailing?.invoke()
             if (collapsible) {
                 val turn by animateFloatAsState(
-                    targetValue = if (expanded) 180f else 0f,
+                    targetValue = if (open) 180f else 0f,
                     animationSpec = tween(Motion.Base),
                     label = "sectionChevron"
                 )
@@ -165,7 +181,7 @@ fun SectionCard(
                 )
             }
         }
-        if (expanded) {
+        if (open) {
             Column(
                 Modifier.padding(
                     start = Space.lg,
@@ -230,34 +246,69 @@ fun InfoBanner(
         }
     }
     val hasAction = actionLabel != null && onAction != null
-    Row(
+    // ボタンの言い方が長いとき（「もう一度保存する」など）は、文の右に並べると文の幅が数文字ぶんしか残らず、
+    // 縦に長い帯になる。そのときは、ボタンを文の下（右寄せ）に置く。
+    val below = hasAction && actionLabel!!.length > BannerInlineActionChars
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
             .background(fill)
-            // エラーは、出たときに読み上げる。
-            .then(if (tone == BannerTone.Danger) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier)
+            // 印と文をひとまとまりで読ませる。エラーは、出たときに読み上げる。
+            .semantics(mergeDescendants = true) { if (tone == BannerTone.Danger) liveRegion = LiveRegionMode.Polite }
             .padding(
                 start = Space.md,
-                end = if (hasAction) Space.xs else Space.md,
-                top = if (hasAction) Space.xs else Space.md,
+                end = if (hasAction && !below) Space.xs else Space.md,
+                top = if (hasAction && !below) Space.xs else Space.md,
                 bottom = if (hasAction) Space.xs else Space.md
-            ),
-        verticalAlignment = Alignment.CenterVertically
+            )
     ) {
-        Icon(icon, contentDescription = null, tint = mark, modifier = Modifier.size(Dimens.iconSmall))
-        Spacer(Modifier.width(Space.sm))
-        Text(
-            text,
-            style = MaterialTheme.typography.bodySmall,
-            color = onFill,
-            modifier = Modifier.weight(1f)
-        )
-        if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.width(Space.xs))
-            TextAction(actionLabel, onClick = onAction)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // 赤い帯は、色と印でしか「エラー」だと分からない。読み上げには言葉で添える（文の前に読まれる）。
+            Icon(
+                icon,
+                contentDescription = if (tone == BannerTone.Danger) "エラー" else null,
+                tint = mark,
+                modifier = Modifier.size(Dimens.iconSmall)
+            )
+            Spacer(Modifier.width(Space.sm))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = onFill,
+                modifier = Modifier.weight(1f)
+            )
+            if (actionLabel != null && onAction != null && !below) {
+                Spacer(Modifier.width(Space.xs))
+                TextAction(actionLabel, onClick = onAction)
+            }
+        }
+        if (actionLabel != null && onAction != null && below) {
+            TextAction(actionLabel, Modifier.align(Alignment.End), onClick = onAction)
         }
     }
+}
+
+/** 案内の帯で、文の右に並べてよいボタンの言い方の長さ（文字数）。これより長ければ文の下に置く。 */
+private const val BannerInlineActionChars = 5
+
+/**
+ * 端末への保存に失敗している間だけ出る、赤い帯（[LibraryRepository.saveFailed]）。保存できていれば何も出さない。
+ *
+ * 文は保存の側が用意したもの（[SaveMessages.NOT_SAVED]）。「もう一度保存する」で書き直す
+ * （[LibraryRepository.retrySave]。書けたら帯は消える）。カードやデッキを保存する画面の、目に入る所に置く
+ * （保存を押して前の画面に戻ったあとでも気付けるよう、一覧の画面にも置く）。
+ */
+@Composable
+fun SaveFailedBanner(repository: LibraryRepository, modifier: Modifier = Modifier) {
+    if (!repository.saveFailed) return
+    InfoBanner(
+        SaveMessages.NOT_SAVED,
+        modifier,
+        tone = BannerTone.Danger,
+        actionLabel = "もう一度保存する",
+        onAction = { repository.retrySave() }
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -309,7 +360,9 @@ fun EmptyState(
             title,
             style = MaterialTheme.typography.titleMedium,
             color = OnSurface,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            // 空の画面の主題。見出しとして辿れるようにする。
+            modifier = Modifier.semantics { heading() }
         )
         Spacer(Modifier.height(Space.xs))
         Text(
@@ -358,9 +411,13 @@ private fun DrawScope.drawDeckEmblem(center: Offset, r: Float, color: Color) {
 /**
  * 空であることを1文で伝えるだけの、小さな案内。
  * 次にすることを示せる場面では [EmptyState] を使う。
+ *
+ * 「・」で始まる行のある文（デッキごとの理由を並べた案内など）は、左にそろえる
+ * （箇条書きを1行ずつ中央に寄せると、行の頭がそろわず、どこが項目の始まりか分からなくなる）。
  */
 @Composable
 fun EmptyHint(text: String) {
+    val list = text.lineSequence().any { it.startsWith("・") }
     Box(
         Modifier
             .fillMaxWidth()
@@ -371,7 +428,7 @@ fun EmptyHint(text: String) {
             text,
             color = OnSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center
+            textAlign = if (list) TextAlign.Start else TextAlign.Center
         )
     }
 }
@@ -384,7 +441,7 @@ fun EmptyHint(text: String) {
  * 一覧の1行の入れ物。段1の色、角は 14dp。押した跡（波紋）は角の丸みの内側に収まる。
  *
  * [onClick] が null なら押せない箱になる。[onLongClick] を付けると長押しも受ける
- * （カードの行では長押し＝詳細、が全画面共通）。[onClickLabel] [onLongClickLabel] は読み上げ用で、
+ * （カードの行では長押し＝詳細、が全画面共通。長押しが効いた瞬間に振動を1回返す）。[onClickLabel] [onLongClickLabel] は読み上げ用で、
  * 「編集」「1枚追加」「詳細を表示」のように「〜するにはダブルタップ」の「〜」に入る言い方にする。
  * [selected] の行は段2の色に紫の縁になる。
  */
@@ -402,6 +459,7 @@ fun ListCard(
     content: @Composable () -> Unit
 ) {
     val shape = MaterialTheme.shapes.medium
+    val feedback = LocalFeedback.current
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -409,6 +467,8 @@ fun ListCard(
             .clip(shape)
             .background(if (selected) Surface2 else Surface1)
             .then(if (selected) Modifier.border(1.5.dp, Accent, shape) else Modifier)
+            // 選ばれている行は、色と縁だけでなく読み上げにも伝える（「選択中」）。
+            .then(if (selected) Modifier.semantics { this.selected = true } else Modifier)
             .then(
                 if (onClick != null) {
                     Modifier.combinedClickable(
@@ -416,7 +476,8 @@ fun ListCard(
                         role = Role.Button,
                         onClickLabel = onClickLabel,
                         onLongClickLabel = onLongClickLabel,
-                        onLongClick = onLongClick,
+                        // 長押しが効いた瞬間に振動を返す（tapOrHold と同じ手応え）。
+                        onLongClick = onLongClick?.let { held -> { feedback.haptic(Haptic.HEAVY); held() } },
                         onClick = onClick
                     )
                 } else Modifier
@@ -431,12 +492,16 @@ fun ListCard(
 /**
  * ふつうの一覧の行。左に絵（[leading]。カードなら CardThumb）、題と補足、右に操作を1つ（[trailing]）。
  *
- * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで。[tags] には [Tag] を並べる。
+ * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで。[tags] には [Tag] を並べる
+ *   （幅に入りきらなければ次の段へ折り返す。1つで幅を超えるタグは「…」で省略される）。
  *   右の操作が幅を取る行（枚数の ± など）では [titleMaxLines] を 2 にして、名前が数文字で切れないようにする。
  * - [trailing] は1つだけ: 枚数の ± 、右向きの矢印、「その他」メニュー（[RowMenu]）のどれか。
  *   行の中に削除のボタンを直接置かない（メニューに入れる）。
+ * - [trailingInset] は、右の操作と行の右端の間。アイコンのボタン（[RowMenu]・矢印）は自分の中に余白を持つので、
+ *   既定では詰めてある。縁のある箱（[Stepper] など）を置くときは Space.md を渡す（ほかの三辺と同じ余白になる）。
  * - 高さは最小 72dp。文字が大きければ伸びる。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ListRow(
     title: String,
@@ -451,6 +516,7 @@ fun ListRow(
     onClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = if (onLongClick != null) "詳細を表示" else null,
+    trailingInset: Dp = Space.xs,
     onClick: (() -> Unit)? = null
 ) {
     ListCard(
@@ -461,10 +527,10 @@ fun ListRow(
         onLongClickLabel = onLongClickLabel,
         selected = selected,
         enabled = enabled,
-        // 右の操作は自分で 48dp の押せる範囲を持つので、右の余白は詰める。
+        // 右の操作がアイコンのボタンなら、自分で 48dp の押せる範囲を持つので、右の余白は詰める（trailingInset の既定）。
         contentPadding = PaddingValues(
             start = Space.md,
-            end = if (trailing != null) Space.xs else Space.md,
+            end = if (trailing != null) trailingInset else Space.md,
             top = Space.md,
             bottom = Space.md
         )
@@ -495,12 +561,13 @@ fun ListRow(
                     )
                 }
                 if (tags != null) {
-                    Row(
+                    // 折り返す行に並べる。1行に並べると、幅が足りないときに後ろのタグが幅 0 になり、
+                    // 「…」も出ないまま黙って消える（右に枚数の ± を置いた行で起きていた）。
+                    FlowRow(
                         Modifier.padding(top = Space.xxs),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = tags
-                    )
+                        verticalArrangement = Arrangement.spacedBy(Space.xs)
+                    ) { tags() }
                 }
             }
             if (trailing != null) {

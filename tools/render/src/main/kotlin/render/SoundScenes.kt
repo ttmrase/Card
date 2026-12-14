@@ -2,8 +2,16 @@ package render
 
 import android.content.Context
 import android.media.SfxLog
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,8 +21,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import com.cardforge.audio.Sfx
 import com.cardforge.data.LibraryRepository
 import com.cardforge.game.BoardSignalKind
@@ -27,6 +39,22 @@ import com.cardforge.ui.Feedback
 import com.cardforge.ui.LocalFeedback
 import com.cardforge.ui.SettingsSheet
 import com.cardforge.ui.SoundEngine
+import com.cardforge.ui.ActionChip
+import com.cardforge.ui.Chip
+import com.cardforge.ui.ChoiceChip
+import com.cardforge.ui.ConfirmDialog
+import com.cardforge.ui.Dropdown
+import com.cardforge.ui.FlowRowSimple
+import com.cardforge.ui.InputChip
+import com.cardforge.ui.LabeledCheckbox
+import com.cardforge.ui.LabeledSwitch
+import com.cardforge.ui.ListCard
+import com.cardforge.ui.SecondaryButton
+import com.cardforge.ui.Stepper
+import com.cardforge.ui.tapOrHold
+import com.cardforge.ui.theme.Ink
+import com.cardforge.ui.theme.OnSurface
+import com.cardforge.ui.theme.Surface2
 import java.io.File
 
 /**
@@ -66,6 +94,67 @@ object SoundScenes {
             while (true) withFrameMillis { SfxLog.now = base + it }
         }
         CompositionLocalProvider(LocalFeedback provides feedback) { content() }
+    }
+
+    /** 共通の部品を1つずつ置いた画面。押したときに出る音と振動を確かめる（snd-components）。 */
+    @Composable
+    private fun ComponentsFeedbackHost(done: (String) -> Unit) {
+        var chip by remember { mutableStateOf(false) }
+        var old by remember { mutableStateOf(false) }
+        var removed by remember { mutableStateOf(false) }
+        var switch by remember { mutableStateOf(false) }
+        var checked by remember { mutableStateOf(false) }
+        var level by remember { mutableStateOf(4) }
+        var kind by remember { mutableStateOf("魔法カード") }
+        var dialog by remember { mutableStateOf<String?>(null) }
+        Column(
+            Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                Modifier
+                    .tapOrHold(onClick = { done("tap") }, onLongClick = { done("hold") })
+                    .background(Surface2)
+                    .padding(8.dp)
+            ) { Text("長押しできる箱", color = OnSurface) }
+            ListCard(onClick = { done("row-tap") }, onLongClick = { done("row-hold") }, contentPadding = PaddingValues(8.dp)) {
+                Text("長押しできる行", color = OnSurface)
+            }
+            FlowRowSimple {
+                ChoiceChip("選ぶチップ", chip, multi = true) { chip = !chip }
+                Chip("従来のチップ", selected = old) { old = !old }
+                if (!removed) InputChip("外すチップ") { removed = true }
+                ActionChip("条件を追加") { }
+            }
+            LabeledSwitch("スイッチ", switch) { switch = it }
+            LabeledCheckbox("チェック", checked) { checked = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                Stepper(level, 1..12, label = "レベル", compact = true) { level = it }
+                Dropdown("種類", listOf("魔法カード", "罠カード"), kind, { it }, Modifier.weight(1f)) { kind = it }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("削除の確認を開く", Modifier.weight(1f)) { dialog = "delete" }
+                SecondaryButton("ふつうの確認を開く", Modifier.weight(1f)) { dialog = "plain" }
+            }
+        }
+        when (dialog) {
+            "delete" -> ConfirmDialog(
+                title = "カードを削除",
+                message = "「アララギの守護竜」を削除します。",
+                confirmLabel = "削除する",
+                confirmSound = Sfx.DELETE,
+                onConfirm = { dialog = null },
+                onDismiss = { dialog = null }
+            )
+            "plain" -> ConfirmDialog(
+                title = "効果を読み込みますか？",
+                message = "いまの効果は置き換わります。",
+                confirmLabel = "読み込む",
+                danger = false,
+                onConfirm = { dialog = null },
+                onDismiss = { dialog = null }
+            )
+        }
     }
 
     private fun dump(title: String) {
@@ -586,6 +675,146 @@ object SoundScenes {
             }
         },
 
+        // 共通の部品が自分で返す手応え（決定 4）: 長押しは振動、チップ・スイッチ・チェック・増減は軽い振動だけ、
+        // 確認のダイアログは決定とやめるで音。画面を移るだけのタップ（行・ボタン・メニューを開く）は何も出さない。
+        "snd-components" to {
+            engine
+            val repo = freshRepository()
+            val done = mutableListOf<String>()
+            for ((key, w, h, fs) in sizes) {
+                sceneAt("snd-components-$key", w, h, fs, content = { WithFeedback(repo) { ComponentsFeedbackHost { done += it } } }) {
+                    advance(400)
+                    shot("0")
+                    /** [act] をして、そのあいだに出た音と振動が [wanted]（順不同）とぴったり同じことを確かめる。 */
+                    fun expect(what: String, vararg wanted: String, act: () -> Unit) {
+                        advance(400)
+                        SfxLog.reset()
+                        act()
+                        advance(400)
+                        val got = SfxLog.snapshot().map { line ->
+                            val words = line.substringAfter("ms").trim().split(Regex("\\s+"))
+                            words[0] + " " + words[1]
+                        }
+                        check(got.sorted() == wanted.toList().sorted()) { "$what: 出たもの $got / 出るはずのもの ${wanted.toList()}" }
+                    }
+                    // ---- 長押し
+                    expect("箱をタップ") { node("長押しできる箱").performClick() }
+                    expect("箱を長押し", "haptic LONG_PRESS") { node("長押しできる箱").performTouchInput { longClick() } }
+                    expect("行をタップ") { node("長押しできる行").performClick() }
+                    expect("行を長押し", "haptic LONG_PRESS") { node("長押しできる行").performTouchInput { longClick() } }
+                    check(done == listOf("tap", "hold", "row-tap", "row-hold")) { "タップと長押しの届き方が違う: $done" }
+                    // ---- 切り替え・選び直し: 軽い振動だけ（音は出ない）
+                    expect("選ぶチップ", "haptic CLOCK_TICK") { node("選ぶチップ").performClick() }
+                    expect("従来のチップ", "haptic CLOCK_TICK") { node("従来のチップ").performClick() }
+                    expect("チップを外す", "haptic CLOCK_TICK") { tapDesc("「外すチップ」を外す") }
+                    expect("スイッチ", "haptic CLOCK_TICK") { node("スイッチ").performClick() }
+                    expect("チェック", "haptic CLOCK_TICK") { node("チェック").performClick() }
+                    expect("増やす", "haptic CLOCK_TICK") { tapDesc("レベルを増やす") }
+                    // ---- 開くだけ・移るだけ: 何も出さない
+                    expect("追加のチップ（ダイアログを開くもの）") { node("条件を追加").performClick() }
+                    expect("メニューを開く") { node("種類").performClick() }
+                    expect("別の項目を選ぶ", "haptic CLOCK_TICK") { node("罠カード").performClick() }
+                    expect("メニューを開く（2回目）") { node("種類").performClick() }
+                    shot("1-menu")
+                    expect("同じ項目を選ぶ（何も変わらない）") { node("罠カード", 1).performClick() }
+                    // ---- 確認のダイアログ
+                    expect("確認を開く") { node("削除の確認を開く").performClick() }
+                    shot("2-confirm")
+                    expect("削除を決定", "play DELETE", "haptic LONG_PRESS") { node("削除する").performClick() }
+                    expect("確認を開く") { node("削除の確認を開く").performClick() }
+                    expect("やめる", "play UI_CANCEL") { node("キャンセル").performClick() }
+                    expect("ふつうの確認を開く") { node("ふつうの確認を開く").performClick() }
+                    expect("ふつうの決定", "play UI_CONFIRM", "haptic VIRTUAL_KEY") { node("読み込む").performClick() }
+                    // ---- 設定で切ってあれば、どれも出ない
+                    ui { repo.updateSettings { it.copy(hapticsOn = false, soundOn = false) } }
+                    expect("振動を切って長押し") { node("長押しできる箱").performTouchInput { longClick() } }
+                    expect("振動を切ってスイッチ") { node("スイッチ").performClick() }
+                    expect("確認を開く") { node("削除の確認を開く").performClick() }
+                    expect("音と振動を切って決定") { node("削除する").performClick() }
+                    ui { repo.updateSettings { it.copy(hapticsOn = true, soundOn = true) } }
+                    println("SFXLOG snd-components $key: all checks passed")
+                }
+                done.clear()
+            }
+        },
+
+        // 2人対戦の受け渡しの設定: 「必ず渡す」は「渡す確認」が入のときだけ出て、切り替えが保存される。
+        // 決定 11 の2通りと、狭くて文字の大きい 360x640・1.3倍で、説明の長い行が切れずに読めて押せることを見る。
+        "snd-settings-handover" to {
+            engine
+            val strict = "応答の機会ごとに、必ず渡す"
+            val handover = "2人対戦で画面を渡す確認を出す"
+            for ((key, w, h, fs) in listOf(Variant("360x640-1.0", 360, 640, 1f), Variant("400x860-1.3", 400, 860, 1.3f), Variant("360x640-1.3", 360, 640, 1.3f))) {
+                val repo = freshRepository()
+                sceneAt("snd-settings-handover-$key", w, h, fs, content = { WithFeedback(repo) { SettingsSheet(repo) {} } }) {
+                    advance(600)
+                    shot("1-top")
+                    check(repo.settings.hotseatHandover && !repo.settings.hotseatStrictWindows) { "初めの値が違う" }
+                    SfxLog.reset()
+                    tapRow(strict)
+                    advance(200)
+                    shot("2-strict-on")
+                    check(repo.settings.hotseatStrictWindows) { "「必ず渡す」を押しても、設定が変わらない" }
+                    check(onScreen(strict)) { "「必ず渡す」の行が、画面に収まっていない" }
+                    // 切り替えは軽い振動だけ（音は出さない）。
+                    val log = SfxLog.snapshot()
+                    check(log.count { "CLOCK_TICK" in it } == 1 && log.none { "play" in it }) { "切り替えの手応えが違う: $log" }
+                    // 渡す確認を切ると、「必ず渡す」は引っ込む（値は残る）。渡す確認の行は上にあるので、戻して押す。
+                    tapRow(handover, up = true)
+                    advance(300)
+                    shot("3-handover-off")
+                    check(!repo.settings.hotseatHandover) { "「渡す確認」を押しても、設定が変わらない" }
+                    check(!exists(strict)) { "渡す確認を切っても、「必ず渡す」が出たまま" }
+                    tapRow(handover)
+                    advance(300)
+                    check(exists(strict) && repo.settings.hotseatStrictWindows) { "渡す確認を入れ直したら、「必ず渡す」が戻らない" }
+                    tapRow(strict)
+                    advance(200)
+                    check(!repo.settings.hotseatStrictWindows) { "「必ず渡す」を切れない" }
+                    shot("4-strict-off")
+                    Thread.sleep(300)
+                    val f = File(System.getProperty("cardforge.files"), "settings.json")
+                    println("SFXLOG snd-settings-handover $key settings.json = " + (if (f.exists()) f.readText().replace(Regex("\\s+"), " ") else "(missing)"))
+                }
+            }
+        },
+
+        // 端末に保存できなかったときの帯（SaveFailedBanner）: 書けなかった間だけ出て、「もう一度保存する」で書けたら消える。
+        "snd-savefail-banner" to {
+            for ((key, w, h, fs) in listOf(Variant("360x640-1.0", 360, 640, 1f), Variant("400x860-1.3", 400, 860, 1.3f), Variant("360x640-1.3", 360, 640, 1.3f))) {
+                val repo = freshRepository()
+                val dir = File(System.getProperty("cardforge.files"))
+                sceneAt("snd-savefail-banner-$key", w, h, fs, content = {
+                    Column(Modifier.fillMaxSize().background(Ink).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        com.cardforge.ui.SaveFailedBanner(repo)
+                        Text("カードの数: ${repo.library.cards.size}", color = OnSurface)
+                    }
+                }) {
+                    advance(300)
+                    check(!exists("端末に保存できませんでした")) { "保存できているのに、帯が出ている" }
+                    // 一時ファイルの名前にフォルダーを置いて、書けなくする。
+                    val tmp = File(dir, "library.json.tmp").apply { mkdirs() }
+                    File(tmp, "x").writeText("x")
+                    val card = repo.library.cards.first()
+                    ui { repo.upsertCard(card.copy(name = card.name + "・改")) }
+                    advance(200); Thread.sleep(500); advance(300)
+                    shot("1-failed")
+                    check(repo.saveFailed && exists("端末に保存できませんでした")) { "書けなかったのに、帯が出ない" }
+                    // まだ書けないまま押しても、帯は残る。
+                    node("もう一度保存する").performClick()
+                    advance(200); Thread.sleep(500); advance(300)
+                    check(repo.saveFailed && exists("端末に保存できませんでした")) { "書けないままなのに、帯が消えた" }
+                    tmp.deleteRecursively()
+                    node("もう一度保存する").performClick()
+                    advance(200); Thread.sleep(500); advance(300)
+                    shot("2-saved")
+                    check(!repo.saveFailed && !exists("端末に保存できませんでした")) { "書けたのに、帯が残っている" }
+                    check(File(dir, "library.json").readText().contains(card.name + "・改")) { "書き直したのに、ファイルに入っていない" }
+                    println("SFXLOG snd-savefail-banner $key: ok")
+                }
+            }
+        },
+
         // 音を切った状態のサウンドテスト（行は押せず、理由を書く）。
         "snd-settings-off" to {
             engine
@@ -634,19 +863,22 @@ object SoundScenes {
 
     /**
      * 遅延リストの行をタップする。リストは画面に出ている行しか作らないので、
-     * 出てくるまで少しずつ上へなぞって送ってから押す。
+     * 出てくるまで少しずつ上へなぞって送ってから押す（[up] なら逆向きに戻す）。
      *
      * なぞったあとの惰性のスクロールが続いている間に押すと、実機と同じく
      * 「スクロールを止める」だけでタップにならない。止まるのを待ってから押す。
      */
-    private fun Scene.tapRow(text: String, max: Int = 24) {
+    private fun Scene.tapRow(text: String, max: Int = 24, up: Boolean = false) {
         repeat(max) {
             if (onScreen(text) && settled(text)) {
                 node(text).performClick()
                 advance(150)
                 return
             }
-            swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.45f, ms = 500)
+            // ふつうは下へ送る（上へなぞる）。[up] なら、上にある行へ戻す（下へなぞる。一覧が先頭でなければ、
+            // シートではなく一覧が動く）。
+            if (up) swipe(wDp / 2f, hDp * 0.45f, wDp / 2f, hDp * 0.7f, ms = 500)
+            else swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.45f, ms = 500)
         }
         println("tapRow: never came on screen: " + text.map { "u%04x".format(it.code) }.joinToString(""))
     }
