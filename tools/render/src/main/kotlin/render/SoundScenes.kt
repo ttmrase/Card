@@ -779,6 +779,42 @@ object SoundScenes {
             }
         },
 
+        // 端末に保存できなかったときの帯（SaveFailedBanner）: 書けなかった間だけ出て、「もう一度保存する」で書けたら消える。
+        "snd-savefail-banner" to {
+            for ((key, w, h, fs) in listOf(Variant("360x640-1.0", 360, 640, 1f), Variant("400x860-1.3", 400, 860, 1.3f), Variant("360x640-1.3", 360, 640, 1.3f))) {
+                val repo = freshRepository()
+                val dir = File(System.getProperty("cardforge.files"))
+                sceneAt("snd-savefail-banner-$key", w, h, fs, content = {
+                    Column(Modifier.fillMaxSize().background(Ink).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        com.cardforge.ui.SaveFailedBanner(repo)
+                        Text("カードの数: ${repo.library.cards.size}", color = OnSurface)
+                    }
+                }) {
+                    advance(300)
+                    check(!exists("端末に保存できませんでした")) { "保存できているのに、帯が出ている" }
+                    // 一時ファイルの名前にフォルダーを置いて、書けなくする。
+                    val tmp = File(dir, "library.json.tmp").apply { mkdirs() }
+                    File(tmp, "x").writeText("x")
+                    val card = repo.library.cards.first()
+                    ui { repo.upsertCard(card.copy(name = card.name + "・改")) }
+                    advance(200); Thread.sleep(500); advance(300)
+                    shot("1-failed")
+                    check(repo.saveFailed && exists("端末に保存できませんでした")) { "書けなかったのに、帯が出ない" }
+                    // まだ書けないまま押しても、帯は残る。
+                    node("もう一度保存する").performClick()
+                    advance(200); Thread.sleep(500); advance(300)
+                    check(repo.saveFailed && exists("端末に保存できませんでした")) { "書けないままなのに、帯が消えた" }
+                    tmp.deleteRecursively()
+                    node("もう一度保存する").performClick()
+                    advance(200); Thread.sleep(500); advance(300)
+                    shot("2-saved")
+                    check(!repo.saveFailed && !exists("端末に保存できませんでした")) { "書けたのに、帯が残っている" }
+                    check(File(dir, "library.json").readText().contains(card.name + "・改")) { "書き直したのに、ファイルに入っていない" }
+                    println("SFXLOG snd-savefail-banner $key: ok")
+                }
+            }
+        },
+
         // 音を切った状態のサウンドテスト（行は押せず、理由を書く）。
         "snd-settings-off" to {
             engine

@@ -64,6 +64,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.LibraryRepository
+import com.cardforge.data.SaveMessages
 import com.cardforge.model.CardKind
 import com.cardforge.ui.theme.*
 
@@ -72,6 +74,7 @@ import com.cardforge.ui.theme.*
 //
 //   SectionCard … 金の見出しが付いた、ひとまとまりの箱。畳めるようにもできる。
 //   InfoBanner  … 文の途中に置く案内・注意・エラーの帯。
+//   SaveFailedBanner … 端末に保存できなかったときの帯（もう一度保存する、のボタン付き）。
 //   EmptyState  … 一覧が空のときの案内（絵・題・説明・次にすることのボタン）。
 //   ListCard    … 一覧の1行の入れ物（押した跡が角の丸みからはみ出さない）。
 //   ListRow     … ふつうの一覧の行（左に絵、題と補足、右に操作1つ）。
@@ -234,7 +237,10 @@ fun InfoBanner(
         }
     }
     val hasAction = actionLabel != null && onAction != null
-    Row(
+    // ボタンの言い方が長いとき（「もう一度保存する」など）は、文の右に並べると文の幅が数文字ぶんしか残らず、
+    // 縦に長い帯になる。そのときは、ボタンを文の下（右寄せ）に置く。
+    val below = hasAction && actionLabel!!.length > BannerInlineActionChars
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
@@ -243,31 +249,57 @@ fun InfoBanner(
             .semantics(mergeDescendants = true) { if (tone == BannerTone.Danger) liveRegion = LiveRegionMode.Polite }
             .padding(
                 start = Space.md,
-                end = if (hasAction) Space.xs else Space.md,
-                top = if (hasAction) Space.xs else Space.md,
+                end = if (hasAction && !below) Space.xs else Space.md,
+                top = if (hasAction && !below) Space.xs else Space.md,
                 bottom = if (hasAction) Space.xs else Space.md
-            ),
-        verticalAlignment = Alignment.CenterVertically
+            )
     ) {
-        // 赤い帯は、色と印でしか「エラー」だと分からない。読み上げには言葉で添える（文の前に読まれる）。
-        Icon(
-            icon,
-            contentDescription = if (tone == BannerTone.Danger) "エラー" else null,
-            tint = mark,
-            modifier = Modifier.size(Dimens.iconSmall)
-        )
-        Spacer(Modifier.width(Space.sm))
-        Text(
-            text,
-            style = MaterialTheme.typography.bodySmall,
-            color = onFill,
-            modifier = Modifier.weight(1f)
-        )
-        if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.width(Space.xs))
-            TextAction(actionLabel, onClick = onAction)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // 赤い帯は、色と印でしか「エラー」だと分からない。読み上げには言葉で添える（文の前に読まれる）。
+            Icon(
+                icon,
+                contentDescription = if (tone == BannerTone.Danger) "エラー" else null,
+                tint = mark,
+                modifier = Modifier.size(Dimens.iconSmall)
+            )
+            Spacer(Modifier.width(Space.sm))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = onFill,
+                modifier = Modifier.weight(1f)
+            )
+            if (actionLabel != null && onAction != null && !below) {
+                Spacer(Modifier.width(Space.xs))
+                TextAction(actionLabel, onClick = onAction)
+            }
+        }
+        if (actionLabel != null && onAction != null && below) {
+            TextAction(actionLabel, Modifier.align(Alignment.End), onClick = onAction)
         }
     }
+}
+
+/** 案内の帯で、文の右に並べてよいボタンの言い方の長さ（文字数）。これより長ければ文の下に置く。 */
+private const val BannerInlineActionChars = 5
+
+/**
+ * 端末への保存に失敗している間だけ出る、赤い帯（[LibraryRepository.saveFailed]）。保存できていれば何も出さない。
+ *
+ * 文は保存の側が用意したもの（[SaveMessages.NOT_SAVED]）。「もう一度保存する」で書き直す
+ * （[LibraryRepository.retrySave]。書けたら帯は消える）。カードやデッキを保存する画面の、目に入る所に置く
+ * （保存を押して前の画面に戻ったあとでも気付けるよう、一覧の画面にも置く）。
+ */
+@Composable
+fun SaveFailedBanner(repository: LibraryRepository, modifier: Modifier = Modifier) {
+    if (!repository.saveFailed) return
+    InfoBanner(
+        SaveMessages.NOT_SAVED,
+        modifier,
+        tone = BannerTone.Danger,
+        actionLabel = "もう一度保存する",
+        onAction = { repository.retrySave() }
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -370,9 +402,13 @@ private fun DrawScope.drawDeckEmblem(center: Offset, r: Float, color: Color) {
 /**
  * 空であることを1文で伝えるだけの、小さな案内。
  * 次にすることを示せる場面では [EmptyState] を使う。
+ *
+ * 「・」で始まる行のある文（デッキごとの理由を並べた案内など）は、左にそろえる
+ * （箇条書きを1行ずつ中央に寄せると、行の頭がそろわず、どこが項目の始まりか分からなくなる）。
  */
 @Composable
 fun EmptyHint(text: String) {
+    val list = text.lineSequence().any { it.startsWith("・") }
     Box(
         Modifier
             .fillMaxWidth()
@@ -383,7 +419,7 @@ fun EmptyHint(text: String) {
             text,
             color = OnSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center
+            textAlign = if (list) TextAlign.Start else TextAlign.Center
         )
     }
 }

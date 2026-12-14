@@ -888,6 +888,20 @@ internal fun filterNumber(raw: String, allowNegative: Boolean): String {
 }
 
 /**
+ * [typed] が、[shown]（いま欄に出ている数字）に小数点（「.」「．」）を1つ打ち足しただけのものか。
+ *
+ * 数字の途中に点を打つと（「100」→「1.00」）、[filterNumber] には貼り付けた「1.00」と見分けがつかず、欄を空にする。
+ * 空になった欄で次の数字を打つと、それまでの値が置き換わってしまう（100 に 5 を足したつもりが 5 になる）。
+ * 整数の欄で点のキーに触れただけなので、欄はそのままにする。貼り付けた小数（「1.5」）は、打ち足しではないので
+ * これまでどおり空になる。
+ */
+internal fun isOneDotTypedInto(shown: String, typed: String): Boolean {
+    if (shown.isEmpty() || typed.length != shown.length + 1) return false
+    val at = typed.indices.firstOrNull { it >= shown.length || typed[it] != shown[it] } ?: return false
+    return (typed[at] == '.' || typed[at] == '．') && typed.removeRange(at, at + 1) == shown
+}
+
+/**
  * マイナスとして読む文字。ASCII「-」、全角「－」(U+FF0D)、数学の「−」(U+2212)、長音「ー」(U+30FC)・半角の長音「ｰ」(U+FF70)、
  * ハイフン「‐」(U+2010)・「‑」(U+2011)、ダッシュ「‒」(U+2012)・「–」(U+2013)・「―」(U+2015。「ー」の変換候補)、
  * 小さいハイフンマイナス「﹣」(U+FE63)・小さいダッシュ「﹘」(U+FE58)、修飾のマイナス「˗」(U+02D7)、上付き・下付きの
@@ -991,7 +1005,9 @@ fun NumberField(
                 BasicTextField(
                     value = text,
                     onValueChange = { raw ->
-                        val filtered = filterNumber(raw, allowNegative)
+                        // 数字の途中に点を1つ打ち足しただけなら、その点は無かったことにする（下の説明を参照）。
+                        val typed = if (isOneDotTypedInto(text, raw)) text else raw
+                        val filtered = filterNumber(typed, allowNegative)
                         text = filtered
                         filtered.toLongOrNull()?.let { onValueChange(clamp(it)) }
                     },
