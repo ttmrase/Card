@@ -678,7 +678,8 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
         Screen.DuelSetup -> DuelSetupScreen(
             repository = repository,
             onBack = ::pop,
-            onStart = { config -> push(Screen.Duel(config)) }
+            onStart = { config -> push(Screen.Duel(config)) },
+            onOpenDecks = { push(Screen.DeckList) }
         )
 
         is Screen.Duel -> DuelScreen(

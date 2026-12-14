@@ -54,7 +54,12 @@ object LibraryScenes {
         "lib-filters-kept" to { filtersKept() },
         // レビュー b4 F9: 使えるデッキが無いデュエルの設定。デッキがあるのに使えないときは、デッキごとに理由を出す
         // （以前は40枚のデッキがあっても「20枚以上のデッキを作成してください」）。2つの大きさで撮る。
-        "lib-setup-unusable" to { setupUnusable() }
+        "lib-setup-unusable" to { setupUnusable() },
+        // 「デュエル開始」がいつも押せること（lib-01 / R2-1）: 4つの大きさ × AI・2人で、ボタンの全体が画面にあり、
+        // 指で押すと始まる。中身はいちばん下まで送れる。
+        "lib-setup-start" to { setupStart() },
+        // デッキを選ぶシート（使えないデッキは理由つきで並び、選べない）と、2人で交代するときの名前。
+        "lib-setup-pick" to { setupPick() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -184,16 +189,16 @@ object LibraryScenes {
                 it.copy(lastSetup = LastSetup(versusAi = false, firstPlayer = null, deckAId = second.id, deckBId = starter.id))
             }
             var started: DuelConfig? = null
-            sceneAt("lib-setup-last-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}) { started = it } }) {
+            sceneAt("lib-setup-last-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}, { started = it }) }) {
                 shot("0-prefilled")
-                out.println("CHECK $tag prefilled decks: ${exists("二つ目（60枚）") && exists("スターターデッキ（60枚）")} hot-seat labels: ${exists("プレイヤー2")}")
-                if (tag == "400") {
-                    // 360x640・文字1.3倍では「デュエル開始」が押せない高さに潰れる（lib-01、UI の担当）。押すのは 400 だけ。
-                    tapNow("デュエル開始"); advance(300)
-                    val c = started
-                    out.println("CHECK $tag started: names=${c?.playerAName}/${c?.playerBName} decks ok=${c?.deckAId == second.id && c?.deckBId == starter.id} first=${c?.firstPlayer} versusAi=${c?.versusAi}")
-                    out.println("CHECK $tag remembered: ${repo.settings.lastSetup}")
-                }
+                // デッキの欄は名前だけを出し、枚数と内訳は下の行に出る。2人で交代するときの呼び名は「1P」「2P」。
+                val texts = dumpTexts()
+                out.println("CHECK $tag prefilled decks: ${texts.indexOf("二つ目") in 0 until texts.indexOf("スターターデッキ")} hot-seat labels: ${exists("1Pのデッキ") && exists("2Pのデッキ")}")
+                // 「デュエル開始」は下のバーに固定してあるので、どちらの大きさでも押せる（以前は 360x640・文字1.3倍で潰れていた。lib-01）。
+                tapNow("デュエル開始"); advance(300)
+                val c = started
+                out.println("CHECK $tag started: names=${c?.playerAName}/${c?.playerBName} decks ok=${c?.deckAId == second.id && c?.deckBId == starter.id} first=${c?.firstPlayer} versusAi=${c?.versusAi}")
+                out.println("CHECK $tag remembered: ${repo.settings.lastSetup}")
             }
             // 2人で交代のデュエル画面: 名前の欄と頭文字の丸で、2人を見分けられるか（以前は2人とも「プレイヤー」「プ」）。
             val (nameA, nameB) = DuelNames.resolve(versusAi = false)
@@ -211,9 +216,84 @@ object LibraryScenes {
             val broken = starter2.copy(id = newId(), name = "トークン入り", cardIds = starter2.cardIds.drop(1) + token.id)
             repo2.upsertDeck(broken)
             repo2.updateSettings { it.copy(lastSetup = LastSetup(deckAId = broken.id, deckBId = "deleted-deck")) }
-            sceneAt("lib-setup-last-$tag-fallback", w, h, fs, content = { DuelSetupScreen(repo2, {}) {} }) {
+            sceneAt("lib-setup-last-$tag-fallback", w, h, fs, content = { DuelSetupScreen(repo2, {}, {}) }) {
                 shot("0")
-                out.println("CHECK $tag fallback: starter chosen for both: ${dumpTexts().count { it == "スターターデッキ（60枚）" } == 2} broken deck not chosen: ${!exists("トークン入り（60枚）")}")
+                out.println("CHECK $tag fallback: starter chosen for both: ${dumpTexts().count { it == "スターターデッキ" } == 2} broken deck not chosen: ${!exists("トークン入り")}")
+            }
+        }
+    }
+
+    /**
+     * 「デュエル開始」がいつも押せること（lib-01 / R2-1）。よくある大きさと文字の拡大率で、ボタンの全体が画面の中にあるのを
+     * 確かめ、指でその場所を押して、デュエルが始まるのを見る。欄の多い「2人で交代」（名前の欄が増える）でも同じ。
+     * 中身はいちばん下まで送れて、バーに隠れない。
+     */
+    private fun setupStart() {
+        val sizes = listOf(
+            Quad("360", 360, 640, 1f), Quad("360fs13", 360, 640, 1.3f),
+            Quad("393x780", 393, 780, 1f), Quad("400fs13", 400, 860, 1.3f)
+        )
+        for ((tag, w, h, fs) in sizes) {
+            for (hotseat in listOf(false, true)) {
+                val repo = freshRepository()
+                if (hotseat) repo.updateSettings { it.copy(lastSetup = LastSetup(versusAi = false)) }
+                var started: DuelConfig? = null
+                val name = "lib-setup-start-$tag-${if (hotseat) "2p" else "ai"}"
+                sceneAt(name, w, h, fs, content = { DuelSetupScreen(repo, {}, { started = it }) }) {
+                    shot("0")
+                    val button = node("デュエル開始").fetchSemanticsNode()
+                    val top = button.positionInWindow.y / density
+                    val height = button.size.height / density
+                    val width = button.size.width / density
+                    val whole = top >= 0f && top + height <= hDp + 0.5f && height >= 48f
+                    // いちばん下まで送る。最後の行（ルールへの入口）が、下のバーより上に全部見えること。
+                    swipe(wDp / 2f, hDp * 0.6f, wDp / 2f, hDp * 0.1f); advance(1200)
+                    swipe(wDp / 2f, hDp * 0.6f, wDp / 2f, hDp * 0.1f); advance(1200)
+                    shot("1-end")
+                    val last = node("ルールを確かめる").fetchSemanticsNode()
+                    val lastBottom = (last.positionInWindow.y + last.size.height) / density
+                    val lastSeen = last.boundsInWindow.height >= last.size.height - 1f && lastBottom <= top + 0.5f
+                    // 指で押す（意味づけの「押す」ではなく、画面のその場所に触る）。
+                    tapAt(button.positionInWindow.x / density + width / 2f, top + height / 2f); advance(300)
+                    out.println(
+                        "CHECK $name button ${"%.0f".format(width)}x${"%.0f".format(height)}dp at y=${"%.0f".format(top)} of $hDp: whole on screen: $whole " +
+                            "content end above the bar: $lastSeen started by touch: ${started != null}" +
+                            (started?.let { " (${it.playerAName} vs ${it.playerBName})" } ?: "")
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * デュエルの準備でデッキを選ぶ（lib-09）。一覧には使えないデッキも理由つきで並び、押しても選ばれない。
+     * 使えるデッキを選ぶと欄に入り、その内容で始まる。2人で交代するときは名前を入れられ、先攻の選択肢もその名前になる。
+     */
+    private fun setupPick() {
+        for ((tag, w, h, fs) in listOf(Quad("360", 360, 640, 1f), Quad("400fs13", 400, 860, 1.3f), Quad("360fs13", 360, 640, 1.3f))) {
+            val repo = freshRepository()
+            val starter = repo.library.decks.first()
+            val second = starter.copy(id = newId(), name = "二つ目のデッキ")
+            repo.upsertDeck(second)
+            repo.upsertDeck(Deck(id = newId(), name = "作りかけ", cardIds = starter.cardIds.take(12)))
+            var started: DuelConfig? = null
+            sceneAt("lib-setup-pick-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}, { started = it }) }) {
+                tap("2人で交代"); advance(300)
+                type("たろう", intoNodeWithText = "1人目の名前"); advance(200)
+                shot("0-names")
+                out.println("CHECK lib-setup-pick-$tag typed name is offered for the first turn and labels the deck: ${exists("たろうのデッキ") && dumpTexts().count { it == "たろう" } >= 1}")
+                tap("2Pのデッキ"); advance(600)
+                shot("1-sheet")
+                val texts = dumpTexts().joinToString("\n")
+                out.println("CHECK lib-setup-pick-$tag unusable deck listed with its reason: ${texts.contains("あと8枚でデュエルに使えます") && texts.contains("選べません")}")
+                tapNow("作りかけ"); advance(400)
+                out.println("CHECK lib-setup-pick-$tag tapping the unusable deck does nothing: ${exists("デッキを選ぶ")}")
+                tapNow("二つ目のデッキ"); advance(700)
+                shot("2-picked")
+                out.println("CHECK lib-setup-pick-$tag sheet closed, deck in the field: ${!exists("デッキを選ぶ") && exists("二つ目のデッキ")}")
+                tapNow("デュエル開始"); advance(300)
+                val c = started
+                out.println("CHECK lib-setup-pick-$tag started: ${c?.playerAName} vs ${c?.playerBName}, second deck for 2P: ${c?.deckBId == second.id && c?.deckAId == starter.id}, names kept: ${repo.settings.lastSetup?.nameA == "たろう"}")
             }
         }
     }
@@ -310,10 +390,13 @@ object LibraryScenes {
             repo.upsertDeck(Deck(id = newId(), name = "双子", cardIds = others + listOf(scroll.id, twin.id, scroll.id, twin.id)))
             repo.upsertDeck(Deck(id = newId(), name = "作りかけ", cardIds = others.take(10)))
             val (w, h, fs) = size
-            sceneAt("lib-setup-unusable-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}, {}) }) {
+            var opened = 0
+            sceneAt("lib-setup-unusable-$tag", w, h, fs, content = { DuelSetupScreen(repo, {}, {}, onOpenDecks = { opened++ }) }) {
                 advance(300)
                 shot("0")
                 val texts = dumpTexts().joinToString("\n")
+                tap("デッキの一覧を開く"); advance(200)
+                out.println("CHECK lib-setup-unusable-$tag offers the way to the decks: ${opened == 1} no start button: ${!exists("デュエル開始")}")
                 out.println("CHECK lib-setup-unusable-$tag names the deck and why: ${texts.contains("「双子」：デュエルに使えません（「知識の巻物」が4枚）")}")
                 out.println("CHECK lib-setup-unusable-$tag no longer asks for a 20-card deck: ${!texts.contains("20枚以上のデッキを作成してください")}")
             }

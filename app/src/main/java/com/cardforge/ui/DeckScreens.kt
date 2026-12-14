@@ -7,7 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -20,9 +23,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cardforge.audio.Sfx
 import com.cardforge.data.DuelNames
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.SaveMessages
+import com.cardforge.data.SetupChoice
+import com.cardforge.data.deckSummary
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.data.hasUnsavedChangesFrom
 import com.cardforge.data.noUsableDeckHint
@@ -37,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.Danger
 import com.cardforge.ui.theme.Gold
+import com.cardforge.ui.theme.OnSurfaceVariant
+import com.cardforge.ui.theme.Space
 import com.cardforge.ui.theme.Surface1
 
 @Composable
@@ -378,120 +386,196 @@ private fun DeckCardRow(
     }
 }
 
+/**
+ * デュエルの準備。対戦形式・先攻・2人のデッキ（2人で交代するときは名前も）を決めて始める。
+ *
+ * 「デュエル開始」は下のバーに固定してある。以前は送れない列のいちばん下に置いていたので、縦の短い画面や
+ * 文字を大きくした端末では、ほかの欄に押し出されて高さが 0 になり、デュエルを始められなかった（lib-01 / R2-1）。
+ * 中身は縦に送れる。
+ *
+ * [onOpenDecks] は、使えるデッキが無いときの「デッキの一覧を開く」。渡さなければそのボタンは出さない。
+ */
 @Composable
 fun DuelSetupScreen(
     repository: LibraryRepository,
     onBack: () -> Unit,
-    onStart: (DuelConfig) -> Unit
+    onStart: (DuelConfig) -> Unit,
+    onOpenDecks: (() -> Unit)? = null
 ) {
     val library = repository.library
-    // デュエルに使えるデッキ（20〜60枚、同じカードは3枚まで、もう無いカードとトークンが入っていない）。
+    // デュエルに使えるデッキ（20〜60枚、同名カードは3枚まで、もう無いカードとトークンが入っていない）。
     val usable = library.duelReadyDecks()
     // 前回の設定から始める。消されたデッキや使えなくなったデッキは、使える最初のデッキにする（lib-09）。
     val start = remember { library.resolveSetup(repository.settings.lastSetup) }
 
-    var deckA by remember { mutableStateOf(start.deckA) }
-    var deckB by remember { mutableStateOf(start.deckB) }
-    // 対戦相手と先攻は、遊び方の画面などへ行って戻ったときにも残す（デッキの選択は、デッキが変わりうるので前回の設定から選び直す）。
+    // 選んだ内容は、遊び方の画面などへ行って戻ったときにも残す。デッキは ID で覚え、いま使えるデッキの中から引き直す
+    // （選んだ後でそのデッキが使えなくなっていたら、使える最初のデッキにする）。
+    var deckAId by rememberSaveable { mutableStateOf(start.deckA?.id) }
+    var deckBId by rememberSaveable { mutableStateOf(start.deckB?.id) }
+    val deckA = usable.firstOrNull { it.id == deckAId } ?: usable.firstOrNull()
+    val deckB = usable.firstOrNull { it.id == deckBId } ?: usable.firstOrNull()
     var versusAi by rememberSaveable { mutableStateOf(start.versusAi) }
     // 0 = プレイヤー1、1 = 相手、null = ランダム。
     var firstPlayer by rememberSaveable { mutableStateOf(start.firstPlayer) }
+    // 2人で交代するときの名前（空なら「1P」「2P」。lib-21）。
+    var nameA by rememberSaveable { mutableStateOf(start.nameA) }
+    var nameB by rememberSaveable { mutableStateOf(start.nameB) }
+    // デュエルで出る名前。AI との対戦は、入れてある名前を使わない（「あなた」「AI」）。
+    val (shownA, shownB) = if (versusAi) DuelNames.defaults(true) else DuelNames.resolve(false, nameA, nameB)
 
-    ScreenScaffold(title = "デュエル準備", onBack = onBack) { padding ->
+    /** どちらのデッキを選んでいるか（0 = 1人目、1 = 2人目）。 */
+    var picking by remember { mutableStateOf<Int?>(null) }
+    val nav = LocalAppNav.current
+    val feedback = LocalFeedback.current
+
+    fun startDuel() {
+        val a = deckA ?: return
+        val b = deckB ?: return
+        val choice = SetupChoice(versusAi, firstPlayer, a, b, nameA, nameB)
+        // 次に開いたときのために覚えておく（名前は、AI との対戦で始めても残す）。
+        repository.updateSettings { it.copy(lastSetup = choice.toLastSetup()) }
+        feedback.both(Sfx.DUEL_START, Haptic.CONFIRM)
+        onStart(
+            DuelConfig(
+                deckAId = a.id,
+                deckBId = b.id,
+                playerAName = shownA,
+                playerBName = shownB,
+                versusAi = versusAi,
+                firstPlayer = firstPlayer
+            )
+        )
+    }
+
+    ScreenScaffold(
+        title = "デュエル準備",
+        onBack = onBack,
+        bottomBar = if (usable.isEmpty()) null else {
+            {
+                GoldButton(
+                    "デュエル開始",
+                    Modifier.weight(1f),
+                    enabled = deckA != null && deckB != null,
+                    onClick = ::startDuel
+                )
+            }
+        }
+    ) { padding ->
         Column(
             Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(Space.lg),
+            verticalArrangement = Arrangement.spacedBy(Space.md)
         ) {
             if (usable.isEmpty()) {
                 // デッキがあるのに使えないときは、デッキごとに理由を言う（data/DeckCheck.kt noUsableDeckHint）。
                 EmptyHint(library.noUsableDeckHint())
+                if (onOpenDecks != null) {
+                    PrimaryButton("デッキの一覧を開く", Modifier.fillMaxWidth(), onClick = onOpenDecks)
+                }
+                RulesLink { nav.openHelp(HelpTopic.RULES) }
                 return@Column
             }
 
             SectionCard(title = "対戦形式") {
                 FlowRowSimple {
-                    Chip("AIと対戦", selected = versusAi) { versusAi = true }
-                    Chip("2人で交代（同じ端末）", selected = !versusAi) { versusAi = false }
+                    ChoiceChip("AIと対戦", selected = versusAi) { versusAi = true }
+                    ChoiceChip("2人で交代（同じ端末）", selected = !versusAi) { versusAi = false }
                 }
                 Text(
                     if (versusAi) "相手の手番は自動で進みます。"
                     else "1台の端末を回して、お互いのターンを手動で操作します。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = OnSurfaceVariant
                 )
-                Text(
-                    "先攻",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRowSimple {
-                    Chip(if (versusAi) "自分" else "プレイヤー1", selected = firstPlayer == 0) { firstPlayer = 0 }
-                    Chip(if (versusAi) "AI" else "プレイヤー2", selected = firstPlayer == 1) { firstPlayer = 1 }
-                    Chip("ランダム", selected = firstPlayer == null) { firstPlayer = null }
+                if (!versusAi) {
+                    // 名前は、デュエル画面の名前の欄に収まる長さまで（DuelNames.MAX_LENGTH）。
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                        AppTextField(
+                            value = nameA,
+                            onValueChange = { nameA = it.limitedTo(DuelNames.MAX_LENGTH) },
+                            label = "1人目の名前",
+                            placeholder = DuelNames.PLAYER_1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AppTextField(
+                            value = nameB,
+                            onValueChange = { nameB = it.limitedTo(DuelNames.MAX_LENGTH) },
+                            label = "2人目の名前",
+                            placeholder = DuelNames.PLAYER_2,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
-            SectionCard(title = "デッキ選択") {
-                Dropdown(
-                    label = if (versusAi) "自分" else "プレイヤー1",
-                    items = usable,
-                    selected = deckA,
-                    itemLabel = { "${it.name}（${it.size}枚）" }
-                ) { deckA = it }
-
-                Dropdown(
-                    label = if (versusAi) "AI" else "プレイヤー2",
-                    items = usable,
-                    selected = deckB,
-                    itemLabel = { "${it.name}（${it.size}枚）" }
-                ) { deckB = it }
+            SectionCard(title = "先攻") {
+                FlowRowSimple {
+                    ChoiceChip(shownA, selected = firstPlayer == 0) { firstPlayer = 0 }
+                    ChoiceChip(shownB, selected = firstPlayer == 1) { firstPlayer = 1 }
+                    ChoiceChip("ランダム", selected = firstPlayer == null) { firstPlayer = null }
+                }
             }
 
-            SectionCard(title = "ルール") {
-                Text(
-                    listOf(
-                        "・お互いのライフは8000ポイント。",
-                        "・相手フィールドにモンスターがいる限り直接攻撃はできない。",
-                        "・レベル5〜6の召喚は1体、7以上は2体のリリースが必要。",
-                        "・魔法カードは自分のターンのみ発動できる。",
-                        "・罠カードは伏せたターンには発動できない。",
-                        "・デッキが尽きたプレイヤーは敗北する。"
-                    ).joinToString("\n"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            SectionCard(title = "デッキ") {
+                SetupDeckField("${shownA}のデッキ", deckA, library) { picking = 0 }
+                SetupDeckField("${shownB}のデッキ", deckB, library) { picking = 1 }
+            }
+
+            RulesLink { nav.openHelp(HelpTopic.RULES) }
+        }
+    }
+
+    picking?.let { who ->
+        val current = if (who == 0) deckA else deckB
+        AppSheet(
+            onDismiss = { picking = null },
+            title = "デッキを選ぶ",
+            subtitle = "${if (who == 0) shownA else shownB}が使うデッキ",
+            contentSpacing = Space.sm
+        ) { close ->
+            // 使えないデッキも並べ、理由を添える（黙って消えていると、なぜ選べないのか分からない。lib-09）。
+            library.decks.forEach { deck ->
+                val summary = library.deckSummary(deck)
+                ListRow(
+                    title = deck.name.ifBlank { "名前なし" },
+                    supporting = if (summary.ready) summary.line else summary.status,
+                    tags = if (summary.ready) null else {
+                        { Tag("選べません", color = Danger) }
+                    },
+                    selected = deck.id == current?.id,
+                    onClickLabel = "このデッキにする",
+                    onClick = if (!summary.ready) null else {
+                        {
+                            if (who == 0) deckAId = deck.id else deckBId = deck.id
+                            close()
+                        }
+                    }
                 )
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            Button(
-                onClick = {
-                    val a = deckA ?: return@Button
-                    val b = deckB ?: return@Button
-                    val choice = start.copy(versusAi = versusAi, firstPlayer = firstPlayer, deckA = a, deckB = b)
-                    // 次に開いたときのために覚えておく。
-                    repository.updateSettings { it.copy(lastSetup = choice.toLastSetup()) }
-                    // 2人で交代するときは「1P」「2P」（デュエル画面で見分けられる短い名前。lib-21）。
-                    val (nameA, nameB) = DuelNames.resolve(versusAi, choice.nameA, choice.nameB)
-                    onStart(
-                        DuelConfig(
-                            deckAId = a.id,
-                            deckBId = b.id,
-                            playerAName = nameA,
-                            playerBName = nameB,
-                            versusAi = versusAi,
-                            firstPlayer = firstPlayer
-                        )
-                    )
-                },
-                enabled = deckA != null && deckB != null,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("デュエル開始")
             }
         }
     }
 }
+
+/** デュエルの準備の、デッキの欄。押すとデッキの一覧が開く。下に枚数と内訳を出す。 */
+@Composable
+private fun SetupDeckField(label: String, deck: Deck?, library: Library, onClick: () -> Unit) {
+    SelectField(
+        label = label,
+        valueText = deck?.name?.ifBlank { "名前なし" },
+        supporting = deck?.let { library.deckSummary(it).line },
+        onClick = onClick
+    )
+}
+
+/** 遊び方の「ルール」の章への入口（以前は、この画面に6行のルールを書いていた）。 */
+@Composable
+private fun RulesLink(onClick: () -> Unit) {
+    TextAction("ルールを確かめる", icon = Icons.AutoMirrored.Rounded.HelpOutline, onClick = onClick)
+}
+
+/** 先頭から [max] 文字まで（絵文字などを途中で切らない）。 */
+private fun String.limitedTo(max: Int): String =
+    if (codePointCount(0, length) <= max) this else substring(0, offsetByCodePoints(0, max))
