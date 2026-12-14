@@ -146,7 +146,7 @@ private fun FxView(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int,
     when (play.signal.kind) {
         BoardSignalKind.TURN_START -> TurnBanner(play, state, bottomIndex, hotseat)
         BoardSignalKind.SUMMONED -> SummonFx(play)
-        BoardSignalKind.ACTIVATED -> ActivateFx(play, state, bottomIndex)
+        BoardSignalKind.ACTIVATED -> ActivateFx(fx, play, state, bottomIndex)
         BoardSignalKind.ATTACK -> AttackFx(play)
         BoardSignalKind.STRIKE -> StrikeFx(play, fx.layerWidth)
         BoardSignalKind.TARGETED -> TargetFx(play)
@@ -553,7 +553,8 @@ private fun FlipFx(play: FxPlay, color: Color) {
         return
     }
     val bounds = remember(play) { after.bounds() }
-    val half = 0.46f
+    // 反転の音は、さっと返す音のあと 0.1 秒で明るい音が鳴る。表が見え始めるのを、そこに合わせる。
+    val half = 0.24f
     AtRect(
         before.rect,
         Modifier.graphicsLayer {
@@ -571,7 +572,7 @@ private fun FlipFx(play: FxPlay, color: Color) {
         after.rect,
         Modifier.graphicsLayer {
             val t = play.progress.value
-            val turn = easeOut(seg(t, half, 0.9f))
+            val turn = easeOut(seg(t, half, 0.62f))
             rotationY = -90f * (1f - turn)
             cameraDistance = 14f * density
             val lift = 1.14f - 0.14f * turn
@@ -583,7 +584,7 @@ private fun FlipFx(play: FxPlay, color: Color) {
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
         // 縁が立った瞬間の光の筋。
-        val edge = envelope(seg(t, half - 0.14f, half + 0.14f), 0.5f, 0.5f)
+        val edge = envelope(seg(t, half - 0.1f, half + 0.1f), 0.5f, 0.5f)
         if (edge > 0f) {
             drawLine(
                 Color.White,
@@ -593,7 +594,7 @@ private fun FlipFx(play: FxPlay, color: Color) {
             )
         }
         // 表になったところで、カードの形の輪が広がる。
-        val ring = seg(t, half + 0.08f, 1f)
+        val ring = seg(t, half + 0.16f, 1f)
         if (ring > 0f && ring < 1f) {
             val pad = 12.dp.toPx() * easeOut(ring)
             drawRoundRect(
@@ -816,7 +817,7 @@ private fun DrawFx(play: FxPlay) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ActivateFx(play: FxPlay, state: GameState, bottomIndex: Int) {
+private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int) {
     val card = play.signal.card ?: return
     val tint = kindTint(card)
     val owner = play.signal.playerIndex
@@ -884,7 +885,10 @@ private fun ActivateFx(play: FxPlay, state: GameState, bottomIndex: Int) {
                     val leave = easeIn(seg(t, 0.8f, 1f))
                     val dir = if (mine) 1f else -1f
                     translationX = dir * ((1f - enter) * width - leave * width)
-                    alpha = min(1f, enter * 1.4f) * (1f - leave * 0.6f)
+                    // 次の発動の帯が入ってきたら、文字が重ならないよう、すぐに場所を譲る。
+                    val fold = fx.bandFold(play)
+                    alpha = min(1f, enter * 1.4f) * (1f - leave * 0.6f) * (1f - fold)
+                    scaleY = 1f - 0.5f * fold
                 }
                 .background(band)
         ) {
@@ -1079,18 +1083,19 @@ private fun SinkFx(play: FxPlay) {
         }
     ) {
         SlotCard(card, spot)
-        // 色を抜いていく（カードの形に合わせる）。
-        Canvas(Modifier.fillMaxSize()) {
-            val veil = seg(play.progress.value, 0f, 0.4f) * 0.7f
-            if (veil > 0f) {
-                drawRoundRect(
-                    Color(0xFF3B3848),
-                    Offset(bounds.left - spot.rect.left, bounds.top - spot.rect.top),
-                    bounds.size,
-                    CornerRadius(5.dp.toPx()),
-                    alpha = veil
-                )
-            }
+        // 色を抜いていく（カードの形に合わせる）。幕は自分の層に描いて、濃さだけを変える
+        // （同じ層に描くと、幕が変わるたびに、下のカードの絵まで描き直すことになる）。
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = seg(play.progress.value, 0f, 0.4f) * 0.7f }
+        ) {
+            drawRoundRect(
+                Color(0xFF3B3848),
+                Offset(bounds.left - spot.rect.left, bounds.top - spot.rect.top),
+                bounds.size,
+                CornerRadius(5.dp.toPx())
+            )
         }
     }
     if (to != null) {
@@ -1194,14 +1199,16 @@ private fun DepartFx(play: FxPlay) {
             val t = play.progress.value
             if (to != null && !vanish) {
                 // 行き先（手札の中のその場所、またはデッキの札）まで飛んで、着くところで消える。
-                val go = easeInOut(seg(t, 0f, DuelFx.HAND_LAND))
+                val go = easeInOut(seg(t, 0f, DuelFx.RETURN_LAND))
                 translationX = (to.center.x - spot.rect.center.x) * go
                 translationY = (to.center.y - spot.rect.center.y) * go
                 val small = (to.height / bounds.height).coerceIn(0.3f, 1.1f)
                 val scale = lerp(1f, small, go)
                 scaleX = scale
                 scaleY = scale
-                alpha = 1f - seg(t, DuelFx.HAND_LAND - 0.12f, DuelFx.HAND_LAND)
+                // 横向き（守備表示）だったカードは、飛びながら縦に戻る（手札でもデッキでも縦向きなので）。
+                if (spot.rotated) rotationZ = -90f * go
+                alpha = 1f - seg(t, DuelFx.RETURN_LAND - 0.1f, DuelFx.RETURN_LAND)
             } else {
                 val go = easeInOut(t)
                 scaleX = 1f + 0.2f * go
@@ -1213,6 +1220,22 @@ private fun DepartFx(play: FxPlay) {
     if (vanish) {
         Canvas(Modifier.fillMaxSize()) {
             sparks(bounds.center, max(bounds.width, bounds.height), play.progress.value, Glint, 12, play.signal.id)
+        }
+    } else if (to != null) {
+        Canvas(Modifier.fillMaxSize()) {
+            // 着いた所がひと光りする（手札のそのカード、またはデッキの札）。
+            val ring = seg(play.progress.value, DuelFx.RETURN_LAND, 1f)
+            if (ring > 0f && ring < 1f) {
+                val pad = 8.dp.toPx() * easeOut(ring)
+                drawRoundRect(
+                    Glint,
+                    Offset(to.left - pad, to.top - pad),
+                    Size(to.width + pad * 2, to.height + pad * 2),
+                    CornerRadius(6.dp.toPx()),
+                    style = strokeOf(3.dp.toPx() * (1f - ring) + 1f),
+                    alpha = 1f - ring
+                )
+            }
         }
     }
 }

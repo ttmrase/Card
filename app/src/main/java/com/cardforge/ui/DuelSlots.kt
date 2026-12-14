@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -178,6 +179,9 @@ internal fun BoardCard(
     atkDelta: Int = 0,
     defDelta: Int = 0,
     deltaProgress: (() -> Float)? = null,
+    /** 枠の強調（使える・選んだ・攻撃の相手）の縁取りと、その濃さ（脈打つときに、描画の段階で読む）。 */
+    ring: SlotMark? = null,
+    ringAlpha: (() -> Float)? = null,
     decorate: (DrawScope.() -> Unit)? = null
 ) {
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -213,6 +217,32 @@ internal fun BoardCard(
             } else {
                 CardBack(Modifier.fillMaxSize())
             }
+        }
+
+        // 枠の強調の縁取り。カードとは別の層に描いて、脈打つときは濃さだけを変える
+        // （カードと同じ層に描くと、脈打つたびに、使えるカードすべての絵を毎コマ描き直すことになる）。
+        if (ring != null) {
+            Box(
+                Modifier
+                    .size(cardW.dp, cardH.dp)
+                    .graphicsLayer {
+                        val s = sideways()
+                        rotationZ = 90f * s
+                        val scale = 1f + (fit - 1f) * s
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = ringAlpha?.invoke() ?: 1f
+                    }
+                    .drawBehind {
+                        drawRoundRect(
+                            ring.color,
+                            topLeft = Offset(-3f, -3f),
+                            size = Size(size.width + 6f, size.height + 6f),
+                            cornerRadius = CornerRadius(10f, 10f),
+                            style = strokeOf(ring.width)
+                        )
+                    }
+            )
         }
 
         // 札と印は回さない。カードが実際に占める四角（横向きなら横長）に合わせて置く。
@@ -452,8 +482,8 @@ private fun DrawScope.drawMarkGlyph(glyph: MarkGlyph, tint: Color) {
                 moveTo(c.x, c.y - r * 0.58f)
                 lineTo(c.x + r * 0.5f, c.y - r * 0.36f)
                 lineTo(c.x + r * 0.5f, c.y + r * 0.02f)
-                quadraticBezierTo(c.x + r * 0.42f, c.y + r * 0.44f, c.x, c.y + r * 0.64f)
-                quadraticBezierTo(c.x - r * 0.42f, c.y + r * 0.44f, c.x - r * 0.5f, c.y + r * 0.02f)
+                quadraticTo(c.x + r * 0.42f, c.y + r * 0.44f, c.x, c.y + r * 0.64f)
+                quadraticTo(c.x - r * 0.42f, c.y + r * 0.44f, c.x - r * 0.5f, c.y + r * 0.02f)
                 lineTo(c.x - r * 0.5f, c.y - r * 0.36f)
                 close()
             }
@@ -601,19 +631,8 @@ fun FieldSlot(
                 atkDelta = if (shownFaceUp) atkDelta else 0,
                 defDelta = if (shownFaceUp) defDelta else 0,
                 deltaProgress = { float.value },
-                decorate = {
-                    if (mark != null) {
-                        val a = pulse?.value ?: 1f
-                        drawRoundRect(
-                            mark.color,
-                            topLeft = Offset(-3f, -3f),
-                            size = Size(size.width + 6f, size.height + 6f),
-                            cornerRadius = CornerRadius(10f, 10f),
-                            style = strokeOf(mark.width),
-                            alpha = a
-                        )
-                    }
-                }
+                ring = mark,
+                ringAlpha = if (pulse != null) ({ pulse.value }) else null
             )
         }
     }

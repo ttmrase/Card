@@ -15,7 +15,8 @@ fun signalColor(kind: BoardSignalKind): Color = when (kind) {
     BoardSignalKind.DESTROYED, BoardSignalKind.DAMAGE, BoardSignalKind.ATTACK,
     BoardSignalKind.STRIKE, BoardSignalKind.NEGATED -> Danger
 
-    BoardSignalKind.RECOVER -> Boost
+    // 回復と、手札にカードが加わること（得たもの）。演出の色と同じ。
+    BoardSignalKind.RECOVER, BoardSignalKind.ADDED_TO_HAND -> Boost
     BoardSignalKind.BANISHED, BoardSignalKind.SENT_TO_GRAVEYARD, BoardSignalKind.TURN_START,
     BoardSignalKind.FLIPPED -> Gold
 
@@ -38,6 +39,18 @@ private fun isBigHit(signal: BoardSignal): Boolean {
     return signal.amount >= DuelFx.BIG_HIT || lethal
 }
 
+/** 召喚の音の高さ。両方のプレイヤーが知ってよいカードのレベルでだけ変える（決定14）。 */
+private fun summonRate(signal: BoardSignal): Float {
+    val card = signal.card ?: return 1f
+    if (signal.cardHiddenFrom.isNotEmpty()) return 1f
+    val level = card.card.level
+    return when {
+        level >= 7 -> 0.89f
+        level >= 5 -> 0.94f
+        else -> 1f
+    }
+}
+
 /**
  * 演出が始まる瞬間に鳴らす音。無ければ null。
  *
@@ -48,7 +61,9 @@ fun startSoundOf(signal: BoardSignal, viewer: Int?): SoundCue? = when (signal.ki
     BoardSignalKind.TURN_START ->
         SoundCue(if (viewer == null || signal.playerIndex == viewer) Sfx.TURN_MINE else Sfx.TURN_OPP)
 
-    BoardSignalKind.SUMMONED -> SoundCue(Sfx.SUMMON)
+    // 大きなモンスターほど、降りる音を少し低くする（★5・6 と ★7 以上）。裏側で出されたカードは、中身が
+    // 音の高さから分からないよう、いつも元の高さで鳴らす。
+    BoardSignalKind.SUMMONED -> SoundCue(Sfx.SUMMON, rate = summonRate(signal))
     BoardSignalKind.ACTIVATED ->
         SoundCue(if (signal.card?.card?.kind == CardKind.TRAP) Sfx.ACTIVATE_TRAP else Sfx.ACTIVATE)
 

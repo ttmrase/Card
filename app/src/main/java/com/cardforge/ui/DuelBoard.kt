@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -60,6 +63,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.toSize
@@ -119,13 +123,9 @@ fun PlayerPanel(
     onDirectAttack: (() -> Unit)? = null
 ) {
     val index = player.index
-    val life by animateIntAsState(fx.shownLife(index), tween(700), label = "life")
-    val fraction = (life.toFloat() / DeckRules.STARTING_LIFE).coerceIn(0f, 1f)
-    val lifeColor = when {
-        fraction > 0.5f -> LpHigh
-        fraction > 0.25f -> LpMid
-        else -> LpLow
-    }
+    // 数え下げの長さも、設定の「演出の速さ」に合わせる（ダメージの数字が消えたあとまで数え続けないように）。
+    // 数えている間の値は、数字（[LifeNumber]）と残量の棒（描画の中）だけが読む。欄の全体を、毎コマ組み立て直さない。
+    val life = animateIntAsState(fx.shownLife(index), tween((700 / fx.pace).toInt()), label = "life")
     val shape = MaterialTheme.shapes.small
 
     Row(
@@ -199,13 +199,7 @@ fun PlayerPanel(
                         modifier = Modifier.weight(1f)
                     )
                     Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
-                    Text(
-                        life.toString(),
-                        style = DuelType.Lp,
-                        color = OnSurface,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    LifeNumber(life)
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -218,12 +212,22 @@ fun PlayerPanel(
                             .height(5.dp)
                     ) {
                         val round = CornerRadius(size.height, size.height)
-                        drawRoundRect(Color.White.copy(alpha = 0.08f), cornerRadius = round)
-                        drawRoundRect(
-                            Brush.horizontalGradient(listOf(lifeColor.darken(0.2f), lifeColor.lighten(0.2f))),
-                            size = Size(size.width * fraction, size.height),
-                            cornerRadius = round
-                        )
+                        drawRoundRect(Color.White, cornerRadius = round, alpha = 0.08f)
+                        // 残量は、棒いっぱいの塗りを、残りの割合で切って見せる（数えている間、塗りを作り直さない）。
+                        val fraction = (life.value.toFloat() / DeckRules.STARTING_LIFE).coerceIn(0f, 1f)
+                        val level = when {
+                            fraction > 0.5f -> 0
+                            fraction > 0.25f -> 1
+                            else -> 2
+                        }
+                        val end = size.width * fraction
+                        if (end > 0f) {
+                            clipRect(right = end) { drawRoundRect(LifeBrushes[level], cornerRadius = round) }
+                            // 切った端を丸める。
+                            if (end >= size.height) {
+                                drawCircle(LifeEnds[level], size.height / 2, Offset(end - size.height / 2, size.height / 2))
+                            }
+                        }
                     }
                     when {
                         thinking -> PanelNote("考え中…", AccentBright)
@@ -257,6 +261,23 @@ fun PlayerPanel(
             onClick = { onOpenZone(player, ZoneType.BANISHED) }
         )
     }
+}
+
+/** ライフの残量の棒の塗り（多い・半分以下・4分の1以下）と、その右端の色。 */
+private val LifeColors = listOf(LpHigh, LpMid, LpLow)
+private val LifeBrushes = LifeColors.map { Brush.horizontalGradient(listOf(it.darken(0.2f), it.lighten(0.2f))) }
+private val LifeEnds = LifeColors.map { it.lighten(0.2f) }
+
+/** ライフの数字。数え上げ・数え下げの間は、この数字だけが組み立て直される。 */
+@Composable
+private fun LifeNumber(life: State<Int>) {
+    Text(
+        life.value.toString(),
+        style = DuelType.Lp,
+        color = OnSurface,
+        maxLines = 1,
+        softWrap = false
+    )
 }
 
 /** 欄の中の小さな注記（「考え中…」「召喚 あと1」）。 */
@@ -416,9 +437,10 @@ fun OwnHand(
             key(card.uid) {
                 val mark = markOf(card)
                 val lifted = card === selected
-                val x by animateDpAsState(start + step * i, tween(Motion.Base), label = "handX")
+                // 並べ直しの途中の位置は、配置の段階で読む（すべっている間、手札を毎コマ組み立て直さない）。
+                val x = animateDpAsState(start + step * i, tween(Motion.Base), label = "handX")
                 // 上の余白（HAND_LIFT）の中で上げ下げする。選んだカードはいちばん上まで、使えるカードは少しだけ。
-                val y by animateDpAsState(
+                val y = animateDpAsState(
                     when {
                         lifted -> 0.dp
                         mark != null -> HAND_LIFT - 5.dp
@@ -434,36 +456,35 @@ fun OwnHand(
                 } else null
                 Box(
                     Modifier
-                        .offset(x = x, y = y)
+                        .offset { IntOffset(x.value.roundToPx(), y.value.roundToPx()) }
                         // 重なりの順は並びのまま（選んだカードも手前に出さない）。手前に出すと、重なった手札では
                         // 右隣のカードの見えている帯まで覆ってしまい、隣を押せなくなる。選んだことは、せり上がりと縁で示す。
                         .zIndex(i.toFloat())
                         .size(width = cardW, height = cardH)
                         .onGloballyPositioned { fx.place(card, it.windowRect(), true, false) }
                         .graphicsLayer { alpha = if (fx.isHidden(card)) 0f else 1f }
-                        .drawWithContent {
-                            drawContent()
-                            if (lifted) {
-                                drawRoundRect(
-                                    SlotMark.CHOSEN.color,
-                                    topLeft = Offset(-3f, -3f),
-                                    size = Size(size.width + 6f, size.height + 6f),
-                                    cornerRadius = CornerRadius(12f, 12f),
-                                    style = Stroke(width = SlotMark.CHOSEN.width)
-                                )
-                            } else if (mark != null) {
-                                drawRoundRect(
-                                    mark.color.copy(alpha = pulse?.value ?: 1f),
-                                    topLeft = Offset(-3f, -3f),
-                                    size = Size(size.width + 6f, size.height + 6f),
-                                    cornerRadius = CornerRadius(12f, 12f),
-                                    style = Stroke(width = mark.width)
-                                )
-                            }
-                        }
                         .tapOrHold(onClick = { onClick(card) }, onLongClick = { onLongClick(card) })
                 ) {
                     CardFace(card.card, Modifier.fillMaxSize(), atk = engine.atkOf(card), def = engine.defOf(card))
+                    // 縁取り（選んだ・使える）は、カードとは別の層に描いて、脈打つときは濃さだけを変える
+                    // （カードと同じ層に描くと、脈打つたびに、使える手札の絵を毎コマ描き直すことになる）。
+                    val ring = if (lifted) SlotMark.CHOSEN else mark
+                    if (ring != null) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .graphicsLayer { alpha = if (lifted) 1f else pulse?.value ?: 1f }
+                                .drawBehind {
+                                    drawRoundRect(
+                                        ring.color,
+                                        topLeft = Offset(-3f, -3f),
+                                        size = Size(size.width + 6f, size.height + 6f),
+                                        cornerRadius = CornerRadius(12f, 12f),
+                                        style = Stroke(width = ring.width)
+                                    )
+                                }
+                        )
+                    }
                 }
             }
         }

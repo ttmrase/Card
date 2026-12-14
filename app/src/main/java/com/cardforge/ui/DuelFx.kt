@@ -460,8 +460,15 @@ class DuelFx(private val state: GameState) {
      * 攻撃の構え（[stance]）は区切りを妨げない。相手の応答を聞くのは、構えたままの間。
      */
     val settled: Boolean
-        get() = !covered && state.signals.isEmpty() && playing.all {
-            it.progress.value >= (if (it.signal.kind == BoardSignalKind.TURN_START) BANNER_SETTLE_AT else SETTLE_AT)
+        get() {
+            if (covered || state.signals.isNotEmpty()) return false
+            // 再生中は毎コマ確かめ直されるので、並びをたどる道具を作らずに数える。
+            for (i in playing.indices) {
+                val p = playing[i]
+                val needed = if (p.signal.kind == BoardSignalKind.TURN_START) BANNER_SETTLE_AT else SETTLE_AT
+                if (p.progress.value < needed) return false
+            }
+            return true
         }
 
     /**
@@ -472,7 +479,11 @@ class DuelFx(private val state: GameState) {
      * 順番を待つので、演出どうしが重なることは無い。遊び方に覆われていても（[covered]）待たない（これまでどおり）。
      */
     val caughtUp: Boolean
-        get() = state.signals.isEmpty() && playing.all { it.progress.value >= AI_RESUME_AT }
+        get() {
+            if (state.signals.isNotEmpty()) return false
+            for (i in playing.indices) if (playing[i].progress.value < AI_RESUME_AT) return false
+            return true
+        }
 
     /**
      * 演出が自分でカードを描くあいだ、盤面（枠・手札）の方は隠す。
@@ -502,7 +513,7 @@ class DuelFx(private val state: GameState) {
 
                 BoardSignalKind.ADDED_TO_HAND -> if (s.card === card) return p.progress.value < HAND_LAND
                 BoardSignalKind.RETURNED ->
-                    if (s.card === card && s.to == ZoneType.HAND) return p.progress.value < HAND_LAND
+                    if (s.card === card && s.to == ZoneType.HAND) return p.progress.value < RETURN_LAND
 
                 BoardSignalKind.DRAW -> {
                     val index = drawIndex(s, card)
@@ -601,23 +612,45 @@ class DuelFx(private val state: GameState) {
     /** ダメージを受けた側の欄を揺らす量（px）。描画の段階で読む。 */
     fun panelShake(playerIndex: Int): Float {
         if (reducedMotion) return 0f
-        val play = playing.firstOrNull {
-            it.signal.kind == BoardSignalKind.DAMAGE && it.signal.playerIndex == playerIndex
-        } ?: return 0f
-        val t = play.progress.value
-        if (t > 0.5f) return 0f
-        return (sin(t * PI * 16).toFloat() * (1f - t * 2f)) * 14f
+        for (i in playing.indices) {
+            val signal = playing[i].signal
+            if (signal.kind == BoardSignalKind.DAMAGE && signal.playerIndex == playerIndex) {
+                val t = playing[i].progress.value
+                if (t > 0.5f) return 0f
+                return (sin(t * PI * 16).toFloat() * (1f - t * 2f)) * 14f
+            }
+        }
+        return 0f
     }
 
     /** 大きなダメージのときに盤面ごと揺らす量（px）。 */
     fun boardShake(): Float {
         if (reducedMotion) return 0f
-        val play = playing.firstOrNull {
-            it.signal.kind == BoardSignalKind.DAMAGE && it.signal.amount >= BIG_HIT
-        } ?: return 0f
-        val t = play.progress.value
-        if (t > 0.4f) return 0f
-        return (sin(t * PI * 20).toFloat() * (1f - t / 0.4f)) * 10f
+        for (i in playing.indices) {
+            val signal = playing[i].signal
+            if (signal.kind == BoardSignalKind.DAMAGE && signal.amount >= BIG_HIT) {
+                val t = playing[i].progress.value
+                if (t > 0.4f) return 0f
+                return (sin(t * PI * 20).toFloat() * (1f - t / 0.4f)) * 10f
+            }
+        }
+        return 0f
+    }
+
+    /**
+     * 発動の帯 [play] を、あとから始まった発動の帯に場所を譲るために畳む割合（0〜1）。描画の段階で読む。
+     * 発動が続くと（魔法に罠で応答した、など）、2つの帯の文字が同じ場所で重なって読めなくなるので、
+     * 新しい帯が入ってくる最初の [BAND_FOLD_MS] で、前の帯を消す。
+     */
+    fun bandFold(play: FxPlay): Float {
+        var fold = 0f
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (p.signal.kind == BoardSignalKind.ACTIVATED && p.signal.id > play.signal.id) {
+                fold = max(fold, (p.progress.value * p.durationMs / BAND_FOLD_MS).coerceIn(0f, 1f))
+            }
+        }
+        return fold
     }
 
     /**
@@ -751,7 +784,7 @@ class DuelFx(private val state: GameState) {
                     BoardSignalKind.ATTACK -> beginStance(play)
                     BoardSignalKind.STRIKE -> strike(play)
                     BoardSignalKind.NEGATED -> if (next.negated == NegatedAction.ATTACK) {
-                        stance?.takeIf { it.card === next.card }?.let {
+                        stance?.takeIf { it.card === next.card && it.mode == StanceEnd.NONE }?.let {
                             finishStance(it, StanceEnd.REPEL, play.durationMs)
                         }
                     }
@@ -838,7 +871,8 @@ class DuelFx(private val state: GameState) {
      */
     private fun CoroutineScope.strike(play: FxPlay) {
         val card = play.signal.card ?: return
-        var s = stance?.takeIf { it.card === card }
+        // もう戻り始めている構え（解いている途中）は使わない。作り直して、元の枠から一気に飛び込ませる。
+        var s = stance?.takeIf { it.card === card && it.mode == StanceEnd.NONE }
         if (s == null) {
             val home = play.from ?: return
             val aim = play.to ?: return
@@ -926,7 +960,8 @@ class DuelFx(private val state: GameState) {
             else -> {
                 val at = when (kind) {
                     // 構えているなら、いま見えている所（相手の手前）から当てる。
-                    BoardSignalKind.STRIKE -> engaged?.currentSpot() ?: spotOf(card)
+                    BoardSignalKind.STRIKE ->
+                        engaged?.takeIf { it.mode == StanceEnd.NONE }?.currentSpot() ?: spotOf(card)
                     BoardSignalKind.NEGATED -> engaged?.currentSpot() ?: seenSpot(card)
                     // デッキから選んで手札に加える・場に出すカードは、このあと飛んで来る演出で見せる。
                     // まだ見えていない行き先に照準を出しても、何を狙ったのか分からない。
@@ -1079,14 +1114,23 @@ class DuelFx(private val state: GameState) {
         /** 早送り（[hurry]）の倍率。 */
         const val HURRY = 3f
 
-        /** セットされたカードが枠に着く進み具合。ここから盤面の枠のカードを見せる。 */
-        const val SET_LAND = 0.62f
+        /**
+         * セットされたカードが枠に着く進み具合。ここから盤面の枠のカードを見せる。
+         * セットの音（カードを置く、こつんという短い音）は演出の始まりに鳴るので、すばやく置いて、音と着地を合わせる。
+         */
+        const val SET_LAND = 0.24f
 
         /** 手札に来たカードが着く進み具合。ここから手札のカードを見せる。 */
         const val HAND_LAND = 0.86f
 
+        /** 場から手札へ戻るカードが着く進み具合。戻る音（さっと引く音のあと、0.15 秒で弦の音）に合わせて早めに着く。 */
+        const val RETURN_LAND = 0.5f
+
         /** 何枚も引いたとき、1枚増えるごとに演出を延ばす長さ。 */
         const val DRAW_EXTRA_MS = 70
+
+        /** 発動の帯が続いたとき、前の帯を畳む長さ。 */
+        private const val BAND_FOLD_MS = 130f
 
         /** 絵を出せなかった演出のあとの間。 */
         private const val BLANK_GAP_MS = 40f
