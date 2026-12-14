@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+
 package render
 
 import androidx.activity.compose.BackPresses
@@ -70,7 +72,12 @@ object LibraryScenes {
         // カード一覧: 取り込みの下見 → 1枚ずつの扱い → 結果 → 元に戻す（ファイル選びは場面が用意する）。
         "lib-cards-import" to { cardsImport() },
         // カード一覧: 保存して戻ったカード・新しいカード・複製したカードまで送って、知らせる。
-        "lib-cards-return" to { cardsReturn() }
+        "lib-cards-return" to { cardsReturn() },
+        // デッキ編集: 新しいデッキを組む（足りない枚数・3枚まで・同名の別カードと合わせて3枚・内訳・入れたカードだけ・名前・保存）。
+        // 60枚のデッキに入れようとしたとき。
+        "lib-deck-build" to { deckBuild() },
+        // デッキの一覧: 行の状態、使えない理由、対戦・書き出し・複製・削除と元に戻す、保存して戻ったときの知らせ。
+        "lib-decks" to { deckList() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -129,7 +136,7 @@ object LibraryScenes {
                 val repo = freshRepository()
                 val deck = repo.library.decks.first()
                 var backs = 0
-                sceneAt("lib-deck-back-$tag-a", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                sceneAt("lib-deck-back-$tag-a", w, h, fs, content = { DeckEditScreen(repo, deck.id, { backs++ }) }) {
                     val taken = BackPresses.press(); advance(300)
                     out.println("CHECK $tag unchanged: device Back is left to the app (not taken here), no question: ${!taken && !exists("保存していない変更があります")}")
                     tapDesc("戻る"); advance(300)
@@ -142,7 +149,7 @@ object LibraryScenes {
                 val repo = freshRepository()
                 val deck = repo.library.decks.first()
                 var backs = 0
-                sceneAt("lib-deck-back-$tag-b", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                sceneAt("lib-deck-back-$tag-b", w, h, fs, content = { DeckEditScreen(repo, deck.id, { backs++ }) }) {
                     tapDesc("1枚減らす", 0); advance(200)
                     tapDesc("1枚減らす", 0); advance(200)
                     val edited = countText(this)
@@ -162,7 +169,7 @@ object LibraryScenes {
                 val repo = freshRepository()
                 val deck = repo.library.decks.first()
                 var backs = 0
-                sceneAt("lib-deck-back-$tag-c", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                sceneAt("lib-deck-back-$tag-c", w, h, fs, content = { DeckEditScreen(repo, deck.id, { backs++ }) }) {
                     tapDesc("1枚減らす", 0); advance(200)
                     tapDesc("1枚減らす", 0); advance(200)
                     tapDesc("戻る"); advance(300)
@@ -177,7 +184,7 @@ object LibraryScenes {
             run {
                 val repo = freshRepository()
                 var backs = 0
-                sceneAt("lib-deck-back-$tag-d", w, h, fs, content = { DeckEditScreen(repo, null) { backs++ } }) {
+                sceneAt("lib-deck-back-$tag-d", w, h, fs, content = { DeckEditScreen(repo, null, { backs++ }) }) {
                     val taken = BackPresses.press(); advance(300)
                     tapDesc("戻る"); advance(300)
                     out.println("CHECK $tag new deck untouched: no question, leaves at once, nothing saved: " +
@@ -647,13 +654,226 @@ object LibraryScenes {
         }
     }
 
+    /** 場面の中の、部品を探す口。Scene.test は private なので、反射で取り出す（ComponentScenes と同じやり方）。 */
+    private fun Scene.ui(): androidx.compose.ui.test.DesktopComposeUiTest =
+        Scene::class.java.getDeclaredField("test").apply { isAccessible = true }.get(this)
+            as androidx.compose.ui.test.DesktopComposeUiTest
+
+    /**
+     * デッキ編集のカードの行を、指で押す。上に固定された帯（枚数と検索欄）と下のバー（保存）のあいだに、行の全体が
+     * 見えるところまで送ってから、行の真ん中（名前と要約のあたり）に触る。
+     */
+    private fun Scene.tapDeckRow(name: String) {
+        repeat(8) {
+            val row = node(name).fetchSemanticsNode()
+            val top = row.positionInWindow.y / density
+            val bottom = top + row.size.height / density
+            val field = ui().onNode(androidx.compose.ui.test.hasContentDescription(HINT)).fetchSemanticsNode()
+            val clearTop = (field.positionInWindow.y + field.size.height) / density
+            val clearBottom = node("保存").fetchSemanticsNode().positionInWindow.y / density
+            if (top >= clearTop && bottom <= clearBottom) {
+                tapAt((row.positionInWindow.x + row.size.width * 0.45f) / density, (top + bottom) / 2f)
+                advance(200)
+                return
+            }
+            if (bottom > clearBottom) swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.55f, ms = 400)
+            else swipe(wDp / 2f, hDp * 0.55f, wDp / 2f, hDp * 0.7f, ms = 400)
+            advance(1200)
+        }
+        error("row never came clear: $name")
+    }
+
+    /** デッキ編集の、いまの枚数の文字（「58 / 60枚」）。 */
+    private fun Scene.deckCount(): String? = dumpTexts().firstOrNull { it.contains(" / 60枚") }
+
+    /**
+     * デッキを組む（lib-03 / lib-08）。新しいデッキで: 足りない枚数の知らせ、行を押して入れる、3枚で止まって理由が出る、
+     * 同じ名前の別のカードと合わせて3枚で止まって理由が出る、内訳、入れたカードだけ、名前を変える、保存。
+     */
+    private fun deckBuild() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            val scroll = repo.library.cards.first { it.name == "知識の巻物" }
+            val twin = scroll.copy(id = newId())
+            repo.upsertCard(twin)
+            var backs = 0
+            sceneAt("lib-deck-build-$tag", w, h, fs, content = { DeckEditScreen(repo, null, { backs++ }) }) {
+                shot("0-new")
+                val texts = dumpTexts().joinToString("\n")
+                out.println("CHECK lib-deck-build-$tag new deck: count=${deckCount()} status=${texts.contains("あと20枚でデュエルに使えます")} " +
+                    "hint=${texts.contains("行を押すと、そのカードが1枚入ります。")} a card row is on the first screen=${cardNames(repo).any { wholeOnScreen(it) }}")
+                // 内訳と確かめを開くと、使えない理由の文が出る。
+                tap("内訳と確かめ"); advance(600)
+                shot("0b-check-open")
+                out.println("CHECK lib-deck-build-$tag problem list when opened: ${exists("このままではデュエルに使えません") && exists("デュエルには20枚以上必要です（いま0枚。あと20枚入れてください）。")}")
+                tap("内訳と確かめ"); advance(600)
+
+                // 同じ名前のカードが2種類ある「知識の巻物」。新しい順なので、後から作った方（twin）が上。
+                search("知識の巻物")
+                swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.4f, ms = 400); advance(1200)
+                tapDesc("1枚増やす", 0); advance(200)
+                tapDesc("1枚増やす", 0); advance(200)
+                tapDesc("1枚増やす", 1); advance(200)
+                shot("1-three-of-a-name")
+                out.println("CHECK lib-deck-build-$tag three of one name over two cards: count=${deckCount()} row says so=${exists("同名カード 計3枚")}")
+                tapDesc("1枚増やす", 1); advance(300)
+                shot("2-name-limit")
+                out.println("CHECK lib-deck-build-$tag fourth of the name is refused with the reason: ${deckCount() == "3 / 60枚" && exists("同名カードは3枚までです（「知識の巻物」という名前の別のカードと合わせて3枚入っています）。")}")
+
+                // ふつうの3枚（行を押して入れる）。4回目は理由が出る。（前の知らせが行に重なっているので、消えるのを待つ。）
+                advance(3500)
+                search("守護竜")
+                repeat(3) { tapDeckRow("アララギの守護竜") }
+                out.println("CHECK lib-deck-build-$tag row tap adds: ${deckCount() == "6 / 60枚"}")
+                tapDeckRow("アララギの守護竜"); advance(300)
+                shot("3-copy-limit")
+                out.println("CHECK lib-deck-build-$tag fourth copy is refused with the reason: ${deckCount() == "6 / 60枚" && exists("同じカードは3枚までです。")}")
+                advance(3500)
+
+                search("")
+                // 入れたカードだけ。
+                tap("入れたカードだけ"); advance(400)
+                shot("4-only-in-deck")
+                out.println("CHECK lib-deck-build-$tag only what is in the deck: ${exists("3枚 / 全21枚") && cardNames(repo).let { it.isNotEmpty() && setOf("知識の巻物", "アララギの守護竜").containsAll(it) }}")
+                tap("入れたカードだけ"); advance(300)
+
+                // 内訳を開く。
+                swipe(wDp / 2f, hDp * 0.4f, wDp / 2f, hDp * 0.8f, ms = 400); advance(1200)
+                tap("内訳と確かめ"); advance(600)
+                shot("5-breakdown")
+                out.println("CHECK lib-deck-build-$tag breakdown: ${exists("モンスターのレベル") && exists("★7　3枚") && exists("モンスターの属性")}")
+                tap("内訳と確かめ"); advance(600)
+
+                // 名前を変える。
+                tapDesc("デッキ名を変える"); advance(400)
+                type("竜と巻物", intoNodeWithText = "デッキ名"); advance(200)
+                shot("6-rename")
+                tapNow("決定"); advance(400)
+                out.println("CHECK lib-deck-build-$tag renamed in the title: ${exists("竜と巻物") && !exists("デッキ名を変える")}")
+
+                tapNow("保存"); advance(400)
+                val saved = repo.library.decks.lastOrNull()
+                out.println("CHECK lib-deck-build-$tag saved: name=${saved?.name} cards=${saved?.size} left the screen=${backs == 1}")
+            }
+        }
+        // キーボードが出ているとき（縦が半分になる）。検索欄に入ると上の内訳が送り出され、当てはまった行が見える。
+        run {
+            val repo = freshRepository()
+            val deck = repo.library.decks.first()
+            sceneAt("lib-deck-ime", 360, 640, 1f, imeDp = 280, content = { DeckEditScreen(repo, deck.id, {}) }) {
+                shot("0")
+                type("守護竜", intoNodeWithText = HINT); advance(800)
+                shot("1-searching")
+                out.println("CHECK lib-deck-ime the found row is on screen above the save bar: ${wholeOnScreen("アララギの守護竜") && node("アララギの守護竜").fetchSemanticsNode().let { (it.positionInWindow.y + it.size.height) / density } <= node("保存").fetchSemanticsNode().positionInWindow.y / density}")
+            }
+        }
+        // 60枚のデッキには、もう入らない。押すと理由が出る。カードの内容のシートでも同じ。
+        for ((tag, w, h, fs) in listOf(Quad("360", 360, 640, 1f), Quad("360fs13", 360, 640, 1.3f))) {
+            val repo = freshRepository()
+            repo.upsertCard(CardDef(id = newId(), name = "試しの剣士", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000))
+            val deck = repo.library.decks.first()
+            sceneAt("lib-deck-full-$tag", w, h, fs, content = { DeckEditScreen(repo, deck.id, {}) }) {
+                tapDeckRow("試しの剣士"); advance(300)
+                shot("0-full")
+                out.println("CHECK lib-deck-full-$tag full deck refuses with the reason: ${deckCount() == "60 / 60枚" && exists("デッキは60枚までです。")}")
+                advance(3500)
+                tapDesc("「試しの剣士」の内容を見る"); advance(700)
+                shot("1-sheet")
+                out.println("CHECK lib-deck-full-$tag the card sheet says why too: ${exists("このデッキに 0枚") && exists("デッキは60枚までです。")}")
+            }
+        }
+    }
+
+    /**
+     * デッキの一覧（lib-17 / lib-10）。行に枚数・内訳・状態、使えないデッキは理由を短く。メニューから、使えない理由（確かめの部品）、
+     * 複製、書き出し、対戦、削除と「元に戻す」。編集から保存して戻ると、保存したデッキと枚数を言う。
+     */
+    private fun deckList() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            val starter = repo.library.decks.first()
+            val token = CardDef(id = newId(), name = "羊トークン", kind = CardKind.MONSTER, isToken = true)
+            repo.upsertCard(token)
+            repo.upsertDeck(Deck(id = newId(), name = "作りかけ", cardIds = starter.cardIds.take(10)))
+            val broken = starter.copy(id = newId(), name = "こわれたデッキ", cardIds = starter.cardIds.drop(2) + token.id + "deleted-card")
+            repo.upsertDeck(broken)
+            val recreator = Recreator()
+            var opened: String? = null
+            var duels = 0
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.acceptCreate = true
+            sceneAt("lib-decks-$tag", w, h, fs, content = {
+                Recreatable(recreator) { com.cardforge.ui.DeckListScreen(repo, {}, onEdit = { opened = it }, onCreate = {}, onDuel = { duels++ }) }
+            }) {
+                shot("0")
+                val texts = dumpTexts().joinToString("\n")
+                out.println("CHECK lib-decks-$tag rows: usable=${texts.contains("デュエルで使えます")} short reasons=${texts.contains("あと10枚") && texts.contains("無いカード1枚") && texts.contains("トークン入り")}")
+
+                tapDesc("「こわれたデッキ」の操作"); advance(300)
+                shot("1-menu")
+                tapNow("使えない理由を見る"); advance(700)
+                shot("2-reasons")
+                val reasons = dumpTexts().joinToString("\n")
+                out.println("CHECK lib-decks-$tag reasons in full: ${reasons.contains("このままではデュエルに使えません") && reasons.contains("もう無いカードが1枚入っています") && reasons.contains("トークン「羊トークン」が入っています。")}")
+                tapNow("閉じる"); advance(700)
+
+                tapDesc("「スターターデッキ」の操作"); advance(300)
+                tapNow("このデッキで対戦する"); advance(300)
+                out.println("CHECK lib-decks-$tag duel with this deck: called=${duels == 1} deck remembered for the setup=${repo.settings.lastSetup?.deckAId == starter.id}")
+
+                tapDesc("「スターターデッキ」の操作"); advance(300)
+                tapNow("ファイルに書き出す"); advance(400)
+                out.println("CHECK lib-decks-$tag export: written=${android.content.FakeFiles.written.size == 1 && android.content.FakeFiles.written[0].size > 1000} told=${exists("「スターターデッキ」を書き出しました。")}")
+                advance(3500)
+
+                tapDesc("「スターターデッキ」の操作"); advance(300)
+                tapNow("複製する"); advance(1200)
+                Thread.sleep(200); advance(300)
+                shot("3-duplicated")
+                out.println("CHECK lib-decks-$tag duplicate: ${repo.library.decks.any { it.name == "スターターデッキ（2）" && it.cardIds == starter.cardIds }} told=${exists("「スターターデッキ（2）」を作りました。")} row on screen=${wholeOnScreen("スターターデッキ（2）")}")
+                advance(3500)
+
+                val before = repo.library
+                tapDesc("「スターターデッキ（2）」の操作"); advance(300)
+                tapNow("削除する"); advance(400)
+                shot("4-delete-asked")
+                out.println("CHECK lib-decks-$tag a deck is always asked about: ${exists("デッキを削除") && exists("「スターターデッキ（2）」（60枚）を削除します。")}")
+                tapNow("削除"); advance(500)
+                shot("5-deleted")
+                out.println("CHECK lib-decks-$tag deleted: ${repo.library.decks.none { it.name == "スターターデッキ（2）" }} told=${exists("デッキ「スターターデッキ（2）」を削除しました。")}")
+                tapNow("元に戻す"); advance(500)
+                out.println("CHECK lib-decks-$tag undo: ${repo.library == before}")
+                advance(3500)
+
+                // 行を押して編集へ行き、2枚減らして保存して戻ったことにする。
+                swipe(wDp / 2f, hDp * 0.4f, wDp / 2f, hDp * 0.8f); advance(1200)
+                tap("スターターデッキ"); advance(300)
+                repo.upsertDeck(starter.copy(cardIds = starter.cardIds.drop(2)))
+                recreator.recreate(this); advance(800)
+                shot("6-back-after-save")
+                out.println("CHECK lib-decks-$tag back after saving: opened=${opened == starter.id} told=${exists("「スターターデッキ」を保存しました（58枚）。デュエルで使えます。")}")
+            }
+        }
+        // デッキが1つも無いとき。
+        run {
+            val repo = freshRepository()
+            repo.library.decks.forEach { repo.deleteDeck(it.id) }
+            var creates = 0
+            sceneAt("lib-decks-empty", 360, 640, 1.3f, content = { com.cardforge.ui.DeckListScreen(repo, {}, {}, onCreate = { creates++ }) }) {
+                shot("0")
+                tap("デッキを作る"); advance(200)
+                out.println("CHECK lib-decks-empty says what a deck is and offers to make one: ${exists("デッキがまだありません") && creates == 1}")
+            }
+        }
+    }
+
     private fun deckNoop() {
         for ((tag, w, h, fs) in listOf(Quad("400", 400, 860, 1f), Quad("360fs13", 360, 640, 1.3f))) {
             run {
                 val repo = freshRepository()
                 val deck = repo.library.decks.first()
                 var backs = 0
-                sceneAt("lib-deck-noop-$tag-a", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                sceneAt("lib-deck-noop-$tag-a", w, h, fs, content = { DeckEditScreen(repo, deck.id, { backs++ }) }) {
                     val before = dumpTexts().firstOrNull { it.contains(" / 60枚") }
                     tapDesc("1枚減らす", 0); advance(200)
                     tapDesc("1枚増やす", 0); advance(200)
@@ -672,7 +892,7 @@ object LibraryScenes {
                 val repo = freshRepository()
                 val deck = repo.library.decks.first()
                 var backs = 0
-                sceneAt("lib-deck-noop-$tag-b", w, h, fs, content = { DeckEditScreen(repo, deck.id) { backs++ } }) {
+                sceneAt("lib-deck-noop-$tag-b", w, h, fs, content = { DeckEditScreen(repo, deck.id, { backs++ }) }) {
                     tapDesc("1枚減らす", 0); advance(200)
                     tapDesc("1枚増やす", 1); advance(200)
                     BackPresses.press(); advance(300)
@@ -693,13 +913,13 @@ object LibraryScenes {
         val broken = starter.copy(cardIds = starter.cardIds.drop(2) + token.id + "deleted-card")
         repo.upsertDeck(broken)
         var backs = 0
-        scene("lib-deck-repair", { DeckEditScreen(repo, broken.id) { backs++ } }) {
+        scene("lib-deck-repair", { DeckEditScreen(repo, broken.id, { backs++ }) }) {
             shot("0")
             val count = dumpTexts().firstOrNull { it.contains(" / 60枚") }
             out.println("CHECK lib-deck-repair count shows the playable cards only: $count (listed ${broken.cardIds.size})")
             val taken = BackPresses.press(); advance(300)
             out.println("CHECK lib-deck-repair opening alone is not an unsaved change: ${!taken && !exists("保存していない変更があります")}")
-            tapDesc("保存"); advance(300)
+            tapNow("保存"); advance(300)
             val saved = repo.library.decks.first { it.id == broken.id }
             out.println("CHECK lib-deck-repair saved: ${saved.cardIds == starter.cardIds.drop(2)} usable again: ${repo.library.canDuelWith(saved)} backs=$backs")
         }
@@ -715,13 +935,13 @@ object LibraryScenes {
         repo.upsertDeck(deck)
         out.println("CHECK lib-deck-same-name usable before opening: ${repo.library.canDuelWith(deck)} (expect false)")
         var backs = 0
-        scene("lib-deck-same-name", { DeckEditScreen(repo, deck.id) { backs++ } }) {
+        scene("lib-deck-same-name", { DeckEditScreen(repo, deck.id, { backs++ }) }) {
             shot("0")
             val count = dumpTexts().firstOrNull { it.contains(" / 60枚") }
             out.println("CHECK lib-deck-same-name opens with three of the name: $count (listed ${deck.cardIds.size})")
             val taken = BackPresses.press(); advance(300)
             out.println("CHECK lib-deck-same-name opening alone is not an unsaved change: ${!taken && !exists("保存していない変更があります")}")
-            tapDesc("保存"); advance(300)
+            tapNow("保存"); advance(300)
             val saved = repo.library.decks.first { it.id == deck.id }
             val named = saved.cardIds.count { it == scroll.id || it == twin.id }
             out.println("CHECK lib-deck-same-name saved with 3 of the name: ${named == 3} usable now: ${repo.library.canDuelWith(saved)} backs=$backs")

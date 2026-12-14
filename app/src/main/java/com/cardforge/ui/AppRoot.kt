@@ -667,13 +667,15 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
             repository = repository,
             onBack = ::pop,
             onEdit = { deckId -> push(Screen.DeckEdit(deckId)) },
-            onCreate = { push(Screen.DeckEdit(null)) }
+            onCreate = { push(Screen.DeckEdit(null)) },
+            onDuel = { push(Screen.DuelSetup) }
         )
 
         is Screen.DeckEdit -> DeckEditScreen(
             repository = repository,
             deckId = current.deckId,
-            onBack = ::pop
+            onBack = ::pop,
+            onCreateCard = { push(Screen.CardEdit(null)) }
         )
 
         Screen.DuelSetup -> DuelSetupScreen(

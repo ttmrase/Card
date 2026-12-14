@@ -97,8 +97,9 @@ object Scenes {
             val id = repo.library.decks.first().id
             scene("deck-edit", { DeckEditScreen(repo, id, {}) }) {
                 shot("0")
-                longPress("アララギの巫女")
-                advance(300)
+                // 一覧は新しい順。いちばん上の行（最後に作られたカード）を長押しする。
+                longPress(repo.library.cards.last().name)
+                advance(600)
                 shot("1-preview")
             }
         },
