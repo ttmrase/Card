@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.performClick
 import com.cardforge.data.DuelNames
 import com.cardforge.data.LastSetup
 import com.cardforge.data.MasterKind
@@ -61,7 +62,15 @@ object LibraryScenes {
         // デッキを選ぶシート（使えないデッキは理由つきで並び、選べない）と、2人で交代するときの名前。
         "lib-setup-pick" to { setupPick() },
         // ホームから遊び方と設定を開く（上のバーのボタンと、下の2つの箱）。前回のデュエル・使えるデッキが無いときの文。
-        "lib-home" to { homeEntries() }
+        "lib-home" to { homeEntries() },
+        // カード一覧: 検索（種族・ひらがな・効果の文）、種類とカテゴリの絞り込み、当てはまるものが無いとき、並び順。
+        "lib-cards-search" to { cardsSearch() },
+        // カード一覧: 消したあとの「元に戻す」。使っていないカードは聞かずに消え、デッキのカードは影響を見せてから消す。
+        "lib-cards-undo" to { cardsUndo() },
+        // カード一覧: 取り込みの下見 → 1枚ずつの扱い → 結果 → 元に戻す（ファイル選びは場面が用意する）。
+        "lib-cards-import" to { cardsImport() },
+        // カード一覧: 保存して戻ったカード・新しいカード・複製したカードまで送って、知らせる。
+        "lib-cards-return" to { cardsReturn() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -354,6 +363,290 @@ object LibraryScenes {
         }
     }
 
+    /** カードの検索欄の案内の文（何も入っていない欄は、この文で探す）。 */
+    private const val HINT = "名前・効果・種族で検索"
+
+    /** よく使う3つの大きさ: 360x640、400x860・文字1.3倍、360x640・文字1.3倍。 */
+    private val threeSizes = listOf(Quad("360", 360, 640, 1f), Quad("400fs13", 400, 860, 1.3f), Quad("360fs13", 360, 640, 1.3f))
+
+    /** いま組まれている行のうち、カードの名前のもの（上から）。 */
+    private fun Scene.cardNames(repo: com.cardforge.data.LibraryRepository): List<String> {
+        val names = repo.library.cards.map { it.name }.toSet()
+        return dumpTexts().filter { it in names }
+    }
+
+    /** 横に送れる行の中の文字を、画面の中に入れる（右に隠れていれば、行を左へなぞる）。 */
+    private fun Scene.bringAcross(text: String) {
+        repeat(6) {
+            val n = node(text).fetchSemanticsNode()
+            val cx = (n.positionInWindow.x + n.size.width / 2f) / density
+            val cy = (n.positionInWindow.y + n.size.height / 2f) / density
+            if (cx in 30f..(wDp - 30f)) return
+            if (cx > wDp - 30f) swipe(wDp * 0.85f, cy, wDp * 0.35f, cy) else swipe(wDp * 0.35f, cy, wDp * 0.85f, cy)
+            advance(1200)
+        }
+    }
+
+    /**
+     * 同じ文字が後ろの画面にもあるとき（一覧の行のタグと、シートの選択肢など）、いちばん手前の窓のものを押す。
+     * シートやダイアログは後から組まれるので、当てはまる要素のうち最後のものがそれ。
+     */
+    private fun Scene.tapTop(text: String) {
+        var count = 0
+        while (runCatching { node(text, count).fetchSemanticsNode() }.isSuccess) count++
+        node(text, count - 1).performClick()
+        advance(150)
+    }
+
+    /** その文字の要素の全体が、画面の中に見えているか。 */
+    private fun Scene.wholeOnScreen(text: String): Boolean {
+        if (!exists(text)) return false
+        val n = node(text).fetchSemanticsNode()
+        return n.boundsInWindow.height >= n.size.height - 1f && n.boundsInWindow.width >= n.size.width - 1f && n.size.height > 0
+    }
+
+    /** 検索欄を空にしてから [text] を入れる。 */
+    private fun Scene.search(text: String) {
+        if (!exists(HINT)) { tapDesc("入力を消す"); advance(200) }
+        if (text.isNotEmpty()) { type(text, intoNodeWithText = HINT); advance(300) }
+    }
+
+    /**
+     * カード一覧の検索・絞り込み・並び順（lib-06 / lib-07 / lib-11）。種族の名前・ひらがな・効果の文でも見つかること、
+     * 種類とカテゴリで絞れること、当てはまるものが無いときに解除できること、並び順が設定に残ること。
+     */
+    private fun cardsSearch() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            val all = repo.library.cards.filter { !it.isToken }
+            sceneAt("lib-cards-search-$tag", w, h, fs, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                shot("0")
+                out.println("CHECK lib-cards-search-$tag starts newest first: ${cardNames(repo).firstOrNull() == all.last().name} count line: ${exists("${all.size}枚")}")
+
+                search("ドラゴン")
+                shot("1-by-race")
+                val dragons = all.filter { c -> repo.library.master.races.firstOrNull { it.id == c.raceId }?.name?.contains("ドラゴン") == true }
+                out.println("CHECK lib-cards-search-$tag finds by race name: ${dragons.isNotEmpty() && cardNames(repo).containsAll(dragons.map { it.name })} (${cardNames(repo)})")
+
+                search("あららぎ")
+                val araragi = all.filter { it.name.contains("アララギ") }.map { it.name }
+                out.println("CHECK lib-cards-search-$tag hiragana finds katakana names: ${cardNames(repo).let { it.isNotEmpty() && araragi.containsAll(it) } && exists("${araragi.size}枚 / 全${all.size}枚")}")
+
+                search("ドロー")
+                shot("2-by-effect-text")
+                val byText = cardNames(repo)
+                out.println("CHECK lib-cards-search-$tag finds by effect text: ${byText.isNotEmpty() && byText.none { it.contains("ドロー") }} ($byText)")
+
+                search("")
+                tap("魔法"); advance(300)
+                val spells = all.count { it.kind == CardKind.SPELL }
+                out.println("CHECK lib-cards-search-$tag kind chip: ${exists("${spells}枚 / 全${all.size}枚")} only spells: ${cardNames(repo).all { n -> all.first { it.name == n }.kind == CardKind.SPELL }}")
+                bringAcross("カテゴリ ▾")
+                tap("カテゴリ ▾"); advance(600)
+                shot("3-category-sheet")
+                tapTop("「アララギ」"); advance(700)
+                shot("4-spell-and-category")
+                val both = all.filter { c -> c.kind == CardKind.SPELL && repo.library.master.categories.first { it.name == "アララギ" }.id in c.categoryIds }
+                out.println("CHECK lib-cards-search-$tag category from the sheet: ${exists("${both.size}枚 / 全${all.size}枚")} chip shows it: ${exists("「アララギ」 ▾")}")
+
+                search("ぜったいにないなまえ")
+                shot("5-nothing")
+                out.println("CHECK lib-cards-search-$tag nothing found says so: ${exists("当てはまるカードがありません")}")
+                tap("絞り込みを解除"); advance(400)
+                out.println("CHECK lib-cards-search-$tag cleared: ${exists("${all.size}枚") && !exists("/ 全") && exists(HINT)}")
+
+                tap("新しい順"); advance(600)
+                shot("6-sort-sheet")
+                tapNow("レベル"); advance(700)
+                shot("7-by-level")
+                val top = all.filter { it.kind == CardKind.MONSTER }.maxByOrNull { it.level }!!
+                out.println("CHECK lib-cards-search-$tag sort stored: ${repo.settings.cardSort} first row is the highest level: ${cardNames(repo).firstOrNull() == top.name}")
+
+                bringAcross("トークン")
+                tap("トークン"); advance(400)
+                shot("8-tokens")
+                out.println("CHECK lib-cards-search-$tag token mode with no tokens explains: ${exists("トークンがまだありません")}")
+            }
+        }
+    }
+
+    /**
+     * 消したあとの「元に戻す」（lib-10 / C16）。どこにも使っていないカードは聞かずに消え、知らせから戻せる。
+     * デッキに入っているカードは、何が起きるかを見せてから消し、戻すとデッキも元の枚数に戻る。知らせが時間で消えたら、もう戻せない。
+     */
+    private fun cardsUndo() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            val spare = CardDef(id = newId(), name = "試しの剣士", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000)
+            repo.upsertCard(spare)
+            val start = repo.library
+            sceneAt("lib-cards-undo-$tag", w, h, fs, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                tapDesc("「試しの剣士」の操作"); advance(300)
+                shot("0-row-menu")
+                tapNow("削除する"); advance(400)
+                shot("1-deleted")
+                out.println("CHECK lib-cards-undo-$tag unused card: no question: ${!exists("カードを削除")} gone: ${repo.library.card(spare.id) == null} told: ${exists("カード「試しの剣士」を削除しました。")}")
+                tapNow("元に戻す"); advance(500)
+                shot("2-restored")
+                out.println("CHECK lib-cards-undo-$tag undo: same library as before: ${repo.library == start} told: ${exists("元に戻しました。")}")
+
+                // デッキに入っているカード。
+                search("守護竜")
+                tapDesc("「アララギの守護竜」の操作"); advance(300)
+                tapNow("削除する"); advance(400)
+                shot("3-asked")
+                val dragon = start.cards.first { it.name == "アララギの守護竜" }
+                val copies = start.decks.first().cardIds.count { it == dragon.id }
+                out.println("CHECK lib-cards-undo-$tag card in a deck: asked with what happens: ${exists("カードを削除") && exists("${copies}枚（60→${60 - copies}枚）")}")
+                tapNow("削除"); advance(500)
+                shot("4-deleted")
+                out.println("CHECK lib-cards-undo-$tag deleted: deck has ${repo.library.decks.first().size} cards, told: ${exists("デッキ1個から合わせて${copies}枚外しました")}")
+                tapNow("元に戻す"); advance(500)
+                out.println("CHECK lib-cards-undo-$tag undo brings the deck back: ${repo.library == start}")
+
+                // 知らせが消えたら、もう戻せない（控えを捨てる）。
+                search("")
+                tapDesc("「試しの剣士」の操作"); advance(300)
+                tapNow("削除する"); advance(400)
+                val offered = repo.undoMessage != null
+                advance(9000)
+                shot("5-offer-over")
+                out.println("CHECK lib-cards-undo-$tag offered once: while shown=$offered, after it went away undo kept=${repo.undoMessage != null} button gone=${!exists("元に戻す")}")
+            }
+        }
+    }
+
+    /**
+     * 取り込み（lib-19）。本物の画面から: メニュー → ファイルを選ぶ（場面が中身を用意する）→ 下見 → 選ぶ → 結果 → 元に戻す。
+     * 下見の間は何も書かれないこと、上書きで何が変わるかが出ること、「両方残す」「取り込まない」が効くこと、
+     * 取り込まないカードの入ったデッキの知らせ、結果の文、「元に戻す」で取り込む前に戻ること。
+     */
+    private fun cardsImport() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            val file = repo.exportAll()
+            // 手元を変える: 守護竜の攻撃力を変え（ファイルのカードは「上書きになる」）、門番を消す（ファイルのカードは「新しい」）。
+            val dragon = repo.library.cards.first { it.name == "アララギの守護竜" }
+            repo.upsertCard(dragon.copy(atk = dragon.atk + 300))
+            val gate = repo.library.cards.first { it.name == "岩石の門番" }
+            repo.deleteCard(gate.id)
+            repo.forgetUndo()
+            val before = repo.library
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.nextOpen = file.toByteArray()
+            sceneAt("lib-cards-import-$tag", w, h, fs, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                tapDesc("取り込み・書き出し"); advance(300)
+                shot("0-menu")
+                tapNow("ファイルから取り込む"); advance(900)
+                shot("1-preview")
+                val texts = dumpTexts().joinToString("\n")
+                out.println("CHECK lib-cards-import-$tag preview: counts=${texts.contains("新しいカード1枚") && texts.contains("上書きになるカード1枚") && texts.contains("同じなので飛ばすカード18枚")} " +
+                    "what changes=${texts.contains("攻撃力が${dragon.atk + 300}から${dragon.atk}に変わります")} nothing written=${repo.library === before}")
+                out.println("CHECK lib-cards-import-$tag default outcome line: ${texts.contains("新しいカード1枚・上書きするカード1枚・上書きするデッキ1個を取り込みます。")}")
+
+                reach("両方残す")
+                tapNow("両方残す"); advance(300)
+                out.println("CHECK lib-cards-import-$tag keep both: ${exists("別の名前で足すカード1枚")}")
+                reach("岩石の門番")
+                tapNow("岩石の門番"); advance(300)
+                shot("2-new-card-skipped")
+                out.println("CHECK lib-cards-import-$tag skipping the new card warns about the deck: ${exists("デッキ「スターターデッキ」の3枚は、取り込まないカードなので入りません。")}")
+                tapNow("岩石の門番"); advance(300)
+                out.println("CHECK lib-cards-import-$tag taken again, warning gone: ${!exists("取り込まないカードなので入りません")} still nothing written=${repo.library === before}")
+                shot("3-chosen")
+
+                tapNow("取り込む"); advance(600)
+                Thread.sleep(400); advance(600)
+                shot("4-result")
+                val after = repo.library
+                out.println("CHECK lib-cards-import-$tag result: ${exists("取り込みの結果") && exists("取り込みました：新しいカード1枚・別の名前で足したカード1枚・上書きしたデッキ1個。")}")
+                out.println("CHECK lib-cards-import-$tag library: copy added=${after.cards.any { it.name == "アララギの守護竜（2）" && it.atk == dragon.atk }} " +
+                    "mine kept=${after.card(dragon.id)?.atk == dragon.atk + 300} new card in=${after.card(gate.id) != null} deck=${after.decks.first().size}")
+                tapNow("この取り込みを元に戻す"); advance(600)
+                shot("5-undone")
+                out.println("CHECK lib-cards-import-$tag undo: library as before the import: ${repo.library == before} told: ${exists("取り込みを元に戻しました。")}")
+            }
+        }
+        // 読めないファイル: 理由を言い、何も変えない。
+        run {
+            val repo = freshRepository()
+            val before = repo.library
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.nextOpen = "これは書き出しファイルではない".toByteArray()
+            sceneAt("lib-cards-import-bad", 360, 640, 1.3f, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                tapDesc("取り込み・書き出し"); advance(300)
+                tapNow("ファイルから取り込む"); advance(600)
+                shot("0")
+                out.println("CHECK lib-cards-import-bad says why: ${exists("このファイルは読み込めませんでした。")} nothing changed: ${repo.library === before}")
+                tapNow("閉じる"); advance(300)
+                out.println("CHECK lib-cards-import-bad closes: ${!exists("取り込めませんでした")}")
+            }
+        }
+    }
+
+    /** シートやダイアログの中の一覧を、[text] の全体が見えるまで上へ送る。 */
+    private fun Scene.reach(text: String) {
+        repeat(12) {
+            if (wholeOnScreen(text)) {
+                val n = node(text).fetchSemanticsNode()
+                // 下の固定の帯（これから起きること・ボタン）に隠れていないこと。
+                if ((n.positionInWindow.y + n.size.height) / density < hDp - 190f) return
+            }
+            swipe(wDp / 2f, hDp * 0.62f, wDp / 2f, hDp * 0.38f, ms = 300)
+            advance(1200)
+        }
+    }
+
+    /**
+     * 編集・新規作成・複製のあと、そのカードを見せる（lib-07 / C21）。カード編集の画面は通さず、一覧の側だけを確かめる:
+     * 行を押して（編集を開いたことにして）、ライブラリを書き換え、画面を作り直す（編集から戻ったのと同じ）。
+     */
+    private fun cardsReturn() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(cardSort = com.cardforge.data.CardSort.OLDEST) }
+            val recreator = Recreator()
+            var opened: String? = null
+            var creates = 0
+            sceneAt("lib-cards-return-$tag", w, h, fs, content = {
+                Recreatable(recreator) { com.cardforge.ui.CardListScreen(repo, {}, onEdit = { opened = it }, onCreate = { creates++ }) }
+            }) {
+                val first = cardNames(repo).first()
+                tap(first); advance(300)
+                val card = repo.library.cards.first { it.name == first }
+                out.println("CHECK lib-cards-return-$tag row opens the editor: ${opened == card.id}")
+                // 何も変えずに戻る。
+                recreator.recreate(this); advance(600)
+                out.println("CHECK lib-cards-return-$tag back without saving: nothing said: ${!exists("を保存しました")}")
+                // 名前を変えて保存して戻る。
+                tap(first); advance(300)
+                repo.upsertCard(card.copy(name = "$first・改"))
+                recreator.recreate(this); advance(600)
+                shot("0-saved")
+                out.println("CHECK lib-cards-return-$tag back after saving: told: ${exists("「$first・改」を保存しました。")}")
+                advance(4000)
+
+                // 新しいカード（古い順なので、いちばん下に入る）。作って戻ると、そこまで送られている。
+                tapDesc("カードを作成"); advance(300)
+                repo.upsertCard(CardDef(id = newId(), name = "できたての竜", kind = CardKind.MONSTER, level = 4, atk = 1500, def = 1200))
+                recreator.recreate(this); advance(1500)
+                shot("1-created")
+                out.println("CHECK lib-cards-return-$tag new card: create called=${creates == 1} told=${exists("「できたての竜」を保存しました。")} row on screen=${wholeOnScreen("できたての竜")}")
+                advance(4000)
+
+                // 複製: 元のカードのすぐ下に「名前（2）」で入り、そこが見える。知らせの「開く」で編集へ。
+                tapDesc("「できたての竜」の操作"); advance(300)
+                tapNow("複製する"); advance(1500)
+                Thread.sleep(200); advance(300)
+                shot("2-duplicated")
+                val copy = repo.library.cards.firstOrNull { it.name == "できたての竜（2）" }
+                out.println("CHECK lib-cards-return-$tag duplicate: made=${copy != null} told=${exists("「できたての竜（2）」を作りました。")} row on screen=${wholeOnScreen("できたての竜（2）")}")
+                tapNow("開く"); advance(300)
+                out.println("CHECK lib-cards-return-$tag 「開く」 opens the copy: ${opened == copy?.id}")
+            }
+        }
+    }
+
     private fun deckNoop() {
         for ((tag, w, h, fs) in listOf(Quad("400", 400, 860, 1f), Quad("360fs13", 360, 640, 1.3f))) {
             run {
@@ -463,7 +756,7 @@ object LibraryScenes {
         val repo = freshRepository()
         scene("lib-filters-kept", { com.cardforge.ui.AppRoot(repo) }) {
             tap("カードを作る"); advance(400)
-            type("アララギ", intoNodeWithText = "カード名で検索"); advance(300)
+            type("アララギ", intoNodeWithText = HINT); advance(300)
             tap("魔法"); advance(300)
             shot("0-filtered")
             val before = dumpTexts().filter { t -> repo.library.cards.any { it.name == t } }

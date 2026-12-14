@@ -2,34 +2,50 @@ package com.cardforge.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import com.cardforge.audio.Sfx
+import com.cardforge.data.CardQuery
+import com.cardforge.data.ImportPlan
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.SaveMessages
+import com.cardforge.data.cardDeletionImpact
+import com.cardforge.data.importReadFailureMessage
+import com.cardforge.data.readImportText
 import com.cardforge.data.reportWithNotes
-import kotlinx.coroutines.launch
+import com.cardforge.data.sortCards
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
-import androidx.compose.ui.platform.LocalContext
 import com.cardforge.text.EffectTextRenderer
-import com.cardforge.ui.theme.Surface1
 import com.cardforge.ui.theme.Gold
+import com.cardforge.ui.theme.Space
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
+/**
+ * カードの一覧。検索・絞り込み・並び順で探し、行を押すと編集、絵を押す（か長押し）と内容を確かめられる。
+ *
+ * - 検索は名前のほか、効果の文・属性・種族・カテゴリ・種類でも見つかる（data/CardSearch.kt）。
+ * - 並び順は設定に残る（[com.cardforge.data.AppSettings.cardSort]）。
+ * - 消したあと・取り込んだあとは、1回だけ「元に戻す」を出す。
+ * - 編集や新規作成から戻ると、保存したカードまで送って、縁を光らせる。
+ */
 @Composable
 fun CardListScreen(
     repository: LibraryRepository,
@@ -38,22 +54,110 @@ fun CardListScreen(
     onCreate: () -> Unit
 ) {
     val library = repository.library
+    val master = library.master
     // 検索の文字と絞り込みは、ほかの画面（カードの編集など）へ行って戻ったときや、アプリが裏で終了されたときにも残す。
     var query by rememberSaveable { mutableStateOf("") }
     var kindFilter by rememberSaveable { mutableStateOf<CardKind?>(null) }
     var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var showTokens by rememberSaveable { mutableStateOf(false) }
+    val sort = repository.settings.cardSort
+
     var pendingDelete by remember { mutableStateOf<CardDef?>(null) }
     var preview by remember { mutableStateOf<CardDef?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
+    /** 読めなかった・書けなかったときの知らせ（題と文。長い文になりうるので、消えない窓で出す）。 */
+    var problem by remember { mutableStateOf<Pair<String, String>?>(null) }
     var exportSelection by remember { mutableStateOf<ExchangeSelection?>(null) }
     var choosingExport by remember { mutableStateOf(false) }
-    // 取り込む前の下見（readImportFile → planImport）。選ぶダイアログにはそのファイルの中身を出す。
-    var importPlan by remember { mutableStateOf<com.cardforge.data.ImportPlan?>(null) }
-    var importSelection by remember { mutableStateOf<ExchangeSelection?>(null) }
+    // 取り込む前の下見（何も書かない）。これがある間、下見のシートを出す。
+    var importPlan by remember { mutableStateOf<ImportPlan?>(null) }
+    var importResult by remember { mutableStateOf<ImportResult?>(null) }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
+    val snack = remember { SnackbarHostState() }
+    val undo = rememberUndoOffer(repository, snack)
+    val listState = rememberLazyListState()
 
+    // 消されたカテゴリで絞り込んだままにしない。
+    val category = categoryFilter?.takeIf { id -> master.categories.any { it.id == id } }
+    val index = rememberCardSearchIndex(library.cards, master)
+    // トークンは普段は伏せておき、「トークン」を選んだときだけ並べる。
+    val pool = remember(library.cards, showTokens) { library.cards.filter { it.isToken == showTokens } }
+    val visible = remember(pool, index, query, kindFilter, category, sort) {
+        val parsed = CardQuery(query)
+        sortCards(
+            pool.filter { card ->
+                (kindFilter == null || card.kind == kindFilter) &&
+                    (category == null || category in card.categoryIds) &&
+                    index.matches(card, parsed)
+            },
+            sort
+        )
+    }
+    val filtered = query.isNotBlank() || kindFilter != null || category != null
+    fun clearFilters() {
+        query = ""
+        kindFilter = null
+        categoryFilter = null
+    }
+
+    // --- 保存したカード・増えたカードを見せる -------------------------------------
+    // いま縁を光らせている行。
+    var flashId by remember { mutableStateOf<String?>(null) }
+    val currentVisible by rememberUpdatedState(visible)
+    val headerRows by rememberUpdatedState(if (showTokens) 3 else 2)
+
+    /** [cardId] の行まで送り、少しのあいだ縁を光らせる。絞り込みで隠れているカードなら何もしない。 */
+    suspend fun reveal(cardId: String) {
+        // 増えた直後に呼ばれたときは、一覧が組み直されてその行が現れるのを待つ（絞り込みで出てこないなら、やめる）。
+        val at = withTimeoutOrNull(1000) {
+            snapshotFlow { currentVisible.indexOfFirst { it.id == cardId } }.first { it >= 0 }
+        } ?: return
+        flashId = cardId
+        listState.animateScrollToItem(headerRows + at)
+        delay(1800)
+        if (flashId == cardId) flashId = null
+    }
+
+    // 編集・新規作成へ行く前に、何を開いたかを覚えておき、戻ってきたときに比べる
+    // （保存して戻ったのか、何もせずに戻ったのかを、この画面だけで見分ける。カード編集の画面には何も頼まない）。
+    var openedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openedDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var lastIdBeforeCreate by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun open(card: CardDef) {
+        creating = false
+        openedId = card.id
+        openedDraft = encodeCardDraft(card)
+        onEdit(card.id)
+    }
+
+    fun create() {
+        openedId = null
+        creating = true
+        // 新しいカードは一覧の並びのいちばん後ろに足される（data/CardOrder.kt）。
+        lastIdBeforeCreate = library.cards.lastOrNull()?.id
+        onCreate()
+    }
+
+    LaunchedEffect(Unit) {
+        val saved: CardDef? = when {
+            creating -> library.cards.lastOrNull()?.takeIf { it.id != lastIdBeforeCreate }
+            openedId != null -> library.card(openedId!!)?.takeIf { encodeCardDraft(it) != openedDraft }
+            else -> null
+        }
+        creating = false
+        openedId = null
+        openedDraft = null
+        if (saved != null) {
+            launch { snack.showMessage("「${saved.name}」を保存しました。") }
+            reveal(saved.id)
+        }
+    }
+
+    // --- 書き出し・取り込み ------------------------------------------------------
     // 書き出しは端末のファイルとして保存する。イラストも埋め込まれる。
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -61,7 +165,7 @@ fun CardListScreen(
         val selection = exportSelection
         exportSelection = null
         if (uri == null || selection == null) return@rememberLauncherForActivityResult
-        message = runCatching {
+        val result = runCatching {
             val chosenCards = library.cards.filter { it.id in selection.cardIds }
             val chosenDecks = library.decks.filter { it.id in selection.deckIds }
             // 効果で出すトークンなど、選んでいなくても遊ぶのに要るカードは自動で加わる（lib-20）。
@@ -73,142 +177,186 @@ fun CardListScreen(
             "カード${contents.cards.size}枚とデッキ${chosenDecks.size}個を書き出しました。" +
                 if (contents.added.isEmpty()) ""
                 else "（効果で出すトークンなど、必要なカード${contents.added.size}枚を自動で加えました）"
-        }.getOrElse { SaveMessages.EXPORT_FAILED }
+        }
+        result.fold(
+            onSuccess = { text -> scope.launch { snack.showMessage(text, millis = 6000L) } },
+            onFailure = {
+                feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+                problem = "書き出せませんでした" to SaveMessages.EXPORT_FAILED
+            }
+        )
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        // まず中身を読んで（大きさ・入れ子の深さに上限のある読み方。上限を超えたらそう言う）、何を取り込むか選ばせる。
+        // まず中身を読んで（大きさ・入れ子の深さに上限のある読み方。上限を超えたらそう言う）、下見を作る。ここでは何も書かない。
         runCatching {
-            val read = context.contentResolver.openInputStream(uri)?.use { com.cardforge.data.readImportText(it) }
+            val read = context.contentResolver.openInputStream(uri)?.use { readImportText(it) }
             val text = read?.getOrNull()
             if (text == null) {
-                message = com.cardforge.data.importReadFailureMessage(read?.exceptionOrNull())
+                problem = ImportFailedTitle to importReadFailureMessage(read?.exceptionOrNull())
                 return@runCatching
             }
             repository.planImport(text).fold(
                 onSuccess = { importPlan = it },
-                onFailure = { message = com.cardforge.data.importReadFailureMessage(it) }
+                onFailure = { problem = ImportFailedTitle to importReadFailureMessage(it) }
             )
-        }.onFailure { message = "取り込みに失敗しました。" }
+        }.onFailure { problem = ImportFailedTitle to importReadFailureMessage(null) }
+    }
+    fun pickImportFile() = importLauncher.launch(arrayOf("application/json", "*/*"))
+
+    // --- 複製・削除 --------------------------------------------------------------
+    fun duplicate(card: CardDef) {
+        val copy = repository.duplicateCard(card.id) ?: return
+        scope.launch {
+            // 端末に書けたのを確かめてから、できた音を返す（書けなければ、赤い帯がそう言う）。
+            if (repository.awaitSaved()) feedback.both(Sfx.SAVE, Haptic.CONFIRM)
+        }
+        scope.launch {
+            if (snack.showMessage("「${copy.name}」を作りました。", "開く")) open(copy)
+        }
+        scope.launch { reveal(copy.id) }
     }
 
-    // トークンは普段は伏せておき、「トークン」を選んだときだけ並べる。
-    val visible = library.cards.filter { card ->
-        card.isToken == showTokens &&
-            (kindFilter == null || card.kind == kindFilter) &&
-            (categoryFilter == null || categoryFilter in card.categoryIds) &&
-            (query.isBlank() || card.name.contains(query, ignoreCase = true))
+    fun delete(card: CardDef) {
+        repository.deleteCard(card.id)
+        undo.offer()
+    }
+
+    fun requestDelete(card: CardDef) {
+        // デッキに入っている・ほかのカードの効果が指しているカードは、何が起きるかを見せてから消す。
+        // どこにも使われていないカードは、聞かずに消す（どちらも、すぐあとに「元に戻す」が出る。C16）。
+        val impact = library.cardDeletionImpact(card.id)
+        if (impact != null && impact.lines.isNotEmpty()) {
+            pendingDelete = card
+        } else {
+            feedback.both(Sfx.DELETE, Haptic.HEAVY)
+            delete(card)
+        }
     }
 
     ScreenScaffold(
-        title = "カード (${library.cards.size})",
+        title = "カード",
         onBack = onBack,
         actions = {
-            IconButton(onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }) {
-                Icon(Icons.Default.FileUpload, contentDescription = "インポート")
-            }
-            IconButton(onClick = { choosingExport = true }) {
-                Icon(Icons.Default.FileDownload, contentDescription = "エクスポート")
+            OverflowMenu(description = "取り込み・書き出し") { close ->
+                AppMenuItem("ファイルから取り込む", icon = Icons.Rounded.FileDownload) {
+                    close()
+                    pickImportFile()
+                }
+                AppMenuItem("ファイルに書き出す", icon = Icons.Rounded.FileUpload, enabled = library.cards.isNotEmpty()) {
+                    close()
+                    choosingExport = true
+                }
             }
         },
         floatingAction = {
-            FloatingActionButton(onClick = onCreate) {
-                Icon(Icons.Default.Add, contentDescription = "カードを作成")
+            FloatingActionButton(onClick = ::create) {
+                Icon(Icons.Rounded.Add, contentDescription = "カードを作成")
             }
-        }
+        },
+        snackbarHost = { AppSnackbarHost(snack) }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("カード名で検索") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
+            SaveFailedBanner(repository, Modifier.padding(start = Space.lg, end = Space.lg, top = Space.sm))
 
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Chip("すべて", selected = kindFilter == null && !showTokens) {
-                    kindFilter = null
-                    showTokens = false
-                }
-                CardKind.all.forEach { kind ->
-                    Chip(
-                        text = kind.label,
-                        selected = kindFilter == kind,
-                        color = kindColor(kind)
-                    ) {
-                        kindFilter = if (kindFilter == kind) null else kind
-                        showTokens = false
-                    }
-                }
-                Chip("トークン", selected = showTokens, color = Gold) {
-                    showTokens = !showTokens
-                    kindFilter = null
-                }
+            if (library.cards.isEmpty()) {
+                EmptyState(
+                    kind = CardKind.MONSTER,
+                    title = "カードがまだありません",
+                    body = "最初の1枚を作りましょう。ほかの端末で書き出したファイルを取り込むこともできます。",
+                    actionLabel = "カードを作る",
+                    onAction = ::create,
+                    secondaryLabel = "ファイルから取り込む",
+                    onSecondary = ::pickImportFile
+                )
+                return@Column
             }
 
-            // カテゴリでの絞り込み。カテゴリを1つも作っていなければ出さない。
-            if (library.master.categories.isNotEmpty()) {
-                FlowRowSimple(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Chip("カテゴリ：すべて", selected = categoryFilter == null) {
-                        categoryFilter = null
+            // 検索欄は上に固定する。絞り込みのチップは一覧の先頭に置き、一覧と一緒に流れていく（C18）。
+            SearchField(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = CardSearchHint,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.lg, vertical = Space.sm)
+            )
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(Space.sm)
+            ) {
+                item(key = "#filters", contentType = "filters") {
+                    CardFilterChips(
+                        kind = kindFilter,
+                        onKind = { kindFilter = it },
+                        categories = master.categories,
+                        categoryId = category,
+                        onCategory = { categoryFilter = it },
+                        showTokens = showTokens,
+                        onTokens = { showTokens = it }
+                    )
+                }
+                item(key = "#result", contentType = "result") {
+                    CardResultLine(
+                        shown = visible.size,
+                        total = pool.size,
+                        filtered = filtered,
+                        onClear = ::clearFilters,
+                        sort = sort,
+                        onSort = { chosen -> repository.updateSettings { it.copy(cardSort = chosen) } }
+                    )
+                }
+                if (showTokens) {
+                    item(key = "#tokens", contentType = "note") {
+                        InfoBanner(
+                            "トークンはデッキに入れられません。効果の「トークンを特殊召喚する」から出して使います。",
+                            Modifier.padding(horizontal = Space.lg),
+                            tone = BannerTone.Info
+                        )
                     }
-                    library.master.categories.forEach { entry ->
-                        Chip(
-                            text = "「${entry.name}」",
-                            selected = categoryFilter == entry.id,
-                            color = Gold
-                        ) {
-                            categoryFilter = if (categoryFilter == entry.id) null else entry.id
+                }
+                if (visible.isEmpty()) {
+                    item(key = "#empty", contentType = "empty") {
+                        when {
+                            filtered -> EmptyState(
+                                kind = null,
+                                title = if (showTokens) "当てはまるトークンがありません" else "当てはまるカードがありません",
+                                body = "検索の文字や絞り込みを変えるか、解除してください。",
+                                actionLabel = "絞り込みを解除",
+                                onAction = ::clearFilters
+                            )
+
+                            else -> EmptyState(
+                                kind = CardKind.MONSTER,
+                                title = "トークンがまだありません",
+                                body = "カードを作る画面の「召喚のしかた」で「トークンにする」を選ぶと、トークンになります。",
+                                actionLabel = "カードを作る",
+                                onAction = ::create
+                            )
                         }
                     }
                 }
-            }
-
-            if (showTokens) {
-                Text(
-                    "トークンはデッキに入れられません。" +
-                        "効果の「トークンを特殊召喚する」から出して使います。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-
-            if (visible.isEmpty()) {
-                EmptyHint(
-                    if (showTokens)
-                        "トークンがありません。右下のボタンから作り、" +
-                            "「召喚のしかた」で「トークンにする」を選んでください。"
-                    else "カードがありません。右下のボタンから作成できます。"
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(visible, key = { it.id }) { card ->
-                        CardRow(
-                            card = card,
-                            summary = EffectTextRenderer.summary(card, library.master),
-                            onClick = { onEdit(card.id) },
-                            onLongClick = { preview = card },
-                            onDuplicate = { repository.duplicateCard(card.id) },
-                            onDelete = { pendingDelete = card }
-                        )
-                    }
-                    item { Spacer(Modifier.height(72.dp)) }
+                items(visible, key = { it.id }, contentType = { "card" }) { card ->
+                    CardRow(
+                        card = card,
+                        summary = EffectTextRenderer.summary(card, master),
+                        categories = master.categories.filter { it.id in card.categoryIds }.map { it.name },
+                        highlighted = card.id == flashId,
+                        onClick = { open(card) },
+                        onPreview = { preview = card },
+                        onDuplicate = { duplicate(card) },
+                        onDelete = { requestDelete(card) },
+                        modifier = Modifier
+                            .padding(horizontal = Space.lg)
+                            .animateItem()
+                    )
                 }
+                item(key = "#end", contentType = "end") { Spacer(Modifier.height(ListEndSpace)) }
             }
         }
     }
@@ -219,7 +367,7 @@ fun CardListScreen(
             confirmLabel = "書き出す",
             cards = library.cards,
             decks = library.decks,
-            master = library.master,
+            master = master,
             onDismiss = { choosingExport = false },
             onConfirm = { selection ->
                 choosingExport = false
@@ -230,108 +378,141 @@ fun CardListScreen(
     }
 
     importPlan?.let { plan ->
-        ImportSelectionDialog(
-            payload = plan.file.toExchange(),
-            master = library.master,
+        ImportPreviewSheet(
+            plan = plan,
             onDismiss = { importPlan = null },
-            onConfirm = { selection ->
-                importSelection = selection
-                // 選んだものだけを、上書きで取り込む（これまでの importSelection と同じ扱い）。下見の後にライブラリが
-                // 変わっていれば、applyImport が下見をやり直す。
-                val summary = repository.applyImport(
-                    plan,
-                    com.cardforge.data.ImportChoices(selectedCards = selection.cardIds, selectedDecks = selection.deckIds)
-                )
+            onConfirm = { choices ->
+                // 下見の後にライブラリが変わっていれば、applyImport が下見をやり直す。
+                val summary = repository.applyImport(plan, choices)
                 importPlan = null
                 // 端末のファイルに書けたのを確かめてから知らせる。取り込みをやめたとき（絵を書けなかった）はその理由を、
                 // 取り込めたときは結果と下見の知らせ（読めなかったカード・付けなかった絵など）を出す。
                 scope.launch {
-                    message = summary.reportWithNotes(repository.awaitSaved(), plan.notes)
+                    val saved = repository.awaitSaved()
+                    if (summary.failure != null || !saved) feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+                    else if (summary.changedLibrary) feedback.both(Sfx.SAVE, Haptic.CONFIRM)
+                    importResult = ImportResult(
+                        text = summary.reportWithNotes(saved, plan.notes),
+                        // 取り込みで何かが変わっていれば、元に戻せる（上書きしたカードも、取り込む前に戻る）。
+                        undoable = summary.changedLibrary && repository.undoMessage != null
+                    )
                 }
             }
         )
     }
 
-    preview?.let { card ->
-        CardPreviewDialog(
-            card = card,
-            master = library.master,
-            onDismiss = { preview = null }
+    importResult?.let { result ->
+        ImportResultDialog(
+            result = result,
+            onUndo = {
+                importResult = null
+                val undone = repository.undo()
+                scope.launch {
+                    snack.showMessage(
+                        if (undone) "取り込みを元に戻しました。" else "ほかの変更をしたあとなので、元に戻せませんでした。"
+                    )
+                }
+            },
+            onDismiss = {
+                importResult = null
+                // 「元に戻す」を出すのは、この結果の窓の1回だけ。
+                if (result.undoable) repository.forgetUndo()
+            }
         )
     }
 
-    message?.let { text ->
-        AlertDialog(
-            onDismissRequest = { message = null },
-            title = { Text("お知らせ") },
-            text = { Text(text) },
-            confirmButton = { TextButton(onClick = { message = null }) { Text("OK") } }
-        )
+    preview?.let { card ->
+        // いまのカード（開いている間に消されたら閉じる）。
+        val current = library.card(card.id)
+        if (current == null) {
+            preview = null
+        } else {
+            AppSheet(
+                onDismiss = { preview = null },
+                bottomAction = { close ->
+                    OutlineButton("閉じる", Modifier.weight(1f)) { close() }
+                    PrimaryButton("編集する", Modifier.weight(1f)) {
+                        preview = null
+                        open(current)
+                    }
+                }
+            ) {
+                CardDetail(current, master)
+            }
+        }
+    }
+
+    problem?.let { (title, text) ->
+        AppDialog(title = title, onDismiss = { problem = null }, dismissLabel = "閉じる") {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+        }
     }
 
     pendingDelete?.let { card ->
+        val lines = library.cardDeletionImpact(card.id)?.lines.orEmpty()
         ConfirmDialog(
             title = "カードを削除",
-            message = "「${card.name}」を削除します。このカードを使っているデッキからも取り除かれます。",
+            // 何が起きるかは、消す側が調べた文をそのまま並べる（data/LibraryImpact.kt）。
+            message = "「${card.name}」を削除します。\n" + lines.joinToString("\n") { "・$it" },
             confirmLabel = "削除",
+            confirmSound = Sfx.DELETE,
             onConfirm = {
-                repository.deleteCard(card.id)
                 pendingDelete = null
+                delete(card)
             },
             onDismiss = { pendingDelete = null }
         )
     }
 }
 
+private const val ImportFailedTitle = "取り込めませんでした"
+
+/**
+ * カードの1行。押すと編集、絵を押すか長押しで内容、右の「その他」から内容・複製・削除。
+ * 種類は絵の枠の色、属性は絵の色で分かるので、種類のタグは置かない（要約の行と重なっていた。lib-05）。
+ */
 @Composable
 private fun CardRow(
     card: CardDef,
     summary: String,
+    categories: List<String>,
+    highlighted: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onPreview: () -> Unit,
     onDuplicate: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .tapOrHold(onClick = onClick, onLongClick = onLongClick),
-        colors = CardDefaults.cardColors(containerColor = Surface1)
-    ) {
-        Row(
-            Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CardArt(
-                imagePath = card.imagePath,
-                kind = card.kind,
-                seed = card.id,
-                modifier = Modifier.size(width = 48.dp, height = 64.dp)
+    val hasTags = card.isToken || card.hasContinuous || (card.kind == CardKind.MONSTER && card.hasEffect) ||
+        categories.isNotEmpty()
+    ListRow(
+        title = card.name.ifBlank { "名前なし" },
+        modifier = modifier,
+        supporting = summary,
+        leading = { CardThumbButton(card, onClick = onPreview) },
+        tags = if (!hasTags) null else {
+            {
+                if (card.isToken) Tag("トークン", color = Gold)
+                // 魔法・罠は効果があるのがふつうなので、「効果」はモンスターにだけ付ける。
+                if (card.kind == CardKind.MONSTER && card.hasEffect) Tag("効果")
+                if (card.hasContinuous) Tag("永続")
+                categories.forEach { Tag("「$it」", color = Gold) }
+            }
+        },
+        trailing = {
+            RowMenu(
+                listOf(
+                    MenuAction("内容を見る", Icons.Rounded.Visibility, onClick = onPreview),
+                    MenuAction("複製する", Icons.Rounded.ContentCopy, onClick = onDuplicate),
+                    MenuAction("削除する", Icons.Rounded.Delete, danger = true, onClick = onDelete)
+                ),
+                description = "「${card.name}」の操作"
             )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(card.name, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Chip(card.kind.label, selected = true, color = kindColor(card.kind))
-                    if (card.hasEffect) Chip("効果")
-                    if (card.hasContinuous) Chip("永続")
-                }
-            }
-            IconButton(onClick = onDuplicate) {
-                Icon(Icons.Default.ContentCopy, contentDescription = "複製")
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "削除",
-                    tint = MaterialTheme.colorScheme.error
-                )
-            }
-        }
-    }
+        },
+        selected = highlighted,
+        onClickLabel = "編集",
+        onLongClick = onPreview,
+        onLongClickLabel = "内容を見る",
+        onClick = onClick
+    )
 }

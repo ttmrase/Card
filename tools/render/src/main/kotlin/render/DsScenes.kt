@@ -116,11 +116,12 @@ object DsScenes {
             run {
                 val repo = freshRepository()
                 sceneAt("ds-dlg-cards", content = { CardListScreen(repo, {}, {}, {}) }) {
-                    tapDesc("削除", 0); advance(300); shot("0-confirm-delete")
-                    tap("キャンセル"); advance(200)
-                    longPress("アララギの守護竜"); advance(300); shot("1-preview")
-                    tap("閉じる"); advance(200)
-                    tapDesc("エクスポート"); advance(300); shot("2-export")
+                    // 削除・書き出しは、行と上のバーの「その他」のメニューの中にある。
+                    tapDesc("の操作", 0); advance(300); tapNow("削除する"); advance(300); shot("0-confirm-delete")
+                    tapNow("キャンセル"); advance(200)
+                    longPress(repo.library.cards.last().name); advance(600); shot("1-preview")
+                    tapNow("閉じる"); advance(600)
+                    tapDesc("取り込み・書き出し"); advance(300); tapNow("ファイルに書き出す"); advance(300); shot("2-export")
                 }
             }
             run {
@@ -189,7 +190,7 @@ object DsScenes {
                 run {
                     val repo = freshRepository()
                     sceneAt("ds-$key-dlg-cards", w, h, fs, content = { CardListScreen(repo, {}, {}, {}) }) {
-                        tapDesc("削除", 0); advance(300); shot("0-confirm")
+                        tapDesc("の操作", 0); advance(300); tapNow("削除する"); advance(300); shot("0-confirm")
                     }
                 }
             }

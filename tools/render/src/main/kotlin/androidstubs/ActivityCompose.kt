@@ -6,16 +6,30 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 
-class Launcher<I> {
-    fun launch(input: I) = Unit
+/**
+ * 「ファイルを選ぶ」「保存先を選ぶ」の呼び出し口。ふだんは何も返さない（選ぶ画面を開いたまま、という扱い）。
+ * 場面が [android.content.FakeFiles] に中身を用意しておくと、その場で「選ばれた」ことにして結果を返す
+ * （取り込み・書き出しの流れを、本物の画面を通して確かめるため）。
+ */
+class Launcher<I>(private val respond: (I) -> Unit = {}) {
+    fun launch(input: I) = respond(input)
 }
 
 @Composable
-@Suppress("UNUSED_PARAMETER")
 fun <I, O> rememberLauncherForActivityResult(
     contract: ResultContract<I, O>,
     onResult: (O) -> Unit
-): Launcher<I> = remember { Launcher() }
+): Launcher<I> {
+    // 結果の受け手は組み直しのたびに新しくなるので、いちばん新しいものを呼ぶ。
+    val latest = androidx.compose.runtime.rememberUpdatedState(onResult)
+    return remember {
+        Launcher {
+            @Suppress("UNCHECKED_CAST")
+            val uri = android.content.FakeFiles.answer(contract) as O?
+            if (uri != null) latest.value(uri)
+        }
+    }
+}
 
 /**
  * 端末の「戻る」の受け手の一覧。場面から [press] を呼ぶと、端末の「戻る」を押したことになる。
