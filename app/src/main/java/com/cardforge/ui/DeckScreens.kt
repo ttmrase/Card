@@ -353,7 +353,7 @@ private fun DeckRow(
  * - 入れられないカードを入れようとしたら、その理由を知らせる（デッキは60枚まで・同名カードは3枚まで。data/DeckCheck.kt）。
  * - 検索・絞り込み・並び順は、カードの一覧と同じ。
  *
- * [onCreateCard] は、カードが1枚も無いときの「カードを作る」。渡さなければそのボタンは出さない。
+ * [onCreateCard] は「新しいカードを作る」（一覧のいちばん下と、カードが1枚も無いとき）。渡さなければ出さない。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -630,7 +630,14 @@ fun DeckEditScreen(
                         .animateItem()
                 )
             }
-            item(key = "#end", contentType = "end") { Spacer(Modifier.height(Space.lg)) }
+            item(key = "#end", contentType = "end") {
+                // 欲しいカードが無かったら、ここから作りに行ける（編集中のデッキは残る。lib-22）。
+                Column(Modifier.padding(horizontal = Space.sm, vertical = Space.sm)) {
+                    if (onCreateCard != null) {
+                        TextAction("新しいカードを作る", icon = Icons.Rounded.Add, onClick = onCreateCard)
+                    }
+                }
+            }
         }
     }
 

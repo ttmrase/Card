@@ -429,7 +429,7 @@ fun CardListScreen(
 
     if (choosingExport) {
         ExchangeSelectionDialog(
-            title = "書き出す内容を選択",
+            title = "書き出す内容を選ぶ",
             confirmLabel = "書き出す",
             cards = library.cards,
             decks = library.decks,
@@ -439,7 +439,8 @@ fun CardListScreen(
                 choosingExport = false
                 exportSelection = selection
                 exportLauncher.launch("cardforge-cards.json")
-            }
+            },
+            autoAdded = { cards, decks -> repository.exportContents(cards, decks).added }
         )
     }
 

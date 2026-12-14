@@ -81,7 +81,9 @@ object LibraryScenes {
         // 属性・種族・カテゴリ: タブ、使っているカードの数、消すと何が起きるか、元に戻す、名前を変える。
         "lib-master" to { masterUsageScene() },
         // カード一覧を絵で並べる（切り替え・押す・長押し・複製・絞り込み）。
-        "lib-cards-grid" to { cardsGrid() }
+        "lib-cards-grid" to { cardsGrid() },
+        // カード一覧: 書き出す内容を選ぶシート → 書き出す。外したカードが自動で入るときの知らせ。
+        "lib-cards-export" to { cardsExport() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -909,6 +911,33 @@ object LibraryScenes {
                 tapDesc("行で並べる"); advance(500)
                 shot("4-rows-again")
                 out.println("CHECK lib-cards-grid-$tag back to rows: ${!repo.settings.cardGrid && exists("魔法カード")}")
+            }
+        }
+    }
+
+    /**
+     * 書き出し（lib-19 / lib-20）。本物の画面から: メニュー → 選ぶシート → 書き出す（保存先は場面が用意する）。
+     * 外したカードが、選んだデッキに入っていれば「自動で入ります」と出て、ファイルにも入ること。
+     */
+    private fun cardsExport() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.acceptCreate = true
+            sceneAt("lib-cards-export-$tag", w, h, fs, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                tapDesc("取り込み・書き出し"); advance(300)
+                tapNow("ファイルに書き出す"); advance(800)
+                shot("0-sheet")
+                out.println("CHECK lib-cards-export-$tag sheet: ${exists("書き出す内容を選ぶ") && exists("カード 20 / 20　デッキ 1 / 1")}")
+                // 一覧のいちばん上のカード（シートの中の行）を外す。スターターデッキに入っているので、自動で入る。
+                val first = repo.library.cards.first().name
+                tapTop(first); advance(300)
+                shot("1-one-unchecked")
+                out.println("CHECK lib-cards-export-$tag unchecked card that a chosen deck needs: ${exists("カード 19 / 20　デッキ 1 / 1") && dumpTexts().any { it.startsWith("ほかに1枚が自動で入ります（「$first」：") }}")
+                tapNow("書き出す"); advance(600)
+                shot("2-written")
+                val written = android.content.FakeFiles.written.singleOrNull()?.decodeToString().orEmpty()
+                out.println("CHECK lib-cards-export-$tag file written with all 20 cards: ${repo.library.cards.all { written.contains("\"" + it.name + "\"") }} told: ${exists("カード20枚とデッキ1個を書き出しました。")}")
             }
         }
     }

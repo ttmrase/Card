@@ -1,6 +1,5 @@
 package com.cardforge.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +11,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.AddedForExport
 import com.cardforge.data.CardImport
 import com.cardforge.data.ConflictChoice
 import com.cardforge.data.DeckImport
@@ -30,8 +30,11 @@ import com.cardforge.ui.theme.*
 data class ExchangeSelection(val cardIds: Set<String>, val deckIds: Set<String>)
 
 /**
- * 書き出すカードとデッキを選ぶダイアログ。
- * デッキを選ぶと、そのデッキが使っているカードも自動で選ばれる。
+ * 書き出すカードとデッキを選ぶシート。最初は全部が選ばれている。
+ * デッキを選ぶと、そのデッキが使っているカードも選ばれる。
+ *
+ * [autoAdded] は、選んだもののほかに自動で入るカード（効果で出すトークンなど）を調べる関数
+ * （`{ cards, decks -> repository.exportContents(cards, decks).added }`）。渡すと、その枚数と理由をボタンの上に出す。
  */
 @Composable
 fun ExchangeSelectionDialog(
@@ -41,7 +44,8 @@ fun ExchangeSelectionDialog(
     decks: List<Deck>,
     master: MasterData,
     onDismiss: () -> Unit,
-    onConfirm: (ExchangeSelection) -> Unit
+    onConfirm: (ExchangeSelection) -> Unit,
+    autoAdded: ((List<CardDef>, List<Deck>) -> List<AddedForExport>)? = null
 ) {
     val selectedCards = remember { mutableStateListOf<String>().apply { addAll(cards.map { it.id }) } }
     val selectedDecks = remember { mutableStateListOf<String>().apply { addAll(decks.map { it.id }) } }
@@ -57,108 +61,106 @@ fun ExchangeSelectionDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(
-                Modifier.heightIn(max = 460.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "カード ${selectedCards.size} / ${cards.size}　" +
-                        "デッキ ${selectedDecks.size} / ${decks.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Gold
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("すべて選ぶ") {
-                        selectedCards.clear(); selectedCards.addAll(cards.map { it.id })
-                        selectedDecks.clear(); selectedDecks.addAll(decks.map { it.id })
-                    }
-                    Chip("すべて外す") {
+    fun toggleCard(card: CardDef) {
+        if (card.id in selectedCards) selectedCards.remove(card.id) else selectedCards.add(card.id)
+    }
+
+    val all = selectedCards.size == cards.size && selectedDecks.size == decks.size
+    // 選んでいなくても一緒に入るカード（効果で出すトークン、選んだデッキのカードなど）。
+    val added = remember(autoAdded, selectedCards.toList(), selectedDecks.toList()) {
+        val chosenCards = cards.filter { it.id in selectedCards }
+        val chosenDecks = decks.filter { it.id in selectedDecks }
+        autoAdded?.invoke(chosenCards, chosenDecks).orEmpty()
+    }
+
+    AppSheet(
+        onDismiss = onDismiss,
+        title = title,
+        dismissOnOutsideTap = false,
+        scrollable = false,
+        contentPadding = PaddingValues(0.dp),
+        bottomAction = { close ->
+            OutlineButton("やめる") { close() }
+            PrimaryButton(
+                confirmLabel,
+                Modifier.weight(1f),
+                enabled = selectedCards.isNotEmpty() || selectedDecks.isNotEmpty()
+            ) { onConfirm(ExchangeSelection(selectedCards.toSet(), selectedDecks.toSet())) }
+        }
+    ) { _ ->
+        LazyColumn(
+            Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.md),
+            verticalArrangement = Arrangement.spacedBy(Space.sm)
+        ) {
+            if (decks.isNotEmpty()) {
+                item(key = "#decks") {
+                    ImportGroupTitle("デッキ", decks.size, "デッキを選ぶと、入っているカードも選ばれます。")
+                }
+                items(decks, key = { "deck-" + it.id }) { deck ->
+                    ImportCheckRow(
+                        title = deck.name.ifBlank { "名前なし" },
+                        supporting = "${deck.size}枚",
+                        checked = deck.id in selectedDecks,
+                        leading = null,
+                        onLabel = "書き出す",
+                        offLabel = "書き出さない",
+                        onToggle = { toggleDeck(deck) }
+                    )
+                }
+            }
+            item(key = "#cards") {
+                ImportGroupTitle("カード", cards.size, "絵を押すと、カードの内容を見られます。") {
+                    TextAction(if (all) "すべて外す" else "すべて選ぶ") {
                         selectedCards.clear()
                         selectedDecks.clear()
-                    }
-                }
-
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (decks.isNotEmpty()) {
-                        item {
-                            Text(
-                                "デッキ",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        items(decks, key = { "deck-" + it.id }) { deck ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { toggleDeck(deck) },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = deck.id in selectedDecks,
-                                    onCheckedChange = { toggleDeck(deck) }
-                                )
-                                Text("${deck.name}（${deck.size}枚）", Modifier.weight(1f))
-                            }
-                        }
-                    }
-
-                    item {
-                        Text(
-                            "カード（長押しで効果を確認）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    items(cards, key = { "card-" + it.id }) { card ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .tapOrHold(
-                                    onClick = {
-                                        if (card.id in selectedCards) selectedCards.remove(card.id)
-                                        else selectedCards.add(card.id)
-                                    },
-                                    onLongClick = { preview = card }
-                                ),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = card.id in selectedCards,
-                                onCheckedChange = {
-                                    if (card.id in selectedCards) selectedCards.remove(card.id)
-                                    else selectedCards.add(card.id)
-                                }
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(card.name)
-                                Text(
-                                    EffectTextRenderer.summary(card, master),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        if (!all) {
+                            selectedCards.addAll(cards.map { it.id })
+                            selectedDecks.addAll(decks.map { it.id })
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onConfirm(
-                        ExchangeSelection(selectedCards.toSet(), selectedDecks.toSet())
-                    )
-                },
-                enabled = selectedCards.isNotEmpty() || selectedDecks.isNotEmpty()
-            ) { Text(confirmLabel) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } }
-    )
+            items(cards, key = { "card-" + it.id }) { card ->
+                ImportCheckRow(
+                    title = card.name.ifBlank { "名前なし" },
+                    supporting = EffectTextRenderer.summary(card, master),
+                    checked = card.id in selectedCards,
+                    leading = { CardThumbButton(card, ThumbSize.S, master) { preview = card } },
+                    onLabel = "書き出す",
+                    offLabel = "書き出さない",
+                    onToggle = { toggleCard(card) }
+                )
+            }
+        }
+
+        // 書き出されるものの数。一覧を送っても見えるよう、ボタンのすぐ上に固定する。
+        HorizontalDivider(thickness = Dimens.hairline, color = OutlineVariant)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.lg, vertical = Space.sm),
+            verticalArrangement = Arrangement.spacedBy(Space.xs)
+        ) {
+            Text(
+                "カード ${selectedCards.size} / ${cards.size}　デッキ ${selectedDecks.size} / ${decks.size}",
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                color = GoldBright
+            )
+            if (added.isNotEmpty()) {
+                // 理由は、書き出す中身を決める側の文（「「石ころ遊び」の効果で出すトークン」など）。
+                val first = added.first()
+                Text(
+                    "ほかに${added.size}枚が自動で入ります（「${first.card.name}」：${first.reason}" +
+                        (if (added.size > 1) " など" else "") + "）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OnSurfaceVariant
+                )
+            }
+        }
+    }
 
     preview?.let { card ->
         CardPreviewDialog(card = card, master = master, onDismiss = { preview = null })
@@ -420,13 +422,16 @@ private fun ImportGroupTitle(
     }
 }
 
-/** 取り込むかどうかをチェックで選ぶ行（新しいカード・新しいデッキ）。行のどこを押しても切り替わる。 */
+/** チェックで選ぶ行（取り込む新しいカード・デッキ、書き出すカード・デッキ）。行のどこを押しても切り替わる。 */
 @Composable
 private fun ImportCheckRow(
     title: String,
     supporting: String,
     checked: Boolean,
     leading: (@Composable () -> Unit)?,
+    /** チェックが入っているとき・いないときの言い方（読み上げ用）。 */
+    onLabel: String = "取り込む",
+    offLabel: String = "取り込まない",
     onToggle: () -> Unit
 ) {
     val tick = rememberTick()
@@ -439,12 +444,12 @@ private fun ImportCheckRow(
             Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(horizontal = Space.md))
         },
         titleMaxLines = 2,
-        onClickLabel = if (checked) "取り込まない" else "取り込む",
+        onClickLabel = if (checked) offLabel else onLabel,
         onClick = {
             tick()
             onToggle()
         },
-        modifier = Modifier.semantics { stateDescription = if (checked) "取り込む" else "取り込まない" }
+        modifier = Modifier.semantics { stateDescription = if (checked) onLabel else offLabel }
     )
 }
 
