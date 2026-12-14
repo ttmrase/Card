@@ -73,7 +73,7 @@ private const val LargeTextScale = 1.1f
  *
  * 札の下（右）に出す補足:
  * - [statLine]（デュエル中の「いまの攻守」「カウンターの数」など、その場の値。改行して複数行にしてよい）
- * - 効果の全文。札の中に入りきらなかったときにだけ出す（入りきっていれば札で読める）。
+ * - 効果の全文。札の上の文だけでは読めないとき（入りきらず切れた・収めるために 13sp 相当より小さくなった）にだけ出す。
  * - フレーバーとカテゴリ。
  *
  * [heroWidth] は主役の札の幅の上限（省くと 280dp）。使える幅がそれより狭ければ、幅いっぱいになる。
@@ -119,8 +119,10 @@ private fun FullCardDetail(
     atk: Int?,
     def: Int?
 ) {
-    // 文が札に入りきらなかったら、全文を外にも出す（札が測り終えると知らせてくる）。
-    var cut by remember(card.id) { mutableStateOf(false) }
+    // 札の上の文だけでは読めないとき（入りきらず切れた・収めるために小さくなりすぎた）は、全文を外にも出す。
+    // 札が測り終えると知らせてくる。カードが差し替わったときも札が知らせ直すので、ここでは持ち直さない
+    // （持ち直すと、次のカードも同じ結果のときに、全文がいったん消えてから出直す）。
+    var cut by remember { mutableStateOf(false) }
     if (wide) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.lg)) {
             FullCard(card, master, Modifier.width(hero), atk = atk, def = def, sheen = true, onTextOverflow = { cut = it })

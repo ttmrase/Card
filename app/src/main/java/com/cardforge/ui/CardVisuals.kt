@@ -19,6 +19,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -44,6 +47,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -52,6 +57,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ===========================================================================
@@ -81,6 +87,10 @@ private val ThumbArtShape = RoundedCornerShape(2.5.dp)
  * [attribute] [race] にモンスターの属性・種族の「名前」を渡すと、絵の色と紋章がそれに合う。
  * カードがそのまま手元にあるなら、名前を自分で引く [CardArt]（card を渡す形）のほうを使う。
  *
+ * [contentScale] は付けたイラストの出し方。省くと枠いっぱいに広げる（縦横比が合わないぶんは切れる）。
+ * [ContentScale.Fit]（または Inside）を渡すと絵を切らずにまるごと出し、余った所は同じ絵をぼかして暗くしたもので埋める。
+ * 1枚をじっくり見せる場所（[FullCard]）はこちらを使う。
+ *
  * [maxImagePx] はイラストを出す大きさの目安（px）。小さく出す場所では小さく渡す（[rememberCardImage]）。
  */
 @Composable
@@ -103,16 +113,67 @@ fun CardArt(
         contentAlignment = Alignment.Center
     ) {
         if (image != null) {
+            // 絵が枠を埋めない出し方のときは、余った所を同じ絵をぼかして暗くしたもので埋める
+            // （平らな色の帯にすると、小さな絵がぽつんと置かれただけに見える）。
+            val whole = contentScale == ContentScale.Fit || contentScale == ContentScale.Inside
+            val soft = if (whole) remember(image) { softCopy(image) } else null
             Image(
                 bitmap = image,
                 contentDescription = null,
                 contentScale = contentScale,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().then(if (soft != null) Modifier.softBackdrop(soft) else Modifier)
             )
         } else {
             SigilArt(kind = kind, seed = seed, modifier = Modifier.fillMaxSize(), attribute = attribute, race = race)
         }
     }
+}
+
+/** ぼかした背景にする、小さく縮めた絵の長い辺（px）。これを引き伸ばして出すと、輪郭の溶けた絵になる。 */
+private const val SOFT_COPY_SIDE = 32
+
+/** ぼかした背景の上に重ねる暗さ。手前の絵（まるごとの絵）が背景に埋もれないようにする。 */
+private val SoftBackdropShade = Color.Black.copy(alpha = 0.5f)
+
+/**
+ * [image] を、長い辺が [SOFT_COPY_SIDE] px になるまで縮めたもの。作れなければ null（背景は種類の色のままになる）。
+ *
+ * ぼかしの効果（RenderEffect）は Android 12 より前には無いので、縮めた絵を引き伸ばすことで代える。
+ * 半分ずつ縮める（1度に縮めると、元の絵の点をとびとびに拾って、ざらついた色になる）。
+ */
+private fun softCopy(image: ImageBitmap): ImageBitmap? = runCatching {
+    val paint = Paint().apply { filterQuality = FilterQuality.Medium }
+    var current = image
+    while (max(current.width, current.height) > SOFT_COPY_SIDE) {
+        val ratio = max(0.5f, SOFT_COPY_SIDE.toFloat() / max(current.width, current.height))
+        val width = max(1, (current.width * ratio).roundToInt())
+        val height = max(1, (current.height * ratio).roundToInt())
+        val next = ImageBitmap(width, height)
+        androidx.compose.ui.graphics.Canvas(next).drawImageRect(
+            current,
+            IntOffset.Zero,
+            IntSize(current.width, current.height),
+            IntOffset.Zero,
+            IntSize(width, height),
+            paint
+        )
+        current = next
+    }
+    current
+}.getOrNull()
+
+/** 枠いっぱいに [soft]（小さく縮めた絵）を引き伸ばして敷き、暗くする。はみ出す分は、外側の枠の切り抜きに任せる。 */
+private fun Modifier.softBackdrop(soft: ImageBitmap): Modifier = drawBehind {
+    val scale = max(size.width / soft.width, size.height / soft.height)
+    val width = (soft.width * scale).roundToInt()
+    val height = (soft.height * scale).roundToInt()
+    drawImage(
+        soft,
+        dstOffset = IntOffset(((size.width - width) / 2f).roundToInt(), ((size.height - height) / 2f).roundToInt()),
+        dstSize = IntSize(width, height),
+        filterQuality = FilterQuality.High
+    )
+    drawRect(SoftBackdropShade)
 }
 
 /**

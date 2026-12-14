@@ -1,10 +1,7 @@
 package com.cardforge.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,8 +23,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +37,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -60,6 +61,7 @@ import com.cardforge.model.CardKind
 import com.cardforge.model.MasterData
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -75,7 +77,7 @@ import kotlin.math.roundToInt
 //   │ 名前            (属) │  名前の帯と属性の印（魔法・罠は種類の印）
 //   │ ★★★★★★★ 7            │  レベル（モンスターだけ）
 //   │ ┌──────────────────┐ │
-//   │ │       絵         │ │  文が短いカードほど、絵が大きくなる
+//   │ │       絵         │ │  文が短いカードほど、絵が大きくなる。付けたイラストは切らずにまるごと出す
 //   │ └──────────────────┘ │
 //   │ 【ドラゴン族／効果】 │
 //   │ ┌──────────────────┐ │
@@ -86,6 +88,7 @@ import kotlin.math.roundToInt
 //
 // 札は「絵」として扱う。中の文字の大きさは札の幅だけで決まり、端末の文字サイズの設定では変わらない
 // （設定に合わせて大きく読ませる文は、札の外に出す。CardDetail がそうしている）。
+// 文が切れたときだけでなく、収めるために読みにくい大きさまで小さくしたときも、外に出すよう知らせる。
 // ===========================================================================
 
 /** [FullCard] を使ってよい幅の下限。これより狭いと文が読めないので、[CardFace] を使う。 */
@@ -100,6 +103,19 @@ private const val TEXT_STEP = 0.5f
 
 /** 伸び縮みする高さ（絵＋文の箱）のうち、絵に必ず残す割合。 */
 private const val ART_MIN_SHARE = 0.46f
+
+/**
+ * イラストを付けたカードで、絵に必ず残す割合。
+ * イラストは切らずにまるごと出すので（縦長の絵は、枠の高さで大きさが決まる）、紋様の絵より高さを多めに取る。
+ * そのぶん文は早めに小さくなったり切れたりするが、そのときは全文を札の外に出すよう知らせている。
+ */
+private const val ART_MIN_SHARE_ILLUSTRATED = 0.58f
+
+/**
+ * 札の上の文だけで読ませてよい文字の大きさの下限（sp）。
+ * 収めるためにこれより小さくしたときは、文が切れたときと同じく、全文を札の外にも出すよう知らせる。
+ */
+private const val READABLE_TEXT_SP = 13f
 
 private val FullCardShape = RoundedCornerShape(10.dp)
 private val FullCardArtCorner = 6.dp
@@ -119,8 +135,10 @@ private val NoMaster = MasterData()
  * - [atk] [def] にデュエル中の実際の値を渡すと、攻守がその値になり、上下を色で示す。
  * - [sheen] を true にすると、レベル [PREMIUM_LEVEL] 以上のカードの上を、ゆっくり光が横切る。
  *   詳細を1枚だけ見せる場面でだけ true にする（一覧や盤面では使わない。絶えず描き直しが走るため）。
- * - [onTextOverflow] には、効果の文が札に入りきらなかったかどうかが渡される（入りきらなければ true）。
- *   全文を札の外にも出すかどうかを決めるのに使う。
+ * - [onTextOverflow] には、効果の文を札の外にも出すべきかどうかが渡される。
+ *   文が札に入りきらず切れたとき、または収めるために 13sp 相当より小さくしたときに true
+ *   （小さくした文は端末の文字サイズの設定でも大きくならないので、札の上だけでは読めない人がいる）。
+ *   カードが別のカードに差し替わったときは、同じ結果でも知らせ直す。
  *
  * 読み上げでは、札全体を1つの要素として、名前・種類・レベル・属性・種族・攻守・効果の文を続けて読む。
  */
@@ -153,6 +171,8 @@ fun FullCard(
         spokenCard(card, attribute, race, atkNow, defNow, effectText)
     }
     val sweep = if (sheen && premium) rememberSheen() else null
+    // イラストを付けたカードは、絵を切らずにまるごと出す。そのぶん絵の枠を高めに取る。
+    val illustrated = !card.imagePath.isNullOrBlank()
 
     BoxWithConstraints(
         modifier
@@ -169,37 +189,58 @@ fun FullCard(
         val measurer = rememberTextMeasurer(cacheSize = 2)
 
         // 決まった高さの部分を引いた残りを、絵と文の箱で分ける。
-        // （レベルの行と攻守の行は、前後のすき間を含めた高さ）
-        val pad = 8f * u
-        val nameBar = 26f * u
-        val stars = if (monster) 16f * u else 0f
-        val typeRow = 15f * u
-        val footer = if (monster) 22f * u else 0f
-        val gaps = (4f + 5f + (if (body.isEmpty()) 0f else 3f)) * u
-        val boxPad = 6f * u
-        val innerWidthPx = with(density) { (maxWidth.value - pad * 2).dp.roundToPx() }
+        // 文を測る幅と高さは、下の並びが実際に使う px と同じ手順で出す（余白や行の高さは、1つずつ px に丸められる）。
+        // まとめて丸めると 1px ずれることがあり、測ったときより1行多く折り返して、最後の行が黙って欠けてしまう。
+        val pad = (8f * u).dp
+        val nameBar = (26f * u).dp
+        val nameGap = (4f * u).dp
+        val starsRow = (13f * u).dp
+        val starsGap = (3f * u).dp
+        val artGap = (5f * u).dp
+        val typeRow = (15f * u).dp
+        val textGap = (3f * u).dp
+        val footerGap = (4f * u).dp
+        val footerRow = (18f * u).dp
+        val boxPad = (6f * u).dp
+        val padPx = with(density) { pad.roundToPx() }
+        val boxPadPx = with(density) { boxPad.roundToPx() }
+        val innerWidthPx = constraints.maxWidth - padPx * 2
         val flexPx = with(density) {
-            (maxHeight.value - pad * 2 - nameBar - stars - typeRow - footer - gaps).dp.roundToPx()
+            constraints.maxHeight - padPx * 2 -
+                nameBar.roundToPx() - nameGap.roundToPx() -
+                (if (monster) starsRow.roundToPx() + starsGap.roundToPx() else 0) -
+                artGap.roundToPx() - typeRow.roundToPx() -
+                (if (body.isEmpty()) 0 else textGap.roundToPx()) -
+                (if (monster) footerGap.roundToPx() + footerRow.roundToPx() else 0)
         }
-        val boxPadPx = with(density) { boxPad.dp.roundToPx() }
-        val fit = remember(body, innerWidthPx, flexPx, styles) {
-            fitBodyText(measurer, body, styles, innerWidthPx - boxPadPx * 2, (flexPx * (1f - ART_MIN_SHARE)).toInt() - boxPadPx * 2)
+        val artShare = if (illustrated) ART_MIN_SHARE_ILLUSTRATED else ART_MIN_SHARE
+        val fit = remember(body, innerWidthPx, flexPx, artShare, styles) {
+            fitBodyText(measurer, body, styles, innerWidthPx - boxPadPx * 2, (flexPx * (1f - artShare)).toInt() - boxPadPx * 2)
         }
+        // 念のため、実際に並べた結果でも確かめる。測ったときは入るはずだったのに行が欠けていたら、切れた扱いにする
+        // （最後の行を薄くし、全文を外に出すよう知らせる。黙って欠けたままにしない）。
+        var clipped by remember(fit) { mutableStateOf(false) }
+        val cut = fit.overflow || clipped
         if (onTextOverflow != null) {
             val report by rememberUpdatedState(onTextOverflow)
-            LaunchedEffect(fit.overflow) { report(fit.overflow) }
+            // 小さくした文の大きさは、札の幅で決まる dp。読める下限は、端末の設定での sp で比べる。
+            val small = fit.style != null && fit.size * u < READABLE_TEXT_SP * density.fontScale
+            val outside = cut || small
+            // カードが差し替わったら、結果が同じでも知らせ直す
+            // （呼ぶ側がカードごとに状態を持ち直していると、同じ結果のままでは伝わらないため）。
+            LaunchedEffect(card.id, outside) { report(outside) }
         }
 
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(pad.dp)
+                .padding(pad)
         ) {
             // ---- 名前の帯 ----
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(nameBar.dp)
+                    .height(nameBar)
                     .background(NameBarColor, FullCardBoxShape)
                     .padding(start = (7f * u).dp, end = (3f * u).dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -214,14 +255,14 @@ fun FullCard(
                     card.kind == CardKind.TRAP -> RoundBadge("罠", TrapBadgeFill, TrapText, (20f * u).dp)
                 }
             }
-            Spacer(Modifier.height((4f * u).dp))
+            Spacer(Modifier.height(nameGap))
 
             // ---- レベル ----
             if (monster) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .height((13f * u).dp)
+                        .height(starsRow)
                         .padding(horizontal = (3f * u).dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -234,7 +275,7 @@ fun FullCard(
                         )
                     }
                 }
-                Spacer(Modifier.height((3f * u).dp))
+                Spacer(Modifier.height(starsGap))
             }
 
             // ---- 絵 ----
@@ -244,9 +285,12 @@ fun FullCard(
                     .weight(1f)
                     .border(1.dp, look.frame.copy(alpha = 0.7f), FullCardArtShape)
             ) {
+                // 付けたイラストは、切らずにまるごと出す（取り込むときに 3:4 に切り抜いた、その範囲がそのまま見える）。
+                // この枠は横長になることが多く、枠いっぱいに広げると絵の上下が大きく切れてしまう。
                 CardArt(
                     imagePath = card.imagePath,
                     kind = card.kind,
+                    contentScale = ContentScale.Fit,
                     seed = card.id,
                     shape = FullCardArtShape,
                     attribute = attribute,
@@ -257,13 +301,13 @@ fun FullCard(
                     TokenMark(side = (30f * u).dp, corner = FullCardArtCorner, modifier = Modifier.align(Alignment.TopStart))
                 }
             }
-            Spacer(Modifier.height((5f * u).dp))
+            Spacer(Modifier.height(artGap))
 
             // ---- 種類の行 ----
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(typeRow.dp)
+                    .height(typeRow)
                     .padding(horizontal = (1f * u).dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -280,27 +324,34 @@ fun FullCard(
 
             // ---- 効果の文 ----
             if (fit.style != null) {
-                Spacer(Modifier.height((3f * u).dp))
+                Spacer(Modifier.height(textGap))
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .height(with(density) { (fit.textHeightPx + boxPadPx * 2).toDp() })
                         .background(TextBoxColor, FullCardBoxShape)
                         .border(1.dp, look.frame.copy(alpha = 0.45f), FullCardBoxShape)
-                        .padding(boxPad.dp)
-                        .then(if (fit.overflow) Modifier.fadeLastLine(fit.lastLineHeightPx) else Modifier)
+                        .padding(boxPad)
+                        .then(if (cut) Modifier.fadeLastLine(fit.lastLineHeightPx) else Modifier)
                 ) {
-                    Text(body, style = fit.style, maxLines = fit.maxLines, overflow = TextOverflow.Clip)
+                    Text(
+                        body,
+                        style = fit.style,
+                        maxLines = fit.maxLines,
+                        overflow = TextOverflow.Clip,
+                        // 入るはずの文（行数で切っていない文）が、箱の高さで欠けていないかを見る。
+                        onTextLayout = { if (!fit.overflow) clipped = it.didOverflowHeight }
+                    )
                 }
             }
 
             // ---- 攻守 ----
             if (monster) {
-                Spacer(Modifier.height((4f * u).dp))
+                Spacer(Modifier.height(footerGap))
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height((18f * u).dp)
+                        .height(footerRow)
                         .padding(horizontal = (3f * u).dp),
                     contentAlignment = Alignment.CenterEnd
                 ) {
@@ -415,18 +466,20 @@ private fun spokenCard(card: CardDef, attribute: String?, race: String?, atk: In
 /**
  * 効果の文の収め方。
  *
- * [style] が null なら文が無い（箱を出さない）。[textHeightPx] は出す文の高さ。
- * [overflow] が true なら入りきらず、[maxLines] 行までで切ってある。
+ * [style] が null なら文が無い（箱を出さない）。[size] は決まった文字の大きさ（基準の幅のときの dp）、
+ * [textHeightPx] は出す文の高さ。[overflow] が true なら入りきらず、[maxLines] 行までで切ってある。
+ * [lastLineHeightPx] は、出す最後の行の高さ（切れたとき、その行を薄くするのに使う）。
  */
 private class BodyFit(
     val style: TextStyle?,
+    val size: Float,
     val textHeightPx: Int,
     val maxLines: Int,
     val overflow: Boolean,
     val lastLineHeightPx: Float
 )
 
-private val NoBody = BodyFit(null, 0, 0, false, 0f)
+private val NoBody = BodyFit(null, 0f, 0, 0, false, 0f)
 
 /**
  * 幅 [widthPx]・高さ [roomPx] までの箱に文を収める。
@@ -447,14 +500,15 @@ private fun fitBodyText(
         val style = styles.body(size)
         val result = measurer.measure(text, style, constraints = Constraints(maxWidth = widthPx))
         if (result.size.height <= roomPx) {
-            return BodyFit(style, result.size.height, Int.MAX_VALUE, false, 0f)
+            val last = result.lineCount - 1
+            return BodyFit(style, size, result.size.height, Int.MAX_VALUE, false, result.getLineBottom(last) - result.getLineTop(last))
         }
         if (size <= TEXT_MIN) {
             var lines = 0
             while (lines < result.lineCount && result.getLineBottom(lines) <= roomPx) lines++
             lines = max(1, lines)
             val bottom = result.getLineBottom(lines - 1)
-            return BodyFit(style, ceil(bottom).toInt(), lines, true, bottom - result.getLineTop(lines - 1))
+            return BodyFit(style, size, ceil(bottom).toInt(), lines, true, bottom - result.getLineTop(lines - 1))
         }
         size -= TEXT_STEP
     }
@@ -528,19 +582,28 @@ private fun ShrinkToFit(
 // 光沢
 // ---------------------------------------------------------------------------
 
-/** 光が札を横切る周期（ミリ秒）。そのうち最初の [SHEEN_SHARE] の間だけ光が見える。 */
-private const val SHEEN_PERIOD = 5200
-private const val SHEEN_SHARE = 0.3f
+/** 光が札を横切るのにかける時間と、次に横切るまで休む時間（ミリ秒）。 */
+private const val SHEEN_SWEEP = 1560
+private const val SHEEN_REST = 3640L
 
+/**
+ * 光の位置（0 = 札の左の外、1 = 右の外へ抜けた）。
+ *
+ * 横切っている間だけ値が動き、休んでいる間は 1 のまま動かない。
+ * 値が動かなければ描き直しも起きないので、詳細を開いたまま読んでいる間、休みの時間（全体の7割）は何も描かない。
+ */
 @Composable
 private fun rememberSheen(): State<Float> {
-    val transition = rememberInfiniteTransition(label = "sheen")
-    return transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(SHEEN_PERIOD, easing = LinearEasing), RepeatMode.Restart),
-        label = "sheen"
-    )
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(progress) {
+        while (true) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(SHEEN_SWEEP, easing = LinearEasing))
+            // 動きを止める設定の端末では上がすぐ終わるが、ここで必ず待つので、空回りはしない。
+            delay(SHEEN_REST)
+        }
+    }
+    return progress.asState()
 }
 
 /**
@@ -548,12 +611,14 @@ private fun rememberSheen(): State<Float> {
  *
  * 帯の塗りは大きさが決まったときに1度だけ作り、動かすのは描く位置だけ
  * （動く値は描くときにだけ読むので、画面の組み直しは起きない）。
+ * 帯だけを自分の層に描くので、横切っている間に描き直されるのもこの帯だけで、札の中身（文字や絵）は描き直されない。
  */
 @Composable
 private fun SheenOverlay(progress: State<Float>) {
     Spacer(
         Modifier
             .fillMaxSize()
+            .graphicsLayer()
             .drawWithCache {
                 // 帯は右上から左下へ傾いている。札の外（左）から入り、外（右）へ抜けるまで動かす。
                 val band = size.width * 0.45f
@@ -569,8 +634,8 @@ private fun SheenOverlay(progress: State<Float>) {
                 val to = size.width + size.height * slant
                 onDrawBehind {
                     val p = progress.value
-                    if (p < SHEEN_SHARE) {
-                        val x = from + (to - from) * (p / SHEEN_SHARE)
+                    if (p < 1f) {
+                        val x = from + (to - from) * p
                         // 塗るのは札の全面（帯の外は透明）。帯の位置だけをずらす。
                         translate(left = x) { drawRect(brush, topLeft = Offset(-x, 0f), size = size) }
                     }

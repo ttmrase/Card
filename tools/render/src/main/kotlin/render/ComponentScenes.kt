@@ -39,8 +39,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -71,6 +74,16 @@ object ComponentScenes {
     private val variants = listOf(
         Variant("400", 400, 860, 1.0f),
         Variant("360fs13", 360, 640, 1.3f)
+    )
+
+    /**
+     * 上の2通りに、決定 11 の2通り（360x640・文字1.0倍、400x860・文字1.3倍）を足した4通り。
+     * カードの絵と、作り直した部品の場面はこちらで撮る（狭くて文字の大きい 360x640・1.3倍で、押すものが
+     * 画面の外へ出ていないかまで見る）。
+     */
+    private val allSizes = variants + listOf(
+        Variant("360", 360, 640, 1.0f),
+        Variant("400fs13", 400, 860, 1.3f)
     )
 
     private val backgrounds: List<Pair<String, Color>> = listOf("ink" to Ink, "s1" to Surface1, "s2" to Surface2)
@@ -1127,44 +1140,59 @@ object ComponentScenes {
         return ArtSamples(library.master, library.cards.sortedBy { it.kind.ordinal })
     }
 
-    /** 見本の絵（写真の代わり）。明るい空と暗い地面のある、にぎやかな絵。印が写真の上でも読めるかを見る。 */
-    private fun fakePhoto(): androidx.compose.ui.graphics.ImageBitmap {
-        val w = 320
-        val h = 320
-        val image = androidx.compose.ui.graphics.ImageBitmap(w, h)
+    /**
+     * 見本の絵（写真の代わり）。明るい空と暗い地面のある、にぎやかな絵。印が写真の上でも読めるかを見る。
+     * アプリで取り込んだイラストと同じ 3:4（縦長）にしてある。
+     * [framed] にすると四辺に縁を描く（絵がまるごと見えているかを、縁が上下左右とも写っているかで確かめる）。
+     */
+    private fun fakePhoto(framed: Boolean = false): androidx.compose.ui.graphics.ImageBitmap {
+        val image = androidx.compose.ui.graphics.ImageBitmap(PhotoW, PhotoH)
         val canvas = androidx.compose.ui.graphics.Canvas(image)
         val paint = androidx.compose.ui.graphics.Paint()
         fun rect(color: Long, l: Float, t: Float, r: Float, b: Float) {
             paint.color = Color(color)
             canvas.drawRect(l, t, r, b, paint)
         }
-        rect(0xFFF6F1D8, 0f, 0f, 320f, 150f)          // 明るい空
-        rect(0xFFFFE27A, 200f, 10f, 300f, 110f)       // 太陽
-        rect(0xFF9FD3F2, 0f, 60f, 140f, 150f)         // 空の青
-        rect(0xFF3D6B3A, 0f, 150f, 320f, 320f)        // 草地
-        rect(0xFF7A3B2E, 110f, 90f, 210f, 250f)       // 建物
-        rect(0xFFEDE7E0, 140f, 130f, 180f, 250f)      // 扉
-        rect(0xFF1E2A1C, 0f, 260f, 320f, 320f)        // 手前の影
+        rect(0xFFF6F1D8, 0f, 0f, 300f, 190f)          // 明るい空
+        rect(0xFFFFE27A, 190f, 30f, 275f, 115f)       // 太陽
+        rect(0xFF9FD3F2, 0f, 80f, 130f, 190f)         // 空の青
+        rect(0xFF3D6B3A, 0f, 190f, 300f, 400f)        // 草地
+        rect(0xFF7A3B2E, 100f, 120f, 200f, 320f)      // 建物
+        rect(0xFFEDE7E0, 130f, 170f, 170f, 320f)      // 扉
+        rect(0xFF1E2A1C, 0f, 335f, 300f, 400f)        // 手前の影
+        if (framed) {
+            val f = 10f
+            rect(PhotoFrame, 0f, 0f, 300f, f)
+            rect(PhotoFrame, 0f, 400f - f, 300f, 400f)
+            rect(PhotoFrame, 0f, 0f, f, 400f)
+            rect(PhotoFrame, 300f - f, 0f, 300f, 400f)
+        }
         return image
     }
+
+    private const val PhotoW = 300
+    private const val PhotoH = 400
+
+    /** 縁の色。画面のほかの所では使っていない色（撮った絵から縁を探すため）。 */
+    private const val PhotoFrame = 0xFFFF2E93
 
     /**
      * [path] を「読み込み済みのイラスト」として置いておく。
      * ハーネスでは画像ファイルを読めない（BitmapFactory が空）ので、置き場に直接入れて、
      * イラスト付きのカードの見た目を確かめられるようにする。アプリのコードは変えない。
      */
-    private fun seedImage(path: String) {
+    private fun seedImage(path: String, photo: androidx.compose.ui.graphics.ImageBitmap = fakePhoto()) {
         val cache = Class.forName("com.cardforge.ui.CardImageCache")
         val instance = cache.getField("INSTANCE").get(null)
         val entries = cache.getDeclaredField("entries").apply { isAccessible = true }.get(instance)
         val entry = Class.forName("com.cardforge.ui.CardImageCache\$Entry").declaredConstructors.first().apply { isAccessible = true }
-        val photo = fakePhoto()
         @Suppress("UNCHECKED_CAST")
         val map = entries as MutableMap<String, Any>
-        for (size in listOf(160, 320, 640)) map["$size|$path"] = entry.newInstance(photo, 0L, 320L * 320 * 4)
+        for (size in listOf(160, 320, 640)) map["$size|$path"] = entry.newInstance(photo, 0L, PhotoW.toLong() * PhotoH * 4)
     }
 
     private const val PhotoPath = "/harness/photo.png"
+    private const val FramedPhotoPath = "/harness/photo-framed.png"
 
     @Composable
     private fun Faces(cards: List<CardDef>, widthDp: Int, gap: Int = 6) {
@@ -1369,6 +1397,110 @@ object ComponentScenes {
             "sheet" -> CardDetailSheet(card, master, onDismiss = onClose)
         }
     }
+
+    // ------------------------------------------------------------------ 1枚の札（FullCard）の確かめ
+
+    /** いまの画面の画素（ARGB）。同じ絵かどうかを比べたり、色を探したりするのに使う。 */
+    private fun Scene.pixels(): androidx.compose.ui.graphics.PixelMap = ui().captureToImage().toPixelMap()
+
+    /** [color] に近い色の画素を囲む四角（左・上・右・下、px）。無ければ null。 */
+    private fun androidx.compose.ui.graphics.PixelMap.boundsOf(color: Long, tolerance: Int = 30): IntArray? {
+        val r = (color shr 16 and 0xFF).toInt()
+        val g = (color shr 8 and 0xFF).toInt()
+        val b = (color and 0xFF).toInt()
+        var left = Int.MAX_VALUE; var top = Int.MAX_VALUE; var right = -1; var bottom = -1
+        for (y in 0 until height) for (x in 0 until width) {
+            val p = buffer[bufferOffset + y * stride + x]
+            if (kotlin.math.abs((p shr 16 and 0xFF) - r) <= tolerance &&
+                kotlin.math.abs((p shr 8 and 0xFF) - g) <= tolerance &&
+                kotlin.math.abs((p and 0xFF) - b) <= tolerance
+            ) {
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+            }
+        }
+        return if (right < 0) null else intArrayOf(left, top, right + 1, bottom + 1)
+    }
+
+    /** 「外に出す=はい／いいえ」と出ている、いまの知らせ。 */
+    private fun Scene.toldOutside(): Boolean = when {
+        exists("外に出す=はい") -> true
+        exists("外に出す=いいえ") -> false
+        else -> error("知らせの表示が見つからない")
+    }
+
+    /**
+     * FullCard を1枚、幅 [widthDp] で出し、効果の文を外にも出すべきかの知らせを下に書く。
+     * 呼ぶ側の状態はカードごとに持ち直す（札が知らせ直さなければ「いいえ」のままになる形）。
+     */
+    @Composable
+    private fun ToldHost(card: CardDef, master: MasterData, widthDp: Int, sheen: Boolean = false, onDraw: () -> Unit = {}) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Ink)
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            var outside by remember(card.id) { mutableStateOf(false) }
+            // 層の中に置いた描画の回数を数える。中身（札）が描き直されたときにだけ増える。
+            Box(
+                Modifier
+                    .graphicsLayer()
+                    .drawWithContent { onDraw(); drawContent() }
+            ) {
+                FullCard(card, master, Modifier.width(widthDp.dp), sheen = sheen, onTextOverflow = { outside = it })
+            }
+            Text(if (outside) "外に出す=はい" else "外に出す=いいえ", style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
+        }
+    }
+
+    /**
+     * 行の欠けを確かめる文（初期データのカードの効果の文）と、密度・札の幅（dp）の組み合わせ。
+     * 余白を「まとめて丸めた幅」と「1つずつ丸めた幅」が 1px ずれる組み合わせを選んである
+     * （密度 2.0 では幅 244dp、2.625 と 3.0 では詳細の札の幅 280dp）。3.5・4.0 でも同じずれが起きるが、
+     * 1文字ずつ撮るので時間がかかる。丸め方を直したときは、ここに足して確かめる。
+     */
+    private val LineCheckCards = listOf("アララギの守護竜", "嘆きの巫子", "残響の巨神")
+    private val LineCheckSizes = listOf(2f to 244, 2.625f to 280, 3f to 280)
+    private const val LineCheckToEnd = false
+
+    /** 文だけを自由に変えられるカード（効果なし。文はフレーバーとして札に載る）。 */
+    private fun textCard(a: ArtSamples, text: String) = CardDef(
+        id = "full-text", name = "文の見本", kind = CardKind.MONSTER, level = 4,
+        attributeId = a.attribute.getValue("地"), raceId = a.race.getValue("戦士族"), atk = 1600, def = 1800, flavor = text
+    )
+
+    /**
+     * [text] を1文字ずつ伸ばしながら札に載せ、どの文字も「描かれる」か「外に出すよう知らされる」かのどちらかであることを確かめる。
+     * 1文字足しても絵が変わらず、知らせも無ければ、その文字（その行）は黙って欠けている。
+     * 欠けた文（そこまでの文）の一覧を返す（[limit] 個で打ち切る）。
+     *
+     * 知らせが来たら、そこで終える（文は長くなる一方なので、その先はずっと知らせが来たままで、確かめるものが無い）。
+     * [toEnd] を true にすると、終わりまで続ける（時間がかかるので、丸め方を調べ直すときだけ使う）。
+     */
+    private fun Scene.silentDrops(text: String, setText: (String) -> Unit, limit: Int = 3, toEnd: Boolean = false): List<String> {
+        val dropped = mutableListOf<String>()
+        var before: IntArray? = null
+        for (end in 1..text.length) {
+            setText(text.substring(0, end))
+            // 2コマ: 文を測り直して描くコマと、札の知らせが下の表示に届くコマ。
+            advance(32)
+            val told = toldOutside()
+            if (told && !toEnd) break
+            val now = pixels().buffer
+            val same = before != null && now.contentEquals(before)
+            if (same && !told && !text[end - 1].isWhitespace()) {
+                dropped += text.substring(0, end)
+                if (dropped.size >= limit) break
+            }
+            before = now
+        }
+        return dropped
+    }
+
 
     fun all(): Map<String, () -> Unit> = linkedMapOf(
         "components-buttons" to {
@@ -1715,7 +1847,7 @@ object ComponentScenes {
         "card-art-hand" to {
             val samples = artSamples()
             seedImage(PhotoPath)
-            for (v in variants) {
+            for (v in allSizes) {
                 var page by mutableIntStateOf(0)
                 sceneAt("card-art-hand-${v.key}", v.w, v.h, v.fs, content = { ArtHandHost(page, samples) }) {
                     shot("1-hand")
@@ -1731,7 +1863,7 @@ object ComponentScenes {
             val a = artSamples()
             seedImage(PhotoPath)
             val samples = fullCardSamples(a)
-            for (v in variants) {
+            for (v in allSizes) {
                 var index by mutableIntStateOf(0)
                 var wide by mutableStateOf(false)
                 var sheen by mutableStateOf(false)
@@ -1763,12 +1895,148 @@ object ComponentScenes {
                 }
             }
         },
+        // 1枚の札（FullCard）の約束ごとを数字で確かめる（見本を撮るだけでは、崩れが戻っても気付けない）。
+        "card-art-full-checks" to {
+            val a = artSamples()
+            seedImage(PhotoPath)
+            seedImage(FramedPhotoPath, fakePhoto(framed = true))
+            val master = a.master
+            val long = a.card("残響の巨神")
+            val dragon = a.card("アララギの守護竜")
+
+            // ---- カードを差し替えても、全文が出たままになる（どちらも文が入りきらないカード）。
+            run {
+                var card by mutableStateOf(long)
+                var direct by mutableStateOf(false)
+                sceneAt("card-art-full-checks-swap", content = {
+                    if (direct) ToldHost(card, master, 280)
+                    else Column(Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                        CardDetail(card, master)
+                    }
+                }) {
+                    check(exists("効果の全文")) { "文が入りきらないカードなのに、全文が出ていない" }
+                    shot("1-first")
+                    card = long.copy(id = "swap-b", name = "残響の巨神・改"); advance(200)
+                    shot("2-swapped")
+                    check(exists("効果の全文")) { "別の（同じく入りきらない）カードに差し替えたら、全文が消えた" }
+                    // 文が短く、札の上で読めるカードに替えれば、全文は引っ込む。
+                    card = a.card("岩石の門番"); advance(200)
+                    shot("3-short")
+                    check(!exists("効果の全文")) { "札の上で読めるカードなのに、全文が出たまま" }
+                    // 呼ぶ側がカードごとに状態を持ち直す形でも、差し替えのたびに知らせが届く。
+                    direct = true; card = long; advance(200)
+                    check(toldOutside()) { "入りきらないカードで知らせが来ない" }
+                    card = long.copy(id = "swap-c", name = "残響の巨神・真"); advance(200)
+                    check(toldOutside()) { "差し替えたあと、知らせが来ない（札がカードごとに知らせ直していない）" }
+                    shot("4-direct-swapped")
+                }
+            }
+
+            // ---- 収めるために小さくしすぎた文（13dp 未満）も、外に出すよう知らせる。切れていなくても。
+            run {
+                var card by mutableStateOf(a.card("警告の妖精"))
+                sceneAt("card-art-full-checks-small", 360, 640, content = { ToldHost(card, master, 272) }) {
+                    shot("1-shrunk")
+                    check(toldOutside()) { "小さくして収めた文（警告の妖精・幅272dp）で、外に出す知らせが来ない" }
+                    card = a.card("岩石の門番"); advance(200)
+                    shot("2-readable")
+                    check(!toldOutside()) { "じゅうぶん読める大きさの文（岩石の門番）まで、外に出すよう知らせている" }
+                }
+                // CardDetail では、その知らせで「効果の全文」が札の下に出る。
+                sceneAt("card-art-full-checks-small-detail", 360, 640, content = {
+                    Column(Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                        CardDetail(a.card("警告の妖精"), master, heroWidth = 272.dp)
+                    }
+                }) {
+                    shot("1")
+                    check(exists("効果の全文")) { "小さくして収めた文なのに、札の下に全文が出ない" }
+                }
+            }
+
+            // ---- 付けたイラスト（3:4）は、切らずにまるごと見える。
+            run {
+                val framed = dragon.copy(id = "full-framed", name = "縁のある絵", imagePath = FramedPhotoPath)
+                val cards = listOf(
+                    "effect" to framed,
+                    "long" to long.copy(id = "full-framed-long", imagePath = FramedPhotoPath),
+                    "vanilla" to CardDef(
+                        id = "full-framed-vanilla", name = "絵だけのカード", kind = CardKind.MONSTER, level = 3,
+                        attributeId = a.attribute.getValue("風"), raceId = a.race.getValue("獣族"), atk = 1400, def = 900,
+                        imagePath = FramedPhotoPath
+                    ),
+                    "spell" to CardDef(id = "full-framed-spell", name = "絵のある魔法", kind = CardKind.SPELL, imagePath = FramedPhotoPath)
+                )
+                for (v in allSizes) {
+                    var index by mutableIntStateOf(0)
+                    sceneAt("card-art-full-checks-photo-${v.key}", v.w, v.h, v.fs, content = {
+                        ToldHost(cards[index].second, master, 272)
+                    }) {
+                        cards.forEachIndexed { i, (key, _) ->
+                            index = i; advance(200)
+                            shot("${i + 1}-$key")
+                            val box = pixels().boundsOf(PhotoFrame)
+                            check(box != null) { "$key: 絵の縁が見つからない" }
+                            val w = box!![2] - box[0]
+                            val h = box[3] - box[1]
+                            check(kotlin.math.abs(w.toFloat() / h - PhotoW.toFloat() / PhotoH) < 0.03f) {
+                                "$key: 絵がまるごと見えていない（縁の見えている範囲 ${w}x${h}px。3:4 のはず）"
+                            }
+                            // まるごと見せても、絵が小さくなりすぎない（札の高さの 3 割は絵に使う）。
+                            val cardH = 272f / CARD_ASPECT * density
+                            check(h >= cardH * 0.3f) { "$key: 絵が小さすぎる（高さ ${h}px / 札 ${cardH.toInt()}px）" }
+                        }
+                    }
+                }
+            }
+
+            // ---- 光沢: 横切り終えてから次に横切るまでの間は、何も描き直さない。
+            run {
+                var draws = 0
+                sceneAt("card-art-full-checks-sheen", 300, 460, content = {
+                    ToldHost(long, master, 280, sheen = true, onDraw = { draws++ })
+                }) {
+                    val start = draws
+                    advance(800)
+                    shot("1-sweeping")
+                    check(draws > start) { "光が横切っている間に、描き直しが起きていない（光沢が動いていない）" }
+                    advance(1000)          // 1.8 秒: 横切り終えている
+                    val rested = draws
+                    advance(3000)          // 4.8 秒: まだ休んでいる
+                    check(draws == rested) { "光が見えていない間にも、札を ${draws - rested} 回描き直している" }
+                    advance(1000)          // 5.8 秒: 次の横切りが始まっている
+                    shot("2-next-sweep")
+                    check(draws > rested) { "休んだあと、次の光が横切らない" }
+                }
+            }
+        },
+        // 効果の文の最後の行が、黙って欠けないこと。1文字ずつ伸ばして撮り比べるので、2分ほどかかる。
+        // FullCard の寸法や、文を測る手順を変えたときに回す。
+        "card-art-full-lines" to {
+            val a = artSamples()
+            val master = a.master
+            // 余白を px に丸めるときの端数は、画面の細かさ（密度）と札の幅で変わる。
+            // 「まとめて丸めた幅」と「実際に並ぶ幅」が 1px ずれる組み合わせを通す。
+            val texts = LineCheckCards.map { EffectTextRenderer.render(a.card(it), master) }
+            for ((density, widthDp) in LineCheckSizes) {
+                var shown by mutableStateOf("")
+                sceneAt("card-art-full-lines-d$density", 300, 440, density = density, content = {
+                    ToldHost(textCard(a, shown), master, widthDp)
+                }) {
+                    val dropped = texts.flatMap { silentDrops(it, { t -> shown = t }, toEnd = LineCheckToEnd) }
+                    shot(if (dropped.isEmpty()) "last" else "dropped")
+                    check(dropped.isEmpty()) {
+                        "密度 $density・幅 ${widthDp}dp で、文の終わりが黙って欠けた（${dropped.size} 件）。例:「${dropped.first().takeLast(24)}」"
+                    }
+                    println("card-art-full-lines: 密度 $density・幅 ${widthDp}dp 欠け 0")
+                }
+            }
+        },
         // カードの詳細（CardDetail）。ダイアログとシート。
         "card-art-detail" to {
             val a = artSamples()
             seedImage(PhotoPath)
             val cards = fullCardSamples(a).toMap() + ("dragon" to a.card("アララギの守護竜"))
-            for (v in variants) {
+            for (v in allSizes) {
                 var open by mutableStateOf<String?>(null)
                 sceneAt(
                     "card-art-detail-${v.key}", v.w, v.h, v.fs,
