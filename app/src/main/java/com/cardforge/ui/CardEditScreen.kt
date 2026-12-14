@@ -207,20 +207,21 @@ fun CardEditScreen(
 
     // 新しく作ったカードを初めて保存できたときに、できあがった札を一瞬見せる（その札。null なら出していない）。
     var finishedCard by remember { mutableStateOf<CardDef?>(null) }
-    // 保存を始めたら、もう一度は始めない（書き終わりを待つ間に「保存」を続けて押しても、二重に閉じないように）。
+    // 新しいカードの最初の保存で、書き終わりを待っている間と、できあがった札を見せている間。
+    // この間は、もう一度の保存も「戻る」の問いも始めない（続けて押しても、二重に保存・二重に閉じないように）。
     var committing by remember { mutableStateOf(false) }
 
     /** できあがりの一瞬を終えて、画面を閉じる（時間が来たとき・どこかを押したとき・「戻る」のどれで呼ばれても1回だけ）。 */
     fun closeFinished() {
         val done = finishedCard ?: return
         finishedCard = null
+        committing = false
         finish(done)
     }
 
     /** 確かめを通ったカードを保存して閉じる。 */
     fun commit() {
         if (committing) return
-        committing = true
         // 保存する形（前後の空白を除いた名前）。保存前の確かめ（checkBeforeSave）も同じ形を見ている。
         val saved = card.asSaved()
         repository.upsertCard(saved)
@@ -240,12 +241,14 @@ fun CardEditScreen(
         }
         // 新しく作ったカードの最初の保存だけは、書けたのを確かめてから、できあがった札を一瞬見せて戻る
         // （書けなかったのに「できました」とは言わない。そのときは一覧の帯に任せて、すぐ戻る）。
+        committing = true
         scope.launch {
             if (repository.awaitSaved()) {
                 feedback.both(Sfx.SAVE, Haptic.CONFIRM)
                 finishedCard = saved
             } else {
                 feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+                committing = false
                 finish(saved)
             }
         }
@@ -290,7 +293,7 @@ fun CardEditScreen(
         when {
             // できあがりの一瞬の間の「戻る」は、先へ進むだけ。
             finishedCard != null -> closeFinished()
-            // 保存を始めたあと（書き終わりを待っている数ミリ秒）は、保存の側が閉じる。
+            // 新しいカードの書き終わりを待っている数ミリ秒は、保存の側が閉じる。
             committing -> Unit
             unsaved -> confirmingLeave = true
             else -> finish(original)
