@@ -1,0 +1,445 @@
+package com.cardforge.ui
+
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Rect
+import com.cardforge.game.BoardSignalKind
+import com.cardforge.game.CardInstance
+import com.cardforge.game.FlipCause
+import com.cardforge.game.GameState
+import com.cardforge.game.NegatedAction
+import com.cardforge.game.PlayerState
+import com.cardforge.game.StatusKind
+import com.cardforge.game.StatusLine
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.model.ZoneType
+import com.cardforge.model.newId
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 演出の順番待ち（[DuelFx]）の決まり：いつ次の演出を始めるか、演出の番が来るまで盤面に何を見せておくか、
+ * 攻撃の構えがいつ解けるか。画面は出さず、コマの時計を手で 16ms ずつ進めて確かめる。
+ */
+class DuelFxQueueTest {
+
+    private fun state() = GameState(listOf(PlayerState(0, "A"), PlayerState(1, "B")))
+
+    private fun card(name: String, kind: CardKind = CardKind.MONSTER) =
+        CardInstance(newId(), CardDef(id = newId(), name = name, kind = kind, atk = 1000, def = 1000))
+
+    private fun rect(x: Float, y: Float) = Rect(x, y, x + 72f, y + 100f)
+
+    /** 演出を回す道具。[frames] コマ進め、コマごとに [each]（時刻 ms）を呼ぶ。 */
+    private class Run(val state: GameState, val fx: DuelFx) {
+        val starts = ArrayList<Pair<BoardSignalKind, Long>>()
+        var now = 0L
+
+        fun startOf(kind: BoardSignalKind, index: Int = 0): Long =
+            starts.filter { it.first == kind }.getOrNull(index)?.second ?: error("no start of $kind #$index in $starts")
+    }
+
+    private fun play(
+        state: GameState,
+        fx: DuelFx = DuelFx(state),
+        frames: Int = 200,
+        each: (Run) -> Unit = {}
+    ): Run = runBlocking {
+        val run = Run(state, fx)
+        val clock = BroadcastFrameClock()
+        val job = launch(clock) { fx.run(onStart = { run.starts += it.kind to run.now }) }
+        repeat(frames) {
+            repeat(8) { yield() }
+            run.now += 16
+            clock.sendFrame(run.now * 1_000_000)
+            repeat(8) { yield() }
+            Snapshot.sendApplyNotifications()
+            each(run)
+        }
+        job.cancel()
+        run
+    }
+
+    // -- 次の演出までの間 ------------------------------------------------------
+
+    @Test
+    fun `the results of a battle start together with the hit`() {
+        val s = state()
+        val a = card("a")
+        val b = card("b")
+        s.signal(BoardSignalKind.STRIKE, "x", playerIndex = 0)
+        s.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 500, lifeBefore = 8000)
+        s.signal(BoardSignalKind.DESTROYED, "a", card = a, playerIndex = 1)
+        s.signal(BoardSignalKind.DESTROYED, "b", card = b, playerIndex = 0)
+        val run = play(s)
+        val strike = run.startOf(BoardSignalKind.STRIKE)
+        val damage = run.startOf(BoardSignalKind.DAMAGE)
+        val first = run.startOf(BoardSignalKind.DESTROYED, 0)
+        val second = run.startOf(BoardSignalKind.DESTROYED, 1)
+        assertTrue("damage ${damage - strike} ms after the hit", damage - strike in 60..200)
+        // ふつうのダメージのあとの間（320ms）ではなく、当たりのまとまりとして、すぐに砕ける。
+        assertTrue("destruction ${first - damage} ms after the damage", first - damage in 16..120)
+        assertTrue("the second destruction ${second - first} ms after the first", second - first in 32..160)
+    }
+
+    @Test
+    fun `damage that is not part of a battle keeps its own gap`() {
+        val s = state()
+        s.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 500, lifeBefore = 8000)
+        s.signal(BoardSignalKind.DESTROYED, "a", card = card("a"), playerIndex = 1)
+        val run = play(s)
+        val gap = run.startOf(BoardSignalKind.DESTROYED) - run.startOf(BoardSignalKind.DAMAGE)
+        assertTrue("was $gap ms", gap >= DuelFx.gapOf(BoardSignalKind.DAMAGE))
+    }
+
+    @Test
+    fun `the same event on several cards is staggered instead of queued one by one`() {
+        val s = state()
+        val fx = DuelFx(s)
+        repeat(3) { i ->
+            val c = card("c$i")
+            fx.place(c, rect(100f * i, 300f), faceUp = true, rotated = false)
+            s.signal(BoardSignalKind.SENT_TO_GRAVEYARD, "c$i", card = c, playerIndex = 0)
+        }
+        val run = play(s, fx)
+        val t = (0..2).map { run.startOf(BoardSignalKind.SENT_TO_GRAVEYARD, it) }
+        assertTrue("starts $t", t[1] - t[0] in 32..140 && t[2] - t[1] in 32..140)
+        assertTrue(t[1] - t[0] < DuelFx.gapOf(BoardSignalKind.SENT_TO_GRAVEYARD))
+    }
+
+    @Test
+    fun `an effect with nowhere to show does not hold the queue`() {
+        // デッキの中のカードを対象に取った：照準を出す場所が無い。次の演出を待たせない。
+        val hidden = state()
+        hidden.signal(BoardSignalKind.TARGETED, "デッキのカード", card = card("deck"), playerIndex = 0)
+        hidden.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 100, lifeBefore = 8000)
+        val quick = play(hidden)
+        val short = quick.startOf(BoardSignalKind.DAMAGE) - quick.startOf(BoardSignalKind.TARGETED)
+        assertTrue("was $short ms", short <= 100)
+
+        // 場にあるカードなら、照準を見せる間を置く。
+        val shown = state()
+        val fx = DuelFx(shown)
+        val target = card("field")
+        fx.place(target, rect(0f, 300f), faceUp = true, rotated = false)
+        shown.signal(BoardSignalKind.TARGETED, "x", card = target, playerIndex = 0)
+        shown.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 100, lifeBefore = 8000)
+        val slow = play(shown, fx)
+        val long = slow.startOf(BoardSignalKind.DAMAGE) - slow.startOf(BoardSignalKind.TARGETED)
+        assertTrue("was $long ms", long >= DuelFx.gapOf(BoardSignalKind.TARGETED))
+    }
+
+    @Test
+    fun `signals queued together wait for the board layout only once`() {
+        val s = state()
+        // 3つまでなら、溜まったときの「間を詰める」は働かない（間は決めたとおり）。
+        repeat(3) { s.signal(BoardSignalKind.RECOVER, "A", playerIndex = 0, amount = 100, lifeBefore = 1000) }
+        val run = play(s, frames = 120)
+        val t = (0..2).map { run.startOf(BoardSignalKind.RECOVER, it) }
+        val gap = DuelFx.gapOf(BoardSignalKind.RECOVER)
+        // 2つ目からは、並べ直しを待つ2コマ（32ms）を挟まない。延びるのは、コマの刻みの分（2コマ未満）だけ。
+        for (i in 1..2) assertTrue("starts $t", t[i] - t[i - 1] in gap..(gap + 31))
+    }
+
+    // -- 演出の番が来るまで、盤面に見せておくもの ------------------------------
+
+    @Test
+    fun `arriving cards stay hidden until their effect lands`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val summoned = card("s")
+        val added = card("h")
+        fx.anchor(Anchor.hand(0), Rect(0f, 700f, 400f, 800f))
+        fx.place(summoned, rect(100f, 400f), faceUp = true, rotated = false)
+        fx.place(added, rect(200f, 700f), faceUp = true, rotated = false)
+        s.signal(BoardSignalKind.SUMMONED, "s", card = summoned, playerIndex = 0)
+        s.signal(
+            BoardSignalKind.ADDED_TO_HAND, "カード（デッキから）", card = added, playerIndex = 0,
+            from = ZoneType.DECK, to = ZoneType.HAND
+        )
+        assertTrue(fx.isHidden(summoned) && fx.isHidden(added))
+        var landedAt = -1L
+        var startedAt = -1L
+        val run = play(s, fx) { r ->
+            val p = fx.playing.firstOrNull { it.signal.kind == BoardSignalKind.ADDED_TO_HAND }
+            if (p != null && startedAt < 0) startedAt = r.now
+            if (startedAt >= 0 && landedAt < 0 && !fx.isHidden(added)) landedAt = r.now
+        }
+        assertTrue(run.starts.size == 2 && startedAt >= 0 && landedAt > startedAt)
+        // 着くのは演出の終わり近く（[DuelFx.HAND_LAND]）。それまでは手札に出さない。
+        val flight = landedAt - startedAt
+        val length = DuelFx.durationOf(BoardSignalKind.ADDED_TO_HAND)
+        assertTrue("shown after $flight ms of $length", flight >= length * 0.7 && flight <= length + 48)
+        assertFalse(fx.isHidden(summoned))
+    }
+
+    @Test
+    fun `cards drawn together land one after another`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val cards = List(3) { card("d$it") }
+        fx.anchor(Anchor.hand(0), Rect(0f, 700f, 400f, 800f))
+        fx.anchor(Anchor.deck(0), Rect(300f, 620f, 344f, 664f))
+        cards.forEachIndexed { i, c -> fx.place(c, rect(40f + 80f * i, 700f), faceUp = true, rotated = false) }
+        s.signal(BoardSignalKind.DRAW, "A", playerIndex = 0, amount = 3, cards = cards)
+        val shownAt = LongArray(3) { -1 }
+        play(s, fx) { r ->
+            cards.forEachIndexed { i, c -> if (shownAt[i] < 0 && !fx.isHidden(c)) shownAt[i] = r.now }
+        }
+        assertTrue("shown at ${shownAt.toList()}", shownAt[0] > 0 && shownAt[0] < shownAt[1] && shownAt[1] < shownAt[2])
+    }
+
+    @Test
+    fun `a flipped card keeps its old look on the board until the flip plays`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val c = card("flip")
+        // 相手の裏側守備モンスター（見ている人には裏）。
+        fx.place(c, rect(100f, 200f), faceUp = false, rotated = true, set = true)
+        assertNull("nothing is pending yet", fx.heldLook(c))
+        // 表になり、合図が積まれ、盤面は表の見た目で置き直される。
+        s.signal(BoardSignalKind.FLIPPED, "「flip」", card = c, playerIndex = 1, flip = FlipCause.FLIP_SUMMON)
+        fx.place(c, rect(100f, 200f), faceUp = true, rotated = false)
+        val before = fx.heldLook(c)
+        assertNotNull(before)
+        assertTrue("the board still shows the back, sideways", !before!!.faceUp && before.rotated && before.set)
+        var flip: FxPlay? = null
+        play(s, fx) { if (flip == null) flip = fx.playing.firstOrNull { it.signal.kind == BoardSignalKind.FLIPPED } }
+        assertNull("after the flip the board shows the real look", fx.heldLook(c))
+        val p = flip ?: error("the flip did not play")
+        assertTrue("from the back", p.from?.faceUp == false && p.from?.set == true)
+        assertTrue("to the face", p.after?.faceUp == true && p.after?.set == false)
+    }
+
+    @Test
+    fun `the ghost of a card flipped by an attack and then destroyed turns face-up when the flip plays`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val c = card("victim")
+        fx.place(c, rect(100f, 200f), faceUp = false, rotated = true, set = true)
+        // エンジンは、表にして、当てて、破壊するまでを1度に済ませる。盤面の枠は、表の見た目を1度も置かない。
+        s.signal(BoardSignalKind.FLIPPED, "「victim」", card = c, playerIndex = 1, flip = FlipCause.ATTACKED)
+        s.signal(BoardSignalKind.DESTROYED, "「victim」", card = c, playerIndex = 1)
+        assertEquals(listOf(false), fx.ghosts().map { it.second.faceUp })
+        var afterFlip: Boolean? = null
+        var shards: FxPlay? = null
+        play(s, fx) {
+            val flipping = fx.playing.any { it.signal.kind == BoardSignalKind.FLIPPED }
+            if (flipping && afterFlip == null) afterFlip = fx.ghosts().firstOrNull()?.second?.faceUp
+            if (shards == null) shards = fx.playing.firstOrNull { it.signal.kind == BoardSignalKind.DESTROYED }
+        }
+        assertEquals("the ghost is face-up once the flip has started", true, afterFlip)
+        assertTrue("it is destroyed face-up, where it was", shards?.from?.faceUp == true && shards?.from?.rotated == true)
+    }
+
+    @Test
+    fun `a spell that already left stays on its slot while its activation plays`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val trap = card("trap", CardKind.TRAP)
+        // 伏せてあった罠。発動して、処理を終え、合図を出さずに墓地へ行った（もうどの枠にも無い）。
+        fx.place(trap, rect(100f, 100f), faceUp = false, rotated = false, set = true)
+        s.signal(BoardSignalKind.ACTIVATED, "「trap」", card = trap, playerIndex = 1)
+        val ghost = fx.ghosts().singleOrNull()
+        assertTrue("shown face-up where it was", ghost?.first === trap && ghost.second.faceUp && !ghost.second.set)
+        play(s, fx)
+        assertTrue("gone with its effect", fx.ghosts().isEmpty())
+    }
+
+    @Test
+    fun `a face is drawn only for cards the viewer may know`() {
+        fun reveal(viewer: Int?, hiddenFrom: Set<Int>): Boolean {
+            val s = state()
+            val fx = DuelFx(s)
+            fx.viewer = viewer
+            val c = card("searched")
+            s.signal(
+                BoardSignalKind.ADDED_TO_HAND, "カード（デッキから）", card = c, playerIndex = 1,
+                from = ZoneType.DECK, to = ZoneType.HAND, cardHiddenFrom = hiddenFrom
+            )
+            var first: FxPlay? = null
+            play(s, fx, frames = 30) { if (first == null) first = fx.playing.firstOrNull() }
+            return first?.reveal ?: error("did not play")
+        }
+        // 相手（1）がデッキから加えたカード：自分（0）には裏、相手自身には表、2人で見る画面（null）には裏。
+        assertFalse(reveal(viewer = 0, hiddenFrom = setOf(0)))
+        assertTrue(reveal(viewer = 1, hiddenFrom = setOf(0)))
+        assertFalse(reveal(viewer = null, hiddenFrom = setOf(0)))
+        // 墓地から回収したカード（相手も見ていた）：誰にでも表。
+        assertTrue(reveal(viewer = 0, hiddenFrom = emptySet()))
+        assertTrue(reveal(viewer = null, hiddenFrom = emptySet()))
+    }
+
+    // -- 攻撃の構え ------------------------------------------------------------
+
+    private class Battle(val state: GameState, val fx: DuelFx, val attacker: CardInstance, val target: CardInstance)
+
+    private fun declared(): Battle {
+        val s = state()
+        val fx = DuelFx(s)
+        val attacker = card("attacker")
+        val target = card("target")
+        fx.place(attacker, rect(100f, 500f), faceUp = true, rotated = false)
+        fx.place(target, rect(100f, 200f), faceUp = true, rotated = false)
+        s.signal(BoardSignalKind.ATTACK, "「attacker」", card = attacker, playerIndex = 0, target = target)
+        return Battle(s, fx, attacker, target)
+    }
+
+    @Test
+    fun `the attacker waits in front of its target while the engine holds the attack`() {
+        val b = declared()
+        b.fx.engineHolds = { true }
+        var reached = 0f
+        play(b.state, b.fx, frames = 120) { reached = b.fx.stance?.let { -it.shift().y } ?: reached }
+        val stance = b.fx.stance
+        assertNotNull("still engaged after 1.9 s", stance)
+        assertEquals(StanceEnd.NONE, stance!!.mode)
+        assertTrue("the board card is hidden while the stance shows it", b.fx.isHidden(b.attacker))
+        // 相手の手前まで（枠の高さ1つ分より先へ）進んで止まっている。相手には重ならない。
+        assertTrue("moved $reached px toward the target", reached > 100f && reached < 300f - 100f)
+        assertTrue("a waiting stance does not block prompts or the cpu", b.fx.settled && b.fx.caughtUp)
+    }
+
+    @Test
+    fun `an attack that ends without a strike lets the attacker return`() {
+        val b = declared()
+        // 決着の合図も問い合わせも無いまま、エンジンの処理が終わっている（攻撃は中断された）。
+        b.fx.engineHolds = { false }
+        var engagedFor = 0L
+        play(b.state, b.fx, frames = 120) { r -> if (b.fx.stance != null) engagedFor = r.now }
+        assertNull(b.fx.stance)
+        assertFalse(b.fx.isHidden(b.attacker))
+        assertTrue("released after $engagedFor ms", engagedFor in 400..1300)
+    }
+
+    @Test
+    fun `a strike ends the stance with a hit and a negated attack pushes it back`() {
+        val hit = declared()
+        hit.fx.engineHolds = { true }
+        hit.state.signal(BoardSignalKind.STRIKE, "x", card = hit.attacker, playerIndex = 0, target = hit.target)
+        val modes = LinkedHashSet<StanceEnd>()
+        var pushed = false
+        play(hit.state, hit.fx, frames = 120) {
+            hit.fx.stance?.let { modes += it.mode }
+            if (hit.fx.recoilOf(hit.target).y < 0f) pushed = true
+        }
+        assertEquals(listOf(StanceEnd.NONE, StanceEnd.HIT), modes.toList())
+        assertNull("back on its slot", hit.fx.stance)
+        assertTrue("the target was pushed away from the attacker", pushed)
+
+        val negated = declared()
+        negated.fx.engineHolds = { true }
+        negated.state.signal(
+            BoardSignalKind.NEGATED, "「attacker」の攻撃", card = negated.attacker, playerIndex = 0,
+            target = negated.target, negated = NegatedAction.ATTACK
+        )
+        val seen = LinkedHashSet<StanceEnd>()
+        val run = play(negated.state, negated.fx, frames = 120) { negated.fx.stance?.let { seen += it.mode } }
+        assertEquals(listOf(StanceEnd.NONE, StanceEnd.REPEL), seen.toList())
+        assertNull(negated.fx.stance)
+        assertTrue("no strike was played", run.starts.none { it.first == BoardSignalKind.STRIKE })
+    }
+
+    @Test
+    fun `an attacker destroyed in the battle is shattered where it is seen`() {
+        val b = declared()
+        b.fx.engineHolds = { true }
+        b.state.signal(BoardSignalKind.STRIKE, "x", card = b.attacker, playerIndex = 0, target = b.target)
+        b.state.signal(BoardSignalKind.DESTROYED, "「attacker」", card = b.attacker, playerIndex = 0)
+        var shards: FxPlay? = null
+        var doubled = false
+        play(b.state, b.fx, frames = 120) {
+            // 構えがカードを描いている間は、元の枠に残像を出さない（2枚に見えない）。
+            if (b.fx.stance != null && b.fx.ghosts().isNotEmpty()) doubled = true
+            if (shards == null) shards = b.fx.playing.firstOrNull { it.signal.kind == BoardSignalKind.DESTROYED }
+        }
+        assertFalse("the attacker was shown twice", doubled)
+        val from = shards?.from ?: error("the destruction did not play")
+        // 戻りきる前に砕ける：元の枠（y=500）より相手寄り。構えは、そこで終わる。
+        assertTrue("shattered at y=${from.rect.top}", from.rect.top < 500f)
+        assertNull(b.fx.stance)
+    }
+
+    // -- 区切り・早送り・印 ----------------------------------------------------
+
+    @Test
+    fun `input waits until the turn banner starts to leave`() = runBlocking {
+        val s = state()
+        val fx = DuelFx(s)
+        s.signal(BoardSignalKind.TURN_START, "A", playerIndex = 0, amount = 1)
+        val signal = s.signals.removeAt(0)
+        val banner = FxPlay(signal, 1000, null, null, null)
+        fx.playing += banner
+        banner.progress.snapTo(DuelFx.SETTLE_AT)
+        assertFalse("the banner still covers the board", fx.settled)
+        banner.progress.snapTo(DuelFx.BANNER_SETTLE_AT)
+        assertTrue(fx.settled)
+    }
+
+    @Test
+    fun `hurrying shortens what is still queued and ends by itself`() {
+        fun total(hurry: Boolean): Long {
+            val s = state()
+            val fx = DuelFx(s)
+            repeat(5) { s.signal(BoardSignalKind.RECOVER, "A", playerIndex = 0, amount = 100, lifeBefore = 1000) }
+            var done = -1L
+            play(s, fx, frames = 400) { r ->
+                if (hurry && r.now == 160L) fx.hurry()
+                if (done < 0 && r.starts.size == 5 && fx.idle) done = r.now
+            }
+            assertTrue("the queue drained", done > 0)
+            assertFalse("the hurry ended with the queue", fx.hurried)
+            return done
+        }
+        val normal = total(hurry = false)
+        val fast = total(hurry = true)
+        assertTrue("normal $normal ms, hurried $fast ms", fast < normal * 0.6)
+    }
+
+    @Test
+    fun `hurrying an idle board does nothing`() {
+        val fx = DuelFx(state())
+        fx.hurry()
+        assertFalse(fx.hurried)
+    }
+
+    @Test
+    fun `a bigger monster lands with a deeper sound unless the card is hidden`() {
+        fun summon(level: Int, hiddenFrom: Set<Int> = emptySet()): Float {
+            val c = CardInstance(newId(), CardDef(id = newId(), name = "m", kind = CardKind.MONSTER, level = level))
+            val s = state()
+            s.signal(BoardSignalKind.SUMMONED, "x", card = c, playerIndex = 1, cardHiddenFrom = hiddenFrom)
+            return startSoundOf(s.signals.first(), viewer = 0)!!.rate
+        }
+        assertEquals(1f, summon(4), 0f)
+        assertTrue(summon(6) < 1f && summon(8) < summon(6))
+        // 裏側で特殊召喚されたカード：レベルが音の高さから分かってはいけない。
+        assertEquals(1f, summon(8, hiddenFrom = setOf(0)), 0f)
+    }
+
+    @Test
+    fun `status lines become slot marks and stat changes do not`() {
+        assertNull(slotStatusOf(emptyList()))
+        assertNull("a stat change is shown by the number's colour", slotStatusOf(listOf(StatusLine(StatusKind.STAT, "攻撃力 +500"))))
+        val marks = slotStatusOf(
+            listOf(
+                StatusLine(StatusKind.PROTECTION, "戦闘では破壊されない"),
+                StatusLine(StatusKind.ATTACK_LOCK, "攻撃できない"),
+                StatusLine(StatusKind.STAT, "攻撃力 +500"),
+                StatusLine(StatusKind.RESTRICTION, "このカードの表示形式は変更できない"),
+                StatusLine(StatusKind.GRANTED_EFFECT, "①：1枚ドローする。")
+            )
+        )!!
+        assertEquals(listOf("戦闘では破壊されない"), marks.protections)
+        assertEquals("攻撃できない", marks.attackLock)
+        assertEquals(2, marks.others.size)
+    }
+}
