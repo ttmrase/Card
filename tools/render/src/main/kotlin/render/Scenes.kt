@@ -150,9 +150,10 @@ object Scenes {
                 s.players[1].life -= 1400
                 s.signal(BoardSignalKind.ATTACK, "「アララギの守護竜」", card = dragon, playerIndex = 0, target = alma)
                 // 当たった瞬間（エンジンは攻撃が当たると STRIKE を出す。当たる音と振動はこの合図に付く）。
+                // エンジンと同じ順：当たった瞬間 → ダメージ → 破壊。
                 s.signal(BoardSignalKind.STRIKE, "「アララギの守護竜」→「機械騎士アルマ」", card = dragon, playerIndex = 0, target = alma, amount = 1400)
-                s.signal(BoardSignalKind.DESTROYED, "「機械騎士アルマ」", card = alma, playerIndex = 1)
                 s.signal(BoardSignalKind.DAMAGE, "CPU", playerIndex = 1, amount = 1400, lifeBefore = 8000)
+                s.signal(BoardSignalKind.DESTROYED, "「機械騎士アルマ」", card = alma, playerIndex = 1)
                 for (t in listOf(60, 140, 130, 120, 170, 180, 200, 300)) { advance(t.toLong()); shot() }
                 strip(scale = 0.36f, cropTopDp = 60, cropHeightDp = 560)
             }

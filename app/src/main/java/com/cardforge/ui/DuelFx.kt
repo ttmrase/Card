@@ -1,47 +1,33 @@
 package com.cardforge.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.GenericShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.cardforge.game.BattleOutcome
 import com.cardforge.game.BoardSignal
 import com.cardforge.game.BoardSignalKind
 import com.cardforge.game.CardInstance
 import com.cardforge.game.GameState
+import com.cardforge.game.NegatedAction
+import com.cardforge.game.isPublic
+import com.cardforge.game.mayKnow
 import com.cardforge.model.CardKind
 import com.cardforge.model.ZoneType
-import com.cardforge.ui.theme.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -50,21 +36,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 // ===========================================================================
-// デュエルの演出
+// デュエルの演出：合図の待ち行列と、盤面が演出に合わせて読む状態
 //
 // エンジンは盤面をすぐ書き換え、合図（[BoardSignal]）を積む。ここではその合図を
 // 1つずつ取り出して、盤面の正しい場所に演出を重ねる。盤面の変化に演出が
 // 追いつくまでは、
 //   ・場を離れたカードは、元の場所に「残像」として描き続け、
-//   ・召喚されたカードは、召喚の演出が始まるまで隠しておく。
-// こうすると、攻撃が当たる前に相手のモンスターが消える、といったことが起きない。
+//   ・場や手札に来たカード（召喚・セット・ドロー・手札に加える）は、その演出が着くまで隠し、
+//   ・表になったカードは、反転の演出の番が来るまで裏のまま見せる。
+// こうすると、攻撃が当たる前に相手のモンスターが消える、裏のまま砕ける、といったことが起きない。
+//
+// 絵は DuelFxEffects.kt、共通の部品は DuelFxParts.kt にある。
 // ===========================================================================
 
 /** 盤面に置かれたカードの位置（ウィンドウ座標）と、そのときの見た目。 */
@@ -74,7 +63,9 @@ data class Spot(
     val rotated: Boolean,
     /** そのとき盤面に出ていた攻守。演出の写しにも同じ値を載せる。 */
     val atk: Int? = null,
-    val def: Int? = null
+    val def: Int? = null,
+    /** 裏向きに置かれているか。持ち主には表が見えるが（[faceUp]）、伏せカードの見た目で描く。 */
+    val set: Boolean = false
 )
 
 /** 名前の付いた場所。LP の欄やデッキの数字など、カード以外の目印。 */
@@ -98,16 +89,180 @@ class FxPlay(
     /** 向かう先。攻撃なら攻撃された側、ダメージなら LP の欄など。 */
     val to: Rect?,
     /** 攻撃されたモンスターの見た目（直接攻撃なら null）。 */
-    val targetSpot: Spot?
+    val targetSpot: Spot?,
+    /** 演出のあとの見た目（反転・その場で裏にする、で変わる）。 */
+    val after: Spot? = null,
+    /** カードが来る元（手札にあった場所、デッキ・墓地・除外の札）。 */
+    val source: Rect? = null,
+    /** ドローで、1枚ずつの着く場所（引いた順）。 */
+    val stops: List<Rect> = emptyList(),
+    /** 見ている人に、このカードの表を見せてよいか（決定14）。だめなら裏だけを描く。 */
+    val reveal: Boolean = false,
+    /** 同じ側の欄で先に出ている数字の数。数字どうしが重ならないよう、その分ずらす。 */
+    val lane: Int = 0,
+    /** 無効にしたカードの場所（[BoardSignalKind.NEGATED]）。 */
+    val byRect: Rect? = null,
+    /** 攻撃が当たったとき、当てられたカードを押し戻す向きと量（px）。 */
+    val pushX: Float = 0f,
+    val pushY: Float = 0f
 ) {
     val progress = Animatable(0f)
+}
+
+/** 攻撃の構えが、どう終わるか。 */
+enum class StanceEnd {
+    /** まだ決着していない（相手の応答を待っている、など）。 */
+    NONE,
+
+    /** 当てて、元の枠へ戻る。 */
+    HIT,
+
+    /** 当てたが、はじき返された（相手の方が強い・守備で受けられた・相殺）。 */
+    BOUNCE,
+
+    /** 攻撃を無効にされて、押し戻された。 */
+    REPEL,
+
+    /** 攻撃が途中で終わり、そのまま戻る。 */
+    RELEASE
+}
+
+/**
+ * 攻撃を宣言したモンスターの「構え」。
+ *
+ * 宣言（ATTACK）で相手の手前まで飛び込み、決着（STRIKE か NEGATED）が付くまでそこに留まる。
+ * 相手が罠で応答するかを聞かれている間も、裏側の相手が表になる間も、攻撃の途中だと見て分かる。
+ * 演出の層がこのカードを描き、盤面の枠の方は隠す（[DuelFx.isHidden]）。
+ */
+@Stable
+class Stance internal constructor(
+    val card: CardInstance,
+    val target: CardInstance?,
+    home: Spot,
+    aim: Rect,
+    /** 直接攻撃か。 */
+    val direct: Boolean,
+    /** 攻撃の相手が横向き（守備表示）か。 */
+    internal var aimRotated: Boolean = false
+) {
+    /** 元の枠（演出の座標系）。盤面が並べ直されたら入れ直す。 */
+    var home: Spot by mutableStateOf(home)
+        internal set
+
+    /** 攻撃の相手のいる所（直接攻撃なら相手の LP の欄）。 */
+    var aim: Rect by mutableStateOf(aim)
+        internal set
+
+    /** 飛び込みの進み。0 が元の枠、1 が構えの位置。 */
+    val reach = Animatable(0f)
+
+    /** 決着の動きの進み。 */
+    val end = Animatable(0f)
+
+    var mode: StanceEnd by mutableStateOf(StanceEnd.NONE)
+        internal set
+
+    /** 攻撃の相手が実際に占める四角（直接攻撃なら LP の欄）。照準はこれに合わせる。 */
+    var aimBounds: Rect by mutableStateOf(aim)
+        private set
+
+    /** 元の枠から相手までの道のりのうち、構えで進む割合と、当てる瞬間にさらに踏み込む割合。 */
+    private var ready = 0f
+    private var jab = 0f
+
+    init {
+        measure()
+    }
+
+    internal fun measure() {
+        aimBounds = if (direct) aim else cardBounds(aim, aimRotated)
+        val a = home.rect.center
+        val t = aim.center
+        val dx = t.x - a.x
+        val dy = t.y - a.y
+        val dist = sqrt(dx * dx + dy * dy)
+        if (dist < 1f) {
+            ready = 0f
+            jab = 0f
+            return
+        }
+        if (direct) {
+            // 直接攻撃は、相手の欄までは飛び込まない（欄の数字を覆ってしまう）。半ばで構え、当たりは光で届ける。
+            ready = 0.4f
+            jab = 0.06f
+        } else {
+            // 相手のカードの縁の少し手前で止まる。当てる瞬間に、相手の縁へ3割ほど食い込む。
+            val mine = reachWithin(home.bounds(), dx, dy)
+            val theirs = reachWithin(aimBounds, dx, dy)
+            val gap = home.rect.height * 0.05f
+            ready = ((dist - mine - theirs - gap) / dist).coerceIn(0.12f, 0.9f)
+            jab = ((gap + theirs * 0.6f) / dist).coerceIn(0.02f, 0.4f)
+        }
+    }
+
+    /** 飛び込みの曲線：少し引いて溜めてから、一気に出る。 */
+    private fun lunge(x: Float): Float =
+        if (x < 0.28f) -0.1f * easeOut(x / 0.28f)
+        else ((x - 0.28f) / 0.72f).let { -0.1f + 1.1f * it * it }
+
+    /** 道のりのうち、いま進んでいる割合。 */
+    private fun along(): Float {
+        val base = ready * lunge(reach.value)
+        val e = end.value
+        return when (mode) {
+            StanceEnd.NONE -> base
+            StanceEnd.HIT -> when {
+                e < 0.12f -> lerp(base, ready + jab, easeOut(e / 0.12f))
+                // 当たった所で一瞬止める（手応え）。
+                e < 0.3f -> ready + jab
+                else -> (ready + jab) * (1f - easeInOut(seg(e, 0.3f, 1f)))
+            }
+
+            StanceEnd.BOUNCE -> when {
+                e < 0.1f -> lerp(base, ready + jab * 0.5f, easeOut(e / 0.1f))
+                else -> {
+                    // はじかれて、元の枠を少し行き過ぎてから戻る。
+                    val back = easeOut(seg(e, 0.1f, 0.6f))
+                    (ready + jab * 0.5f) * (1f - back) - 0.07f * sin(back * PI.toFloat())
+                }
+            }
+
+            // 無効の印が押されるまではその場で止まり、それから押し戻される。
+            StanceEnd.REPEL -> base * (1f - easeInOut(seg(e, 0.5f, 1f)))
+            StanceEnd.RELEASE -> base * (1f - easeInOut(e))
+        }
+    }
+
+    /** いまの位置のずれ（px）。描画の段階で読む。 */
+    fun shift(): Offset {
+        val a = home.rect.center
+        val t = aim.center
+        val k = along()
+        var x = (t.x - a.x) * k
+        // 無効にされたときは、押し戻される前に身震いする。
+        if (mode == StanceEnd.REPEL) {
+            val e = end.value
+            if (e < 0.5f) x += sin(e * PI.toFloat() * 14f) * (1f - e * 2f) * home.rect.width * 0.07f
+        }
+        return Offset(x, (t.y - a.y) * k)
+    }
+
+    /** いまの浮き上がり（0〜1）。拡大と影に使う。 */
+    fun lift(): Float = when (mode) {
+        StanceEnd.NONE -> min(1f, reach.value * 3f)
+        StanceEnd.REPEL -> 1f - seg(end.value, 0.7f, 1f)
+        else -> 1f - seg(end.value, 0.55f, 1f)
+    }
+
+    /** いま見えている場所での見た目。構えの途中で場を離れるとき、そこから演出を始めるのに使う。 */
+    internal fun currentSpot(): Spot = home.copy(rect = home.rect.translate(shift()))
 }
 
 /**
  * 演出の状態。盤面の位置の記録と、合図の再生を受け持つ。
  *
  * 位置の記録は毎回の配置で更新されるので、Compose の状態にはせず普通の変数に持つ。
- * 再生中の演出と、合図の待ち行列だけが画面の再描画を起こす。
+ * 再生中の演出と、合図の待ち行列、攻撃の構えだけが画面の再描画を起こす。
  */
 @Stable
 class DuelFx(private val state: GameState) {
@@ -116,22 +271,54 @@ class DuelFx(private val state: GameState) {
     private val anchors = HashMap<String, Rect>()
 
     /**
-     * 場を離れる演出を待っているカードの、離れる前の位置。
-     * 手札に戻ったカードなどは新しい場所でも位置が記録されるので、
-     * 演出の番が来るまでは元の位置を別に取っておく。
+     * 演出を待っているカードの、盤面が変わる前の位置と見た目。
+     * 場を離れた・表になった・手札から場に出たカードは、新しい場所や見た目でも位置が記録されるので、
+     * 演出の番が来るまでは、前のものを別に取っておく（残像・反転の前の見た目・飛んで来る元に使う）。
      */
-    private val departed = HashMap<String, Spot>()
+    private val held = HashMap<String, Spot>()
 
     /** 演出を重ねる層の、ウィンドウ上の左上。 */
     var origin: Offset = Offset.Zero
 
+    /** 演出を重ねる層の幅（px）。札や数字を、画面の外へはみ出させないのに使う。まだ分からなければ 0。 */
+    var layerWidth: Float = 0f
+
     val playing: SnapshotStateList<FxPlay> = mutableStateListOf()
+
+    /** 攻撃の構え。攻撃の宣言から決着まで。無ければ null。 */
+    var stance: Stance? by mutableStateOf(null)
+        private set
+    private var stanceJob: Job? = null
+
+    /**
+     * 画面を見ている人（決定14）。この人が知ってはいけないカードは、演出でも裏だけを描く。
+     * null は「どちらのプレイヤーにも見せてよいものだけ」。[DuelFxLayer] が入れる。
+     */
+    var viewer: Int? = null
+
+    /**
+     * エンジンが、いまの攻撃の続きを抱えているか（相手の応答を待っている、人の操作の処理がまだ続いている）。
+     * 画面が差し替える。構えたまま決着の合図が来ないとき、これが偽なら「攻撃は途中で終わった」と見て構えを解く。
+     */
+    var engineHolds: () -> Boolean = { false }
 
     /**
      * 演出の速さ（設定の「演出の速さ」の倍率）。1 が標準で、大きいほど演出も間も短い。
      * 次に始まる演出から効く。再生中のものは、始めたときの速さのまま終える。
      */
     var speed: Float = 1f
+
+    /**
+     * 早送り中か（盤面の何も無い所を押した）。溜まっている演出が済むまで、演出と間を [HURRY] 倍に速める。
+     * 済んだら自分で戻る。
+     */
+    var hurried: Boolean by mutableStateOf(false)
+        private set
+
+    /** 溜まっている演出を早送りする。何も再生していなければ何もしない。 */
+    fun hurry() {
+        if (!idle) hurried = true
+    }
 
     /** 端末側のアニメーションの倍率。[run] を始めるときに、外側の文脈から受け取る。 */
     private var systemMotion: MotionDurationScale? = null
@@ -141,13 +328,14 @@ class DuelFx(private val state: GameState) {
      * 入っていても演出は消さず（何が起きたかを伝える手段なので）、いちばん速くして、画面は揺らさない。
      * デュエルの途中で設定を変えても、次の演出から効く。
      */
-    private val reducedMotion: Boolean get() = systemMotion?.scaleFactor == 0f
+    val reducedMotion: Boolean get() = systemMotion?.scaleFactor == 0f
 
     /** 実際に使う速さ。 */
-    private val pace: Float
+    val pace: Float
         get() {
             val asked = if (speed.isFinite()) speed.coerceIn(0.25f, 8f) else 1f
-            return if (reducedMotion) max(asked, REDUCED_MOTION_SPEED) else asked
+            val base = if (reducedMotion) max(asked, REDUCED_MOTION_SPEED) else asked
+            return if (hurried) base * HURRY else base
         }
 
     fun place(
@@ -156,25 +344,92 @@ class DuelFx(private val state: GameState) {
         faceUp: Boolean,
         rotated: Boolean,
         atk: Int? = null,
-        def: Int? = null
+        def: Int? = null,
+        set: Boolean = false
     ) {
-        val spot = Spot(rect, faceUp, rotated, atk, def)
+        val spot = Spot(rect, faceUp, rotated, atk, def, set)
         val old = spots[card.uid]
-        if (old != null && old != spot && card.uid !in departed && isLeavingPending(card)) {
-            departed[card.uid] = old
+        if (old != null && old != spot && card.uid !in held && isPending(card)) {
+            held[card.uid] = old
         }
         spots[card.uid] = spot
+        // 盤面が並べ直されたら（2人対戦で上下が入れ替わった、など）、攻撃の構えの位置も合わせ直す。
+        val s = stance
+        if (s != null && old?.rect != rect && (s.card === card || s.target === card)) reanchor(s)
     }
 
-    private fun isLeavingPending(card: CardInstance): Boolean =
-        state.signals.any { it.kind.isLeaving && it.card === card }
+    /** そのカードの出来事が、まだ演出を待っているか。 */
+    private fun isPending(card: CardInstance): Boolean {
+        val queue = state.signals
+        for (i in queue.indices) if (queue[i].card === card) return true
+        return false
+    }
 
-    /** 場を離れる演出に使う位置。離れる前の位置が取ってあればそちら。 */
-    private fun departureOf(card: CardInstance): Spot? =
-        (departed[card.uid] ?: spots[card.uid])?.let(::localSpot)
+    /** そのカードの、まだ演出を待っている合図の数。 */
+    private fun pendingCount(card: CardInstance): Int {
+        val queue = state.signals
+        var n = 0
+        for (i in queue.indices) if (queue[i].card === card) n++
+        return n
+    }
+
+    private fun isLeavingPending(card: CardInstance): Boolean {
+        val queue = state.signals
+        for (i in queue.indices) {
+            val s = queue[i]
+            if (s.kind.isLeaving && s.card === card) return true
+        }
+        return false
+    }
+
+    /**
+     * プレイヤーがいま見ているはずの、そのカードの場所と見た目。
+     * 場を離れる演出を待っているなら、離れる前の場所（残像を描いている所）。その場で見た目が変わるのを待っているなら、
+     * 前の見た目。手札から場へ動いただけなら、いまの場所。
+     */
+    private fun seenSpot(card: CardInstance): Spot? {
+        val now = spots[card.uid]
+        val before = held[card.uid]
+        val spot = when {
+            before == null -> now
+            now == null -> before
+            isLeavingPending(card) -> before
+            before.rect == now.rect -> before
+            else -> now
+        }
+        return spot?.let(::localSpot)
+    }
+
+    /** そのカードが、いま場か手札にあるか（盤面のどこかの枠・手札が描いているか）。 */
+    private fun isPlaced(card: CardInstance): Boolean {
+        for (p in state.players) {
+            if (p.monsterZones.any { it === card } || p.spellTrapZones.any { it === card } || p.hand.any { it === card }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /** そのカードが場や手札に着く演出（召喚・セット・手札に加える・手札に戻る）を、まだ待っているか。 */
+    private fun isArrivalPending(card: CardInstance): Boolean {
+        val queue = state.signals
+        for (i in queue.indices) {
+            val s = queue[i]
+            if (s.card !== card) continue
+            when (s.kind) {
+                BoardSignalKind.SUMMONED, BoardSignalKind.ADDED_TO_HAND -> return true
+                BoardSignalKind.SET -> if (s.from != s.to) return true
+                BoardSignalKind.RETURNED -> if (s.to == ZoneType.HAND) return true
+                else -> Unit
+            }
+        }
+        return false
+    }
 
     fun anchor(name: String, rect: Rect) {
         anchors[name] = rect
+        val s = stance
+        if (s != null && s.direct) reanchor(s)
     }
 
     private fun local(rect: Rect): Rect = rect.translate(-origin)
@@ -196,15 +451,17 @@ class DuelFx(private val state: GameState) {
     /**
      * 盤面が見えていて、演出がひと区切りついたか。問い合わせのダイアログや操作はこれを待って出す。
      * 最後まで待つと間延びするので、それぞれ山場を越えたところで区切りとする。
-     * ターンの始まりの帯だけは、盤面を覆うので終わるまで待つ。
+     * ターンの始まりの帯は、盤面を覆うので、帯が去り始めるまで待つ（[BANNER_SETTLE_AT]）。
      *
      * 遊び方に覆われている間は区切りにしない。問い合わせの窓は別の窓なので、出すと遊び方の上に重なり、
      * 盤面を見ないまま答えることになる（端末の「戻る」で遊び方を閉じたつもりが「いいえ」になる）。
      * 問い合わせは、遊び方を閉じたところで出る。
+     *
+     * 攻撃の構え（[stance]）は区切りを妨げない。相手の応答を聞くのは、構えたままの間。
      */
     val settled: Boolean
         get() = !covered && state.signals.isEmpty() && playing.all {
-            it.signal.kind != BoardSignalKind.TURN_START && it.progress.value >= SETTLE_AT
+            it.progress.value >= (if (it.signal.kind == BoardSignalKind.TURN_START) BANNER_SETTLE_AT else SETTLE_AT)
         }
 
     /**
@@ -217,20 +474,122 @@ class DuelFx(private val state: GameState) {
     val caughtUp: Boolean
         get() = state.signals.isEmpty() && playing.all { it.progress.value >= AI_RESUME_AT }
 
-    /** 召喚や攻撃の演出が自分でカードを描くあいだ、盤面の方は隠す。 */
-    fun isHidden(card: CardInstance): Boolean =
-        state.signals.any { it.kind == BoardSignalKind.SUMMONED && it.card === card } ||
-            playing.any {
-                (it.signal.kind == BoardSignalKind.SUMMONED || it.signal.kind == BoardSignalKind.ATTACK) &&
-                    it.signal.card === card
+    /**
+     * 演出が自分でカードを描くあいだ、盤面（枠・手札）の方は隠す。
+     * 召喚・セット・手札に来たカードは、演出の番が来て、着くまで。攻撃の構えの間も。
+     * 進み具合を読むので、描画の段階（graphicsLayer の中）から呼ぶこと。
+     */
+    fun isHidden(card: CardInstance): Boolean {
+        if (stance?.card === card) return true
+        val queue = state.signals
+        for (i in queue.indices) {
+            val s = queue[i]
+            when (s.kind) {
+                BoardSignalKind.SUMMONED, BoardSignalKind.ADDED_TO_HAND -> if (s.card === card) return true
+                BoardSignalKind.SET -> if (s.card === card && s.from != s.to) return true
+                BoardSignalKind.RETURNED -> if (s.card === card && s.to == ZoneType.HAND) return true
+                BoardSignalKind.DRAW -> if (drawIndex(s, card) >= 0) return true
+                else -> Unit
             }
+        }
+        for (i in playing.indices) {
+            val p = playing[i]
+            val s = p.signal
+            when (s.kind) {
+                BoardSignalKind.SUMMONED, BoardSignalKind.FLIPPED -> if (s.card === card) return true
+                BoardSignalKind.SET ->
+                    if (s.card === card) return s.from == s.to || p.progress.value < SET_LAND
 
-    /** まだ演出が始まっていない「場を離れた」カードと、その元の場所。 */
-    fun ghosts(): List<Pair<CardInstance, Spot>> =
-        state.signals
-            .filter { it.kind.isLeaving }
-            .mapNotNull { signal -> signal.card?.let { card -> departureOf(card)?.let { card to it } } }
-            .distinctBy { it.first.uid }
+                BoardSignalKind.ADDED_TO_HAND -> if (s.card === card) return p.progress.value < HAND_LAND
+                BoardSignalKind.RETURNED ->
+                    if (s.card === card && s.to == ZoneType.HAND) return p.progress.value < HAND_LAND
+
+                BoardSignalKind.DRAW -> {
+                    val index = drawIndex(s, card)
+                    if (index >= 0) return p.progress.value < drawLanding(index, s.cards.size)
+                }
+
+                else -> Unit
+            }
+        }
+        return false
+    }
+
+    private fun drawIndex(signal: BoardSignal, card: CardInstance): Int {
+        val cards = signal.cards
+        for (i in cards.indices) if (cards[i] === card) return i
+        return -1
+    }
+
+    /**
+     * 盤面の枠が、まだ見せておく前の見た目。表になった（または、その場で裏になった）カードは、
+     * その演出の番が来るまで、前の見た目のまま描く。変わるのを待っていなければ null。
+     */
+    fun heldLook(card: CardInstance): Spot? {
+        val queue = state.signals
+        for (i in queue.indices) {
+            val s = queue[i]
+            if (s.card === card && changesLook(s)) return held[card.uid] ?: spots[card.uid]
+        }
+        return null
+    }
+
+    /** その場で見た目が変わる合図か（反転、効果で裏にする）。 */
+    private fun changesLook(signal: BoardSignal): Boolean =
+        signal.kind == BoardSignalKind.FLIPPED ||
+            (signal.kind == BoardSignalKind.SET && signal.from != null && signal.from == signal.to)
+
+    /**
+     * 盤面からはもう無くなったが、演出が追いつくまで元の場所に描いておくカード（残像）と、その場所。
+     *
+     * - 場を離れたカード：離れる演出の番が来るまで。
+     * - 発動したカード・無効にしたカード：発動を終えた魔法・罠は、合図を出さずに墓地へ行く。発動の帯や、
+     *   無効にする光が出ている間に枠が空になっていると、どのカードの発動か分からないので、その演出が済むまで表で残す。
+     */
+    fun ghosts(): List<Pair<CardInstance, Spot>> {
+        val out = ArrayList<Pair<CardInstance, Spot>>()
+        fun add(card: CardInstance, faceUp: Boolean) {
+            if (out.any { it.first === card }) return
+            val spot = seenSpot(card) ?: return
+            out += card to (if (faceUp) spot.copy(faceUp = true, set = false) else spot)
+        }
+        for (signal in state.signals) {
+            val card = signal.card
+            // 構えている攻撃モンスターは、構えの位置に描いている。
+            if (signal.kind.isLeaving && card != null && stance?.card !== card) add(card, faceUp = false)
+            actingCard(signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
+        }
+        for (i in playing.indices) {
+            actingCard(playing[i].signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
+        }
+        return out
+    }
+
+    /** その合図で「働いている」カード：発動したカード、無効にしたカード。どちらも、その間は誰が見てもよい。 */
+    private fun actingCard(signal: BoardSignal): CardInstance? = when (signal.kind) {
+        BoardSignalKind.ACTIVATED -> signal.card
+        BoardSignalKind.NEGATED -> signal.by
+        else -> null
+    }
+
+    /**
+     * 残像の濃さ。演出が自分で描いている間（反転など）は 0。発動したカードの残像は、その演出の終わりに薄れて消える。
+     * 描画の段階で読む。
+     */
+    fun ghostAlpha(card: CardInstance): Float {
+        if (isHidden(card)) return 0f
+        val queue = state.signals
+        for (i in queue.indices) {
+            val s = queue[i]
+            if (s.card === card || s.by === card) return 1f
+        }
+        var alpha = 0f
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (actingCard(p.signal) === card) alpha = max(alpha, 1f - seg(p.progress.value, 0.8f, 1f))
+        }
+        return alpha
+    }
 
     /** 画面に出している LP。ダメージの演出が始まるまでは、前の値のまま見せる。 */
     fun shownLife(playerIndex: Int): Int =
@@ -261,6 +620,97 @@ class DuelFx(private val state: GameState) {
         return (sin(t * PI * 20).toFloat() * (1f - t / 0.4f)) * 10f
     }
 
+    /**
+     * 攻撃が当たった瞬間に、当てられたカードを押し戻す量（px）。描画の段階で読む。
+     * 盤面の枠も、演出の残像も、これで同じように押される。
+     */
+    fun recoilOf(card: CardInstance): Offset {
+        if (reducedMotion) return Offset.Zero
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (p.signal.kind == BoardSignalKind.STRIKE && p.signal.target === card) {
+                val t = p.progress.value
+                // 一気に押されて、ゆっくり戻る。
+                val k = if (t < 0.1f) easeOut(t / 0.1f) else 1f - easeOut(seg(t, 0.1f, 0.6f))
+                return Offset(p.pushX * k, p.pushY * k)
+            }
+        }
+        return Offset.Zero
+    }
+
+    /**
+     * 盤面の小さな動き（攻守の増減の数字、カウンターの弾み）を、演出と同じ決まりで動かす：
+     * 設定の「演出の速さ」で縮み、端末がアニメーションを無効にしていても消えない。[baseMs] は標準の速さでの長さ。
+     */
+    suspend fun animate(value: Animatable<Float, AnimationVector1D>, target: Float, baseMs: Int) {
+        withContext(FullMotion) {
+            value.animateTo(
+                target,
+                tween((baseMs / pace).roundToInt().coerceAtLeast(MIN_DURATION_MS), easing = LinearEasing)
+            )
+        }
+    }
+
+    // -- 攻撃の構え ----------------------------------------------------------
+
+    private fun reanchor(s: Stance) {
+        spotOf(s.card)?.let { s.home = it }
+        val seen = s.target?.let(::seenSpot)
+        val aim = seen?.rect ?: if (s.direct) directAim(s.card) else null
+        if (aim != null) s.aim = aim
+        if (seen != null) s.aimRotated = seen.rotated
+        s.measure()
+    }
+
+    /** 直接攻撃の的：攻撃されるプレイヤーの LP の欄。 */
+    private fun directAim(attacker: CardInstance): Rect? {
+        val owner = state.players.indexOfFirst { p -> p.monsterZones.any { it === attacker } }
+        if (owner < 0) return null
+        return anchorOf(Anchor.lp(1 - owner)) ?: anchorOf(Anchor.panel(1 - owner))
+    }
+
+    private fun dropStance() {
+        stanceJob?.cancel()
+        stanceJob = null
+        stance = null
+    }
+
+    /** 攻撃の宣言：構えを作り、飛び込ませる。決着の合図が来ないまま処理が終わったら、元の枠へ戻す。 */
+    private fun CoroutineScope.beginStance(play: FxPlay) {
+        dropStance()
+        val card = play.signal.card ?: return
+        val home = play.from ?: return
+        val aim = play.to ?: return
+        val s = Stance(
+            card, play.signal.target, home, aim,
+            direct = play.targetSpot == null, aimRotated = play.targetSpot?.rotated ?: false
+        )
+        stance = s
+        val lungeMs = (play.durationMs * cueOf(BoardSignalKind.ATTACK)).roundToInt().coerceAtLeast(1)
+        stanceJob = launch {
+            s.reach.animateTo(1f, tween(lungeMs, easing = LinearEasing))
+            while (true) {
+                snapshotFlow { state.signals.isEmpty() && playing.isEmpty() && !engineHolds() }.first { it }
+                awaitMillis(STANCE_GRACE_MS)
+                if (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) break
+            }
+            endStance(s, StanceEnd.RELEASE, (RELEASE_MS / pace).roundToInt())
+        }
+    }
+
+    /** 構えを [mode] の動きで終える。動きが済んだら、盤面の枠のカードに戻す。 */
+    private fun CoroutineScope.finishStance(s: Stance, mode: StanceEnd, durationMs: Int) {
+        stanceJob?.cancel()
+        s.mode = mode
+        stanceJob = launch { endStance(s, mode, durationMs) }
+    }
+
+    private suspend fun endStance(s: Stance, mode: StanceEnd, durationMs: Int) {
+        s.mode = mode
+        s.end.animateTo(1f, tween(durationMs.coerceAtLeast(MIN_DURATION_MS), easing = LinearEasing))
+        if (stance === s) stance = null
+    }
+
     // -- 再生 ----------------------------------------------------------------
 
     /**
@@ -276,25 +726,47 @@ class DuelFx(private val state: GameState) {
     }
 
     private suspend fun loop(onStart: (BoardSignal) -> Unit, onCue: (BoardSignal) -> Unit) = coroutineScope {
+        // ここまでの合図は、盤面がその状態で並べ直されたあと、と分かっている番号。
+        var laidOutUpTo = Long.MIN_VALUE
+        var previous: BoardSignalKind? = null
         while (isActive) {
             val next = snapshotFlow { state.signals.firstOrNull() }.filterNotNull().first()
-            // 盤面が新しい状態で並べ直されるのを待ってから位置を読む。
-            // 召喚されたカードなら、手札ではなく置かれた枠の位置が取れる。
-            withFrameMillis { }
-            withFrameMillis { }
+            if (next.id > laidOutUpTo) {
+                // 盤面が新しい状態で並べ直されるのを待ってから位置を読む。
+                // 召喚されたカードなら、手札ではなく置かれた枠の位置が取れる。
+                // 同じ処理で一緒に積まれた合図は、同じ盤面の上の出来事なので、まとめて1度だけ待つ
+                // （合図ごとに待つと、合図の数だけ何も起きない2コマが挟まる）。
+                val tail = state.signals.lastOrNull()?.id ?: next.id
+                withFrameMillis { }
+                withFrameMillis { }
+                laidOutUpTo = max(laidOutUpTo, tail)
+            }
             val play = prepare(next)
             // 待ち行列から外すのと再生中に入れるのを同時に行い、
             // 残像や隠しが1コマだけ途切れることの無いようにする。
             Snapshot.withMutableSnapshot {
                 state.signals.remove(next)
                 playing.add(play)
+                when (next.kind) {
+                    BoardSignalKind.ATTACK -> beginStance(play)
+                    BoardSignalKind.STRIKE -> strike(play)
+                    BoardSignalKind.NEGATED -> if (next.negated == NegatedAction.ATTACK) {
+                        stance?.takeIf { it.card === next.card }?.let {
+                            finishStance(it, StanceEnd.REPEL, play.durationMs)
+                        }
+                    }
+                    // 次のターンまで構えが残ることは無い。
+                    BoardSignalKind.TURN_START -> dropStance()
+                    else -> Unit
+                }
             }
             onStart(next)
             launch {
                 play.progress.animateTo(1f, tween(play.durationMs, easing = LinearEasing))
                 playing.remove(play)
+                if (idle) hurried = false
             }
-            // 山場（攻撃が当たる瞬間など）を知らせる。音と振動をそこに合わせる。
+            // 山場（召喚されたカードが降りる瞬間など）を知らせる。音と振動をそこに合わせる。
             // これもコマで数えるので、絵とずれない。
             val cue = cueOf(next.kind)
             val cueJob = if (cue > 0f) launch {
@@ -308,45 +780,277 @@ class DuelFx(private val state: GameState) {
                 backlog > 2 -> 0.7f
                 else -> 1f
             }
-            awaitMillis((gapOf(next.kind) * catchUp / pace).toLong())
+            val gap = gapAfter(play, state.signals.firstOrNull(), previous)
+            previous = next.kind
+            val tail = state.signals.lastOrNull()?.id
+            val waited = awaitGap(gap * catchUp)
+            // 間のあいだに2コマ以上過ぎていれば、間の前から積まれていた合図は、もう並べ直しを待たなくてよい。
+            if (tail != null && waited >= 2) laidOutUpTo = max(laidOutUpTo, tail)
             // ただし、山場より先に次の演出を始めない。詰めた間が山場より短いと、
-            // 攻撃が当たる前に、その戦闘のダメージの音・振動・LP の演出が出てしまう。
-            cueJob?.join()
+            // 攻撃したカードが届く前に、当たった音や、その戦闘のダメージの演出が出てしまう。
+            // 山場のコマそのものでも始めない（届いたコマの、次のコマから）。間と山場が同じコマで終わることがあるので、
+            // 山場のある演出のあとは、いつも1コマ置く。
+            if (cueJob != null) {
+                cueJob.join()
+                withFrameMillis { }
+            }
         }
     }
 
+    /**
+     * いまの演出 [play] から、次の合図 [following] の演出を始めるまでの間（標準の速さでのミリ秒）。
+     *
+     * ふつうは [gapOf] のとおり。次のときは詰める（何が起きたかは変わらず、待つだけの時間が減る）。
+     * - 見せる場所が無かった演出（デッキの中のカードを対象に取った、など）は、すぐ次へ。
+     * - 戦闘の結果（ダメージと破壊）は、当たった瞬間からひとまとまりで見せる。
+     * - 同じ出来事が別々のカードに続けて起きたとき（まとめて破壊・墓地へ・対象に取る）は、少しずつずらして重ねる。
+     */
+    private fun gapAfter(play: FxPlay, following: BoardSignal?, previous: BoardSignalKind?): Float {
+        val signal = play.signal
+        val base = gapOf(signal.kind).toFloat()
+        if (shownNowhere(play)) return min(base, BLANK_GAP_MS)
+        if (following == null) return base
+        if (signal.kind == BoardSignalKind.DAMAGE && previous == BoardSignalKind.STRIKE &&
+            following.kind == BoardSignalKind.DESTROYED
+        ) return CLUSTER_GAP_MS
+        if (following.kind == signal.kind && isStaggered(signal.kind) && following.card !== signal.card) {
+            return STAGGER_GAP_MS
+        }
+        return base
+    }
+
+    /** 場所が分からず、絵を何も出せなかった演出か。 */
+    private fun shownNowhere(play: FxPlay): Boolean = when (play.signal.kind) {
+        BoardSignalKind.TARGETED, BoardSignalKind.SUMMONED, BoardSignalKind.SET,
+        BoardSignalKind.FLIPPED, BoardSignalKind.RETURNED, BoardSignalKind.VANISHED -> play.from == null
+
+        else -> false
+    }
+
+    private fun isStaggered(kind: BoardSignalKind): Boolean =
+        kind == BoardSignalKind.DESTROYED || kind == BoardSignalKind.SENT_TO_GRAVEYARD ||
+            kind == BoardSignalKind.BANISHED || kind == BoardSignalKind.RETURNED ||
+            kind == BoardSignalKind.VANISHED || kind == BoardSignalKind.TARGETED
+
+    /**
+     * 当たった瞬間。構えているモンスターを踏み込ませて戻す。構えが無ければ（相手の応答が長引いて、いったん
+     * 構えを解いたあとなど）、その場で作って一気に飛び込ませる。
+     */
+    private fun CoroutineScope.strike(play: FxPlay) {
+        val card = play.signal.card ?: return
+        var s = stance?.takeIf { it.card === card }
+        if (s == null) {
+            val home = play.from ?: return
+            val aim = play.to ?: return
+            dropStance()
+            s = Stance(
+                card, play.signal.target, home, aim,
+                direct = play.targetSpot == null, aimRotated = play.targetSpot?.rotated ?: false
+            )
+            stance = s
+        }
+        val bounced = when (play.signal.battle?.outcome) {
+            BattleOutcome.DEFENDER_WINS, BattleOutcome.BLOCKED, BattleOutcome.STANDOFF -> true
+            else -> false
+        }
+        finishStance(s, if (bounced) StanceEnd.BOUNCE else StanceEnd.HIT, play.durationMs)
+    }
+
+    private fun knows(card: CardInstance): Boolean =
+        viewer?.let { state.mayKnow(card, it) } ?: state.isPublic(card)
+
+    private fun zoneAnchor(zone: ZoneType?, owner: Int): Rect? = when (zone) {
+        ZoneType.DECK -> anchorOf(Anchor.deck(owner))
+        ZoneType.GRAVEYARD -> anchorOf(Anchor.grave(owner))
+        ZoneType.BANISHED -> anchorOf(Anchor.banish(owner))
+        ZoneType.HAND -> anchorOf(Anchor.hand(owner))
+        else -> null
+    }
+
     private fun prepare(signal: BoardSignal): FxPlay {
+        val kind = signal.kind
         val card = signal.card
         val owner = signal.playerIndex ?: 0
-        val from = card?.let {
-            if (signal.kind.isLeaving) departureOf(it).also { _ -> departed.remove(it.uid) }
-            else spotOf(it)
+        val engaged = card?.let { c -> stance?.takeIf { it.card === c } }
+        var after: Spot? = null
+        var source: Rect? = null
+        var stops: List<Rect> = emptyList()
+
+        val from: Spot? = when {
+            card == null -> null
+
+            kind.isLeaving -> {
+                // 攻撃の途中で場を離れるなら、いま見えている所（構えの位置）から。
+                val at = engaged?.currentSpot() ?: seenSpot(card)
+                if (engaged != null) dropStance()
+                // そのあとどこにも置かれていないなら、古い位置は忘れる（墓地から戻ったときに、昔の枠から飛ばさない）。
+                if (held.remove(card.uid) == null) spots.remove(card.uid)
+                at
+            }
+
+            changesLook(signal) -> {
+                val before = seenSpot(card)
+                held.remove(card.uid)
+                if (before != null) {
+                    val onField = !isLeavingPending(card)
+                    val now = if (onField) spotOf(card) ?: before else before
+                    val monster = card.card.kind == CardKind.MONSTER
+                    val look = Spot(
+                        rect = now.rect,
+                        // 表になったカードは誰が見てもよい。裏にしたカードは、見てよい人にだけ表を残す。
+                        faceUp = kind == BoardSignalKind.FLIPPED || knows(card),
+                        rotated = when {
+                            kind == BoardSignalKind.SET -> monster
+                            onField -> monster && card.displayPosition.isDefense
+                            else -> before.rotated
+                        },
+                        atk = now.atk,
+                        def = now.def,
+                        set = kind == BoardSignalKind.SET
+                    )
+                    after = look
+                    // このあと場を離れるカード（攻撃されて表になり、破壊される）は、残像も表にする。
+                    if (!onField) held[card.uid] = look.copy(rect = look.rect.translate(origin))
+                }
+                before
+            }
+
+            kind == BoardSignalKind.SUMMONED || kind == BoardSignalKind.SET -> {
+                // 手札から出たなら、手札にあった場所から飛ばす。それ以外（デッキ・墓地から）は、その札から。
+                val was = held.remove(card.uid)?.let(::localSpot)
+                val at = spotOf(card)
+                source = was?.rect?.takeIf { at != null && isInHand(it) } ?: zoneAnchor(signal.from, owner)
+                at
+            }
+
+            else -> {
+                val at = when (kind) {
+                    // 構えているなら、いま見えている所（相手の手前）から当てる。
+                    BoardSignalKind.STRIKE -> engaged?.currentSpot() ?: spotOf(card)
+                    BoardSignalKind.NEGATED -> engaged?.currentSpot() ?: seenSpot(card)
+                    // デッキから選んで手札に加える・場に出すカードは、このあと飛んで来る演出で見せる。
+                    // まだ見えていない行き先に照準を出しても、何を狙ったのか分からない。
+                    BoardSignalKind.TARGETED -> if (isArrivalPending(card)) null else seenSpot(card)
+                    BoardSignalKind.ACTIVATED -> seenSpot(card)
+                    else -> spotOf(card)
+                }
+                // このカードを待っている演出がほかに無ければ、取っておいた前の見た目はもう要らない。
+                if (pendingCount(card) <= 1) held.remove(card.uid)
+                at
+            }
         }
-        val targetSpot = signal.target?.let(::spotOf)
-        val to: Rect? = when (signal.kind) {
+
+        val targetSpot = signal.target?.let(::seenSpot)
+        val to: Rect? = when (kind) {
             BoardSignalKind.ATTACK, BoardSignalKind.STRIKE ->
                 targetSpot?.rect ?: anchorOf(Anchor.lp(1 - owner)) ?: anchorOf(Anchor.panel(1 - owner))
 
-            BoardSignalKind.SENT_TO_GRAVEYARD -> anchorOf(Anchor.grave(owner))
+            BoardSignalKind.SENT_TO_GRAVEYARD -> {
+                // 盤面に居場所の無かったカード（デッキから墓地へ送った）は、デッキの札から飛ばす。
+                if (from == null) source = anchorOf(Anchor.deck(owner))
+                anchorOf(Anchor.grave(owner))
+            }
+
             BoardSignalKind.BANISHED -> anchorOf(Anchor.banish(owner))
-            // 行き先はエンジンが合図に付ける（文は読まない）。
+            // 行き先はエンジンが合図に付ける（文は読まない）。手札へ戻るなら、手札の中のそのカードの場所へ。
             BoardSignalKind.RETURNED ->
-                if (signal.to == ZoneType.DECK) anchorOf(Anchor.deck(owner)) else anchorOf(Anchor.hand(owner))
+                if (signal.to == ZoneType.DECK) anchorOf(Anchor.deck(owner))
+                else card?.let(::spotOf)?.rect?.takeIf(::isInHand) ?: anchorOf(Anchor.hand(owner))
 
             BoardSignalKind.DAMAGE, BoardSignalKind.RECOVER ->
                 anchorOf(Anchor.lp(owner)) ?: anchorOf(Anchor.panel(owner))
 
-            BoardSignalKind.DRAW, BoardSignalKind.ADDED_TO_HAND -> anchorOf(Anchor.hand(owner))
-            BoardSignalKind.TURN_START, BoardSignalKind.ACTIVATED -> anchorOf(Anchor.CENTER)
+            BoardSignalKind.DRAW -> {
+                source = anchorOf(Anchor.deck(owner))
+                stops = signal.cards.mapNotNull { spotOf(it)?.rect?.takeIf(::isInHand) }
+                anchorOf(Anchor.hand(owner))
+            }
+
+            BoardSignalKind.ADDED_TO_HAND -> {
+                source = zoneAnchor(signal.from, owner)
+                from?.rect?.takeIf(::isInHand) ?: anchorOf(Anchor.hand(owner))
+            }
+
+            BoardSignalKind.TURN_START -> anchorOf(Anchor.CENTER)
+            BoardSignalKind.ACTIVATED -> {
+                val center = anchorOf(Anchor.CENTER)
+                val s = stance
+                if (center != null && s != null) {
+                    // 攻撃の途中の発動（罠での応答など）は、構えているカードと狙われたカードを隠さないよう、
+                    // 帯を、攻撃する側の枠の向こう（相手と反対の側）へずらす。
+                    val away = if (s.aim.center.y < s.home.rect.center.y) 1f else -1f
+                    val y = s.home.rect.center.y + away * s.home.rect.height * 0.62f
+                    center.translate(0f, y - center.center.y)
+                } else center
+            }
             // そのカードのいる場所。もう場に無ければ、盤面の中央で知らせる。
             BoardSignalKind.SET, BoardSignalKind.FLIPPED, BoardSignalKind.NEGATED ->
                 from?.rect ?: anchorOf(Anchor.CENTER)
 
             else -> null
         }
+
+        // 当てられたカードを、攻撃の向きへ少し押す。
+        var pushX = 0f
+        var pushY = 0f
+        if (kind == BoardSignalKind.STRIKE && from != null && targetSpot != null) {
+            val dx = targetSpot.rect.center.x - from.rect.center.x
+            val dy = targetSpot.rect.center.y - from.rect.center.y
+            val dist = sqrt(dx * dx + dy * dy)
+            if (dist > 1f) {
+                val amount = targetSpot.rect.height * 0.09f
+                pushX = dx / dist * amount
+                pushY = dy / dist * amount
+            }
+        }
+        val lane = if (kind == BoardSignalKind.DAMAGE || kind == BoardSignalKind.RECOVER) {
+            playing.count {
+                (it.signal.kind == BoardSignalKind.DAMAGE || it.signal.kind == BoardSignalKind.RECOVER) &&
+                    it.signal.playerIndex == signal.playerIndex
+            }
+        } else 0
+
+        // 何枚も引いたときは、1枚ずつずらして飛ばす分だけ長くする。
+        val extra = if (kind == BoardSignalKind.DRAW) DRAW_EXTRA_MS * (min(stops.size, 5) - 1).coerceAtLeast(0) else 0
         // 速くしても、目で追える長さは残す。
-        val duration = (durationOf(signal.kind) / pace).roundToInt().coerceAtLeast(MIN_DURATION_MS)
-        return FxPlay(signal, duration, from, to, targetSpot)
+        val duration = ((durationOf(kind) + extra) / pace).roundToInt().coerceAtLeast(MIN_DURATION_MS)
+        return FxPlay(
+            signal, duration, from, to, targetSpot,
+            after = after,
+            source = source,
+            stops = stops,
+            // 表を描いてよいのは、見ている人が知ってよいカードだけ。
+            reveal = card != null && signal.cardKnownTo(viewer),
+            lane = lane,
+            byRect = signal.by?.let(::seenSpot)?.rect,
+            pushX = pushX,
+            pushY = pushY
+        )
+    }
+
+    /** その場所が、どちらかの手札の置き場の中か。 */
+    private fun isInHand(rect: Rect): Boolean {
+        for (player in 0..1) {
+            val hand = anchorOf(Anchor.hand(player)) ?: continue
+            if (hand.inflate(4f).contains(rect.center)) return true
+        }
+        return false
+    }
+
+    /** 画面のフレームで、標準の速さでの [ms] ミリ秒（いまの速さに縮めて）待つ。過ぎたコマの数を返す。 */
+    private suspend fun awaitGap(ms: Float): Int {
+        if (ms <= 0f) return 0
+        var frames = 0
+        var last = withFrameMillis { it }
+        var spent = 0f
+        // 早送りが途中で入っても効くよう、コマごとにいまの速さで数える。
+        while (spent < ms) {
+            val now = withFrameMillis { it }
+            spent += (now - last) * pace
+            last = now
+            frames++
+        }
+        return frames
     }
 
     companion object {
@@ -356,8 +1060,15 @@ class DuelFx(private val state: GameState) {
         /** 演出がどこまで進めば、次の操作を受け付けてよいか。 */
         const val SETTLE_AT = 0.6f
 
-        /** 演出がどこまで進めば、CPU が次の手を打ってよいか（[caughtUp]）。 */
-        const val AI_RESUME_AT = 0.8f
+        /** ターンの始まりの帯がどこまで進めば、操作を受け付けてよいか。帯が去り始め、盤面の暗がりが引くところ。 */
+        const val BANNER_SETTLE_AT = 0.82f
+
+        /**
+         * 演出がどこまで進めば、CPU が次の手を打ってよいか（[caughtUp]）。
+         * CPU はこのあと1手ごとの間（AiPacing）を置くので、次の手の演出は、いまの演出の余韻が消えるころに始まる。
+         * 0.8 だと、余韻が消えてから何も起きない時間が、1手ごとに 0.1〜0.2 秒ずつ残っていた。
+         */
+        const val AI_RESUME_AT = 0.66f
 
         /** 端末がアニメーションを無効にしているときの、最低の速さ（設定の「最速」と同じ）。 */
         const val REDUCED_MOTION_SPEED = 2.5f
@@ -365,910 +1076,115 @@ class DuelFx(private val state: GameState) {
         /** どれだけ速くしても、1つの演出はこれより短くしない。 */
         const val MIN_DURATION_MS = 120
 
+        /** 早送り（[hurry]）の倍率。 */
+        const val HURRY = 3f
+
+        /** セットされたカードが枠に着く進み具合。ここから盤面の枠のカードを見せる。 */
+        const val SET_LAND = 0.62f
+
+        /** 手札に来たカードが着く進み具合。ここから手札のカードを見せる。 */
+        const val HAND_LAND = 0.86f
+
+        /** 何枚も引いたとき、1枚増えるごとに演出を延ばす長さ。 */
+        const val DRAW_EXTRA_MS = 70
+
+        /** 絵を出せなかった演出のあとの間。 */
+        private const val BLANK_GAP_MS = 40f
+
+        /** 戦闘のダメージと破壊のあいだ。 */
+        private const val CLUSTER_GAP_MS = 50f
+
+        /** 同じ出来事が別々のカードに続くときの、ずらす間。 */
+        private const val STAGGER_GAP_MS = 90f
+
+        /** 構えたまま、決着の合図も問い合わせも無いときに、構えを解くまで待つ長さ。 */
+        private const val STANCE_GRACE_MS = 160L
+
+        /** 構えを解いて戻る長さ。 */
+        private const val RELEASE_MS = 260f
+
         /** 演出の中では、アニメーションの長さを端末の設定に関わらず等倍にする。 */
-        private val FullMotion = object : MotionDurationScale {
+        internal val FullMotion = object : MotionDurationScale {
             override val scaleFactor: Float = 1f
         }
 
+        /** 何枚も引いたとき、1枚ごとの飛ぶ長さ（演出全体を 1 として）。1枚ずつ少し遅らせて、順に手札へ着く。 */
+        private fun drawSpan(count: Int): Float = 1f / (1f + DRAW_STEP * (min(count, 5).coerceAtLeast(1) - 1))
+
+        /** 何枚も引いたときの [index] 枚目（0 から）が飛び始める進み具合（0〜1）。 */
+        fun drawStart(index: Int, count: Int): Float =
+            min(index, min(count, 5).coerceAtLeast(1) - 1) * DRAW_STEP * drawSpan(count)
+
+        /** [index] 枚目が手札に着く進み具合。 */
+        fun drawLanding(index: Int, count: Int): Float = drawStart(index, count) + drawSpan(count) * 0.82f
+
+        private const val DRAW_STEP = 0.17f
+
         fun durationOf(kind: BoardSignalKind): Int = when (kind) {
-            BoardSignalKind.TURN_START -> 1400
-            BoardSignalKind.SUMMONED -> 850
-            BoardSignalKind.ACTIVATED -> 1150
-            BoardSignalKind.ATTACK -> 760
-            BoardSignalKind.TARGETED -> 620
-            BoardSignalKind.DESTROYED -> 760
-            BoardSignalKind.SENT_TO_GRAVEYARD -> 620
-            BoardSignalKind.BANISHED -> 760
-            BoardSignalKind.RETURNED -> 520
-            BoardSignalKind.VANISHED -> 520
-            BoardSignalKind.DAMAGE -> 1000
-            BoardSignalKind.RECOVER -> 950
+            BoardSignalKind.TURN_START -> 1000
+            BoardSignalKind.SUMMONED -> 800
+            BoardSignalKind.ACTIVATED -> 1000
+            BoardSignalKind.ATTACK -> 420
+            BoardSignalKind.TARGETED -> 520
+            BoardSignalKind.DESTROYED -> 700
+            BoardSignalKind.SENT_TO_GRAVEYARD -> 520
+            BoardSignalKind.BANISHED -> 700
+            BoardSignalKind.RETURNED -> 500
+            BoardSignalKind.VANISHED -> 480
+            BoardSignalKind.DAMAGE -> 900
+            BoardSignalKind.RECOVER -> 850
             BoardSignalKind.DRAW -> 460
-            BoardSignalKind.SET -> 420
-            BoardSignalKind.FLIPPED -> 520
-            BoardSignalKind.STRIKE -> 380
-            BoardSignalKind.NEGATED -> 620
-            BoardSignalKind.ADDED_TO_HAND -> 460
+            BoardSignalKind.SET -> 440
+            BoardSignalKind.FLIPPED -> 460
+            BoardSignalKind.STRIKE -> 460
+            BoardSignalKind.NEGATED -> 640
+            BoardSignalKind.ADDED_TO_HAND -> 520
         }
 
         /**
          * 演出の山場が、始まりからどれだけ進んだところにあるか（0〜1）。
-         * 0 なら山場は無い（始まりが山場）。攻撃は攻撃したカードが相手に届く瞬間、召喚はカードが降り始める瞬間。
+         * 0 なら山場は無い（始まりが山場）。攻撃は攻撃したカードが相手の手前に届く瞬間、召喚はカードが枠に降りる瞬間。
          *
          * 次の演出は山場より先に始めない（[run]）。攻撃の山場には音も振動も付けないが（当たる音は STRIKE）、
          * 続く STRIKE（当たった瞬間）が、攻撃したカードが届く前に始まらないよう、順番の区切りとして残す。
          */
         fun cueOf(kind: BoardSignalKind): Float = when (kind) {
-            BoardSignalKind.ATTACK -> 0.4f
-            BoardSignalKind.SUMMONED -> 0.24f
+            BoardSignalKind.ATTACK -> 0.62f
+            BoardSignalKind.SUMMONED -> 0.3f
             else -> 0f
         }
 
         /** 次の演出を始めるまでの間。演出どうしを少し重ねて、流れるように見せる。 */
         fun gapOf(kind: BoardSignalKind): Int = when (kind) {
-            BoardSignalKind.TURN_START -> 1150
-            BoardSignalKind.SUMMONED -> 430
-            BoardSignalKind.ACTIVATED -> 780
-            BoardSignalKind.ATTACK -> 330
-            BoardSignalKind.TARGETED -> 200
-            BoardSignalKind.DESTROYED -> 280
-            BoardSignalKind.SENT_TO_GRAVEYARD -> 220
-            BoardSignalKind.BANISHED -> 240
-            BoardSignalKind.RETURNED -> 200
-            BoardSignalKind.VANISHED -> 180
-            BoardSignalKind.DAMAGE -> 380
-            BoardSignalKind.RECOVER -> 300
+            // ドローは手札の端で起きるので、帯が盤面の中央に出ている間に始めてよい。
+            BoardSignalKind.TURN_START -> 560
+            BoardSignalKind.SUMMONED -> 400
+            // 帯の名前を読める間を置いてから、その効果の結果を見せる。帯はそのあともしばらく出ている。
+            BoardSignalKind.ACTIVATED -> 600
+            BoardSignalKind.ATTACK -> 260
+            BoardSignalKind.TARGETED -> 180
+            BoardSignalKind.DESTROYED -> 240
+            BoardSignalKind.SENT_TO_GRAVEYARD -> 180
+            BoardSignalKind.BANISHED -> 220
+            BoardSignalKind.RETURNED -> 180
+            BoardSignalKind.VANISHED -> 160
+            BoardSignalKind.DAMAGE -> 320
+            BoardSignalKind.RECOVER -> 280
             BoardSignalKind.DRAW -> 130
-            BoardSignalKind.SET -> 180
-            BoardSignalKind.FLIPPED -> 260
-            BoardSignalKind.STRIKE -> 160
+            BoardSignalKind.SET -> 220
+            BoardSignalKind.FLIPPED -> 250
+            BoardSignalKind.STRIKE -> 110
             BoardSignalKind.NEGATED -> 320
-            BoardSignalKind.ADDED_TO_HAND -> 130
+            BoardSignalKind.ADDED_TO_HAND -> 160
         }
     }
 }
 
 /** 画面のフレームで [ms] ミリ秒待つ。 */
-private suspend fun awaitMillis(ms: Long) {
+internal suspend fun awaitMillis(ms: Long) {
     if (ms <= 0) return
     val start = withFrameMillis { it }
     while (withFrameMillis { it } - start < ms) {
         // フレームごとに経過を見る。
     }
 }
-
-// ===========================================================================
-// 演出の層
-// ===========================================================================
-
-/**
- * 盤面の上に重ねる演出の層。盤面と同じ大きさで置く。
- *
- * [cardLook] は、そのカードを誰から見て表にするか（相手の伏せカードは裏）を返す。
- */
-@Composable
-fun DuelFxLayer(
-    fx: DuelFx,
-    state: GameState,
-    bottomIndex: Int,
-    modifier: Modifier = Modifier
-) {
-    // 遊び方に覆われている間は、問い合わせを出さない（[DuelFx.settled]）。
-    val covered = LocalScreenCovered.current
-    SideEffect { fx.covered = covered }
-    Box(
-        modifier
-            .fillMaxSize()
-            .onGloballyPositioned { fx.origin = it.positionInWindow() }
-    ) {
-        // まだ演出の番が来ていない、場を離れたカードの残像。
-        fx.ghosts().forEach { (card, spot) ->
-            key("ghost-${card.uid}") {
-                AtRect(spot.rect) { SlotCard(card, spot) }
-            }
-        }
-        fx.playing.forEach { play ->
-            key(play.signal.id) {
-                FxView(play, state, bottomIndex)
-            }
-        }
-    }
-}
-
-/** 演出の座標系で [rect] の位置と大きさに置く。 */
-@Composable
-private fun AtRect(
-    rect: Rect,
-    modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit
-) {
-    val density = LocalDensity.current
-    // 位置と大きさを先に決めてから [modifier]（回転・拡大など）を掛ける。
-    // 逆にすると、回転や拡大の中心がカードではなく画面の左上になってしまう。
-    Box(
-        Modifier
-            .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
-            .size(with(density) { rect.width.toDp() }, with(density) { rect.height.toDp() })
-            .then(modifier),
-        contentAlignment = Alignment.Center,
-        content = content
-    )
-}
-
-@Composable
-private fun FxView(play: FxPlay, state: GameState, bottomIndex: Int) {
-    when (play.signal.kind) {
-        BoardSignalKind.TURN_START -> TurnBanner(play, state, bottomIndex)
-        BoardSignalKind.SUMMONED -> SummonFx(play)
-        BoardSignalKind.ACTIVATED -> ActivateFx(play, state)
-        BoardSignalKind.ATTACK -> AttackFx(play)
-        BoardSignalKind.TARGETED -> TargetFx(play)
-        BoardSignalKind.DESTROYED -> ShatterFx(play)
-        BoardSignalKind.SENT_TO_GRAVEYARD -> SinkFx(play)
-        BoardSignalKind.BANISHED -> BanishFx(play)
-        BoardSignalKind.RETURNED, BoardSignalKind.VANISHED -> DepartFx(play)
-        BoardSignalKind.DAMAGE -> LifeFx(play, damage = true)
-        BoardSignalKind.RECOVER -> LifeFx(play, damage = false)
-        BoardSignalKind.DRAW -> DrawFx(play)
-        // ここから下は、専用の演出がまだ無い出来事。場所を示す光だけで「何かが起きた」と伝える。
-        // カードの表は描かない（裏向きに置いたカードの中身を見せないため）。
-        BoardSignalKind.SET -> PulseFx(play, Accent)
-        BoardSignalKind.FLIPPED -> PulseFx(play, Gold)
-        BoardSignalKind.NEGATED -> PulseFx(play, Danger, crossed = true)
-        BoardSignalKind.STRIKE -> FallbackBurst(play, Danger)
-        BoardSignalKind.ADDED_TO_HAND -> FallbackBurst(play, Boost)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 時間の曲線
-// ---------------------------------------------------------------------------
-
-/** [t] の [a]〜[b] の区間を 0〜1 に引き伸ばす。 */
-private fun seg(t: Float, a: Float, b: Float): Float = ((t - a) / (b - a)).coerceIn(0f, 1f)
-
-private fun easeOut(x: Float): Float = 1f - (1f - x) * (1f - x) * (1f - x)
-private fun easeIn(x: Float): Float = x * x * x
-private fun easeInOut(x: Float): Float =
-    if (x < 0.5f) 4f * x * x * x else 1f - (-2f * x + 2f).let { it * it * it } / 2f
-
-/** 0 → 1 → 0 の山。[rise] までに上がりきり、[fall] から下がる。 */
-private fun envelope(t: Float, rise: Float, fall: Float): Float = when {
-    t < rise -> t / rise
-    t > fall -> ((1f - t) / (1f - fall)).coerceAtLeast(0f)
-    else -> 1f
-}
-
-private fun kindTint(card: CardInstance?): Color = card?.let { kindColor(it.card.kind) } ?: Accent
-
-// ---------------------------------------------------------------------------
-// 召喚：光の柱が立ち、その中からカードが現れる。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun SummonFx(play: FxPlay) {
-    val spot = play.from ?: return
-    val card = play.signal.card ?: return
-    val tint = kindTint(card).lighten(0.25f)
-    val rect = spot.rect
-
-    Canvas(Modifier.fillMaxSize()) {
-        val t = play.progress.value
-        val beam = envelope(t, 0.18f, 0.6f)
-        val cx = rect.center.x
-        val beamWidth = rect.width * (0.5f + 0.9f * beam)
-        val beamTop = rect.top - rect.height * 2.2f * beam
-        drawRect(
-            Brush.verticalGradient(
-                listOf(Color.Transparent, tint.copy(alpha = 0.55f * beam), Color.White.copy(alpha = 0.8f * beam)),
-                startY = beamTop,
-                endY = rect.bottom
-            ),
-            topLeft = Offset(cx - beamWidth / 2, beamTop),
-            size = Size(beamWidth, rect.bottom - beamTop)
-        )
-        // 足もとから広がる輪。
-        val ring = seg(t, 0.3f, 0.95f)
-        if (ring > 0f) {
-            val radius = max(rect.width, rect.height) * (0.45f + ring * 0.9f)
-            drawCircle(
-                tint.copy(alpha = (1f - ring) * 0.9f),
-                radius,
-                rect.center,
-                style = Stroke(width = 6f * (1f - ring) + 1f)
-            )
-        }
-        sparks(rect.center, max(rect.width, rect.height), seg(t, 0.35f, 1f), tint, count = 12, seed = play.signal.id)
-    }
-    AtRect(
-        rect,
-        Modifier.graphicsLayer {
-            val t = play.progress.value
-            val appear = easeOut(seg(t, 0.22f, 0.62f))
-            alpha = appear
-            val scale = 1.45f - 0.45f * appear
-            scaleX = scale
-            scaleY = scale
-        }
-    ) { SlotCard(card, spot) }
-}
-
-// ---------------------------------------------------------------------------
-// 発動：カードが光り、盤面の中央をカードの帯が横切る。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun ActivateFx(play: FxPlay, state: GameState) {
-    val card = play.signal.card ?: return
-    val tint = kindTint(card)
-    val who = play.signal.playerIndex?.let { state.players.getOrNull(it)?.name }.orEmpty()
-
-    // 元の場所で2回脈打つ光。
-    play.from?.let { spot ->
-        Canvas(Modifier.fillMaxSize()) {
-            val t = play.progress.value
-            for (wave in 0..1) {
-                val w = seg(t, wave * 0.22f, 0.45f + wave * 0.22f)
-                if (w <= 0f || w >= 1f) continue
-                val grow = spot.rect.inflate(spot.rect.width * 0.35f * w)
-                drawRoundRect(
-                    tint.lighten(0.3f).copy(alpha = (1f - w) * 0.9f),
-                    topLeft = grow.topLeft,
-                    size = grow.size,
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f),
-                    style = Stroke(width = 5f * (1f - w) + 1.5f)
-                )
-            }
-        }
-    }
-
-    // 中央を横切る帯。
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val width = constraints.maxWidth.toFloat()
-        val height = constraints.maxHeight.toFloat()
-        val bandHeight = with(LocalDensity.current) { 104.dp.toPx() }
-        // 盤面の中央（フェイズの帯）に重ねる。
-        val centerY = play.to?.center?.y ?: (height * 0.5f)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(with(LocalDensity.current) { bandHeight.toDp() })
-                .graphicsLayer {
-                    val t = play.progress.value
-                    translationY = centerY - bandHeight / 2
-                    val enter = easeOut(seg(t, 0f, 0.16f))
-                    val leave = easeIn(seg(t, 0.8f, 1f))
-                    translationX = (1f - enter) * width - leave * width
-                    alpha = min(1f, enter * 1.4f) * (1f - leave * 0.6f)
-                }
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            Color.Transparent,
-                            tint.darken(0.55f).copy(alpha = 0.94f),
-                            tint.darken(0.35f).copy(alpha = 0.96f),
-                            tint.darken(0.55f).copy(alpha = 0.94f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        ) {
-            // 帯の上下の光る縁。
-            Canvas(Modifier.fillMaxSize()) {
-                val edge = tint.lighten(0.45f)
-                drawRect(
-                    Brush.horizontalGradient(listOf(Color.Transparent, edge, Color.Transparent)),
-                    size = Size(size.width, 3f)
-                )
-                drawRect(
-                    Brush.horizontalGradient(listOf(Color.Transparent, edge, Color.Transparent)),
-                    topLeft = Offset(0f, size.height - 3f),
-                    size = Size(size.width, 3f)
-                )
-                // 帯の中を走る光の筋。
-                val t = play.progress.value
-                val sweep = seg(t, 0.12f, 0.7f)
-                val x = size.width * (sweep * 1.4f - 0.2f)
-                drawRect(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
-                        startX = x - 80f,
-                        endX = x + 80f
-                    )
-                )
-            }
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                CardFace(card.card, Modifier.size(width = 60.dp, height = 84.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (card.card.kind == CardKind.MONSTER) "効果発動" else "${card.card.kind.label}カード発動",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = tint.lighten(0.5f)
-                    )
-                    Text(
-                        card.card.name,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(shadow = Shadow(tint, Offset(0f, 0f), 12f))
-                    )
-                    if (who.isNotEmpty()) {
-                        Text(who, fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 攻撃：攻撃するカードが相手に飛び込み、斬撃が走る。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun AttackFx(play: FxPlay) {
-    val spot = play.from ?: return
-    val card = play.signal.card ?: return
-    val to = play.to ?: return
-    val start = spot.rect.center
-    val aim = to.center
-    val direct = play.targetSpot == null
-
-    Canvas(Modifier.fillMaxSize()) {
-        val t = play.progress.value
-        // 飛び込む軌跡。
-        val dash = seg(t, 0f, 0.42f)
-        if (dash in 0.01f..0.99f) {
-            val head = lerp(start, aim, easeIn(dash) * 0.86f)
-            drawLine(
-                Brush.linearGradient(listOf(Color.Transparent, Danger.copy(alpha = 0.8f)), start, head),
-                start,
-                head,
-                strokeWidth = 10f * (1f - dash) + 3f
-            )
-        }
-        // 当たった瞬間の斬撃と火花。
-        val hit = seg(t, 0.4f, 0.8f)
-        if (hit > 0f && hit < 1f) {
-            // LP の欄のような横長の的でも、斬撃がはみ出しすぎないよう大きさを抑える。
-            val size = min(max(to.width, to.height), 110.dp.toPx())
-            val reach = size * (0.5f + hit * 0.5f)
-            val fade = 1f - hit
-            val slash = Color.White.copy(alpha = fade)
-            drawLine(slash, aim + Offset(-reach, -reach * 0.8f), aim + Offset(reach, reach * 0.8f), 7f * fade + 2f)
-            drawLine(
-                Danger.lighten(0.3f).copy(alpha = fade),
-                aim + Offset(reach, -reach * 0.8f),
-                aim + Offset(-reach, reach * 0.8f),
-                5f * fade + 2f
-            )
-            drawCircle(
-                Brush.radialGradient(listOf(Color.White.copy(alpha = fade * 0.9f), Color.Transparent), aim, reach),
-                reach,
-                aim
-            )
-            sparks(aim, reach * 1.4f, hit, if (direct) Danger else Gold, count = 14, seed = play.signal.id)
-        }
-    }
-    AtRect(
-        spot.rect,
-        Modifier.graphicsLayer {
-            val t = play.progress.value
-            val offset = when {
-                t < 0.42f -> easeIn(seg(t, 0f, 0.42f)) * 0.86f
-                t < 0.52f -> 0.86f
-                else -> 0.86f * (1f - easeOut(seg(t, 0.52f, 1f)))
-            }
-            translationX = (aim.x - start.x) * offset
-            translationY = (aim.y - start.y) * offset
-            val lift = envelope(t, 0.2f, 0.7f)
-            scaleX = 1f + 0.18f * lift
-            scaleY = 1f + 0.18f * lift
-            shadowElevation = 16f * lift
-        }
-    ) { SlotCard(card, spot) }
-}
-
-// ---------------------------------------------------------------------------
-// 対象に取る：照準が絞られていく。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun TargetFx(play: FxPlay) {
-    val spot = play.from ?: return
-    Canvas(Modifier.fillMaxSize()) {
-        val t = play.progress.value
-        val close = easeOut(seg(t, 0f, 0.55f))
-        val alpha = envelope(t, 0.15f, 0.7f)
-        val rect = spot.rect.inflate(spot.rect.width * 0.55f * (1f - close) + 4f)
-        val arm = min(rect.width, rect.height) * 0.28f
-        val color = Accent.lighten(0.3f).copy(alpha = alpha)
-        rotate((1f - close) * 45f, rect.center) {
-            corners(rect, arm, color, 4f)
-        }
-        drawCircle(color.copy(alpha = alpha * 0.8f), 5f * close + 1f, rect.center)
-    }
-}
-
-private fun DrawScope.corners(rect: Rect, arm: Float, color: Color, width: Float) {
-    val (l, tp, r, b) = listOf(rect.left, rect.top, rect.right, rect.bottom)
-    drawLine(color, Offset(l, tp), Offset(l + arm, tp), width)
-    drawLine(color, Offset(l, tp), Offset(l, tp + arm), width)
-    drawLine(color, Offset(r, tp), Offset(r - arm, tp), width)
-    drawLine(color, Offset(r, tp), Offset(r, tp + arm), width)
-    drawLine(color, Offset(l, b), Offset(l + arm, b), width)
-    drawLine(color, Offset(l, b), Offset(l, b - arm), width)
-    drawLine(color, Offset(r, b), Offset(r - arm, b), width)
-    drawLine(color, Offset(r, b), Offset(r, b - arm), width)
-}
-
-// ---------------------------------------------------------------------------
-// 破壊：カードが砕けて飛び散る。
-// ---------------------------------------------------------------------------
-
-/** カードを割る三角形。中心を頂点に、縁を2つずつ区切る。 */
-private val shardTriangles: List<List<Offset>> = run {
-    val c = Offset(0.5f, 0.48f)
-    val rim = listOf(
-        Offset(0f, 0f), Offset(0.5f, 0f), Offset(1f, 0f), Offset(1f, 0.5f),
-        Offset(1f, 1f), Offset(0.5f, 1f), Offset(0f, 1f), Offset(0f, 0.5f)
-    )
-    rim.indices.map { i -> listOf(c, rim[i], rim[(i + 1) % rim.size]) }
-}
-
-@Composable
-private fun ShatterFx(play: FxPlay) {
-    val spot = play.from
-    val card = play.signal.card
-    if (spot == null || card == null) {
-        FallbackBurst(play, Danger)
-        return
-    }
-    val rect = spot.rect
-    // 先に白く光り、そのあと割れて飛ぶ。
-    shardTriangles.forEachIndexed { index, tri ->
-        val shape = remember(index) {
-            GenericShape { size, _ ->
-                tri.forEachIndexed { i, p ->
-                    if (i == 0) moveTo(p.x * size.width, p.y * size.height)
-                    else lineTo(p.x * size.width, p.y * size.height)
-                }
-                close()
-            }
-        }
-        val mid = Offset((tri[0].x + tri[1].x + tri[2].x) / 3f - 0.5f, (tri[0].y + tri[1].y + tri[2].y) / 3f - 0.48f)
-        val spin = if (index % 2 == 0) 1f else -1f
-        AtRect(
-            rect,
-            Modifier.graphicsLayer {
-                val t = play.progress.value
-                val fly = easeOut(seg(t, 0.14f, 1f))
-                translationX = mid.x * rect.width * 2.6f * fly
-                translationY = mid.y * rect.height * 2.2f * fly + rect.height * 0.5f * fly * fly
-                rotationZ = spin * 110f * fly * (1f + index % 3 * 0.3f)
-                alpha = 1f - seg(t, 0.5f, 1f)
-                clip = true
-                this.shape = shape
-            }
-        ) { SlotCard(card, spot) }
-    }
-    Canvas(Modifier.fillMaxSize()) {
-        val t = play.progress.value
-        // 一瞬だけ白く光る。
-        val flash = if (t < 0.06f) t / 0.06f else 1f - seg(t, 0.06f, 0.26f)
-        if (flash > 0f) {
-            drawRoundRect(
-                Color.White.copy(alpha = 0.85f * flash),
-                rect.topLeft,
-                rect.size,
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f)
-            )
-        }
-        val ring = seg(t, 0.12f, 0.7f)
-        if (ring in 0.001f..0.999f) {
-            drawCircle(
-                Danger.lighten(0.2f).copy(alpha = 1f - ring),
-                max(rect.width, rect.height) * (0.4f + ring),
-                rect.center,
-                style = Stroke(5f * (1f - ring) + 1f)
-            )
-        }
-        sparks(rect.center, max(rect.width, rect.height) * 1.3f, seg(t, 0.12f, 1f), Danger.lighten(0.2f), 16, play.signal.id)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 墓地へ：色を失って沈みながら、墓地の方へ吸い込まれる。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun SinkFx(play: FxPlay) {
-    val spot = play.from
-    val card = play.signal.card
-    if (spot == null || card == null) {
-        FallbackBurst(play, Gold)
-        return
-    }
-    val to = play.to
-    AtRect(
-        spot.rect,
-        Modifier.graphicsLayer {
-            val t = play.progress.value
-            val go = easeIn(seg(t, 0.15f, 1f))
-            if (to != null) {
-                translationX = (to.center.x - spot.rect.center.x) * go
-                translationY = (to.center.y - spot.rect.center.y) * go
-            } else {
-                translationY = spot.rect.height * 0.5f * go
-            }
-            val s = 1f - 0.7f * go
-            scaleX = s
-            scaleY = s
-            alpha = 1f - seg(t, 0.55f, 1f)
-        }
-    ) {
-        SlotCard(card, spot)
-        // 色を抜いていく。
-        Box(
-            Modifier
-                .matchParentSize()
-                .graphicsLayer { alpha = seg(play.progress.value, 0f, 0.4f) * 0.7f }
-                .background(Color(0xFF3B3848), RoundedCornerShape(5.dp))
-        )
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 除外：紫の渦に吸い込まれて消える。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun BanishFx(play: FxPlay) {
-    val spot = play.from
-    val card = play.signal.card
-    val center = spot?.rect?.center ?: play.to?.center
-    if (center != null) {
-        val size = spot?.rect?.let { max(it.width, it.height) } ?: 80f
-        Canvas(Modifier.fillMaxSize()) {
-            val t = play.progress.value
-            val a = envelope(t, 0.15f, 0.7f)
-            val spin = t * 540f
-            for (i in 0..2) {
-                val r = size * (0.35f + i * 0.18f) * (1f - 0.5f * t)
-                rotate(spin * (if (i % 2 == 0) 1f else -1.4f), center) {
-                    drawArc(
-                        Accent.lighten(0.2f * i).copy(alpha = a * (0.9f - i * 0.2f)),
-                        startAngle = i * 60f,
-                        sweepAngle = 200f,
-                        useCenter = false,
-                        topLeft = center - Offset(r, r),
-                        size = Size(r * 2, r * 2),
-                        style = Stroke(4f - i)
-                    )
-                }
-            }
-            rising(center, size, t, Accent.lighten(0.4f), 14, play.signal.id)
-        }
-    }
-    if (spot != null && card != null) {
-        AtRect(
-            spot.rect,
-            Modifier.graphicsLayer {
-                val t = play.progress.value
-                val go = easeIn(seg(t, 0f, 0.8f))
-                scaleX = 1f - go
-                scaleY = 1f - go
-                rotationZ = go * 200f
-                alpha = 1f - seg(t, 0.4f, 0.8f)
-            }
-        ) { SlotCard(card, spot) }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 手札・デッキへ戻る、トークンが消える。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun DepartFx(play: FxPlay) {
-    val spot = play.from ?: return
-    val card = play.signal.card ?: return
-    val to = play.to
-    val vanish = play.signal.kind == BoardSignalKind.VANISHED
-    AtRect(
-        spot.rect,
-        Modifier.graphicsLayer {
-            val t = play.progress.value
-            val go = easeInOut(t)
-            if (to != null && !vanish) {
-                translationX = (to.center.x - spot.rect.center.x) * go
-                translationY = (to.center.y - spot.rect.center.y) * go
-                scaleX = 1f - 0.5f * go
-                scaleY = 1f - 0.5f * go
-            } else {
-                scaleX = 1f + 0.2f * go
-                scaleY = 1f + 0.2f * go
-            }
-            alpha = 1f - seg(t, 0.45f, 1f)
-        }
-    ) { SlotCard(card, spot) }
-    if (vanish) {
-        Canvas(Modifier.fillMaxSize()) {
-            sparks(spot.rect.center, max(spot.rect.width, spot.rect.height), play.progress.value, Glint, 12, play.signal.id)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ダメージ・回復：LP の欄が揺れ、数字が浮かぶ。
-// ---------------------------------------------------------------------------
-
-private val Glint = Color(0xFFF3EEFF)
-
-@Composable
-private fun LifeFx(play: FxPlay, damage: Boolean) {
-    val area = play.to ?: return
-    val color = if (damage) Danger else Boost
-    val big = damage && play.signal.amount >= DuelFx.BIG_HIT
-
-    Canvas(Modifier.fillMaxSize()) {
-        val t = play.progress.value
-        if (damage) {
-            val flash = envelope(t, 0.05f, 0.35f)
-            drawRoundRect(
-                color.copy(alpha = 0.45f * flash),
-                topLeft = area.topLeft,
-                size = area.size,
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f)
-            )
-            if (big) {
-                // 画面の縁を赤く染める。
-                val edge = envelope(t, 0.05f, 0.5f) * 0.55f
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(Color.Transparent, color.copy(alpha = edge)),
-                        center = Offset(size.width / 2, size.height / 2),
-                        radius = max(size.width, size.height) * 0.75f
-                    )
-                )
-            }
-            sparks(area.center, area.height * 1.6f, seg(t, 0f, 0.6f), color.lighten(0.2f), 10, play.signal.id)
-        } else {
-            val glow = envelope(t, 0.1f, 0.6f)
-            drawRoundRect(
-                color.copy(alpha = 0.3f * glow),
-                topLeft = area.topLeft,
-                size = area.size,
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f)
-            )
-            rising(area.center, area.width * 0.5f, t, color.lighten(0.3f), 18, play.signal.id)
-        }
-    }
-
-    // 浮かぶ数字。上の欄なら盤面の側（下）へ、下の欄なら上へ浮かせて、画面の外に出さない。
-    val density = LocalDensity.current
-    val sign = if (damage) "−" else "+"
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-    val downward = area.center.y < constraints.maxHeight / 2f
-    Box(
-        Modifier
-            .offset {
-                val y = if (downward) area.bottom + with(density) { 2.dp.toPx() }
-                else area.top - with(density) { 44.dp.toPx() }
-                IntOffset(
-                    (area.center.x - with(density) { 90.dp.toPx() }).roundToInt(),
-                    y.roundToInt()
-                )
-            }
-            .width(180.dp)
-            .graphicsLayer {
-                val t = play.progress.value
-                val pop = easeOut(seg(t, 0f, 0.18f))
-                val s = if (t < 0.18f) 0.4f + 0.9f * pop else 1.3f - 0.3f * seg(t, 0.18f, 0.4f)
-                scaleX = s
-                scaleY = s
-                val drift = with(density) { 26.dp.toPx() } * easeOut(seg(t, 0.1f, 1f))
-                translationY = if (downward) drift else -drift
-                alpha = 1f - seg(t, 0.72f, 1f)
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            "$sign${play.signal.amount}",
-            fontSize = if (big) 38.sp else 30.sp,
-            fontWeight = FontWeight.Black,
-            color = color.lighten(0.15f),
-            style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 3f), 8f))
-        )
-    }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ドロー：デッキから手札へカードが飛ぶ。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun DrawFx(play: FxPlay) {
-    val to = play.to ?: return
-    // デッキの位置は演出を作った時点では分からないので、手札の枠の外側から飛ばす。
-    val owner = play.signal.playerIndex ?: 0
-    val density = LocalDensity.current
-    val w = with(density) { 40.dp.toPx() }
-    val h = with(density) { 56.dp.toPx() }
-    val start = Offset(to.right - w, to.top - h * 1.2f)
-    val end = Offset(to.center.x - w / 2, to.center.y - h / 2)
-    Box(
-        Modifier
-            .offset { IntOffset(start.x.roundToInt(), start.y.roundToInt()) }
-            .size(40.dp, 56.dp)
-            .graphicsLayer {
-                val t = easeOut(play.progress.value)
-                translationX = (end.x - start.x) * t
-                translationY = (end.y - start.y) * t
-                rotationZ = (1f - t) * (if (owner == 0) -25f else 25f)
-                alpha = 1f - seg(play.progress.value, 0.75f, 1f)
-            }
-    ) { CardBack(Modifier.fillMaxSize()) }
-}
-
-// ---------------------------------------------------------------------------
-// ターンの始まり：帯が盤面を横切る。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun TurnBanner(play: FxPlay, state: GameState, bottomIndex: Int) {
-    val playerIndex = play.signal.playerIndex ?: return
-    val mine = playerIndex == bottomIndex
-    val name = state.players.getOrNull(playerIndex)?.name.orEmpty()
-    val color = if (mine) Gold else Danger
-    val turn = play.signal.amount
-
-    Canvas(Modifier.fillMaxSize()) {
-        val t = play.progress.value
-        drawRect(Color.Black.copy(alpha = 0.45f * envelope(t, 0.12f, 0.82f)))
-    }
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val width = constraints.maxWidth.toFloat()
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(92.dp)
-                .graphicsLayer {
-                    val t = play.progress.value
-                    val enter = easeOut(seg(t, 0f, 0.2f))
-                    val leave = easeIn(seg(t, 0.8f, 1f))
-                    translationX = -(1f - enter) * width + leave * width
-                }
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            Color.Transparent,
-                            color.darken(0.6f).copy(alpha = 0.95f),
-                            color.darken(0.45f).copy(alpha = 0.95f),
-                            color.darken(0.6f).copy(alpha = 0.95f),
-                            Color.Transparent
-                        )
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val edge = color.lighten(0.3f)
-                drawRect(
-                    Brush.horizontalGradient(listOf(Color.Transparent, edge, Color.Transparent)),
-                    size = Size(size.width, 3f)
-                )
-                drawRect(
-                    Brush.horizontalGradient(listOf(Color.Transparent, edge, Color.Transparent)),
-                    topLeft = Offset(0f, size.height - 3f),
-                    size = Size(size.width, 3f)
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    "TURN $turn",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = color.lighten(0.4f),
-                    letterSpacing = 4.sp
-                )
-                Text(
-                    "${name}のターン",
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White,
-                    style = TextStyle(shadow = Shadow(color, Offset.Zero, 18f))
-                )
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 場所が分からないときの代わり。
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun FallbackBurst(play: FxPlay, color: Color) {
-    val at = play.to?.center ?: return
-    Canvas(Modifier.fillMaxSize()) {
-        sparks(at, 70f, play.progress.value, color, 10, play.signal.id)
-    }
-}
-
-/**
- * 専用の演出がまだ無い出来事の、仮の演出。カードの枠に沿った光が広がって消える。
- * [crossed] なら、打ち消しの斜線を重ねる（無効）。
- */
-@Composable
-private fun PulseFx(play: FxPlay, color: Color, crossed: Boolean = false) {
-    val rect = play.to ?: return
-    Canvas(Modifier.fillMaxSize()) {
-        val t = play.progress.value
-        if (t <= 0f || t >= 1f) return@Canvas
-        val alpha = envelope(t, 0.12f, 0.55f)
-        val grow = easeOut(t) * 12.dp.toPx()
-        val ring = rect.inflate(grow)
-        val corner = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx() + grow * 0.5f)
-        drawRoundRect(color.copy(alpha = alpha * 0.16f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
-        drawRoundRect(
-            color.lighten(0.25f).copy(alpha = alpha),
-            ring.topLeft, ring.size, corner,
-            style = Stroke(width = (1f - t) * 3.dp.toPx() + 1.dp.toPx())
-        )
-        if (crossed) {
-            // 2本の斜線を、順に引く。
-            val width = 3.dp.toPx()
-            val first = easeOut(seg(t, 0f, 0.22f))
-            val second = easeOut(seg(t, 0.12f, 0.34f))
-            val inner = rect.deflate(rect.width * 0.14f)
-            val line = color.lighten(0.2f).copy(alpha = alpha)
-            drawLine(line, inner.topLeft, lerp(inner.topLeft, inner.bottomRight, first), width)
-            drawLine(line, inner.topRight, lerp(inner.topRight, inner.bottomLeft, second), width)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 粒子
-// ---------------------------------------------------------------------------
-
-/** 中心から放射状に飛ぶ火花。[seed] で毎回同じ散り方にする。 */
-private fun DrawScope.sparks(center: Offset, reach: Float, t: Float, color: Color, count: Int, seed: Long) {
-    if (t <= 0f || t >= 1f) return
-    val rng = java.util.Random(seed * 7919)
-    repeat(count) {
-        val angle = rng.nextFloat() * 2 * PI
-        val speed = 0.55f + rng.nextFloat() * 0.6f
-        val d = reach * speed * easeOut(t)
-        val p = center + Offset((cos(angle) * d).toFloat(), (sin(angle) * d).toFloat() + reach * 0.25f * t * t)
-        val r = (2.5f + rng.nextFloat() * 3.5f) * (1f - t)
-        drawCircle(color.copy(alpha = (1f - t)), r, p)
-    }
-}
-
-/** 下から立ちのぼる光の粒。 */
-private fun DrawScope.rising(center: Offset, spread: Float, t: Float, color: Color, count: Int, seed: Long) {
-    val rng = java.util.Random(seed * 104729)
-    repeat(count) {
-        val delay = rng.nextFloat() * 0.4f
-        val local = seg(t, delay, delay + 0.6f)
-        if (local <= 0f || local >= 1f) return@repeat
-        val x = center.x + (rng.nextFloat() - 0.5f) * spread * 2f
-        val y = center.y + spread * 0.4f - spread * 1.4f * easeOut(local)
-        val r = (2f + rng.nextFloat() * 3f) * (1f - local * 0.6f)
-        drawCircle(color.copy(alpha = 1f - local), r, Offset(x, y))
-    }
-}
-
-private fun lerp(a: Offset, b: Offset, t: Float): Offset = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)

@@ -192,6 +192,9 @@ fun DuelTable(
         controller.awaitPresentation = {
             withTimeoutOrNull(12_000) { snapshotFlow { fx.caughtUp }.first { it } }
         }
+        // 攻撃を宣言したモンスターは、決着が付くまで相手の手前で構えている。エンジンが相手の応答を待っている間と、
+        // 人の操作の処理が続いている間は、構えたままにする（どちらでもなくなったら、攻撃は途中で終わったと見て戻す）。
+        fx.engineHolds = { controller.pendingPrompt != null || (controller.busy && !controller.aiThinking) }
     }
     // 相手の手番になったら AI に打たせる。ターンの番号も見る（1つの操作の中で手番が人を通り抜けて AI に戻ると、
     // 手番の番号だけでは変わったことに気付けない）。操作の終わりにはコントローラも自分で確かめる（[DuelController.startAiTurn]）。
@@ -457,6 +460,8 @@ fun DuelTable(
                                     detectTapGestures {
                                         selected = null
                                         statusFor = null
+                                        // 演出が溜まっているときは、早送りにもなる。
+                                        fx.hurry()
                                     }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -473,6 +478,12 @@ fun DuelTable(
                             val bottomStatus = remember(bottom, viewerPlayer, revision, state.phase) {
                                 engine.playerStatus(bottom, viewerPlayer).size
                             }
+                            // 場のカードにいま効いているもの（耐性・攻撃できない・そのほか）。枠に小さな印で出す。
+                            // 盤面が変わるたびに1度だけ集める（合図の数は、処理の途中で盤面が動いたことの目印）。
+                            val slotStatus = remember(viewerIndex, revision, state.phase, state.turn, state.signalCount) {
+                                boardStatus(engine, state, viewerIndex)
+                            }
+                            val statusOf: (CardInstance) -> SlotStatus? = { slotStatus[it.uid] }
                             PlayerPanel(
                                 player = top,
                                 isTurnPlayer = state.turnPlayerIndex == top.index,
@@ -498,7 +509,8 @@ fun DuelTable(
                                 modifier = Modifier.weight(1f),
                                 markOf = markOf,
                                 onClick = onCardTap,
-                                onLongClick = onCardHold
+                                onLongClick = onCardHold,
+                                statusOf = statusOf
                             )
                             ZoneRow(
                                 zones = top.monsterZones,
@@ -509,7 +521,8 @@ fun DuelTable(
                                 engine = engine,
                                 markOf = markOf,
                                 onClick = onCardTap,
-                                onLongClick = onCardHold
+                                onLongClick = onCardHold,
+                                statusOf = statusOf
                             )
 
                             PhaseStrip(
@@ -539,7 +552,8 @@ fun DuelTable(
                                 engine = engine,
                                 markOf = markOf,
                                 onClick = onCardTap,
-                                onLongClick = onCardHold
+                                onLongClick = onCardHold,
+                                statusOf = statusOf
                             )
                             ZoneRow(
                                 zones = bottom.spellTrapZones,
@@ -549,7 +563,8 @@ fun DuelTable(
                                 modifier = Modifier.weight(1f),
                                 markOf = markOf,
                                 onClick = onCardTap,
-                                onLongClick = onCardHold
+                                onLongClick = onCardHold,
+                                statusOf = statusOf
                             )
                             PlayerPanel(
                                 player = bottom,
@@ -595,7 +610,14 @@ fun DuelTable(
                             SignalCaption(caption, hidden = lifeMoving) { caption = null }
                         }
 
-                        DuelFxLayer(fx = fx, state = state, bottomIndex = bottomIndex)
+                        DuelFxLayer(
+                            fx = fx,
+                            state = state,
+                            bottomIndex = bottomIndex,
+                            // 演出でも、画面を見ている人が知ってよいカードだけを表で描く。
+                            viewer = viewerIndex,
+                            hotseat = !config.versusAi
+                        )
 
                         // ---- 盤面の下側に重ねる欄（1度に1つ） --------------------------
                         CompositionLocalProvider(LocalDensity provides fullDensity) {
@@ -820,10 +842,9 @@ private val quietKinds = setOf(
     BoardSignalKind.DAMAGE,
     BoardSignalKind.RECOVER,
     // 当たった瞬間は、攻撃の字幕がもう出ている。
-    BoardSignalKind.STRIKE,
-    // 裏向きに置いたカードや、手札に加えたカードの名前を、字幕で相手に見せない。
-    BoardSignalKind.SET,
-    BoardSignalKind.ADDED_TO_HAND
+    BoardSignalKind.STRIKE
+    // セットと「手札に加える」は字幕を出す。エンジンの文は、セットなら置いた人の名前だけ、手札に加えたカードは
+    // 相手も見ていたものだけ名前を書く（そうでなければ「カード（デッキから）」）ので、隠すものは出ない。
 )
 
 // ===========================================================================

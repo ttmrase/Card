@@ -350,7 +350,11 @@ fun OpponentHand(
                                 .offset(x = step * i)
                                 .size(cardW, cardH)
                                 .onGloballyPositioned { fx.place(card, it.windowRect(), revealed, false) }
-                                .graphicsLayer { rotationZ = (i - (shown.size - 1) / 2f) * 3f }
+                                .graphicsLayer {
+                                    rotationZ = (i - (shown.size - 1) / 2f) * 3f
+                                    // 引いた・加えたカードは、演出が着くまで隠す（自分の手札と同じ）。
+                                    alpha = if (fx.isHidden(card)) 0f else 1f
+                                }
                                 .then(
                                     if (revealed) Modifier.clickable(onClickLabel = "詳細を表示") { onInspect(card) }
                                     else Modifier

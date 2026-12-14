@@ -1,0 +1,245 @@
+package com.cardforge.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cardforge.ui.theme.Ink0
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+// ===========================================================================
+// 演出の部品：時間の曲線・粒・位置合わせ
+//
+// 描画のたびに呼ばれるものばかりなので、どれも物を作らない（数だけで計算する）。
+// ===========================================================================
+
+/** [t] の [a]〜[b] の区間を 0〜1 に引き伸ばす。 */
+internal fun seg(t: Float, a: Float, b: Float): Float = ((t - a) / (b - a)).coerceIn(0f, 1f)
+
+internal fun easeOut(x: Float): Float = 1f - (1f - x) * (1f - x) * (1f - x)
+internal fun easeIn(x: Float): Float = x * x * x
+internal fun easeInOut(x: Float): Float =
+    if (x < 0.5f) 4f * x * x * x else 1f - (-2f * x + 2f).let { it * it * it } / 2f
+
+/** 行き過ぎてから戻る着地（0 → 1、途中で 1 を少し越える）。 */
+internal fun easeOutBack(x: Float): Float {
+    val c = 1.70158f
+    val y = x - 1f
+    return 1f + (c + 1f) * y * y * y + c * y * y
+}
+
+/** 0 → 1 → 0 の山。[rise] までに上がりきり、[fall] から下がる。 */
+internal fun envelope(t: Float, rise: Float, fall: Float): Float = when {
+    t < rise -> t / rise
+    t > fall -> ((1f - t) / (1f - fall)).coerceAtLeast(0f)
+    else -> 1f
+}
+
+internal fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+internal fun lerp(a: Offset, b: Offset, t: Float): Offset = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+
+/**
+ * 線の太さごとの [Stroke]。描くたびに作らないよう、太さ（px、整数に丸める）ごとに1つだけ作って使い回す。
+ * 画面の描画は1つのスレッドからしか呼ばれない。
+ */
+private val strokeCache = arrayOfNulls<Stroke>(49)
+
+internal fun strokeOf(widthPx: Float): Stroke {
+    val i = widthPx.roundToInt().coerceIn(1, 48)
+    return strokeCache[i] ?: Stroke(width = i.toFloat()).also { strokeCache[i] = it }
+}
+
+/**
+ * 種 [seed] と番号から決まる 0〜1 の値。同じ出来事はいつも同じ散り方になる。
+ * 乱数の道具を作らずに、数を混ぜるだけで出す（描画のたびに物を作らないため）。
+ */
+internal fun scatter(seed: Long, index: Int, salt: Int): Float {
+    var x = seed * 6364136223846793005L + (index * 31L + salt) * 1442695040888963407L + 0x9E3779B97F4A7C15uL.toLong()
+    x = x xor (x ushr 33)
+    x *= -0xae502812aa7333L
+    x = x xor (x ushr 29)
+    x *= -0x3b314601e57a13adL
+    x = x xor (x ushr 32)
+    return ((x ushr 40) and 0xFFFFFF).toFloat() / 16777216f
+}
+
+/** 中心から放射状に飛ぶ火花。[seed] で毎回同じ散り方にする。 */
+internal fun DrawScope.sparks(center: Offset, reach: Float, t: Float, color: Color, count: Int, seed: Long) {
+    if (t <= 0f || t >= 1f) return
+    val out = easeOut(t)
+    for (i in 0 until count) {
+        val angle = scatter(seed, i, 1) * 2f * PI.toFloat()
+        val speed = 0.55f + scatter(seed, i, 2) * 0.6f
+        val d = reach * speed * out
+        val r = (2.5f + scatter(seed, i, 3) * 3.5f) * (1f - t)
+        drawCircle(
+            color,
+            r,
+            Offset(center.x + cos(angle) * d, center.y + sin(angle) * d + reach * 0.25f * t * t),
+            alpha = 1f - t
+        )
+    }
+}
+
+/** 下から立ちのぼる光の粒。 */
+internal fun DrawScope.rising(center: Offset, spread: Float, t: Float, color: Color, count: Int, seed: Long) {
+    for (i in 0 until count) {
+        val delay = scatter(seed, i, 4) * 0.4f
+        val local = seg(t, delay, delay + 0.6f)
+        if (local <= 0f || local >= 1f) continue
+        val x = center.x + (scatter(seed, i, 5) - 0.5f) * spread * 2f
+        val y = center.y + spread * 0.4f - spread * 1.4f * easeOut(local)
+        val r = (2f + scatter(seed, i, 6) * 3f) * (1f - local * 0.6f)
+        drawCircle(color, r, Offset(x, y), alpha = 1f - local)
+    }
+}
+
+/** 四隅のかぎ（照準）。 */
+internal fun DrawScope.corners(
+    left: Float, top: Float, right: Float, bottom: Float,
+    arm: Float, color: Color, width: Float, alpha: Float = 1f
+) {
+    drawLine(color, Offset(left, top), Offset(left + arm, top), width, alpha = alpha)
+    drawLine(color, Offset(left, top), Offset(left, top + arm), width, alpha = alpha)
+    drawLine(color, Offset(right, top), Offset(right - arm, top), width, alpha = alpha)
+    drawLine(color, Offset(right, top), Offset(right, top + arm), width, alpha = alpha)
+    drawLine(color, Offset(left, bottom), Offset(left + arm, bottom), width, alpha = alpha)
+    drawLine(color, Offset(left, bottom), Offset(left, bottom - arm), width, alpha = alpha)
+    drawLine(color, Offset(right, bottom), Offset(right - arm, bottom), width, alpha = alpha)
+    drawLine(color, Offset(right, bottom), Offset(right, bottom - arm), width, alpha = alpha)
+}
+
+// ---------------------------------------------------------------------------
+// カードの形
+// ---------------------------------------------------------------------------
+
+/**
+ * 枠 [slot] の中で、カードが実際に占める四角。縦向きなら枠に収まる縦長、横向き（守備表示）なら回して縮めた横長。
+ * [SlotCard] と同じ計算。光・輪・破片・札は、枠ではなくこの四角に合わせる（横向きのカードに縦長の光が出ないように）。
+ */
+internal fun cardBounds(slot: Rect, rotated: Boolean): Rect {
+    val cardW = min(slot.width, slot.height * CARD_ASPECT)
+    val cardH = cardW / CARD_ASPECT
+    val c = slot.center
+    if (!rotated) return Rect(c.x - cardW / 2f, c.y - cardH / 2f, c.x + cardW / 2f, c.y + cardH / 2f)
+    val fit = min(1f, min(slot.width / cardH, slot.height / cardW))
+    val w = cardH * fit
+    val h = cardW * fit
+    return Rect(c.x - w / 2f, c.y - h / 2f, c.x + w / 2f, c.y + h / 2f)
+}
+
+internal fun Spot.bounds(): Rect = cardBounds(rect, rotated)
+
+/** 四角の中心から、向き ([dx], [dy]) へ進んで縁に当たるまでの長さ。 */
+internal fun reachWithin(rect: Rect, dx: Float, dy: Float): Float {
+    val len = sqrt(dx * dx + dy * dy)
+    if (len < 0.001f) return 0f
+    val ux = abs(dx / len)
+    val uy = abs(dy / len)
+    val byX = if (ux > 0.0001f) rect.width / 2f / ux else Float.MAX_VALUE
+    val byY = if (uy > 0.0001f) rect.height / 2f / uy else Float.MAX_VALUE
+    return min(byX, byY)
+}
+
+// ---------------------------------------------------------------------------
+// 位置合わせ
+// ---------------------------------------------------------------------------
+
+/** 演出の座標系で [rect] の位置と大きさに置く。 */
+@Composable
+internal fun AtRect(
+    rect: Rect,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val density = LocalDensity.current
+    // 位置と大きさを先に決めてから [modifier]（回転・拡大など）を掛ける。
+    // 逆にすると、回転や拡大の中心がカードではなく画面の左上になってしまう。
+    Box(
+        Modifier
+            .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+            .size(with(density) { rect.width.toDp() }, with(density) { rect.height.toDp() })
+            .then(modifier),
+        contentAlignment = Alignment.Center,
+        content = content
+    )
+}
+
+/**
+ * 演出の座標系の点 [at] を中心に、幅 [width] の置き場を作る（中身は横の中央に寄せる）。
+ * 数字や短い札を、盤面の決まった場所に出すのに使う。
+ */
+@Composable
+internal fun AtPoint(
+    at: Offset,
+    width: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val density = LocalDensity.current
+    val half = with(density) { width.toPx() } / 2f
+    Box(
+        Modifier
+            .offset { IntOffset((at.x - half).roundToInt(), at.y.roundToInt()) }
+            .width(width)
+            .then(modifier),
+        contentAlignment = Alignment.TopCenter,
+        content = content
+    )
+}
+
+/**
+ * 盤面の上に出す短い札（「無効」「セット」、攻守の比べなど）。何の上に出ても読めるよう、濃い下地と縁を付ける。
+ */
+@Composable
+internal fun FxPlate(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 13.sp
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Text(
+        text,
+        fontSize = fontSize,
+        lineHeight = fontSize * 1.25f,
+        fontWeight = FontWeight.Black,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 1f), 3f)),
+        modifier = modifier
+            .background(Ink0.copy(alpha = 0.88f), shape)
+            .border(1.dp, color.copy(alpha = 0.75f), shape)
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    )
+}

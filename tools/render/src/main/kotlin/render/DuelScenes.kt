@@ -92,6 +92,19 @@ object DuelScenes {
         put("duel-signals") { engineSignals("duel-signals", sizes.first()) }
         // CPU の1ターンを、演出の速さ3段階で通す（止まらないこと・おおよその長さ）。振る舞いの確認なので1つだけ。
         put("duel-cpu-pace") { cpuPace("duel-cpu-pace") }
+        // CPU の1ターンを、いつも同じ手札・同じデッキで通し、演出の時刻表を残す（どこに何も起きない時間があるか）。
+        put("duel-cpu-turn") { cpuTurnTimeline("duel-cpu-turn") }
+        // 盤面のカードに出る印（攻守の札・伏せ・カウンター・耐性・攻撃できない・そのほかの効果）。4つの大きさ。
+        for (size in lookSizes) {
+            put("duel-fx-status${size.suffix}") { fxStatus("duel-fx-status${size.suffix}", size) }
+        }
+        // 演出のコマ送り（標準の速さ）。出来事ごとに、本物のエンジンを通して撮る。大きさは、ふつうの画面と、小さい画面で文字を大きく。
+        for (size in listOf(lookSizes[0], lookSizes[2])) {
+            put("duel-fx-battle${size.suffix}") { fxBattle("duel-fx-battle${size.suffix}", size) }
+            put("duel-fx-set${size.suffix}") { fxSetFlip("duel-fx-set${size.suffix}", size) }
+            put("duel-fx-negate${size.suffix}") { fxNegate("duel-fx-negate${size.suffix}", size) }
+            put("duel-fx-hand${size.suffix}") { fxHand("duel-fx-hand${size.suffix}", size) }
+        }
         // 2つのコストで同じカードを見せたあと「直前に扱ったカード」から選ぶ（レビュー b4 第4回 F4-11：一覧に同じカードが
         // 2度並び、画面が落ちていた）。振る舞いの確認なので1つだけ。
         put("duel-reveal-twice") { revealTwiceSelect("duel-reveal-twice", sizes.first()) }
@@ -2421,6 +2434,513 @@ object DuelScenes {
             notes += "tap on the direct attack row: CPU life $mid -> ${cpu.life}"
             check(mid - cpu.life == 3500 && dragon.hasAttacked) { "$name: the direct attack row did not attack" }
             shot("2-after-row-tap")
+            println("$name ok")
+        }
+        note(name, notes)
+    }
+
+    // =======================================================================
+    // 演出の場面（時刻表・コマ送り）
+    // =======================================================================
+
+    /** [player] の手札とデッキを、いつも同じ並びにする。手札は [hand] の名前のカード、デッキは残りを名前の順に。 */
+    private fun stack(c: DuelController, player: Int, hand: List<String>) {
+        val p = c.state.players[player]
+        val rest = (p.hand + p.deck).sortedBy { it.card.name }.toMutableList()
+        p.hand.clear()
+        p.deck.clear()
+        for (name in hand) {
+            val i = rest.indexOfFirst { it.card.name == name }
+            if (i >= 0) p.hand.add(rest.removeAt(i))
+        }
+        p.deck.addAll(rest)
+    }
+
+    /**
+     * CPU の1ターンを、いつも同じ手札・同じデッキで通して、演出の時刻表を残す（3つの速さ）。
+     *
+     * 合図が待ち行列から出たコマを「演出の始まり」として拾い、長さ（[com.cardforge.ui.DuelFx.durationOf] ÷ 速さ）を足して、
+     * ターンの間に「演出が何も出ていないコマ」（問い合わせに答えている間は除く）がどれだけあるかを数える。
+     * 残す数字は3つ：ターン終了を押してから自分の番になるまで、演出がすべて終わるまで、その間の何も出ていない時間。
+     */
+    private fun cpuTurnTimeline(name: String) {
+        val notes = mutableListOf<String>()
+        for (speed in com.cardforge.data.FxSpeed.entries) {
+            val repo = freshRepository()
+            val c = stagedDuel(repo, versusAi = true)
+            val s = c.state
+            stack(c, 0, listOf("岩石の門番", "先読みの書", "宵の帰還", "警告の妖精", "知識の巻物"))
+            stack(c, 1, listOf("アララギの巫女", "知識の巻物", "累なる怨嗟", "宵の帰還", "機械騎士ヴェル"))
+            // 相手の墓地にモンスターを2体（「累なる怨嗟」のダメージが出るように）。
+            repeat(2) { s.players[1].graveyard.add(cardOf(repo, "岩石の門番", owner = 1)) }
+            val settings = com.cardforge.data.AppSettings(confirmEndTurn = false, fxSpeed = speed)
+            val scene = "$name-${speed.name.lowercase()}"
+            val queued = LinkedHashMap<Long, com.cardforge.game.BoardSignal>()
+            s.listener = object : com.cardforge.game.GameStateListener {
+                override fun signalled(signal: com.cardforge.game.BoardSignal) {
+                    queued[signal.id] = signal
+                }
+            }
+            sceneAt(scene, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = settings) }) {
+                advance(600)
+                val logFrom = s.log.size
+                queued.clear()
+                tap("ターン終了")
+                var now = 150L   // tap が進めた分
+                val started = LinkedHashMap<Long, Long>()
+                var promptMs = 0L
+                var backAt = -1L
+                var lastEnd = 0L
+                val busyFrames = ArrayList<Long>()
+                var guard = 0
+                fun pace() = speed.factor
+                fun lengthOf(kind: com.cardforge.game.BoardSignalKind) =
+                    (com.cardforge.ui.DuelFx.durationOf(kind) / pace()).toLong().coerceAtLeast(com.cardforge.ui.DuelFx.MIN_DURATION_MS.toLong())
+                while (guard++ < 2500) {
+                    advance(16)
+                    now += 16
+                    val inQueue = s.signals.map { it.id }.toSet()
+                    for ((id, signal) in queued) {
+                        if (id !in started && id !in inQueue) {
+                            started[id] = now
+                            lastEnd = maxOf(lastEnd, now + lengthOf(signal.kind))
+                        }
+                    }
+                    if (c.pendingPrompt != null) {
+                        // 問い合わせが画面に出たら、すぐに断る。待たされた分は、何も起きない時間に数えない。
+                        promptMs += 16
+                        when {
+                            exists("発動しない") -> { declineResponse(); now += 150; promptMs += 150 }
+                            exists("いいえ") -> { tapNow("いいえ"); now += 150; promptMs += 150 }
+                        }
+                    }
+                    val mine = s.turnPlayerIndex == 0 && !c.busy
+                    if (mine && backAt < 0) backAt = now
+                    if (!mine) busyFrames += now
+                    if (mine && s.signals.isEmpty() && started.size == queued.size && now >= lastEnd) break
+                    if (s.finished) break
+                }
+                check(backAt >= 0) { "$scene: CPU のターンが終わらない" }
+                shot("0-back-to-me")
+                // 演出が出ていた区間。
+                val spans = started.map { (id, at) -> at to at + lengthOf(queued.getValue(id).kind) }
+                fun covered(t: Long) = spans.any { t >= it.first && t < it.second }
+                // CPU の番の間で、演出が何も出ておらず、問い合わせも出ていなかったコマ。
+                val dead = busyFrames.count { !covered(it) } * 16L - promptMs.coerceAtMost(busyFrames.count { !covered(it) } * 16L)
+                val lines = s.log.drop(logFrom)
+                notes += "== ${speed.label}（×${speed.factor}）"
+                notes += "ターン終了から自分の番まで ${backAt}ms ／ 演出がすべて終わるまで ${lastEnd}ms ／ 何も出ていない時間 ${dead}ms（問い合わせ待ち ${promptMs}ms は除く）"
+                notes += "合図 ${queued.size} 個、ログ ${lines.size} 行（CPU の行 ${lines.count { it.contains("CPU") }}）"
+                for ((id, at) in started) {
+                    val signal = queued.getValue(id)
+                    notes += "  %5d - %5d  %-18s %s".format(at, at + lengthOf(signal.kind), signal.kind, signal.text)
+                }
+                if (speed == com.cardforge.data.FxSpeed.NORMAL) {
+                    notes += "-- ログ"
+                    notes += lines.map { "  $it" }
+                }
+                println("$scene ok: back=${backAt}ms end=${lastEnd}ms dead=${dead}ms signals=${queued.size}")
+            }
+            s.listener = null
+        }
+        note(name, notes)
+    }
+
+    // ---- コマ送り ----------------------------------------------------------
+
+    /** 撮る範囲（dp）。 */
+    private data class Crop(val x: Int, val y: Int, val w: Int, val h: Int)
+
+    /**
+     * [ms] ミリ秒を [step] 刻みで進めながら撮り、コマを4列×2段に並べた紙（[label]-p1.png, -p2.png …）にする。
+     * 1コマずつ目で追うためのもの。コマの左上に、撮り始めからの時刻（ms）を入れる。
+     */
+    private fun Scene.film(
+        scene: String, label: String, ms: Int, step: Int = 48, crop: Crop? = null, scale: Float = 0.5f,
+        /** 1コマごとに確かめること（見えてはいけない名前が出ていないか、など）。 */
+        each: (() -> Unit)? = null
+    ) {
+        val shots = ArrayList<Pair<Int, File>>()
+        var t = 0
+        while (t < ms) {
+            advance(step.toLong())
+            t += step
+            shots += t to shot("$label-%04d".format(t))
+            each?.invoke()
+        }
+        val c = crop ?: Crop(0, 0, wDp, hDp)
+        val cellW = (c.w * density * scale).toInt()
+        val cellH = (c.h * density * scale).toInt()
+        val cols = 4
+        val perPage = 8
+        val paint = org.jetbrains.skia.Paint().apply { color = 0xFFFFFFFF.toInt() }
+        val shade = org.jetbrains.skia.Paint().apply { color = 0xCC000000.toInt() }
+        val font = org.jetbrains.skia.Font(null, 22f)
+        shots.chunked(perPage).forEachIndexed { page, chunk ->
+            val rows = (chunk.size + cols - 1) / cols
+            val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(cellW * cols, cellH * rows)
+            chunk.forEachIndexed { i, (at, file) ->
+                val image = org.jetbrains.skia.Image.makeFromEncoded(file.readBytes())
+                val x = (i % cols) * cellW
+                val y = (i / cols) * cellH
+                surface.canvas.drawImageRect(
+                    image,
+                    org.jetbrains.skia.Rect.makeXYWH(c.x * density, c.y * density, c.w * density, c.h * density),
+                    org.jetbrains.skia.Rect.makeXYWH(x.toFloat(), y.toFloat(), cellW.toFloat(), cellH.toFloat())
+                )
+                surface.canvas.drawRect(org.jetbrains.skia.Rect.makeXYWH(x.toFloat(), y.toFloat(), 86f, 28f), shade)
+                surface.canvas.drawString("$at", x + 6f, y + 22f, font, paint)
+                file.delete()
+            }
+            val out = File(outDir, "$scene-film-$label-p${page + 1}.png")
+            out.writeBytes(surface.makeImageSnapshot().encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
+            println("film: ${out.name} (${chunk.size} frames)")
+        }
+    }
+
+    /**
+     * 場に並べたカードにも、1枚ずつ別の名前を付ける（[uniqueNames] は手札とデッキだけ）。
+     * 場の裏側のカードと同じ名前のカードが手札にあると、名前だけでは「見えてはいけない方が出た」のかどうか分からない。
+     */
+    private fun uniqueFieldNames(c: DuelController) {
+        for (player in c.state.players) {
+            for ((tag, zone) in listOf("M" to player.monsterZones, "S" to player.spellTrapZones)) {
+                for (i in zone.indices) {
+                    val old = zone[i] ?: continue
+                    zone[i] = CardInstance(old.uid, old.card.copy(name = "${old.card.name}・${player.name}$tag$i")).also {
+                        it.ownerIndex = old.ownerIndex
+                        it.position = old.position
+                        it.faceDown = old.faceDown
+                        it.atkMod = old.atkMod
+                        it.setOnTurn = old.setOnTurn
+                        it.summonedOnTurn = old.summonedOnTurn
+                    }
+                }
+            }
+        }
+    }
+
+    /** 画面が前の操作を描き終えるのを待ってから、エンジンを動かす。 */
+    private fun Scene.actNow(c: DuelController, what: String, block: suspend com.cardforge.game.GameEngine.() -> Unit) {
+        repeat(40) {
+            if (ui { c.act(block) }) return
+            advance(100)
+        }
+        error("$what: refused (busy=${c.busy} prompt=${c.pendingPrompt?.javaClass?.simpleName})")
+    }
+
+    /** 盤面のあたり（プレイヤーの欄から手札まで）を撮る範囲。 */
+    private fun boardCrop(size: Size) = Crop(0, 48, size.w, size.h - 48)
+
+    /**
+     * 戦闘の演出：攻撃した側が勝つ（破壊とダメージ）、裏側守備の相手を攻撃（表になってから当たる）、
+     * 守備で受けられる（盾の輪、自分にダメージ）、攻撃した側が負ける、直接攻撃（大ダメージ）。
+     */
+    private fun fxBattle(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        // 相手の罠は外す（攻撃を止められないように）。
+        cpu.spellTrapZones[2] = null
+        val dragon = me.monsterZones[1]!!
+        val gate = me.monsterZones[2]!!
+        val alma = cpu.monsterZones[1]!!
+        val guardian = cpu.monsterZones[3]!!
+        // 攻撃役を増やす：攻撃表示の門番（1800）と、もう1体の騎士（1700）。
+        gate.position = com.cardforge.model.Position.ATTACK
+        val knight = cardOf(repo, "機械騎士ヴェル").also { it.summonedOnTurn = 1 }
+        me.monsterZones[0] = knight
+        me.monsterZones[3] = null
+        val second = cardOf(repo, "機械騎士アルマ", owner = 1).also { it.summonedOnTurn = 1 }
+        cpu.monsterZones[0] = second
+        listOf(dragon, gate, alma, guardian).forEach { it.summonedOnTurn = 1 }
+        s.phase = Phase.BATTLE
+        val crop = boardCrop(size)
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            shot("0-before")
+            // 1) 攻撃した側が勝つ：守護竜 3500 → アルマ 2100。
+            actNow(c, "win") { declareAttack(dragon, alma) }
+            film(name, "1-win", 1400, crop = crop)
+            settle(c)
+            // 2) 攻撃した側が負ける：騎士 1700 → もう1体のアルマ 2100。
+            actNow(c, "lose") { declareAttack(knight, second) }
+            film(name, "2-lose", 1400, crop = crop)
+            settle(c)
+            // 3) 裏側守備の相手：門番 1800 → 不滅の守護者（守備 2800）。表になって、守られる。
+            actNow(c, "blocked") { declareAttack(gate, guardian) }
+            film(name, "3-blocked", 1700, crop = crop)
+            settle(c)
+            // 4) 直接攻撃（相手の場を空にして、守護竜をもう一度）。
+            ui {
+                cpu.monsterZones[0] = null
+                cpu.monsterZones[3] = null
+                dragon.hasAttacked = false
+            }
+            advance(300)
+            actNow(c, "direct") { declareAttack(dragon, null) }
+            film(name, "4-direct", 1500, crop = crop)
+            settle(c)
+            shot("5-after")
+            println("$name ok: my LP ${me.life} cpu LP ${cpu.life}")
+        }
+    }
+
+    /**
+     * セットと反転の演出：自分のモンスターと罠のセット、相手のセット（裏のまま。名前も表も出ない）、
+     * 反転召喚、効果で裏にする。
+     */
+    private fun fxSetFlip(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        // 相手の手札を4枚にしておく（そこから伏せる）。
+        while (cpu.hand.size < 4) cpu.hand.add(cpu.deck.removeAt(0))
+        // 名前を1枚ずつ別にして、見えてはいけないカードの名前が画面に出ないことを、1コマごとに確かめる。
+        uniqueNames(c)
+        uniqueFieldNames(c)
+        val vel = me.monsterZones[3]!!
+        val monster = cardOf(repo, "岩石の門番")
+        val trap = cardOf(repo, "宵の帰還")
+        me.hand.add(0, trap)
+        me.hand.add(0, monster)
+        val crop = boardCrop(size)
+        var frames = 0
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            val noLeak = {
+                frames++
+                val seen = leaks(c, 0)
+                check(seen.isEmpty()) { "$name: hidden cards named on screen: $seen" }
+            }
+            advance(1800)
+            actNow(c, "set monster") { normalSummon(monster, me, asSet = true) }
+            film(name, "1-set-monster", 720, crop = crop, each = noLeak)
+            settle(c)
+            actNow(c, "set trap") { setSpellTrap(trap, me) }
+            film(name, "2-set-trap", 720, crop = crop, each = noLeak)
+            settle(c)
+            // 相手のセット（エンジンと同じ形の合図を積む：置いたあと、名前は書かない）。
+            val theirs = ui {
+                // 相手の手札の2枚目を、モンスターにしておく（デッキのモンスターと入れ替える）。
+                val monsterAt = cpu.deck.indexOfFirst { it.card.kind == CardKind.MONSTER }
+                if (cpu.hand[1].card.kind != CardKind.MONSTER && monsterAt >= 0) {
+                    val swap = cpu.hand[1]
+                    cpu.hand[1] = cpu.deck[monsterAt]
+                    cpu.deck[monsterAt] = swap
+                }
+                cpu.hand[1]
+            }
+            advance(300)
+            ui {
+                cpu.hand.remove(theirs)
+                theirs.faceDown = true
+                theirs.position = com.cardforge.model.Position.DEFENSE
+                cpu.monsterZones[4] = theirs
+                s.signal(
+                    com.cardforge.game.BoardSignalKind.SET, cpu.name, card = theirs, playerIndex = 1,
+                    from = com.cardforge.model.ZoneType.HAND, to = com.cardforge.model.ZoneType.MONSTER_ZONE
+                )
+            }
+            film(name, "3-their-set", 720, crop = crop, each = noLeak)
+            advance(600)
+            actNow(c, "flip summon") { changePosition(vel, me) }
+            film(name, "4-flip-summon", 800, crop = crop, each = noLeak)
+            settle(c)
+            shot("5-after")
+            println("$name ok: $frames frames checked, no hidden card named")
+        }
+    }
+
+    /** 無効の演出：攻撃を相手の罠で無効にされる（斬撃は出ない。攻撃したカードは押し戻される）。 */
+    private fun fxNegate(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        cpu.spellTrapZones[2]!!.setOnTurn = 1
+        val dragon = me.monsterZones[1]!!
+        val alma = cpu.monsterZones[1]!!
+        listOf(dragon, alma).forEach { it.summonedOnTurn = 1 }
+        s.phase = Phase.BATTLE
+        val crop = boardCrop(size)
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            val before = cpu.life
+            actNow(c, "attack") { declareAttack(dragon, alma) }
+            film(name, "1-attack", 480, crop = crop)
+            film(name, "2-answer", 768, step = 96, crop = crop)
+            film(name, "3-negated", 1152, crop = crop)
+            settle(c)
+            shot("4-after")
+            check(cpu.life == before && cpu.monsterZones[1] === alma) { "$name: the attack was not negated" }
+            println("$name ok")
+        }
+    }
+
+    /**
+     * 手札に来る演出：自分のサーチ（表で飛ぶ）、ドロー2枚、相手の手札に加わる（裏で飛ぶ。名前は出ない）、
+     * 墓地からの回収（相手も見ていたカードなので表）。
+     */
+    private fun fxHand(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        cpu.spellTrapZones[2] = null
+        val search = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "探索の書", kind = CardKind.SPELL,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            actions = listOf(
+                                com.cardforge.model.ToHandAction(
+                                    com.cardforge.model.CardScope(who = PlayerRef.SELF, zone = com.cardforge.model.ZoneType.DECK)
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        ).also { it.ownerIndex = 0 }
+        val draw2 = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "二枚引きの書", kind = CardKind.SPELL,
+                effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 2)))))
+            )
+        ).also { it.ownerIndex = 0 }
+        while (cpu.hand.size < 3) cpu.hand.add(cpu.deck.removeAt(0))
+        // 名前を1枚ずつ別にして、見えてはいけないカードの名前が画面に出ないことを、1コマごとに確かめる。
+        uniqueNames(c)
+        uniqueFieldNames(c)
+        me.hand.clear()
+        me.hand.addAll(listOf(search, draw2, cardOf(repo, "岩石の門番"), cardOf(repo, "宵の帰還")))
+        val fallen = CardInstance(newId(), repo.library.cards.first { it.name == "アララギの巫女" }.copy(name = "アララギの巫女・墓地"))
+            .also { it.ownerIndex = 1 }
+        cpu.graveyard.add(fallen)
+        val crop = boardCrop(size)
+        var frames = 0
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            val noLeak = {
+                frames++
+                val seen = leaks(c, 0)
+                check(seen.isEmpty()) { "$name: hidden cards named on screen: $seen" }
+            }
+            advance(1800)
+            actNow(c, "search") { activateCard(search, me) }
+            waitFor("the search prompt") { c.pendingPrompt != null }
+            val pick = c.pendingPrompt as DuelPrompt.CardSelection
+            ui { c.resolveSelection(listOf(pick.candidates.first()), pick) }
+            film(name, "1-search", 960, crop = crop, each = noLeak)
+            settle(c)
+            actNow(c, "draw two") { activateCard(draw2, me) }
+            advance(900)
+            film(name, "2-draw-two", 860, crop = crop, each = noLeak)
+            settle(c)
+            // 相手がデッキから手札に加える（中身は見せない）と、墓地から回収する（相手も見ていたカード）。
+            val hidden = cpu.deck[0]
+            ui {
+                cpu.deck.remove(hidden)
+                cpu.hand.add(hidden)
+                s.signal(
+                    com.cardforge.game.BoardSignalKind.ADDED_TO_HAND, "カード（デッキから）", card = hidden, playerIndex = 1,
+                    from = com.cardforge.model.ZoneType.DECK, to = com.cardforge.model.ZoneType.HAND,
+                    cardHiddenFrom = setOf(0)
+                )
+            }
+            film(name, "3-their-search", 720, crop = crop, each = noLeak)
+            advance(400)
+            ui {
+                cpu.graveyard.remove(fallen)
+                cpu.hand.add(fallen)
+                s.signal(
+                    com.cardforge.game.BoardSignalKind.ADDED_TO_HAND, "「${fallen.card.name}」（墓地から）", card = fallen, playerIndex = 1,
+                    from = com.cardforge.model.ZoneType.GRAVEYARD, to = com.cardforge.model.ZoneType.HAND,
+                    cardHiddenFrom = emptySet()
+                )
+            }
+            // 墓地にあったカードは相手も見ていたので、表で飛ぶ（名前が出てよい。合図の字幕にも名前がある）。
+            var shownFace = false
+            film(name, "4-their-salvage", 720, crop = crop, each = {
+                if (dumpTexts().any { it.contains(fallen.card.name) }) shownFace = true
+            })
+            check(shownFace) { "$name: the salvaged card (public) was not shown" }
+            advance(600)
+            shot("5-after")
+            println("$name ok: $frames frames checked, no hidden card named")
+        }
+    }
+
+    /**
+     * 盤面のカードに出る印（G2 (a)）。攻守が上がった・下がったカード、戦闘では破壊されないカード、攻撃できないカード、
+     * カウンターの乗ったカード、「自分は攻撃できない」などの決まりを持つカードを並べ、押して開く欄の「適用中」と
+     * 食い違わないことを確かめる。そのあと攻守を動かして、動いた量が浮かぶところを撮る。
+     */
+    private fun fxStatus(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val dragon = me.monsterZones[1]!!
+        val gate = me.monsterZones[2]!!
+        val alma = cpu.monsterZones[1]!!
+        // 守護竜：戦闘では破壊されない＋攻撃できない＋カウンター3つ。門番：攻撃力が下がっている。
+        dragon.turnProtections.add(com.cardforge.model.ProtectionKind.BATTLE_DESTRUCTION)
+        dragon.attackLockedThisTurn = true
+        dragon.counters["c1"] = 3
+        gate.atkMod = -600
+        gate.defMod = 300
+        // 相手のアルマ：効果の対象にならない＋カウンター12個。相手のもう1体は、決まりを3つとも持つ。
+        alma.turnProtections.add(com.cardforge.model.ProtectionKind.NOT_TARGETED)
+        alma.counters["c1"] = 12
+        val heavy = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "縛られた巨人", kind = CardKind.MONSTER, level = 8, atk = 123456, def = 98765,
+                selfRestrictions = listOf(com.cardforge.model.RestrictionKind.CHANGE_POSITION)
+            )
+        ).also {
+            it.ownerIndex = 1
+            it.summonedOnTurn = 1
+            it.turnProtections.add(com.cardforge.model.ProtectionKind.EFFECT_DESTRUCTION)
+            it.attackLockedThisTurn = true
+        }
+        cpu.monsterZones[0] = heavy
+        val notes = mutableListOf<String>()
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            shot("0-board")
+            // 印と、エンジンの言う「適用中」が合っていること。
+            for (card in listOf(dragon, gate, alma, heavy)) {
+                val lines = ui { c.engine.statusOf(card, me) }
+                val marks = com.cardforge.ui.slotStatusOf(lines)
+                notes += "${card.card.name}: 印 = 耐性 ${marks?.protections}, 攻撃できない ${marks?.attackLock}, ほか ${marks?.others}"
+                notes += lines.map { "    ${it.kind} ${it.sentence}" }
+            }
+            // 押して開く欄にも同じことが出る。
+            tapNow("アララギの守護竜")
+            advance(400)
+            shot("1-panel")
+            check(exists("戦闘では破壊されない") && exists("攻撃できない")) { "$name: the card panel does not list what the marks stand for" }
+            back()
+            advance(300)
+            // 攻守を動かす：守護竜の攻撃力 +800、門番の守備力 −500。動いた量が浮かぶ。
+            ui {
+                dragon.atkMod += 800
+                gate.defMod -= 500
+                dragon.counters["c1"] = 4
+            }
+            film(name, "2-stat-float", 1056, step = 96, crop = Crop(0, size.h / 2 - 40, size.w, size.h / 2 - 60), scale = 0.75f)
+            shot("3-after")
             println("$name ok")
         }
         note(name, notes)
