@@ -69,6 +69,8 @@ object DuelScenes {
             put("duel-surrender${size.suffix}") { surrender("duel-surrender${size.suffix}", size) }
             // カードの欄：できない理由、攻撃の見通し、攻守の内訳。
             put("duel-why${size.suffix}") { whyNot("duel-why${size.suffix}", size) }
+            // 直接攻撃：欄の「直接攻撃」の行と、相手の欄そのもの。
+            put("duel-direct${size.suffix}") { directAttack("duel-direct${size.suffix}", size) }
         }
         // 2人で1台の受け渡し：覆い・問い合わせ・お知らせ・ログが、端末を持っている人のものだけになること。
         put("duel-handover") { handover("duel-handover", strict = false) }
@@ -2359,6 +2361,63 @@ object DuelScenes {
             check(me.hand.size == 12 && me.hand.none { it === trap }) { "$name: the trap was not set" }
             shot("2-twelve")
             notes += "after setting one card: ${me.hand.size} cards in hand"
+            println("$name ok")
+        }
+        note(name, notes)
+    }
+    /**
+     * 直接攻撃（duel-ux-05）。相手の場にモンスターがいないとき、攻撃の相手の欄に「直接攻撃」が見通し付きで出る。
+     * その行を押しても、赤く縁取られた相手の欄（名前とライフのあたり）を押しても、直接攻撃になる。
+     * 「やめる」で攻撃役を選び直せる。
+     */
+    private fun directAttack(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        cpu.hand.clear()
+        cpu.spellTrapZones[2] = null
+        cpu.monsterZones[1] = null
+        cpu.monsterZones[3] = null
+        // 攻撃表示のモンスターを2体にする（守護竜 3500 と、表にした門番 1800）。
+        val dragon = me.monsterZones[1]!!
+        val gate = me.monsterZones[2]!!
+        gate.position = com.cardforge.model.Position.ATTACK
+        s.phase = Phase.BATTLE
+        val notes = mutableListOf<String>()
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            val preview = ui { c.engine.previewAttack(dragon, null, 0) }
+            tapNow("アララギの守護竜")
+            advance(400)
+            shot("0-direct-offered")
+            check(exists("直接攻撃") && exists(preview.text)) { "$name: no direct attack row with its preview" }
+            notes += "direct attack preview: ${preview.text}"
+            // 「やめる」で取り消して、別のモンスターで選び直す。
+            tapNow("やめる")
+            advance(300)
+            check(!exists("攻撃する相手を選ぶ") && !dragon.hasAttacked) { "$name: cancel did not leave the attack mode" }
+            tapNow("岩石の門番")
+            advance(400)
+            check(exists("攻撃する相手を選ぶ")) { "$name: the other monster did not enter the attack mode" }
+            // 相手の欄（名前）を押して直接攻撃。
+            val before = cpu.life
+            tapNow("CPU")
+            settle(c)
+            notes += "tap on the opponent's panel: CPU life $before -> ${cpu.life}, attacker has attacked = ${gate.hasAttacked}"
+            check(before - cpu.life == 1800 && gate.hasAttacked) { "$name: the tap on the opponent's panel did not attack directly" }
+            shot("1-after-panel-tap")
+            // 欄の「直接攻撃」の行を押して直接攻撃。
+            tapNow("アララギの守護竜")
+            advance(400)
+            val mid = cpu.life
+            tapLast("直接攻撃")
+            settle(c)
+            notes += "tap on the direct attack row: CPU life $mid -> ${cpu.life}"
+            check(mid - cpu.life == 3500 && dragon.hasAttacked) { "$name: the direct attack row did not attack" }
+            shot("2-after-row-tap")
             println("$name ok")
         }
         note(name, notes)
