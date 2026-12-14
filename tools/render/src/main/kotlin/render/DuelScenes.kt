@@ -295,7 +295,9 @@ object DuelScenes {
         return File(outDir, "clickables-$scene-probe.txt").readLines().mapNotNull { row ->
             val m = line.find(row) ?: return@mapNotNull null
             val (w, h, x, y, long, text, cd) = m.destructured
-            if (long != "true" || !cd.startsWith("null")) null
+            // 表向きのカードは読み上げ用の説明（名前から始まる）を持つ。カードでない、説明付きの長押し要素は除く。
+            val isCard = cd.startsWith("null") || (text != "null" && cd.startsWith(text.substringBefore('|')))
+            if (long != "true" || !isCard) null
             else Spot(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), text.takeIf { it != "null" })
         }
     }
