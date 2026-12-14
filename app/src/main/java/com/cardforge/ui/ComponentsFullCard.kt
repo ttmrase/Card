@@ -446,7 +446,7 @@ private fun spokenCard(card: CardDef, attribute: String?, race: String?, atk: In
                 append("、レベル").append(card.level)
                 if (attribute != null) append("、").append(attribute).append("属性")
                 if (race != null) append("、").append(race)
-                append("。ATK ").append(atk).append("、DEF ").append(def).append("。")
+                append("。攻撃力 ").append(atk).append("、守備力 ").append(def).append("。")
             }
 
             CardKind.SPELL -> append("魔法カード。")

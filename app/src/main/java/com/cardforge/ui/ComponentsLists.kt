@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -238,8 +239,8 @@ fun InfoBanner(
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
             .background(fill)
-            // エラーは、出たときに読み上げる。
-            .then(if (tone == BannerTone.Danger) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier)
+            // 印と文をひとまとまりで読ませる。エラーは、出たときに読み上げる。
+            .semantics(mergeDescendants = true) { if (tone == BannerTone.Danger) liveRegion = LiveRegionMode.Polite }
             .padding(
                 start = Space.md,
                 end = if (hasAction) Space.xs else Space.md,
@@ -248,7 +249,13 @@ fun InfoBanner(
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = mark, modifier = Modifier.size(Dimens.iconSmall))
+        // 赤い帯は、色と印でしか「エラー」だと分からない。読み上げには言葉で添える（文の前に読まれる）。
+        Icon(
+            icon,
+            contentDescription = if (tone == BannerTone.Danger) "エラー" else null,
+            tint = mark,
+            modifier = Modifier.size(Dimens.iconSmall)
+        )
         Spacer(Modifier.width(Space.sm))
         Text(
             text,
@@ -312,7 +319,9 @@ fun EmptyState(
             title,
             style = MaterialTheme.typography.titleMedium,
             color = OnSurface,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            // 空の画面の主題。見出しとして辿れるようにする。
+            modifier = Modifier.semantics { heading() }
         )
         Spacer(Modifier.height(Space.xs))
         Text(
@@ -413,6 +422,8 @@ fun ListCard(
             .clip(shape)
             .background(if (selected) Surface2 else Surface1)
             .then(if (selected) Modifier.border(1.5.dp, Accent, shape) else Modifier)
+            // 選ばれている行は、色と縁だけでなく読み上げにも伝える（「選択中」）。
+            .then(if (selected) Modifier.semantics { this.selected = true } else Modifier)
             .then(
                 if (onClick != null) {
                     Modifier.combinedClickable(

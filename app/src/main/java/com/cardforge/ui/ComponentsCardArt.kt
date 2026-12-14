@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -783,12 +785,21 @@ private fun buildGlyph(glyph: RaceGlyph, c: Offset, r: Float, lineWidth: Float):
 internal fun AttributeBadge(attribute: String, diameter: Dp, modifier: Modifier = Modifier) {
     val tone = remember(attribute) { attributeTone(attribute) }
     val letter = remember(attribute) { attribute.substring(0, attribute.offsetByCodePoints(0, 1)) }
-    RoundBadge(letter, tone.badgeFill, tone.badgeRing, diameter, modifier)
+    // 印に出すのは頭の1文字だけ。読み上げには、属性の名前をそのまま伝える。
+    RoundBadge(letter, tone.badgeFill, tone.badgeRing, diameter, modifier, spoken = "${attribute}属性")
 }
 
 /** 丸い印。[fill] の地に [ring] の縁、中央に白い1文字。大きさは dp で決まり、文字の大きさの設定では変わらない。 */
 @Composable
-internal fun RoundBadge(letter: String, fill: Color, ring: Color, diameter: Dp, modifier: Modifier = Modifier) {
+internal fun RoundBadge(
+    letter: String,
+    fill: Color,
+    ring: Color,
+    diameter: Dp,
+    modifier: Modifier = Modifier,
+    /** 読み上げ用の言い方。省くと、印の文字がそのまま読まれる。 */
+    spoken: String? = null
+) {
     val density = LocalDensity.current
     val base = LocalTextStyle.current
     val style = remember(diameter, density, base) {
@@ -817,7 +828,14 @@ internal fun RoundBadge(letter: String, fill: Color, ring: Color, diameter: Dp, 
             },
         contentAlignment = Alignment.Center
     ) {
-        Text(letter, style = style, color = Glyph, maxLines = 1, softWrap = false)
+        Text(
+            letter,
+            style = style,
+            color = Glyph,
+            maxLines = 1,
+            softWrap = false,
+            modifier = if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier
+        )
     }
 }
 
@@ -870,6 +888,8 @@ internal fun TokenMark(side: Dp, corner: Dp, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .size(side * 0.62f)
+                // 「T」の1文字では伝わらないので、読み上げには言葉で伝える。
+                .semantics { contentDescription = "トークン" }
         )
     }
 }

@@ -37,6 +37,8 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -434,6 +436,9 @@ private class FaceText(unit: Float, density: Density, base: TextStyle) {
  *   レベル [PREMIUM_LEVEL] 以上は縁が金になる。
  * - 幅が 56dp 以上あるときだけ、絵の右上に属性の印、左上にトークンの「T」、★の横に「効果あり」の金の点を載せる
  *   （それより小さい札では読めず、うるさくなるだけなので載せない）。
+ * - 読み上げでは、名前・「レベル4」・「攻撃力 1800、守備力 1500」（魔法・罠は「魔法カード」「罠カード」）と読まれる。
+ *   札の中の文字（「★4」「1800/1500」）は記号なので、それぞれに読み方を付けてある。文字そのものは残してあるので、
+ *   押せる枠（盤面のスロットなど）に入れれば、その枠の中身としてまとめて読まれる。
  */
 @Composable
 fun CardFace(
@@ -472,7 +477,10 @@ fun CardFace(
                 color = Glyph,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // ほかの文字に読み方を付けているので、名前にも付けておく（読み方のある文字だけが読まれる端末でも、名前が落ちない）。
+                    .semantics { contentDescription = card.name }
             )
             Box(
                 Modifier
@@ -515,7 +523,9 @@ fun CardFace(
                     color = look.label,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = if (card.kind == CardKind.SPELL) "魔法カード" else "罠カード" }
                 )
 
                 !showStats -> Row(
@@ -540,7 +550,13 @@ fun CardFace(
                                 LevelText(card.level, text.stat)
                                 if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
                             }
-                            Text(stats, style = text.stat, maxLines = 1, softWrap = false)
+                            Text(
+                                stats,
+                                style = text.stat,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.semantics { contentDescription = "攻撃力 $atkNow、守備力 $defNow" }
+                            )
                         },
                         modifier = Modifier.fillMaxWidth(),
                         measurePolicy = StatRowPolicy
@@ -558,7 +574,8 @@ private fun LevelText(level: Int, style: TextStyle) {
         style = style,
         color = Gold,
         maxLines = 1,
-        softWrap = false
+        softWrap = false,
+        modifier = Modifier.semantics { contentDescription = "レベル$level" }
     )
 }
 

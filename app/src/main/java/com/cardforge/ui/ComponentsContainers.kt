@@ -59,6 +59,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -315,6 +316,10 @@ fun UnsavedChangesDialog(
  * - キーボードの「完了」でも保存できる。
  * - [existingNames] を渡すと、同じ名前がすでにあるときに欄の下へその旨を出し、保存できなくする
  *   （名前を変えていないとき＝自分自身は数えない）。
+ * - [validate] を渡すと、打った名前を確かめる。付けられない名前なら理由の文を返す（欄の下に赤く出て、保存できなくなる）。
+ *   付けてよければ null。全角と半角・大文字と小文字だけが違う名前のように、[existingNames] では見つけられない
+ *   重なりを、保存する側と同じ決まりで先に知らせるのに使う（`{ master.checkName(kind, it, renaming = entry?.id) }`）。
+ *   空のままの欄には理由を出さない（保存のボタンが押せないだけ）。
  * - 入力を始めたあとは、外側を触っても閉じない（打った文字を失わないように）。
  *
  * [onConfirm] には前後の空白を除いた名前が渡る。
@@ -326,13 +331,19 @@ fun NameInputDialog(
     label: String = "名前",
     existingNames: Collection<String> = emptyList(),
     confirmLabel: String = "保存",
+    validate: ((String) -> String?)? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var field by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
     val name = field.text.trim()
     val duplicate = name.isNotEmpty() && name != initial.trim() && existingNames.any { it.trim() == name }
-    val canSave = name.isNotEmpty() && !duplicate
+    val problem = when {
+        duplicate -> "同じ名前がすでにあります"
+        name.isEmpty() -> null
+        else -> validate?.invoke(field.text)
+    }
+    val canSave = name.isNotEmpty() && problem == null
     val submit = { if (canSave) onConfirm(name) }
     val focus = remember { FocusRequester() }
     AppDialog(
@@ -350,7 +361,7 @@ fun NameInputDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focus),
-            error = if (duplicate) "同じ名前がすでにあります" else null,
+            error = problem,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() })
         )
@@ -744,6 +755,8 @@ fun FullScreenDialog(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 val hint = confirmHint?.takeIf { !confirmEnabled }
+                                // 押せない理由は、決定のボタンの状態としても読ませる（ボタンに来たときに、なぜ押せないかが分かる）。
+                                val reason = if (hint != null) Modifier.semantics { stateDescription = hint } else Modifier
                                 if (compact) {
                                     Row(
                                         Modifier
@@ -767,7 +780,8 @@ fun FullScreenDialog(
                                             confirmLabel,
                                             // 理由が無ければ幅いっぱい。あれば、理由に幅を譲る。
                                             (if (hint == null) Modifier.weight(1f) else Modifier)
-                                                .heightIn(min = Dimens.buttonCompact),
+                                                .heightIn(min = Dimens.buttonCompact)
+                                                .then(reason),
                                             enabled = confirmEnabled,
                                             onClick = onConfirm
                                         )
@@ -789,7 +803,7 @@ fun FullScreenDialog(
                                         }
                                         PrimaryButton(
                                             confirmLabel,
-                                            Modifier.fillMaxWidth(),
+                                            Modifier.fillMaxWidth().then(reason),
                                             enabled = confirmEnabled,
                                             onClick = onConfirm
                                         )

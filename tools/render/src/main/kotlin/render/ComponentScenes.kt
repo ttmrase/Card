@@ -50,6 +50,8 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.MasterKind
+import com.cardforge.data.checkName
 import com.cardforge.data.deckProblems
 import com.cardforge.game.BoardSignalKind
 import com.cardforge.model.CardDef
@@ -79,6 +81,12 @@ import kotlinx.coroutines.launch
  * 切り替えながら撮る（ファイル名は <場面>-<大きさ>-<ページ>-<背景>.png）。
  */
 object ComponentScenes {
+    init {
+        // 場面が失敗したときの理由は日本語で書いてある。標準出力が既定の文字コードのままだと「?」の並びになって
+        // 読めないので、UTF-8 にする（場面の一覧を作るときに1度だけ。ほかの場面の出力も読めるようになる）。
+        System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, "UTF-8"))
+    }
+
     private data class Variant(val key: String, val w: Int, val h: Int, val fs: Float)
 
     private val variants = listOf(
@@ -1004,6 +1012,60 @@ object ComponentScenes {
             }
         }
     }
+
+    // ------------------------------------------------------------------ 読み上げ（役割・状態・ひとまとまりで読まれるか）
+
+    /** 読み上げ用の印を確かめる見本。部品を1つずつ置く。 */
+    @Composable
+    private fun SemanticsHost(card: CardDef, master: MasterData, naming: Boolean, named: (String) -> Unit) {
+        var on by remember { mutableStateOf(true) }
+        var query by remember { mutableStateOf("竜") }
+        Column(
+            Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LabeledSwitch("効果音を鳴らす", on, supporting = "召喚や攻撃で鳴ります。") { on = it }
+            LabeledCheckbox("効果を持つ", !on) { on = !it }
+            FlowRowSimple {
+                ChoiceChip("1つ選ぶ", selected = true) {}
+                ChoiceChip("いくつも選ぶ", selected = true, multi = true) {}
+                InputChip("闇属性") {}
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton("保存している", Modifier.weight(1f), loading = true) {}
+                SelectField("種族", "ドラゴン族", Modifier.weight(1f), expanded = true, error = "種族を選び直してください") {}
+            }
+            AppTextField("", {}, "カード名", error = "カード名を入力してください")
+            SearchField(query, { query = it }, placeholder = "名前・効果・種族で検索")
+            InfoBanner("カード名が入っていません。", tone = BannerTone.Danger)
+            ListRow(title = "選ばれた行", supporting = "40枚", selected = true, onClickLabel = "開く", onLongClick = {}, onClick = {})
+            WithMaster(master) {
+                // 盤面のスロットのように、押せる枠にカードの表を入れた形。枠の中身としてまとめて読まれる。
+                Box(Modifier.tapOrHold(onClick = {}, onLongClick = {}, onClickLabel = "行動を選ぶ")) {
+                    CardFace(card, Modifier.width(72.dp).aspectRatio(CARD_ASPECT))
+                }
+            }
+            CheckList(listOf(CheckItem(CheckLevel.Blocking, "カード名が空です。", place = "カード名") {}))
+        }
+        if (naming) {
+            NameInputDialog(
+                title = "属性を追加",
+                initial = "",
+                label = "属性の名前",
+                // 保存する側と同じ決まりで確かめる（全角と半角の違いは同じ名前として扱う）。
+                validate = { master.checkName(MasterKind.ATTRIBUTE, it) },
+                onDismiss = { named("やめた") },
+                onConfirm = { named(it) }
+            )
+        }
+    }
+
+    /** その文字を含む、まとめて読まれる要素の印の一覧。 */
+    private fun Scene.configOf(text: String, index: Int = 0): androidx.compose.ui.semantics.SemanticsConfiguration =
+        node(text, index).fetchSemanticsNode().config
+
+    private fun androidx.compose.ui.semantics.SemanticsConfiguration.spoken(): List<String> =
+        getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty()
 
     // ------------------------------------------------------------------ セクション・案内・空の状態・一覧の行
 
@@ -2069,6 +2131,10 @@ object ComponentScenes {
                         check(described("与える量を100増やす").fullyShown()) { "入力欄の ＋ が見えていない" }
                         if (blocked) {
                             check(shownInFull(FsdHint)) { "押せない理由が切れている" }
+                            check(
+                                node("決定").fetchSemanticsNode().config
+                                    .getOrNull(androidx.compose.ui.semantics.SemanticsProperties.StateDescription) == FsdHint
+                            ) { "決定のボタンが、押せない理由を伝えていない" }
                             tapNow("決定")
                             check(result.isEmpty()) { "押せないはずの決定が押せた" }
                         } else {
@@ -2151,6 +2217,88 @@ object ComponentScenes {
                     shot("7-ok")
                     check(exists("デュエルで使えます。")) { "問題の無いデッキに、使えることが出ていない" }
                 }
+            }
+        },
+        // 読み上げ（TalkBack）に渡す印: 役割・状態・ひとまとまりで読まれる中身。実機の読み上げそのものは確かめられないので、
+        // 部品が出している印を、ここで見張る。
+        "components-semantics" to {
+            val a = artSamples()
+            val card = a.card("岩石の門番")
+            var naming by mutableStateOf(false)
+            val named = mutableListOf<String>()
+            sceneAt("components-semantics", 360, 640, 1.3f, content = { SemanticsHost(card, a.master, naming) { named += it; naming = false } }) {
+                val p = androidx.compose.ui.semantics.SemanticsProperties
+                val act = androidx.compose.ui.semantics.SemanticsActions
+                advance(300)
+                shot("1")
+                // スイッチ・チェック: 役割と入切、説明もひとまとまり。
+                configOf("効果音を鳴らす").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.Switch) { "スイッチの役割が無い" }
+                    check(it.getOrNull(p.ToggleableState) == androidx.compose.ui.state.ToggleableState.On) { "スイッチの入切が伝わらない" }
+                    check(it.getOrNull(p.Text).orEmpty().any { t -> t.text == "召喚や攻撃で鳴ります。" }) { "スイッチの説明が一緒に読まれない" }
+                }
+                check(configOf("効果を持つ").getOrNull(p.Role) == androidx.compose.ui.semantics.Role.Checkbox) { "チェックの役割が無い" }
+                // チップ: 1つ選ぶ群は「選択中」、いくつも選ぶ群は「チェックあり」。外すボタンは名前つき。
+                configOf("1つ選ぶ").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.RadioButton && it.getOrNull(p.Selected) == true) { "1つ選ぶチップの印が違う" }
+                }
+                configOf("いくつも選ぶ").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.Checkbox) { "いくつも選ぶチップの役割が違う" }
+                    check(it.getOrNull(p.ToggleableState) == androidx.compose.ui.state.ToggleableState.On) { "いくつも選ぶチップの入切が伝わらない" }
+                }
+                check(described("「闇属性」を外す").fetchSemanticsNode().config.contains(act.OnClick)) { "チップを外すボタンに名前が無い" }
+                // ボタン: 処理中は「処理中」と伝え、押せない。
+                configOf("保存している").let {
+                    check(it.getOrNull(p.StateDescription) == "処理中") { "処理中のボタンが、そう伝えていない" }
+                    check(it.contains(p.Disabled)) { "処理中のボタンが押せてしまう" }
+                }
+                // 選ぶ欄: 役割・開いていること・エラー。
+                configOf("種族").let {
+                    check(it.getOrNull(p.Role) == androidx.compose.ui.semantics.Role.DropdownList) { "選ぶ欄の役割が無い" }
+                    check(it.getOrNull(p.StateDescription) == "開いています") { "選ぶ欄が、開いていることを伝えていない" }
+                    check(it.getOrNull(p.Error) == "種族を選び直してください") { "選ぶ欄のエラーが伝わらない" }
+                }
+                // 入力欄: エラーが「入力の誤り」として伝わる。検索欄は、入力があっても何の欄か名乗る。
+                check(field("カード名").fetchSemanticsNode().config.getOrNull(p.Error) == "カード名を入力してください") { "入力欄のエラーが伝わらない" }
+                check(field("竜").fetchSemanticsNode().config.spoken().contains("名前・効果・種族で検索")) { "検索欄が名乗らない" }
+                // 赤い帯: エラーと言葉で伝え、出たときに読まれる。
+                configOf("カード名が入っていません。").let {
+                    check(it.spoken().contains("エラー")) { "赤い帯が、エラーだと言葉で伝えていない" }
+                    check(it.getOrNull(p.LiveRegion) != null) { "赤い帯が、出たときに読まれない" }
+                }
+                // 行: 選ばれていること、タップと長押しで何が起きるか。
+                configOf("選ばれた行").let {
+                    check(it.getOrNull(p.Selected) == true) { "選ばれた行が、そう伝えていない" }
+                    check(it.getOrNull(act.OnClick)?.label == "開く") { "行のタップの説明が無い" }
+                    check(it.getOrNull(act.OnLongClick)?.label == "詳細を表示") { "行の長押しの説明が無い" }
+                }
+                // カードの表: 押せる枠の中身として、名前・属性・レベル・攻守が言葉で読まれる。
+                configOf(card.name).let {
+                    val spoken = it.spoken()
+                    check(spoken.containsAll(listOf(card.name, "地属性", "レベル${card.level}", "攻撃力 ${card.atk}、守備力 ${card.def}"))) {
+                        "カードの表の読み方が足りない: $spoken"
+                    }
+                    check(it.getOrNull(act.OnClick)?.label == "行動を選ぶ" && it.getOrNull(act.OnLongClick)?.label == "詳細を表示") { "カードの枠の説明が違う" }
+                }
+                // 確かめの一覧: 見出しは見出しとして、行は場所と文をまとめて、押すと何が起きるかも伝える。
+                check(configOf("このままでは保存できません").contains(p.Heading)) { "確かめの見出しが、見出しになっていない" }
+                configOf("カード名が空です。").let {
+                    check(it.getOrNull(p.Text).orEmpty().map { t -> t.text }.containsAll(listOf("カード名", "カード名が空です。"))) { "確かめの行が、場所と文をまとめて読まない" }
+                    check(it.getOrNull(act.OnClick)?.label == "その欄へ") { "確かめの行の、押したときの説明が無い" }
+                }
+                // 名前の入力: 保存する側と同じ決まりで、打っているうちに理由が出る。
+                naming = true; advance(400)
+                check(!exists("名前を入れてください")) { "まだ何も打っていないのに、理由が出ている" }
+                field("属性の名前").performTextReplacement("ｌｉｇｈｔ"); advance(200)
+                check(!exists("すでにあります")) { "重なっていない名前に、理由が出ている" }
+                field("属性の名前").performTextReplacement("　闇 "); advance(200)
+                shot("2-name-refused")
+                check(exists("同じ名前の属性「闇」がすでにあります。")) { "重なる名前の理由が出ない" }
+                tapNow("保存"); advance(200)
+                check(named.isEmpty()) { "付けられない名前のまま保存できた" }
+                field("属性の名前").performTextReplacement("幻"); advance(200)
+                tapNow("保存"); advance(300)
+                check(named == listOf("幻")) { "付けられる名前が保存されない: $named" }
             }
         },
         "components-cards" to {

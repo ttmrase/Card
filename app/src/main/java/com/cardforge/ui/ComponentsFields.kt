@@ -77,9 +77,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -292,7 +294,8 @@ fun AppTextField(
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier,
+        // エラーは、文として読まれるだけでなく「入力の誤り」として伝える（読み上げが、欄に来たときに知らせる）。
+        modifier = if (error != null) modifier.semantics { error(error) } else modifier,
         enabled = enabled,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) OnSurface else Disabled),
         keyboardOptions = keyboardOptions,
@@ -341,7 +344,8 @@ fun AppTextField(
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier,
+        // エラーは、文として読まれるだけでなく「入力の誤り」として伝える（読み上げが、欄に来たときに知らせる）。
+        modifier = if (error != null) modifier.semantics { error(error) } else modifier,
         enabled = enabled,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) OnSurface else Disabled),
         keyboardOptions = keyboardOptions,
@@ -430,7 +434,8 @@ fun SearchField(
     BasicTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = modifier,
+        // 欄の名前。入力が入ると案内の文（placeholder）は消えるので、何の欄かは別に名乗らせる。
+        modifier = modifier.semantics { contentDescription = placeholder },
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = OnSurface),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = {
@@ -545,13 +550,19 @@ private fun SelectFieldLayout(
     val turn by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.Fast), label = "chevron")
     // ラベルも含めた全体を1つの押す先にする（読み上げは「ラベル、値、ドロップダウン」）。波紋は箱の中だけに出す。
     Column(
-        modifier.clickable(
-            interactionSource = interaction,
-            indication = null,
-            enabled = enabled,
-            role = Role.DropdownList,
-            onClick = onClick
-        )
+        modifier
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.DropdownList,
+                onClickLabel = "選ぶ",
+                onClick = onClick
+            )
+            .semantics {
+                if (expanded) stateDescription = "開いています"
+                if (error != null) error(error)
+            }
     ) {
         FieldLabel(label, error = error != null, enabled = enabled)
         Box {

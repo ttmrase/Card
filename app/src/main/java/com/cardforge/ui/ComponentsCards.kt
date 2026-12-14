@@ -163,7 +163,12 @@ private fun DetailNotes(card: CardDef, master: MasterData, statLine: String?, fu
     if (text.isNotBlank()) {
         if (fullText) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Text("効果の全文", style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
+                Text(
+                    "効果の全文",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OnSurfaceMuted,
+                    modifier = Modifier.semantics { heading() }
+                )
                 EffectTextView(text, style = MaterialTheme.typography.bodyMedium)
             }
         }
