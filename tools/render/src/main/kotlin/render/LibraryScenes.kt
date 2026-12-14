@@ -79,7 +79,9 @@ object LibraryScenes {
         // デッキの一覧: 行の状態、使えない理由、対戦・書き出し・複製・削除と元に戻す、保存して戻ったときの知らせ。
         "lib-decks" to { deckList() },
         // 属性・種族・カテゴリ: タブ、使っているカードの数、消すと何が起きるか、元に戻す、名前を変える。
-        "lib-master" to { masterUsageScene() }
+        "lib-master" to { masterUsageScene() },
+        // カード一覧を絵で並べる（切り替え・押す・長押し・複製・絞り込み）。
+        "lib-cards-grid" to { cardsGrid() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -865,6 +867,48 @@ object LibraryScenes {
                 shot("0")
                 tap("デッキを作る"); advance(200)
                 out.println("CHECK lib-decks-empty says what a deck is and offers to make one: ${exists("デッキがまだありません") && creates == 1}")
+            }
+        }
+    }
+
+    /**
+     * カード一覧を絵で並べる（lib-05）。上のバーのボタンで切り替わり、設定に残る。絵を押すと編集、長押しで内容
+     * （複製・削除はそこから）。絞り込み・並び順・保存して戻ったときの知らせは、行の一覧と同じ。
+     */
+    private fun cardsGrid() {
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            val recreator = Recreator()
+            var opened: String? = null
+            sceneAt("lib-cards-grid-$tag", w, h, fs, content = {
+                Recreatable(recreator) { com.cardforge.ui.CardListScreen(repo, {}, onEdit = { opened = it }, onCreate = {}) }
+            }) {
+                tapDesc("絵で並べる"); advance(500)
+                shot("0-grid")
+                val first = repo.library.cards.last()
+                val cell = node(first.name).fetchSemanticsNode()
+                val perRow = (wDp / (cell.size.width / density)).toInt()
+                out.println("CHECK lib-cards-grid-$tag grid on and remembered: ${repo.settings.cardGrid} cards per row: $perRow cell ${"%.0f".format(cell.size.width / density)}dp wide")
+                tap(first.name); advance(300)
+                out.println("CHECK lib-cards-grid-$tag tap opens the editor: ${opened == first.id}")
+                longPress(first.name); advance(700)
+                shot("1-preview")
+                out.println("CHECK lib-cards-grid-$tag long press shows the card with copy and delete: ${exists("編集する") && exists("複製する") && exists("削除する")}")
+                tapTop("複製する"); advance(1500)
+                Thread.sleep(200); advance(300)
+                shot("2-duplicated")
+                out.println("CHECK lib-cards-grid-$tag duplicate from the sheet: ${repo.library.cards.any { it.name == first.name + "（2）" }} shown: ${wholeOnScreen(first.name + "（2）")}")
+                advance(4000)
+                // いちばん上へ戻してから（絞り込みのチップは一覧と一緒に流れる。カードの表にも「魔法」の文字がある）。
+                repeat(3) { swipe(wDp / 2f, hDp * 0.4f, wDp / 2f, hDp * 0.9f, ms = 200); advance(1200) }
+                tap("魔法"); advance(400)
+                shot("3-spells")
+                out.println("CHECK lib-cards-grid-$tag filter works in the grid: ${cardNames(repo).let { names -> names.isNotEmpty() && names.all { n -> repo.library.cards.first { it.name == n }.kind == CardKind.SPELL } }}")
+                // 作り直しても（アプリが裏で終了されて戻っても）絵のまま。行に戻す。
+                recreator.recreate(this); advance(400)
+                tapDesc("行で並べる"); advance(500)
+                shot("4-rows-again")
+                out.println("CHECK lib-cards-grid-$tag back to rows: ${!repo.settings.cardGrid && exists("魔法カード")}")
             }
         }
     }

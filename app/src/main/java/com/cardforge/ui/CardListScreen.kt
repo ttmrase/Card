@@ -2,11 +2,21 @@ package com.cardforge.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -17,6 +27,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import com.cardforge.audio.Sfx
 import com.cardforge.data.CardQuery
@@ -31,6 +46,7 @@ import com.cardforge.data.sortCards
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import com.cardforge.text.EffectTextRenderer
+import com.cardforge.ui.theme.Accent
 import com.cardforge.ui.theme.Gold
 import com.cardforge.ui.theme.Space
 import kotlinx.coroutines.delay
@@ -61,6 +77,8 @@ fun CardListScreen(
     var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var showTokens by rememberSaveable { mutableStateOf(false) }
     val sort = repository.settings.cardSort
+    /** 絵の格子で並べるか（false なら行の一覧）。 */
+    val grid = repository.settings.cardGrid
 
     var pendingDelete by remember { mutableStateOf<CardDef?>(null) }
     var preview by remember { mutableStateOf<CardDef?>(null) }
@@ -78,6 +96,7 @@ fun CardListScreen(
     val snack = remember { SnackbarHostState() }
     val undo = rememberUndoOffer(repository, snack)
     val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
     // 消されたカテゴリで絞り込んだままにしない。
     val category = categoryFilter?.takeIf { id -> master.categories.any { it.id == id } }
@@ -115,7 +134,8 @@ fun CardListScreen(
             snapshotFlow { currentVisible.indexOfFirst { it.id == cardId } }.first { it >= 0 }
         } ?: return
         flashId = cardId
-        listState.animateScrollToItem(headerRows + at)
+        if (repository.settings.cardGrid) gridState.animateScrollToItem(headerRows + at)
+        else listState.animateScrollToItem(headerRows + at)
         delay(1800)
         if (flashId == cardId) flashId = null
     }
@@ -241,6 +261,15 @@ fun CardListScreen(
         title = "カード",
         onBack = onBack,
         actions = {
+            // 行で並べるか、絵で並べるか（設定に残る）。
+            if (library.cards.isNotEmpty()) {
+                IconButton(onClick = { repository.updateSettings { it.copy(cardGrid = !grid) } }) {
+                    Icon(
+                        if (grid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                        contentDescription = if (grid) "行で並べる" else "絵で並べる"
+                    )
+                }
+            }
             OverflowMenu(description = "取り込み・書き出し") { close ->
                 AppMenuItem("ファイルから取り込む", icon = Icons.Rounded.FileDownload) {
                     close()
@@ -285,78 +314,115 @@ fun CardListScreen(
                     .padding(horizontal = Space.lg, vertical = Space.sm)
             )
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(Space.sm)
-            ) {
-                item(key = "#filters", contentType = "filters") {
-                    CardFilterChips(
-                        kind = kindFilter,
-                        onKind = { kindFilter = it },
-                        categories = master.categories,
-                        categoryId = category,
-                        onCategory = { categoryFilter = it },
-                        showTokens = showTokens,
-                        onTokens = { showTokens = it }
+            // 一覧の頭に置くもの（行で並べても、絵で並べても同じ）。
+            val filters: @Composable () -> Unit = {
+                CardFilterChips(
+                    kind = kindFilter,
+                    onKind = { kindFilter = it },
+                    categories = master.categories,
+                    categoryId = category,
+                    onCategory = { categoryFilter = it },
+                    showTokens = showTokens,
+                    onTokens = { showTokens = it }
+                )
+            }
+            val result: @Composable () -> Unit = {
+                CardResultLine(
+                    shown = visible.size,
+                    total = pool.size,
+                    filtered = filtered,
+                    onClear = ::clearFilters,
+                    sort = sort,
+                    onSort = { chosen -> repository.updateSettings { it.copy(cardSort = chosen) } }
+                )
+            }
+            val tokenNote: @Composable () -> Unit = {
+                InfoBanner(
+                    "トークンはデッキに入れられません。効果の「トークンを特殊召喚する」から出して使います。",
+                    Modifier.padding(horizontal = Space.lg),
+                    tone = BannerTone.Info
+                )
+            }
+            val empty: @Composable () -> Unit = {
+                when {
+                    filtered -> EmptyState(
+                        kind = null,
+                        title = if (showTokens) "当てはまるトークンがありません" else "当てはまるカードがありません",
+                        body = "検索の文字や絞り込みを変えるか、解除してください。",
+                        actionLabel = "絞り込みを解除",
+                        onAction = ::clearFilters
+                    )
+
+                    else -> EmptyState(
+                        kind = CardKind.MONSTER,
+                        title = "トークンがまだありません",
+                        body = "カードを作る画面の「召喚のしかた」で「トークンにする」を選ぶと、トークンになります。",
+                        actionLabel = "カードを作る",
+                        onAction = ::create
                     )
                 }
-                item(key = "#result", contentType = "result") {
-                    CardResultLine(
-                        shown = visible.size,
-                        total = pool.size,
-                        filtered = filtered,
-                        onClear = ::clearFilters,
-                        sort = sort,
-                        onSort = { chosen -> repository.updateSettings { it.copy(cardSort = chosen) } }
-                    )
-                }
-                if (showTokens) {
-                    item(key = "#tokens", contentType = "note") {
-                        InfoBanner(
-                            "トークンはデッキに入れられません。効果の「トークンを特殊召喚する」から出して使います。",
-                            Modifier.padding(horizontal = Space.lg),
-                            tone = BannerTone.Info
+            }
+
+            if (grid) {
+                // 絵で並べる: カードの表をそのまま、横に3枚ほど。押すと編集、長押しで内容（複製・削除はそこから）。
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = GridCardMinWidth),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = Space.lg),
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                    verticalArrangement = Arrangement.spacedBy(Space.sm)
+                ) {
+                    // 頭の行は、横の余白を自分で持っている（チップの行は画面の端まで流す）ので、格子の余白の外へ広げる。
+                    val wide = Modifier.layoutOutside(Space.lg)
+                    item(key = "#filters", span = { GridItemSpan(maxLineSpan) }, contentType = "filters") { Box(wide) { filters() } }
+                    item(key = "#result", span = { GridItemSpan(maxLineSpan) }, contentType = "result") { Box(wide) { result() } }
+                    if (showTokens) {
+                        item(key = "#tokens", span = { GridItemSpan(maxLineSpan) }, contentType = "note") { Box(wide) { tokenNote() } }
+                    }
+                    if (visible.isEmpty()) {
+                        item(key = "#empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") { empty() }
+                    }
+                    items(visible, key = { it.id }, contentType = { "card" }) { card ->
+                        CardCell(
+                            card = card,
+                            highlighted = card.id == flashId,
+                            onClick = { open(card) },
+                            onPreview = { preview = card },
+                            modifier = Modifier.animateItem()
                         )
                     }
-                }
-                if (visible.isEmpty()) {
-                    item(key = "#empty", contentType = "empty") {
-                        when {
-                            filtered -> EmptyState(
-                                kind = null,
-                                title = if (showTokens) "当てはまるトークンがありません" else "当てはまるカードがありません",
-                                body = "検索の文字や絞り込みを変えるか、解除してください。",
-                                actionLabel = "絞り込みを解除",
-                                onAction = ::clearFilters
-                            )
-
-                            else -> EmptyState(
-                                kind = CardKind.MONSTER,
-                                title = "トークンがまだありません",
-                                body = "カードを作る画面の「召喚のしかた」で「トークンにする」を選ぶと、トークンになります。",
-                                actionLabel = "カードを作る",
-                                onAction = ::create
-                            )
-                        }
+                    item(key = "#end", span = { GridItemSpan(maxLineSpan) }, contentType = "end") {
+                        Spacer(Modifier.height(ListEndSpace))
                     }
                 }
-                items(visible, key = { it.id }, contentType = { "card" }) { card ->
-                    CardRow(
-                        card = card,
-                        summary = EffectTextRenderer.summary(card, master),
-                        categories = master.categories.filter { it.id in card.categoryIds }.map { it.name },
-                        highlighted = card.id == flashId,
-                        onClick = { open(card) },
-                        onPreview = { preview = card },
-                        onDuplicate = { duplicate(card) },
-                        onDelete = { requestDelete(card) },
-                        modifier = Modifier
-                            .padding(horizontal = Space.lg)
-                            .animateItem()
-                    )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(Space.sm)
+                ) {
+                    item(key = "#filters", contentType = "filters") { filters() }
+                    item(key = "#result", contentType = "result") { result() }
+                    if (showTokens) item(key = "#tokens", contentType = "note") { tokenNote() }
+                    if (visible.isEmpty()) item(key = "#empty", contentType = "empty") { empty() }
+                    items(visible, key = { it.id }, contentType = { "card" }) { card ->
+                        CardRow(
+                            card = card,
+                            summary = EffectTextRenderer.summary(card, master),
+                            categories = master.categories.filter { it.id in card.categoryIds }.map { it.name },
+                            highlighted = card.id == flashId,
+                            onClick = { open(card) },
+                            onPreview = { preview = card },
+                            onDuplicate = { duplicate(card) },
+                            onDelete = { requestDelete(card) },
+                            modifier = Modifier
+                                .padding(horizontal = Space.lg)
+                                .animateItem()
+                        )
+                    }
+                    item(key = "#end", contentType = "end") { Spacer(Modifier.height(ListEndSpace)) }
                 }
-                item(key = "#end", contentType = "end") { Spacer(Modifier.height(ListEndSpace)) }
             }
         }
     }
@@ -436,8 +502,20 @@ fun CardListScreen(
                         open(current)
                     }
                 }
-            ) {
+            ) { close ->
                 CardDetail(current, master)
+                // 絵で並べているときは行のメニューが無いので、複製と削除はここから。
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    TextAction("複製する", icon = Icons.Rounded.ContentCopy) {
+                        close()
+                        duplicate(current)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    DangerTextAction("削除する") {
+                        close()
+                        requestDelete(current)
+                    }
+                }
             }
         }
     }
@@ -515,4 +593,56 @@ private fun CardRow(
         onLongClickLabel = "内容を見る",
         onClick = onClick
     )
+}
+
+/** 絵で並べるときの、カード1枚の最小の幅。幅 360dp の画面に3枚並ぶ。 */
+private val GridCardMinWidth = 100.dp
+
+/**
+ * 絵で並べるときの1枚。カードの表（名前・レベル・攻守が読める大きさ）。押すと編集、長押しで内容。
+ * 保存して戻ったカードは、少しのあいだ縁を光らせる。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CardCell(
+    card: CardDef,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    onPreview: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val feedback = LocalFeedback.current
+    val shape = MaterialTheme.shapes.small
+    Box(
+        modifier
+            .clip(shape)
+            .then(if (highlighted) Modifier.border(2.dp, Accent, shape) else Modifier)
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = "編集",
+                onLongClickLabel = "内容を見る",
+                onLongClick = {
+                    feedback.haptic(Haptic.HEAVY)
+                    onPreview()
+                },
+                onClick = onClick
+            )
+            .padding(if (highlighted) 3.dp else 0.dp)
+    ) {
+        CardFace(
+            card,
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(CARD_ASPECT)
+        )
+    }
+}
+
+/**
+ * 親の横の余白 [inset] の外まで広げる（格子の中で、画面の端から端までを使う行のため）。
+ */
+private fun Modifier.layoutOutside(inset: Dp): Modifier = layout { measurable, constraints ->
+    val extra = inset.roundToPx() * 2
+    val placeable = measurable.measure(constraints.copy(maxWidth = constraints.maxWidth + extra, minWidth = constraints.minWidth + extra))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-inset.roundToPx(), 0) }
 }
