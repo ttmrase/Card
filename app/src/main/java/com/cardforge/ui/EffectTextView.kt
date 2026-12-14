@@ -12,8 +12,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import com.cardforge.text.EffectTextRenderer
-import com.cardforge.ui.theme.Accent
-import com.cardforge.ui.theme.Gold
+import androidx.compose.ui.text.style.TextOverflow
+import com.cardforge.ui.theme.AccentBright
+import com.cardforge.ui.theme.GoldBright
 
 /**
  * カードテキストを、欄ごとに色を分けて表示する。
@@ -25,18 +26,26 @@ import com.cardforge.ui.theme.Gold
 fun EffectTextView(
     text: String,
     modifier: Modifier = Modifier,
-    style: TextStyle = MaterialTheme.typography.bodySmall
+    style: TextStyle = MaterialTheme.typography.bodySmall,
+    /** 見せる行数の上限。入りきらない分は「…」で切る（一覧で、はじめの数行だけを見せるとき）。 */
+    maxLines: Int = Int.MAX_VALUE,
+    /** [maxLines] で切られたかどうかの知らせ（「全文を見る」を出すかどうかを決めるのに使う）。 */
+    onCut: ((Boolean) -> Unit)? = null
 ) {
     Text(
         annotateEffectText(
             text = text,
-            tag = Accent,
-            number = Gold,
+            // 暗い地の上の文字なので、紫・金は明るいほうを使う（塗り用の濃い色は、小さな文字では読みにくい）。
+            tag = AccentBright,
+            number = GoldBright,
             muted = MaterialTheme.colorScheme.onSurfaceVariant,
             body = MaterialTheme.colorScheme.onSurface
         ),
         modifier = modifier,
-        style = style
+        style = style,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layout -> onCut?.invoke(layout.hasVisualOverflow) }
     )
 }
 

@@ -228,6 +228,53 @@ private fun CheckRow(item: CheckItem, look: CheckLook) {
 }
 
 /**
+ * 見つかったこと1つを、その欄のすぐそばに添える小さな帯（編集中の欄の下に出す）。
+ *
+ * 重さは、[CheckList] と同じ印・同じ色の左の帯で伝える。文は全部見せる（途中で切ると、直し方が読めなくなる）。
+ * 読み上げでは、重さの言い方（「保存できない問題」など）に続けて文が読まれる。押せない。行き先が要るときは
+ * [CheckList] を使う。
+ */
+@Composable
+fun CheckNote(level: CheckLevel, message: String, modifier: Modifier = Modifier) {
+    val look = lookOf(level)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(MaterialTheme.shapes.extraSmall)
+            // 地は、重さの色をごく薄く敷く（置かれる場所が段1でも段2でも、帯だと分かるように）。
+            .background(look.bar.copy(alpha = 0.14f))
+            .semantics(mergeDescendants = true) { }
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(look.bar)
+        )
+        Row(Modifier.padding(horizontal = Space.sm, vertical = Space.xs + Space.xxs)) {
+            Icon(
+                look.icon,
+                contentDescription = spokenLevel(level),
+                tint = look.text,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(Dimens.iconTag)
+            )
+            Spacer(Modifier.width(Space.sm))
+            Text(message, style = MaterialTheme.typography.bodySmall, color = OnSurface)
+        }
+    }
+}
+
+/** 重さの、読み上げでの言い方（色と印でしか伝えていないものを、言葉で添える）。 */
+internal fun spokenLevel(level: CheckLevel): String = when (level) {
+    CheckLevel.Blocking -> "保存できない問題"
+    CheckLevel.NeverWorks -> "働かない設定"
+    CheckLevel.Note -> "確かめておきたいこと"
+}
+
+/**
  * 一覧を開く前の1行。いちばん重いものの件数を言い、[onOpen] を渡すと右に「確かめる」が付く。
  * [items] が空なら何も出さない。
  *
@@ -276,17 +323,21 @@ internal fun checkSummaryText(items: List<CheckItem>, titles: CheckTitles = Chec
 // カード・デッキの確かめを、一覧に出す形にする
 // ---------------------------------------------------------------------------
 
+/** カードの確かめで見つかった問題の重さ（保存できない → 決して働かない → 確かめておきたい）。 */
+val CardIssue.checkLevel: CheckLevel
+    get() = when {
+        blocksSaving -> CheckLevel.Blocking
+        neverWorks -> CheckLevel.NeverWorks
+        else -> CheckLevel.Note
+    }
+
 /**
  * カードの確かめで見つかった問題を、一覧に出す形にする。
  * 保存できない問題は [CheckLevel.Blocking]、決して働かない欄は [CheckLevel.NeverWorks]、あとは [CheckLevel.Note]。
  * [onJump] を渡すと、行を押したときに、その問題の場所（[IssueTarget]）が渡される。
  */
 fun CardIssue.toCheckItem(onJump: ((IssueTarget) -> Unit)? = null): CheckItem = CheckItem(
-    level = when {
-        blocksSaving -> CheckLevel.Blocking
-        neverWorks -> CheckLevel.NeverWorks
-        else -> CheckLevel.Note
-    },
+    level = checkLevel,
     message = message,
     place = target.label,
     onAction = onJump?.let { jump -> { jump(target) } }

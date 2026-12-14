@@ -4,31 +4,78 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.*
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cardforge.audio.Sfx
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.MasterKind
+import com.cardforge.data.checkName
+import com.cardforge.data.entries
+import com.cardforge.data.masterUsage
 import com.cardforge.data.togglingCategory
 import com.cardforge.data.withoutOwnEntry
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
-import com.cardforge.ui.theme.Gold
-import com.cardforge.ui.theme.Surface2
+import com.cardforge.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
+/** 確かめの一覧を、何のために開いたか。 */
+private enum class CheckSheet {
+    /** 上のバーのボタンから。見るだけ。 */
+    BROWSE,
+
+    /** 保存を押したが、保存できない問題がある。 */
+    BLOCKED,
+
+    /** 保存を押した。保存はできるが、まだ見せていない注意がある。 */
+    CONFIRM
+}
+
+/**
+ * カードの編集画面。
+ *
+ * 「基本」「効果」「テキスト」の3つのタブに分け、下のバーに、編集中のカードの小さな絵・名前・保存のボタンを置く。
+ * 下書き（card）はタブの上で1つだけ持つので、どのタブで書き換えても、保存と「保存していない変更」の確認は同じに働く。
+ *
+ * 確かめ（model/CardValidation.kt の checkBeforeSave）は、下書きが変わるたびにやり直して、
+ * - 指している欄・行のすぐそば（文は確かめる側のもの）
+ * - タブの印と、上のバーのボタンの件数
+ * - 保存を押したときの一覧（保存できない問題があれば保存せず、注意だけなら一度見せてから保存できる）
+ * に出す。一覧の「その欄へ」は、タブを替え、畳んである箱を開け、その欄まで送って光らせる。
+ */
 @Composable
 fun CardEditScreen(
     repository: LibraryRepository,
@@ -59,13 +106,71 @@ fun CardEditScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     var cropTarget by remember { mutableStateOf<String?>(null) }
-    var addingSummonFilter by remember { mutableStateOf(false) }
     var savingPreset by remember { mutableStateOf(false) }
     var loadingPreset by remember { mutableStateOf(false) }
+    var copyingFromCards by remember { mutableStateOf(false) }
+    var pendingReplace by remember { mutableStateOf<EffectPreset?>(null) }
+    var confirmingClearEffect by remember { mutableStateOf(false) }
+    var confirmingDropOverride by remember { mutableStateOf(false) }
+    var previewing by remember { mutableStateOf(false) }
+
+    val scope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
+    val nav = LocalAppNav.current
+    val snack = remember { SnackbarHostState() }
+    val anchors = remember { EditorAnchors() }
+    val effectState = remember { EffectEditorState() }
+    val nameFocus = remember { FocusRequester() }
+
+    var tabIndex by rememberSaveable { mutableIntStateOf(EditorTab.BASIC.ordinal) }
+    val tab = EditorTab.entries[tabIndex]
+    val basicScroll = rememberScrollState()
+    val effectScroll = rememberScrollState()
+    val textScroll = rememberScrollState()
+    // 「召喚のしかた」の箱。null は、まだ触っていない（中に何か書いてあれば開いている）。
+    var summonOpen by remember { mutableStateOf<Boolean?>(null) }
+
+    // 確かめ。下書きが変わるたびにやり直す（1枚 1ms に満たない）。保存するときと同じ形（名前の前後の空白を除く）を見る。
+    val check = remember(card, library) { checkBeforeSave(card, library) }
+    val found = remember(check) { EditorIssues(check.issues) }
+    val lines = remember(card, master) { clauseLines(card, master) }
+    var checkSheet by remember { mutableStateOf<CheckSheet?>(null) }
+    // もう見た注意。開いたときからあった注意は、前に保存したときのままなので、保存のたびには聞き直さない
+    // （タブの印・上のバーの件数・欄のそばには出ている）。
+    var acknowledged by remember(cardId) {
+        mutableStateOf(checkBeforeSave(initial, library).warnings.map(::issueKey).toSet())
+    }
+    // カード名が空のことは、名前を打ち始める前から赤くは言わない。保存を押すか、いちど打ってから消したら言う。
+    var saveTried by rememberSaveable { mutableStateOf(false) }
+    var nameTouched by rememberSaveable { mutableStateOf(false) }
+    // 新しいカードは、何か書くか保存を押すまで、印も注意も出さない（開いたとたんに「！」が付いているのは、うるさいだけ）。
+    val issues = if (original == null && card == initial && !saveTried) EditorIssues.None else found
 
     // この編集で作った絵のファイル（取り込み・切り抜き）。下書きが指しているかもしれないので、画面を閉じるまで消さない。
     // 閉じるときに、残るカードが使わないものを片付けに回す（finish）。下書きと同じく保存状態に残す。
     var createdImages by rememberSaveable(cardId, stateSaver = ImagePathsSaver) { mutableStateOf(emptyList<String>()) }
+
+    /**
+     * 下書きを書き換える。[undoMessage] を渡すと（消す操作）、「元に戻す」の付いた知らせを出す。
+     * ほかの書き換えをしたら、前の「元に戻す」は取り下げる（戻すと、あとの書き換えまで消えてしまうので）。
+     */
+    fun edit(next: CardDef, undoMessage: String? = null) {
+        val before = card
+        if (next == before) return
+        card = next
+        if (undoMessage == null) {
+            snack.currentSnackbarData?.dismiss()
+            return
+        }
+        scope.launch {
+            if (snack.showMessage(undoMessage, "元に戻す") && card == next) {
+                card = before
+                // 効果の数が戻るので、番号で覚えた開け閉めを捨てる。
+                effectState.structureChanged()
+                feedback.sound(Sfx.UI_CONFIRM)
+            }
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -74,7 +179,7 @@ fun CardEditScreen(
             val path = repository.importImage(uri)
             if (path != null) {
                 createdImages = createdImages + path
-                card = card.copy(imagePath = path)
+                edit(card.copy(imagePath = path))
                 // 取り込んだ直後に切り抜き画面を出す。
                 cropTarget = path
             } else {
@@ -90,15 +195,50 @@ fun CardEditScreen(
         onBack()
     }
 
-    fun save() {
-        if (card.name.isBlank()) {
-            error = "カード名を入力してください。"
-            return
-        }
-        // 保存する形（前後の空白を除いた名前）。保存前の確かめ（checkBeforeSave）も同じ形を見る。
+    /** 確かめを通ったカードを保存して閉じる。 */
+    fun commit() {
+        // 保存する形（前後の空白を除いた名前）。保存前の確かめ（checkBeforeSave）も同じ形を見ている。
         val saved = card.asSaved()
         repository.upsertCard(saved)
+        // 端末に書けたのを確かめてから、保存の音を返す（この画面はすぐ閉じるが、書くのは数ミリ秒で済む）。
+        // 書けなかったときは、戻った先の一覧に「保存できませんでした」の帯が出る。
+        scope.launch {
+            if (repository.awaitSaved()) feedback.both(Sfx.SAVE, Haptic.CONFIRM)
+            else feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+        }
         finish(saved)
+    }
+
+    /** 保存のボタン。保存できない問題があれば一覧を出して止め、まだ見せていない注意があれば見せてから保存する。 */
+    fun save() {
+        saveTried = true
+        when {
+            !check.canSave -> {
+                feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
+                checkSheet = CheckSheet.BLOCKED
+            }
+
+            unseenWarnings(check.warnings, acknowledged).isNotEmpty() -> checkSheet = CheckSheet.CONFIRM
+            else -> commit()
+        }
+    }
+
+    // ---- 確かめの「その欄へ」 ----
+    var jump by remember { mutableStateOf<Pair<Int, JumpPlan>?>(null) }
+    fun jumpTo(target: IssueTarget) {
+        val plan = jumpPlan(target)
+        tabIndex = plan.tab.ordinal
+        if (plan.openSummonRules) summonOpen = true
+        effectState.reveal(plan)
+        jump = ((jump?.first ?: 0) + 1) to plan
+    }
+    LaunchedEffect(jump) {
+        val plan = jump?.second ?: return@LaunchedEffect
+        // タブの中身と、開けた箱が組まれるのを待つ（確かめの一覧が下がりきるのも）。
+        delay(JUMP_DELAY_MILLIS)
+        // カード名は、そのまま打てるようにする。
+        if (plan.anchors.firstOrNull() == NAME_ANCHOR) runCatching { nameFocus.requestFocus() }
+        anchors.show(plan.anchors)
     }
 
     // 保存していない書き換えがあるまま画面を離れようとしたら、一度確かめる。
@@ -110,589 +250,1045 @@ fun CardEditScreen(
     // 変えていなくても、この編集で作った絵があれば「戻る」を受けて片付ける（取り込んだ絵を削除した、など）。
     BackHandler(enabled = unsaved || createdImages.isNotEmpty()) { leave() }
 
-    ScreenScaffold(
-        title = if (original == null) "カードを作成" else "カードを編集",
-        onBack = ::leave,
-        actions = {
-            IconButton(onClick = { save() }) {
-                Icon(Icons.Default.Check, contentDescription = "保存", tint = Gold)
-            }
-        }
-    ) { padding ->
-        Column(
-            Modifier
-                .padding(padding)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    val manageCounters: () -> Unit = remember { { managingMaster = MasterKind.COUNTER } }
 
-            // ---- 基本情報 ---------------------------------------------
-            SectionCard(title = "基本情報") {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        CardArt(
-                            imagePath = card.imagePath,
-                            kind = card.kind,
-                            seed = card.id,
-                            modifier = Modifier.size(width = 96.dp, height = 128.dp)
-                        )
-                        TextButton(onClick = {
-                            imagePicker.launch(
-                                PickVisualMediaRequest(
-                                    ActivityResultContracts.PickVisualMedia.ImageOnly
-                                )
-                            )
-                        }) {
-                            Icon(Icons.Default.Image, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("イラスト")
-                        }
-                        card.imagePath?.let { path ->
-                            TextButton(onClick = { cropTarget = path }) { Text("切り抜き") }
-                            TextButton(onClick = { card = card.copy(imagePath = null) }) {
-                                Text("削除", color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-
-                    Column(
-                        Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = card.name,
-                            onValueChange = { card = card.copy(name = it) },
-                            label = { Text("カード名") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            "カードの種類",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRowSimple {
-                            CardKind.all.forEach { kind ->
-                                Chip(
-                                    text = kind.label,
-                                    selected = card.kind == kind,
-                                    color = kindColor(kind)
-                                ) { card = card.copy(kind = kind) }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---- モンスター固有 ---------------------------------------
-            if (card.kind == CardKind.MONSTER) {
-                SectionCard(title = "モンスター情報") {
-                    Dropdown(
-                        label = "レベル",
-                        items = (1..12).toList(),
-                        selected = card.level,
-                        itemLabel = { "★".repeat(minOf(it, 12)) + "  ($it)" }
-                    ) { card = card.copy(level = it) }
-
-                    Text(
-                        tributeHint(card.level),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Gold
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Dropdown(
-                            label = "属性",
-                            items = master.attributes,
-                            selected = master.attributes.firstOrNull { it.id == card.attributeId },
-                            itemLabel = { it.name },
-                            modifier = Modifier.weight(1f)
-                        ) { card = card.copy(attributeId = it.id) }
-                        IconButton(onClick = { managingMaster = MasterKind.ATTRIBUTE }) {
-                            Icon(Icons.Default.Tune, contentDescription = "属性を追加・編集")
-                        }
-
-                        Dropdown(
-                            label = "種族",
-                            items = master.races,
-                            selected = master.races.firstOrNull { it.id == card.raceId },
-                            itemLabel = { it.name },
-                            modifier = Modifier.weight(1f)
-                        ) { card = card.copy(raceId = it.id) }
-                        IconButton(onClick = { managingMaster = MasterKind.RACE }) {
-                            Icon(Icons.Default.Tune, contentDescription = "種族を追加・編集")
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BoundedNumberField("攻撃力", card.atk, Modifier.weight(1f)) {
-                            card = card.copy(atk = it.coerceAtLeast(0))
-                        }
-                        BoundedNumberField("守備力", card.def, Modifier.weight(1f)) {
-                            card = card.copy(def = it.coerceAtLeast(0))
-                        }
-                    }
-                }
-
-                // ---- 召喚のしかた -------------------------------------
-                SectionCard(title = "召喚のしかた") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = card.isToken,
-                            onCheckedChange = { card = card.copy(isToken = it) }
-                        )
-                        Text("トークンにする")
-                    }
-                    Text(
-                        "トークンはデッキに入れられず、効果でしか出てきません。" +
-                            "モンスターゾーンを離れるとゲームから取り除かれます。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = card.cannotNormalSummon,
-                            onCheckedChange = { card = card.copy(cannotNormalSummon = it) }
-                        )
-                        Text("通常召喚できない")
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = card.cannotSpecialSummon,
-                            onCheckedChange = { card = card.copy(cannotSpecialSummon = it) }
-                        )
-                        Text("特殊召喚できない")
-                    }
-
-                    Text(
-                        "同じ名前のカードが表側表示で存在できる数",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRowSimple {
-                        Chip("制限なし", selected = card.uniqueOnField == null) {
-                            card = card.copy(uniqueOnField = null)
-                        }
-                        UniqueScope.all.forEach { scope ->
-                            Chip(scope.label, selected = card.uniqueOnField == scope) {
-                                card = card.copy(uniqueOnField = scope)
-                            }
-                        }
-                    }
-
-                    Text(
-                        "特殊召喚できる効果を限定する（空なら制限なし）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRowSimple {
-                        card.specialSummonOnlyBy.forEachIndexed { index, filter ->
-                            Chip(filterChipLabel(filter, master) + " ✕", selected = true) {
-                                card = card.copy(
-                                    specialSummonOnlyBy = card.specialSummonOnlyBy
-                                        .toMutableList().also { it.removeAt(index) }
-                                )
-                            }
-                        }
-                        Chip("＋ 条件を追加") { addingSummonFilter = true }
-                    }
-                    Text(
-                        "「「アララギ」カードの効果によってのみ特殊召喚できる」" +
-                            "のように、出せるカードを絞れます。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    HorizontalDivider()
-                    Text(
-                        "このカード自身にずっと掛かる制限",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        "発動に付ける【制限】と違って、効果とは関係なく常に掛かります。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRowSimple {
-                        SELF_RESTRICTIONS.forEach { candidate ->
-                            Chip(
-                                candidate.label,
-                                selected = candidate in card.selfRestrictions
-                            ) {
-                                card = card.copy(
-                                    selfRestrictions =
-                                        if (candidate in card.selfRestrictions)
-                                            card.selfRestrictions - candidate
-                                        else card.selfRestrictions + candidate
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        "このカード自身にずっと付く許可",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRowSimple {
-                        PermissionKind.all.forEach { candidate ->
-                            Chip(
-                                candidate.label,
-                                selected = candidate in card.selfPermissions,
-                                color = Gold
-                            ) {
-                                card = card.copy(
-                                    selfPermissions =
-                                        if (candidate in card.selfPermissions)
-                                            card.selfPermissions - candidate
-                                        else card.selfPermissions + candidate
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---- 魔法・罠の「1枚しか存在できない」 -------------------
-            if (card.kind != CardKind.MONSTER) {
-                SectionCard(title = "フィールドでの枚数") {
-                    Text(
-                        "同じ名前のカードが表側表示で存在できる数",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRowSimple {
-                        Chip("制限なし", selected = card.uniqueOnField == null) {
-                            card = card.copy(uniqueOnField = null)
-                        }
-                        UniqueScope.all.forEach { scope ->
-                            Chip(scope.label, selected = card.uniqueOnField == scope) {
-                                card = card.copy(uniqueOnField = scope)
-                            }
-                        }
-                    }
-                    Text(
-                        "同じ名前のカードが表側表示であると、このカードは発動できません（伏せることはできます）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+    CompositionLocalProvider(
+        // 属性・種族の名前を、いまのライブラリから引く（この画面の中で足した・名前を変えたものも、絵にすぐ出るように）。
+        LocalMasterData provides master,
+        LocalEditorAnchors provides anchors,
+        LocalManageCounters provides manageCounters
+    ) {
+        ScreenScaffold(
+            title = if (original == null) "カードを作成" else "カードを編集",
+            onBack = ::leave,
+            actions = {
+                CheckButton(issues) { checkSheet = CheckSheet.BROWSE }
+                IconButton(onClick = { nav.openHelp(HelpTopic.EFFECT_TEXT) }) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.HelpOutline,
+                        contentDescription = "効果の書き方を見る",
+                        tint = OnSurfaceVariant
                     )
                 }
-            }
-
-            // ---- カテゴリ ---------------------------------------------
-            SectionCard(
-                title = "カテゴリ",
-                trailing = {
-                    TextButton(onClick = { managingMaster = MasterKind.CATEGORY }) {
-                        Text("追加・編集")
-                    }
-                }
-            ) {
-                Text(
-                    "カテゴリを付けると、効果テキストから「このカテゴリのモンスター」としてまとめて参照できます。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (master.categories.isEmpty()) {
-                    Text("カテゴリがまだありません。", style = MaterialTheme.typography.bodySmall)
-                }
-                FlowRowSimple {
-                    master.categories.forEach { category ->
-                        Chip(
-                            text = category.name,
-                            selected = category.id in card.categoryIds,
-                            color = Gold
-                        ) {
-                            // 同じカテゴリが2回入っていても、1回押せば全部外れる（`- id` は1つしか外さなかった）。
-                            card = card.togglingCategory(category.id)
-                        }
-                    }
-                }
-            }
-
-            // ---- 効果テキスト -----------------------------------------
-            SectionCard(title = "効果") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = card.effect != null,
-                        onCheckedChange = { checked ->
-                            card = card.copy(effect = if (checked) EffectText() else null)
-                        }
-                    )
-                    Text("このカードは効果を持つ")
-                }
-                if (card.effect == null) {
-                    Text(
-                        if (card.kind == CardKind.MONSTER)
-                            "チェックを外したままにすると、効果を持たない通常モンスターになります。" +
-                                "永続効果も、ここにチェックを入れてから【発動タイプ】を「永続」にして作ります。"
-                        else "魔法・罠カードは効果が必要です。チェックを入れてください。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            card.effect?.let { effect ->
-                SectionCard(title = "効果の保存・呼び出し") {
-                    Text(
-                        "よく使う効果に名前を付けて保存しておくと、" +
-                            "他のカードを作るときに呼び出して使えます。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { savingPreset = true },
-                            enabled = !effect.isEmpty,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("この効果を保存") }
-                        OutlinedButton(
-                            onClick = { loadingPreset = true },
-                            enabled = library.effectPresets.isNotEmpty(),
-                            modifier = Modifier.weight(1f)
-                        ) { Text("保存した効果 (${library.effectPresets.size})") }
-                    }
-                }
-
-                EffectEditorSection(
-                    kind = card.kind,
-                    effect = effect,
+            },
+            bottomBar = {
+                EditorBottomBar(
+                    card = card,
                     master = master,
-                    tokenCards = library.cards.filter { it.isToken && it.id != card.id }
-                ) { card = card.copy(effect = it) }
-            }
-
-            // ---- フレーバー -------------------------------------------
-            SectionCard(title = "フレーバーテキスト（任意）") {
-                OutlinedTextField(
-                    value = card.flavor,
-                    onValueChange = { card = card.copy(flavor = it) },
-                    label = { Text("説明文") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
+                    onPreview = { previewing = true },
+                    onSave = ::save
                 )
+            },
+            snackbarHost = { AppSnackbarHost(snack) }
+        ) { padding ->
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+            ) {
+                EditorTabs(tab, issues) { tabIndex = it.ordinal }
+                // 端末に書けていない変更があるときの知らせ。どのタブにいても見える所に出す（書けていれば何も出ない）。
+                if (repository.saveFailed) {
+                    SaveFailedBanner(repository, Modifier.padding(start = Space.lg, end = Space.lg, top = Space.sm))
+                }
+                when (tab) {
+                    EditorTab.BASIC -> TabBody(basicScroll) {
+                        BasicTab(
+                            card = card,
+                            master = master,
+                            issues = issues,
+                            showNameError = saveTried || nameTouched,
+                            nameFocus = nameFocus,
+                            summonOpen = summonOpen,
+                            onSummonOpen = { summonOpen = it },
+                            onEdit = { edit(it) },
+                            onNameEdited = { nameTouched = true },
+                            onPickImage = {
+                                imagePicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onCrop = { cropTarget = it },
+                            onManage = { managingMaster = it }
+                        )
+                    }
+
+                    EditorTab.EFFECT -> TabBody(effectScroll) {
+                        EffectTab(
+                            card = card,
+                            master = master,
+                            library = library,
+                            issues = issues,
+                            state = effectState,
+                            lines = lines,
+                            onEdit = { next, undo -> edit(next, undo) },
+                            // 効果の文の読みかたの案内は、閉じるまで出す（閉じたことは設定に覚える）。
+                            showLegend = EFFECT_LEGEND_HINT !in repository.settings.seenHints,
+                            onCloseLegend = {
+                                repository.updateSettings { it.copy(seenHints = it.seenHints + EFFECT_LEGEND_HINT) }
+                            },
+                            onOpenGuide = { nav.openHelp(HelpTopic.EFFECT_TEXT) },
+                            onSavePreset = { savingPreset = true },
+                            onLoadPreset = { loadingPreset = true },
+                            onCopyFromCards = { copyingFromCards = true },
+                            onClearEffect = {
+                                // 中身のある効果を消すときだけ、先に確かめる（どちらも「元に戻す」は出る）。
+                                if (card.effect?.isEmpty == false) confirmingClearEffect = true
+                                else edit(card.copy(effect = null), "効果を消しました。")
+                            }
+                        )
+                    }
+
+                    EditorTab.TEXT -> TabBody(textScroll) {
+                        TextTab(
+                            card = card,
+                            master = master,
+                            issues = issues,
+                            onEdit = { edit(it) },
+                            onDropOverride = {
+                                // 書き直した文が残っているなら、捨てる前に確かめる。
+                                val generated = EffectTextRenderer.renderGenerated(card, master)
+                                if (card.textOverride.orEmpty() != generated) confirmingDropOverride = true
+                                else edit(card.withTextOverride(null, master))
+                            }
+                        )
+                    }
+                }
             }
+        }
 
-            // ---- テキストの手直し -------------------------------------
-            SectionCard(title = "効果テキストの手直し（任意）") {
-                Text(
-                    "自動で組み立てた文の助詞などが不自然なときに、表示だけを書き換えられます。" +
-                        "ゲーム中の動作は効果データのままで変わりません。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        // ---- カードの全体 ----
+        if (previewing) {
+            CardDetailSheet(card.asSaved().let { if (it.name.isBlank()) it.copy(name = NO_NAME) else it }, master) {
+                previewing = false
+            }
+        }
 
-                if (card.textOverride == null) {
-                    OutlinedButton(
-                        onClick = {
-                            // 手直しは withTextOverride で書く（後で効果を変えたら古くなったと分かるように）。
-                            card = card.withTextOverride(
-                                EffectTextRenderer.renderGenerated(card, master), master
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("いまの文を読み込んで手直しする") }
-                } else {
-                    OutlinedTextField(
-                        value = card.textOverride.orEmpty(),
-                        onValueChange = { card = card.withTextOverride(it, master) },
-                        label = { Text("表示する効果テキスト") },
-                        minLines = 4,
-                        modifier = Modifier.fillMaxWidth()
+        // ---- 確かめの一覧 ----
+        checkSheet?.let { mode ->
+            CheckSheetView(
+                mode = mode,
+                check = check,
+                onDismiss = { checkSheet = null },
+                onJump = { target -> jumpTo(target) },
+                onSaveAnyway = {
+                    acknowledged = acknowledged + check.warnings.map(::issueKey)
+                    commit()
+                }
+            )
+        }
+
+        cropTarget?.let { path ->
+            ImageCropDialog(
+                imagePath = path,
+                onDismiss = { cropTarget = null },
+                onConfirm = { rect ->
+                    // 切り抜きは新しいファイルに書く。元の絵は保存してあるカードや複製が使っていることがあるので消さない。
+                    val cropped = repository.cropImage(
+                        path, rect.left, rect.top, rect.width, rect.height
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = {
-                            card = card.withTextOverride(
-                                EffectTextRenderer.renderGenerated(card, master), master
-                            )
-                        }) { Text("自動生成し直す") }
-                        TextButton(onClick = { card = card.withTextOverride(null, master) }) {
-                            Text("手直しをやめる")
-                        }
-                    }
+                    if (cropped != null) {
+                        createdImages = createdImages + cropped
+                        edit(card.copy(imagePath = cropped))
+                    } else error = "切り抜きに失敗しました。"
+                    cropTarget = null
                 }
-            }
+            )
+        }
 
-            // ---- プレビュー -------------------------------------------
-            SectionCard(title = "カードテキスト プレビュー") {
-                Surface(color = Surface2, shape = MaterialTheme.shapes.small) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            card.name.ifBlank { "（カード名未設定）" },
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            EffectTextRenderer.summary(card, master),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Gold
-                        )
-                        val text = EffectTextRenderer.render(card, master)
-                        if (text.isBlank()) {
-                            Text(
-                                card.flavor.ifBlank { "（効果を持たないカード）" },
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        } else {
-                            EffectTextView(text)
-                        }
-                    }
+        if (savingPreset) {
+            NameInputDialog(
+                title = "この効果を保存",
+                initial = card.name.ifBlank { "" },
+                onDismiss = { savingPreset = false },
+                onConfirm = { name ->
+                    card.effect?.let { repository.saveEffectPreset(name, it) }
+                    savingPreset = false
+                    scope.launch { snack.showMessage("「$name」を、保存した効果に加えました。") }
                 }
-            }
-
-            Button(onClick = { save() }, modifier = Modifier.fillMaxWidth()) {
-                Text("保存する")
-            }
-            Spacer(Modifier.height(24.dp))
+            )
         }
-    }
 
-    cropTarget?.let { path ->
-        ImageCropDialog(
-            imagePath = path,
-            onDismiss = { cropTarget = null },
-            onConfirm = { rect ->
-                // 切り抜きは新しいファイルに書く。元の絵は保存してあるカードや複製が使っていることがあるので消さない。
-                val cropped = repository.cropImage(
-                    path, rect.left, rect.top, rect.width, rect.height
-                )
-                if (cropped != null) {
-                    createdImages = createdImages + cropped
-                    card = card.copy(imagePath = cropped)
-                } else error = "切り抜きに失敗しました。"
-                cropTarget = null
+        // 効果を呼び出して置き換える（保存した効果・ほかのカードの効果で共通）。
+        val replaceWith: (EffectPreset) -> Boolean = { preset ->
+            // いまの効果に中身があるなら、置き換える前に確かめる（そのときは、まだ置き換えていないので false）。
+            if (card.effect?.isEmpty == false && card.effect != preset.effect) {
+                pendingReplace = preset
+                false
+            } else {
+                effectState.structureChanged()
+                edit(card.copy(effect = preset.effect))
+                true
             }
-        )
-    }
-
-    if (savingPreset) {
-        NameInputDialog(
-            title = "この効果を保存",
-            initial = card.name.ifBlank { "" },
-            onDismiss = { savingPreset = false },
-            onConfirm = { name ->
-                card.effect?.let { repository.saveEffectPreset(name, it) }
-                savingPreset = false
-            }
-        )
-    }
-
-    if (loadingPreset) {
-        EffectPresetDialog(
-            presets = library.effectPresets,
-            master = master,
-            kind = card.kind,
-            onDismiss = { loadingPreset = false },
-            onReplace = { preset ->
-                card = card.copy(effect = preset.effect)
-                loadingPreset = false
-            },
-            onAppend = { preset ->
-                // 保存した効果の共通の【条件】【コスト】【制限】なども、足す効果に移して足す（model/PresetAppend.kt）。
-                // 以前は①②…だけをつなぎ、共通の指定を黙って捨てていた。
-                val current = card.effect ?: EffectText()
-                card = card.copy(effect = current.appendingPreset(preset.effect, card.kind))
-                loadingPreset = false
-            },
-            onDelete = { repository.deleteEffectPreset(it.id) },
-            onRename = { preset, name -> repository.renameEffectPreset(preset.id, name) }
-        )
-    }
-
-    if (addingSummonFilter) {
-        FilterDialog(
-            master = master,
-            onDismiss = { addingSummonFilter = false },
-            onConfirm = {
-                card = card.copy(specialSummonOnlyBy = card.specialSummonOnlyBy + it)
-                addingSummonFilter = false
-            }
-        )
-    }
-
-    managingMaster?.let { kind ->
-        val entries = when (kind) {
-            MasterKind.ATTRIBUTE -> master.attributes
-            MasterKind.RACE -> master.races
-            MasterKind.CATEGORY -> master.categories
-            MasterKind.COUNTER -> master.counters
         }
-        MasterEntryManagerDialog(
-            kind = kind,
-            entries = entries,
-            // 追加も名前の変更も、「属性・種族・カテゴリ」の画面と同じ確かめ（repository.addMasterEntry /
-            // renameMasterEntry の checkName）を通す。以前はここだけ自前で書き換えていて、同じ名前の「闇」を
-            // 2つ作れた（全角・半角や大文字・小文字だけが違うものも）。止めたときは false（入力欄を開いたまま）。
-            onAdd = { name ->
-                repository.addMasterEntry(kind, name).onSuccess { entry ->
-                    // 追加したものは、そのままこのカードに設定する。
-                    card = when (kind) {
-                        MasterKind.ATTRIBUTE -> card.copy(attributeId = entry.id)
-                        MasterKind.RACE -> card.copy(raceId = entry.id)
-                        MasterKind.CATEGORY -> card.copy(categoryIds = card.categoryIds + entry.id)
-                        MasterKind.COUNTER -> card
-                    }
-                }.isSuccess
-            },
-            onRename = { entry, name -> repository.renameMasterEntry(kind, entry.id, name).isSuccess },
-            onDelete = { entry ->
-                repository.deleteMasterEntry(kind, entry.id)
-                // 編集中のカードからも、ライブラリと同じ決まりで外す（カテゴリが2回入っていても全部。
-                // 以前は1つ残り、消した項目を指したまま保存された）。
-                card = card.withoutOwnEntry(kind, entry.id)
-            },
-            onDismiss = { managingMaster = null }
-        )
-    }
-
-    if (confirmingLeave) {
-        AlertDialog(
-            onDismissRequest = { confirmingLeave = false },
-            title = { Text("保存していない変更があります") },
-            text = {
-                Text(
-                    if (original == null) "このカードはまだ保存されていません。" +
-                        "このまま戻ると、入力した内容は残りません。"
-                    else "戻ると、このカードへの変更は保存されません。"
+        // 効果を呼び出して、いまの効果の後ろに足す。
+        val appendFrom: (EffectPreset) -> Unit = { preset ->
+            // 呼び出した効果の共通の【条件】【コスト】【制限】なども、足す効果に移して足す（model/PresetAppend.kt）。
+            // 以前は①②…だけをつなぎ、共通の指定を黙って捨てていた。
+            val current = card.effect ?: EffectText()
+            val next = current.appendingPreset(preset.effect, card.kind)
+            val added = next.clauses.size - current.clauses.size
+            effectState.structureChanged()
+            edit(card.copy(effect = next))
+            scope.launch {
+                snack.showMessage(
+                    if (added <= 0) "「${preset.name}」には、足せる効果がありませんでした。"
+                    else "「${preset.name}」を、効果" +
+                        (current.clauses.size until next.clauses.size)
+                            .joinToString("") { EffectTextRenderer.circledNumber(it) } +
+                        "として足しました。"
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            }
+        }
+        // 足すとこのカードで働かなくなる効果（魔法の「発動時」の効果をモンスターに、など）は、理由を出して足させない。
+        val appendBlocked: (EffectPreset) -> String? =
+            { preset -> card.issueAfterAppending(preset.effect, master, library)?.text }
+
+        if (loadingPreset) {
+            EffectPresetDialog(
+                presets = library.effectPresets,
+                master = master,
+                kind = card.kind,
+                appendBlocked = appendBlocked,
+                onDismiss = { loadingPreset = false },
+                onReplace = replaceWith,
+                onAppend = appendFrom,
+                onDelete = { repository.deleteEffectPreset(it.id) },
+                onRename = { preset, name -> repository.renameEffectPreset(preset.id, name) }
+            )
+        }
+
+        if (copyingFromCards) {
+            // ほかのカードの効果を、そのまま見本・材料にする。同じ種類のカードを先に並べる。
+            val sources = remember(library.cards, card.id, card.kind) {
+                library.cards
+                    .filter { it.id != card.id && it.effect?.isEmpty == false }
+                    .sortedBy { if (it.kind == card.kind) 0 else 1 }
+                    .map { EffectPreset(id = "card:" + it.id, name = it.name, effect = it.effect!!) }
+            }
+            EffectPresetDialog(
+                presets = sources,
+                master = master,
+                kind = card.kind,
+                appendBlocked = appendBlocked,
+                onDismiss = { copyingFromCards = false },
+                onReplace = replaceWith,
+                onAppend = appendFrom,
+                title = "ほかのカードの効果",
+                emptyText = "効果を持つカードが、ほかにありません。",
+                readOnly = true,
+                newestFirst = false
+            )
+        }
+
+        pendingReplace?.let { preset ->
+            ConfirmDialog(
+                title = "効果を置き換える",
+                message = "いまの効果を消して、「${preset.name}」に置き換えます。",
+                confirmLabel = "置き換える",
+                onConfirm = {
+                    effectState.structureChanged()
+                    edit(card.copy(effect = preset.effect), "効果を「${preset.name}」に置き換えました。")
+                    pendingReplace = null
+                    loadingPreset = false
+                    copyingFromCards = false
+                },
+                onDismiss = { pendingReplace = null }
+            )
+        }
+
+        if (confirmingClearEffect) {
+            ConfirmDialog(
+                title = "効果をすべて消す",
+                message = "このカードの効果（${card.effect?.clauses?.size ?: 0}個）と、共通の指定を消します。",
+                confirmLabel = "消す",
+                confirmSound = Sfx.DELETE,
+                onConfirm = {
+                    effectState.structureChanged()
+                    edit(card.copy(effect = null), "効果を消しました。")
+                    confirmingClearEffect = false
+                },
+                onDismiss = { confirmingClearEffect = false }
+            )
+        }
+
+        if (confirmingDropOverride) {
+            ConfirmDialog(
+                title = "手直しをやめる",
+                message = "書き直した文を捨てて、効果から組み立てた文に戻します。",
+                confirmLabel = "やめる",
+                onConfirm = {
+                    edit(card.withTextOverride(null, master), "手直しした文を捨てました。")
+                    confirmingDropOverride = false
+                },
+                onDismiss = { confirmingDropOverride = false }
+            )
+        }
+
+        managingMaster?.let { kind ->
+            val usage = remember(library, kind) { library.masterUsage(kind).associateBy { it.entry.id } }
+            MasterEntryManagerDialog(
+                kind = kind,
+                entries = master.entries(kind),
+                // 追加も名前の変更も、「属性・種族・カテゴリ」の画面と同じ確かめ（repository.addMasterEntry /
+                // renameMasterEntry の checkName）を通す。以前はここだけ自前で書き換えていて、同じ名前の「闇」を
+                // 2つ作れた（全角・半角や大文字・小文字だけが違うものも）。止めたときは false（入力欄を開いたまま）。
+                onAdd = { name ->
+                    repository.addMasterEntry(kind, name).onSuccess { entry ->
+                        // 追加したものは、そのままこのカードに設定する。
+                        edit(
+                            when (kind) {
+                                MasterKind.ATTRIBUTE -> card.copy(attributeId = entry.id)
+                                MasterKind.RACE -> card.copy(raceId = entry.id)
+                                MasterKind.CATEGORY -> card.copy(categoryIds = card.categoryIds + entry.id)
+                                MasterKind.COUNTER -> card
+                            }
+                        )
+                    }.isSuccess
+                },
+                onRename = { entry, name -> repository.renameMasterEntry(kind, entry.id, name).isSuccess },
+                onDelete = { entry ->
+                    repository.deleteMasterEntry(kind, entry.id)
+                    // 編集中のカードからも、ライブラリと同じ決まりで外す（カテゴリが2回入っていても全部。
+                    // 以前は1つ残り、消した項目を指したまま保存された）。
+                    edit(card.withoutOwnEntry(kind, entry.id))
+                },
+                onDismiss = { managingMaster = null },
+                // 付けられない名前は、打っているうちに理由を出す（保存する側と同じ決まり）。
+                checkName = { name, renaming -> master.checkName(kind, name, renaming = renaming?.id) },
+                usage = usage
+            )
+        }
+
+        if (confirmingLeave) {
+            UnsavedChangesDialog(
+                onSave = {
                     confirmingLeave = false
                     save()
-                }) { Text("保存して戻る", color = Gold) }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { confirmingLeave = false }) { Text("編集を続ける") }
-                    TextButton(onClick = {
-                        confirmingLeave = false
-                        finish(original)
-                    }) { Text("破棄して戻る", color = MaterialTheme.colorScheme.error) }
+                },
+                onDiscard = {
+                    confirmingLeave = false
+                    finish(original)
+                },
+                onKeepEditing = { confirmingLeave = false },
+                message = if (original == null) "このカードはまだ保存されていません。このまま戻ると、入力した内容は残りません。"
+                else "戻ると、このカードへの変更は保存されません。",
+                saveEnabled = check.canSave,
+                // 保存できない理由は、確かめる側の文をそのまま出す（「カード名：カード名を入力してください。」）。
+                saveBlockedReason = check.blocking.firstOrNull()?.text
+            )
+        }
+
+        error?.let { message ->
+            AppDialog(title = "お知らせ", onDismiss = { error = null }, dismissLabel = "閉じる") { Text(message) }
+        }
+    }
+}
+
+/** 「その欄へ」で、タブと箱が組まれるのを待つ長さ。 */
+private const val JUMP_DELAY_MILLIS = 350L
+
+/** カード名の欄の印（[anchorKeys] の IssueTarget.Field(NAME) と同じ）。 */
+private val NAME_ANCHOR = anchorKeys(IssueTarget.Field(CardField.NAME)).first()
+
+/** 名前をまだ付けていないカードの、見本での呼び名。 */
+private const val NO_NAME = "（カード名未設定）"
+
+/** 「効果」のタブの、文の読みかたの案内を閉じたことを覚える名前（AppSettings.seenHints）。 */
+internal const val EFFECT_LEGEND_HINT = "editor.effect.legend"
+
+// ---------------------------------------------------------------------------
+// 枠（上のバーのボタン・タブ・下のバー）
+// ---------------------------------------------------------------------------
+
+/** 上のバーの「確かめ」のボタン。見つかったことがあれば、いちばん重いものの色で件数を出す。 */
+@Composable
+private fun CheckButton(issues: EditorIssues, onClick: () -> Unit) {
+    val worst = EditorIssues.worst(issues.all)
+    val count = issues.all.size
+    // 件数の印は、ボタンの外に重ねる（ボタンの中に置くと、丸い押し跡の形に切られる）。印は押せないので、
+    // 上から押しても、下のボタンが押される。
+    Box {
+        IconButton(onClick = onClick) {
+            Icon(
+                Icons.Rounded.Checklist,
+                contentDescription = if (count == 0) "カードの確かめ（見つかったことはありません）" else "カードの確かめ（${count}件）",
+                tint = OnSurfaceVariant
+            )
+        }
+        if (worst != null) {
+            IssueMark(
+                worst, count,
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 2.dp),
+                compact = true
+            )
+        }
+    }
+}
+
+/** 「基本」「効果」「テキスト」のタブ。確かめで見つかったことのあるタブには、重さの印と件数を付ける。 */
+@Composable
+private fun EditorTabs(selected: EditorTab, issues: EditorIssues, onSelect: (EditorTab) -> Unit) {
+    // 3つ並べて1行に収めるため、文字の大きさの設定が大きくても、これより大きくはしない
+    // （「テキスト」の4文字と件数の印が、幅 360dp を3つに分けた枠に入る大きさ）。
+    val labelSize = with(LocalDensity.current) { minOf(14.sp.toDp().value, 18f).dp.toSp() }
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Surface1)
+                .selectableGroup()
+        ) {
+            EditorTab.entries.forEach { tab ->
+                val on = tab == selected
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = Dimens.touchMin)
+                        .selectable(selected = on, role = Role.Tab, onClick = { onSelect(tab) }),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = Space.xs, vertical = Space.sm),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            tab.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontSize = labelSize,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                            color = if (on) GoldBright else OnSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        issues.worstIn(tab)?.let { worst ->
+                            Spacer(Modifier.width(Space.xs))
+                            IssueMark(worst, issues.inTab(tab).size)
+                        }
+                    }
+                    // いま開いているタブの印。
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = Space.md)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                            .background(if (on) Gold else Color.Transparent)
+                    )
                 }
             }
+        }
+        HorizontalDivider(thickness = Dimens.hairline, color = OutlineVariant)
+    }
+}
+
+/** タブ1つぶんの、送れる中身。 */
+@Composable
+private fun TabBody(scroll: androidx.compose.foundation.ScrollState, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(scroll)
+            .padding(Space.lg),
+        verticalArrangement = Arrangement.spacedBy(Space.md),
+        content = content
+    )
+}
+
+/**
+ * 下のバー。左に、編集中のカードの小さな絵・名前・要約（押すとカードの全体）、右に保存。
+ * 絵は、属性・種族・レベルを変えるとすぐ変わる（属性の色、種族の紋章、レベル7以上の金の縁）。
+ */
+@Composable
+private fun RowScope.EditorBottomBar(
+    card: CardDef,
+    master: MasterData,
+    onPreview: () -> Unit,
+    onSave: () -> Unit
+) {
+    Row(
+        Modifier
+            .weight(1f)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(role = Role.Button, onClickLabel = "カードの全体を見る", onClick = onPreview),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CardThumb(card, ThumbSize.S)
+        Spacer(Modifier.width(Space.md))
+        Column(Modifier.weight(1f)) {
+            Text(
+                card.name.ifBlank { NO_NAME },
+                style = MaterialTheme.typography.titleSmall,
+                color = if (card.name.isBlank()) OnSurfaceMuted else OnSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                EffectTextRenderer.summary(card, master),
+                style = MaterialTheme.typography.bodySmall,
+                color = OnSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    PrimaryButton("保存", onClick = onSave)
+}
+
+/** 確かめの一覧のシート。保存できない問題・働かない設定・確かめておきたいことを、重さごとに並べる。 */
+@Composable
+private fun CheckSheetView(
+    mode: CheckSheet,
+    check: SaveCheck,
+    onDismiss: () -> Unit,
+    onJump: (IssueTarget) -> Unit,
+    onSaveAnyway: () -> Unit
+) {
+    AppSheet(
+        onDismiss = onDismiss,
+        title = when (mode) {
+            CheckSheet.BROWSE -> "カードの確かめ"
+            CheckSheet.BLOCKED -> "まだ保存できません"
+            CheckSheet.CONFIRM -> "保存の前に"
+        },
+        subtitle = when (mode) {
+            CheckSheet.BROWSE -> if (check.issues.isEmpty()) null else "行を押すと、その欄へ行きます。"
+            CheckSheet.BLOCKED -> "赤い項目を直すと保存できます。行を押すと、その欄へ行きます。"
+            CheckSheet.CONFIRM -> "保存はできます。直すなら、行を押すとその欄へ行きます。"
+        },
+        bottomAction = { close ->
+            when (mode) {
+                CheckSheet.CONFIRM -> {
+                    OutlineButton("編集に戻る", Modifier.weight(1f)) { close() }
+                    PrimaryButton("このまま保存", Modifier.weight(1f), onClick = onSaveAnyway)
+                }
+
+                else -> OutlineButton("閉じる", Modifier.weight(1f)) { close() }
+            }
+        }
+    ) { close ->
+        if (check.issues.isEmpty()) {
+            InfoBanner("見つかったことはありません。このまま保存できます。", tone = BannerTone.Success)
+        }
+        CardCheckList(check) { target ->
+            onJump(target)
+            close()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 「基本」のタブ
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ColumnScope.BasicTab(
+    card: CardDef,
+    master: MasterData,
+    issues: EditorIssues,
+    showNameError: Boolean,
+    nameFocus: FocusRequester,
+    summonOpen: Boolean?,
+    onSummonOpen: (Boolean) -> Unit,
+    onEdit: (CardDef) -> Unit,
+    onNameEdited: () -> Unit,
+    onPickImage: () -> Unit,
+    onCrop: (String) -> Unit,
+    onManage: (MasterKind) -> Unit
+) {
+    fun anchorOf(field: CardField) = anchorKeys(IssueTarget.Field(field)).first()
+
+    // ---- 基本情報 ---------------------------------------------
+    SectionCard(title = "基本情報") {
+        // カード名が空のことは「保存できない問題」だが、打つ前から赤くはしない。
+        val nameIssues = issues.field(CardField.NAME)
+        val blocking = nameIssues.firstOrNull { it.blocksSaving }
+        // 名前の欄は幅いっぱいに取る（絵の横に置くと、長い名前の終わりが欄の外に隠れる）。
+        AppTextField(
+            value = card.name,
+            onValueChange = {
+                onNameEdited()
+                onEdit(card.copy(name = it))
+            },
+            label = "カード名",
+            error = blocking?.message?.takeIf { showNameError },
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(nameFocus)
+                .editorAnchor(anchorOf(CardField.NAME))
+        )
+        // 名前の注意（ほかのカードと同じ名前、など）。
+        IssueNotes(nameIssues.filterNot { it.blocksSaving })
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+            // 編集中のカードの絵。イラストが無ければ、属性の色と種族の紋章で描く（変えるとすぐ変わる）。
+            CardArt(card, Modifier.size(width = 96.dp, height = 128.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                Column(
+                    Modifier.editorAnchor(anchorOf(CardField.KIND)),
+                    verticalArrangement = Arrangement.spacedBy(Space.xs)
+                ) {
+                    FieldCaption("カードの種類")
+                    FlowRowSimple(Modifier.selectableGroup()) {
+                        CardKind.all.forEach { kind ->
+                            ChoiceChip(kind.label, selected = card.kind == kind, color = kindColor(kind)) {
+                                onEdit(card.copy(kind = kind))
+                            }
+                        }
+                    }
+                }
+                FlowRowSimple {
+                    TextAction(
+                        if (card.imagePath == null) "イラストを選ぶ" else "イラストを替える",
+                        icon = Icons.Rounded.Image,
+                        onClick = onPickImage
+                    )
+                    card.imagePath?.let { path ->
+                        TextAction("切り抜き") { onCrop(path) }
+                        DangerTextAction("イラストを外す") { onEdit(card.copy(imagePath = null)) }
+                    }
+                }
+            }
+        }
+        IssueNotes(issues.field(CardField.KIND))
+        // 魔法・罠にしたあとに残った、モンスター用の設定（この種類では欄が出ないので、ここでまとめて外せるようにする）。
+        if (card.kind != CardKind.MONSTER) {
+            val leftovers = issues.field(CardField.TOKEN) + issues.field(CardField.SUMMON_RULES)
+            if (leftovers.isNotEmpty()) {
+                Column(
+                    Modifier.editorAnchor(anchorOf(CardField.SUMMON_RULES)),
+                    verticalArrangement = Arrangement.spacedBy(Space.xs)
+                ) {
+                    IssueNotes(leftovers)
+                    OutlineButton("モンスター用の設定を外す", Modifier.fillMaxWidth()) {
+                        onEdit(card.withoutMonsterOnlySettings())
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- モンスター固有 ---------------------------------------
+    if (card.kind == CardKind.MONSTER) {
+        SectionCard(title = "モンスター情報") {
+            Column(Modifier.editorAnchor(anchorOf(CardField.LEVEL)), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Stepper(
+                    value = card.level,
+                    range = 1..12,
+                    label = "レベル",
+                    valueText = { "★$it" }
+                ) { onEdit(card.copy(level = it)) }
+                Text(tributeHint(card.level), style = MaterialTheme.typography.bodySmall, color = GoldBright)
+                IssueNotes(issues.field(CardField.LEVEL))
+            }
+
+            EntrySelect(
+                label = "属性",
+                entries = master.attributes,
+                selectedId = card.attributeId,
+                anchor = anchorOf(CardField.ATTRIBUTE),
+                notes = issues.field(CardField.ATTRIBUTE),
+                onSelect = { onEdit(card.copy(attributeId = it.id)) },
+                onManage = { onManage(MasterKind.ATTRIBUTE) }
+            )
+            EntrySelect(
+                label = "種族",
+                entries = master.races,
+                selectedId = card.raceId,
+                anchor = anchorOf(CardField.RACE),
+                notes = issues.field(CardField.RACE),
+                onSelect = { onEdit(card.copy(raceId = it.id)) },
+                onManage = { onManage(MasterKind.RACE) }
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                // − ＋ は 100 刻み。打てる数の上限は、効果の数の欄と同じ（999,999）。マイナスは打てない。
+                NumberField(
+                    "攻撃力", card.atk,
+                    Modifier
+                        .weight(1f)
+                        .editorAnchor(anchorOf(CardField.ATK)),
+                    step = 100, min = 0, max = MAX_TYPED_NUMBER
+                ) { onEdit(card.copy(atk = it.coerceAtLeast(0))) }
+                NumberField(
+                    "守備力", card.def,
+                    Modifier
+                        .weight(1f)
+                        .editorAnchor(anchorOf(CardField.DEF)),
+                    step = 100, min = 0, max = MAX_TYPED_NUMBER
+                ) { onEdit(card.copy(def = it.coerceAtLeast(0))) }
+            }
+            IssueNotes(issues.field(CardField.ATK) + issues.field(CardField.DEF))
+        }
+    }
+
+    // ---- カテゴリ ---------------------------------------------
+    SectionCard(
+        title = "カテゴリ",
+        modifier = Modifier.editorAnchor(anchorOf(CardField.CATEGORIES)),
+        trailing = { TextAction("追加・編集") { onManage(MasterKind.CATEGORY) } }
+    ) {
+        HelpLine("カテゴリを付けると、効果の文から「このカテゴリのモンスター」としてまとめて指せます。")
+        if (master.categories.isEmpty()) {
+            HelpLine("カテゴリがまだありません。右上の「追加・編集」で作れます。")
+        } else {
+            FlowRowSimple {
+                master.categories.forEach { category ->
+                    ChoiceChip(category.name, selected = category.id in card.categoryIds, color = Gold, multi = true) {
+                        // 同じカテゴリが2回入っていても、1回押せば全部外れる（`- id` は1つしか外さなかった）。
+                        onEdit(card.togglingCategory(category.id))
+                    }
+                }
+            }
+        }
+        IssueNotes(issues.field(CardField.CATEGORIES))
+    }
+
+    // ---- 召喚のしかた（モンスター）／フィールドでの枚数（魔法・罠） ----
+    if (card.kind == CardKind.MONSTER) {
+        val hadRules = remember { card.hasSummonRules() }
+        val open = summonOpen ?: hadRules
+        val found = issues.field(CardField.TOKEN) + issues.field(CardField.SUMMON_RULES)
+        SectionCard(
+            title = "召喚のしかた",
+            modifier = Modifier.editorAnchor(anchorOf(CardField.SUMMON_RULES)),
+            subtitle = if (open) null else card.summonRulesSummary(),
+            trailing = { if (!open) EditorIssues.worst(found)?.let { IssueMark(it, found.size) } },
+            collapsible = true,
+            expanded = open,
+            onExpandedChange = onSummonOpen
+        ) {
+            Column(Modifier.editorAnchor(anchorOf(CardField.TOKEN)), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                LabeledCheckbox(
+                    "トークンにする",
+                    card.isToken,
+                    supporting = "トークンはデッキに入れられず、効果でしか出てきません。" +
+                        "モンスターゾーンを離れるとゲームから取り除かれます。"
+                ) { onEdit(card.copy(isToken = it)) }
+                IssueNotes(issues.field(CardField.TOKEN))
+            }
+            LabeledCheckbox("通常召喚できない", card.cannotNormalSummon) { onEdit(card.copy(cannotNormalSummon = it)) }
+            LabeledCheckbox("特殊召喚できない", card.cannotSpecialSummon) { onEdit(card.copy(cannotSpecialSummon = it)) }
+
+            UniquePicker(card.uniqueOnField) { onEdit(card.copy(uniqueOnField = it)) }
+
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                FieldCaption("特殊召喚できる効果を限定する（空なら制限なし）")
+                FilterChips(card.specialSummonOnlyBy, master) { onEdit(card.copy(specialSummonOnlyBy = it)) }
+                HelpLine("「「アララギ」カードの効果によってのみ特殊召喚できる」のように、出せるカードを絞れます。")
+            }
+            IssueNotes(issues.field(CardField.SUMMON_RULES))
+
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                FieldCaption("このカード自身にずっと掛かる制限")
+                HelpLine("発動に付ける【制限】と違って、効果とは関係なく常に掛かります。")
+                FlowRowSimple {
+                    SELF_RESTRICTIONS.forEach { candidate ->
+                        ChoiceChip(candidate.label, selected = candidate in card.selfRestrictions, multi = true) {
+                            onEdit(
+                                card.copy(
+                                    selfRestrictions =
+                                        if (candidate in card.selfRestrictions) card.selfRestrictions - candidate
+                                        else card.selfRestrictions + candidate
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                FieldCaption("このカード自身にずっと付く許可")
+                FlowRowSimple {
+                    PermissionKind.all.forEach { candidate ->
+                        ChoiceChip(candidate.label, selected = candidate in card.selfPermissions, color = Gold, multi = true) {
+                            onEdit(
+                                card.copy(
+                                    selfPermissions =
+                                        if (candidate in card.selfPermissions) card.selfPermissions - candidate
+                                        else card.selfPermissions + candidate
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // 魔法・罠の「1枚しか存在できない」。
+        val hadRule = remember { card.uniqueOnField != null }
+        val open = summonOpen ?: hadRule
+        SectionCard(
+            title = "フィールドでの枚数",
+            subtitle = if (open) null else card.uniqueOnField?.label ?: "制限なし",
+            collapsible = true,
+            expanded = open,
+            onExpandedChange = onSummonOpen
+        ) {
+            UniquePicker(card.uniqueOnField) { onEdit(card.copy(uniqueOnField = it)) }
+            HelpLine("同じ名前のカードが表側表示であると、このカードは発動できません（伏せることはできます）。")
+        }
+    }
+}
+
+/** 属性・種族を選ぶ欄と、その一覧を直すボタン。 */
+@Composable
+private fun EntrySelect(
+    label: String,
+    entries: List<NamedEntry>,
+    selectedId: String?,
+    anchor: String,
+    notes: List<CardIssue>,
+    onSelect: (NamedEntry) -> Unit,
+    onManage: () -> Unit
+) {
+    Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            SheetSelect(
+                label = label,
+                items = entries,
+                selected = entries.firstOrNull { it.id == selectedId },
+                itemLabel = { it.name },
+                modifier = Modifier.weight(1f),
+                onSelect = onSelect
+            )
+            IconButton(onClick = onManage) {
+                Icon(Icons.Rounded.Tune, contentDescription = "${label}を追加・編集", tint = OnSurfaceVariant)
+            }
+        }
+        IssueNotes(notes)
+    }
+}
+
+/** 「同じ名前のカードが表側表示で存在できる数」のチップ。 */
+@Composable
+private fun UniquePicker(selected: UniqueScope?, onChange: (UniqueScope?) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        FieldCaption("同じ名前のカードが表側表示で存在できる数")
+        FlowRowSimple(Modifier.selectableGroup()) {
+            ChoiceChip("制限なし", selected = selected == null) { onChange(null) }
+            UniqueScope.all.forEach { scope ->
+                ChoiceChip(scope.label, selected = selected == scope) { onChange(scope) }
+            }
+        }
+    }
+}
+
+/** 「召喚のしかた」に何か書いてあるか。 */
+private fun CardDef.hasSummonRules(): Boolean =
+    isToken || cannotNormalSummon || cannotSpecialSummon || uniqueOnField != null ||
+        specialSummonOnlyBy.isNotEmpty() || selfRestrictions.isNotEmpty() || selfPermissions.isNotEmpty()
+
+/** 畳んだ「召喚のしかた」に添える、いまの中身。 */
+private fun CardDef.summonRulesSummary(): String {
+    val set = listOfNotNull(
+        "トークン".takeIf { isToken },
+        "通常召喚できない".takeIf { cannotNormalSummon },
+        "特殊召喚できない".takeIf { cannotSpecialSummon },
+        uniqueOnField?.label,
+        "特殊召喚の限定".takeIf { specialSummonOnlyBy.isNotEmpty() },
+        "制限${selfRestrictions.size}".takeIf { selfRestrictions.isNotEmpty() },
+        "許可${selfPermissions.size}".takeIf { selfPermissions.isNotEmpty() }
+    )
+    return if (set.isEmpty()) "制限なし" else set.joinToString("・")
+}
+
+// ---------------------------------------------------------------------------
+// 「効果」のタブ
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ColumnScope.EffectTab(
+    card: CardDef,
+    master: MasterData,
+    library: Library,
+    issues: EditorIssues,
+    state: EffectEditorState,
+    lines: Map<Int, String>,
+    onEdit: (CardDef, undoMessage: String?) -> Unit,
+    showLegend: Boolean,
+    onCloseLegend: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onSavePreset: () -> Unit,
+    onLoadPreset: () -> Unit,
+    onCopyFromCards: () -> Unit,
+    onClearEffect: () -> Unit
+) {
+    val effect = card.effect
+    val presets = library.effectPresets.size
+    // 効果を写せるカードが、ほかにあるか。
+    val canCopy = library.cards.any { it.id != card.id && it.effect?.isEmpty == false }
+
+    if (showLegend) EffectLegend(onClose = onCloseLegend, onOpenGuide = onOpenGuide)
+
+    // 効果そのものが無い・足りないことの知らせ（「魔法カードには効果が必要です」など）。
+    val found = issues.field(CardField.EFFECT)
+    if (found.isNotEmpty()) {
+        IssueNotes(found, Modifier.editorAnchor(anchorKeys(IssueTarget.Field(CardField.EFFECT)).first()))
+    }
+
+    if (effect == null) {
+        SectionCard(title = "効果") {
+            HelpLine(
+                if (card.kind == CardKind.MONSTER)
+                    "いまは、効果を持たない通常モンスターです。効果を付けるなら、下のボタンで効果①を作ります。" +
+                        "永続の効果も、ここから作って【発動タイプ】を「永続」にします。"
+                else "魔法・罠カードは効果が必要です。下のボタンで効果①を作ります。"
+            )
+            PrimaryButton("効果を作る", Modifier.fillMaxWidth(), icon = Icons.Rounded.Add) {
+                // 作ったら、すぐ書き始められるように効果①を1つ置く。
+                onEdit(card.copy(effect = EffectText(clauses = listOf(EffectClause()))), null)
+            }
+            if (presets > 0) {
+                OutlineButton("保存した効果 ($presets) から作る", Modifier.fillMaxWidth(), onClick = onLoadPreset)
+            }
+            if (canCopy) {
+                OutlineButton("ほかのカードの効果を写して作る", Modifier.fillMaxWidth(), onClick = onCopyFromCards)
+            }
+        }
+        return
+    }
+
+    EffectEditorSection(
+        kind = card.kind,
+        effect = effect,
+        master = master,
+        tokenCards = library.cards.filter { it.isToken && it.id != card.id },
+        issues = issues,
+        state = state,
+        clauseLines = lines
+    ) { next, undo -> onEdit(card.copy(effect = next), undo) }
+
+    SectionCard(title = "効果の保存・呼び出し") {
+        HelpLine("よく使う効果に名前を付けて保存しておくと、ほかのカードを作るときに呼び出して使えます。")
+        // 縦に並べる（横に2つ並べると、文字の大きい端末で言い方が途中で折れる）。
+        OutlineButton("この効果を保存", Modifier.fillMaxWidth(), enabled = !effect.isEmpty, onClick = onSavePreset)
+        OutlineButton("保存した効果 ($presets)", Modifier.fillMaxWidth(), enabled = presets > 0, onClick = onLoadPreset)
+        // ほかのカードの効果も、見本や材料として写せる（置き換える・後ろに足す）。
+        OutlineButton("ほかのカードの効果を写す", Modifier.fillMaxWidth(), enabled = canCopy, onClick = onCopyFromCards)
+    }
+
+    DangerTextAction("このカードの効果をすべて消す", Modifier.align(Alignment.CenterHorizontally), onClick = onClearEffect)
+}
+
+/**
+ * 効果の文の読みかたの案内。最初から入っているカード（アララギの守護竜）の文を、欄の色のまま見せる。
+ * 「分かった」で閉じると、もう出ない。文そのものは遊び方の「効果の書き方」と同じ見本（HelpExamples）。
+ */
+@Composable
+private fun EffectLegend(onClose: () -> Unit, onOpenGuide: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(AccentContainer)
+            .padding(start = Space.lg, end = Space.sm, top = Space.md, bottom = Space.xs),
+        verticalArrangement = Arrangement.spacedBy(Space.xs)
+    ) {
+        Column(Modifier.padding(end = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Text("効果の文の読みかた", style = MaterialTheme.typography.titleSmall, color = OnAccentContainer)
+            EffectTextView(
+                HelpExamples.GUARDIAN.text,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(Surface2)
+                    .padding(Space.md)
+            )
+            Text(
+                "【条件】はどんなときか、【コスト】は払うもの、⇒ のあとが【効果】（すること）、最後の文が回数の【制限】。" +
+                    "下の箱にも、同じ順に欄が並んでいます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = OnAccentContainer
+            )
+        }
+        Row(Modifier.align(Alignment.End)) {
+            TextAction("遊び方で見る", onClick = onOpenGuide)
+            TextAction("分かった", onClick = onClose)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 「テキスト」のタブ
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ColumnScope.TextTab(
+    card: CardDef,
+    master: MasterData,
+    issues: EditorIssues,
+    onEdit: (CardDef) -> Unit,
+    onDropOverride: () -> Unit
+) {
+    // ---- カードの見た目 -----------------------------------------
+    SectionCard(title = "カードの見た目") {
+        CardDetail(if (card.name.isBlank()) card.copy(name = NO_NAME) else card, master)
+    }
+
+    // ---- フレーバー -------------------------------------------
+    SectionCard(title = "フレーバーテキスト（任意）") {
+        AppTextField(
+            value = card.flavor,
+            onValueChange = { onEdit(card.copy(flavor = it)) },
+            label = "説明文",
+            singleLine = false,
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 
-    error?.let { message ->
-        AlertDialog(
-            onDismissRequest = { error = null },
-            title = { Text("確認") },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }
+    // ---- テキストの手直し -------------------------------------
+    SectionCard(
+        title = "効果テキストの手直し（任意）",
+        modifier = Modifier.editorAnchor(anchorKeys(IssueTarget.Field(CardField.TEXT_OVERRIDE)).first())
+    ) {
+        HelpLine(
+            "自動で組み立てた文の助詞などが不自然なときに、表示だけを書き換えられます。" +
+                "ゲーム中の動作は効果データのままで変わりません。"
         )
+        if (card.textOverride == null) {
+            OutlineButton("いまの文を読み込んで手直しする", Modifier.fillMaxWidth()) {
+                // 手直しは withTextOverride で書く（後で効果を変えたら古くなったと分かるように）。
+                onEdit(card.withTextOverride(EffectTextRenderer.renderGenerated(card, master), master))
+            }
+        } else {
+            // 手直ししたあとで効果を変えたときの知らせ（文は確かめる側のもの）。いまの効果から組み立てた文も見せる。
+            val stale = issues.field(CardField.TEXT_OVERRIDE)
+            IssueNotes(stale)
+            AppTextField(
+                value = card.textOverride.orEmpty(),
+                onValueChange = { onEdit(card.withTextOverride(it, master)) },
+                label = "表示する効果テキスト",
+                singleLine = false,
+                minLines = 4,
+                maxLines = 12,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (stale.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    FieldCaption("いまの効果から組み立てた文")
+                    val generated = EffectTextRenderer.renderGenerated(card, master)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .background(Surface2)
+                            .padding(Space.md)
+                    ) {
+                        if (generated.isBlank()) HelpLine("（効果を持たないカード）") else EffectTextView(generated)
+                    }
+                }
+            }
+            FlowRowSimple {
+                TextAction("自動生成し直す") {
+                    onEdit(card.withTextOverride(EffectTextRenderer.renderGenerated(card, master), master))
+                }
+                TextAction("手直しをやめる", onClick = onDropOverride)
+            }
+        }
     }
 }
 

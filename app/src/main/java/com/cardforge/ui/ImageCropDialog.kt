@@ -4,9 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -25,7 +23,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.cardforge.ui.theme.Gold
+import com.cardforge.ui.theme.GoldBright
 import com.cardforge.ui.theme.Ink
+import com.cardforge.ui.theme.Space
 import kotlin.math.min
 
 /** 切り抜いた範囲。いずれも元画像に対する 0.0〜1.0 の割合。 */
@@ -60,7 +60,8 @@ fun ImageCropDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        // 位置を合わせている途中で、画面の端に触っても閉じない（「戻る」と「切り抜かない」で閉じる）。
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         Surface(color = Ink, modifier = Modifier.fillMaxSize()) {
             Column(
@@ -73,7 +74,7 @@ fun ImageCropDialog(
                 Text(
                     "イラストの切り抜き",
                     style = MaterialTheme.typography.titleLarge,
-                    color = Gold
+                    color = GoldBright
                 )
                 Text(
                     "ドラッグで位置を、つまむ操作で大きさを決めます。明るい枠の中がイラストになります。",
@@ -146,34 +147,30 @@ fun ImageCropDialog(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = {
+                // 決定は幅いっぱいに1つ。以前は3つのボタンを横に並べていて、狭い画面では「この範囲で決定」が3行に折れていた。
+                PrimaryButton("この範囲で決定", Modifier.fillMaxWidth(), enabled = bitmap != null) {
+                    val image = bitmap ?: return@PrimaryButton
+                    onConfirm(
+                        computeCrop(
+                            imageWidth = image.width,
+                            imageHeight = image.height,
+                            containerWidth = containerWidth,
+                            containerHeight = containerHeight,
+                            frameWidth = frameWidth,
+                            frameHeight = frameHeight,
+                            zoom = zoom,
+                            offsetX = offsetX,
+                            offsetY = offsetY
+                        )
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                    TextAction("位置と大きさを戻す") {
                         zoom = 1f
                         offsetX = 0f
                         offsetY = 0f
-                    }) { Text("リセット") }
-
-                    OutlinedButton(onClick = onDismiss) { Text("切り抜かない") }
-
-                    Button(
-                        enabled = bitmap != null,
-                        onClick = {
-                            val image = bitmap ?: return@Button
-                            onConfirm(
-                                computeCrop(
-                                    imageWidth = image.width,
-                                    imageHeight = image.height,
-                                    containerWidth = containerWidth,
-                                    containerHeight = containerHeight,
-                                    frameWidth = frameWidth,
-                                    frameHeight = frameHeight,
-                                    zoom = zoom,
-                                    offsetX = offsetX,
-                                    offsetY = offsetY
-                                )
-                            )
-                        }
-                    ) { Text("この範囲で決定") }
+                    }
+                    TextAction("切り抜かない", onClick = onDismiss)
                 }
             }
         }

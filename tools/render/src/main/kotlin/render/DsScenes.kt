@@ -1,5 +1,6 @@
 package render
 
+import androidx.compose.ui.test.performSemanticsAction
 import com.cardforge.ui.*
 
 /** design-system 監査用の場面。 */
@@ -128,7 +129,8 @@ object DsScenes {
                 val repo = freshRepository()
                 val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
                 sceneAt("ds-dlg-edit", content = { CardEditScreen(repo, id, {}) }) {
-                    tap("★★★★★★★"); advance(300); shot("0-dropdown-level")
+                    // レベルは − ＋ で選ぶ欄になった。一覧から選ぶ欄は、属性（下から出る一覧）。
+                    tap("属性"); advance(600); shot("0-dropdown-level")
                 }
             }
             run {
@@ -175,7 +177,11 @@ object DsScenes {
                     val repo = freshRepository()
                     val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
                     sceneAt("ds-$key-dlg-effect", w, h, fs, content = { CardEditScreen(repo, id, {}) }) {
-                        tap("効果の文を追加"); advance(300); shot("0")
+                        // 効果の欄は「効果」のタブの中。横長の画面では、下のバーの上をなぞっても送れないので、
+                        // 追加のチップは押す操作を直接呼ぶ。
+                        tapNow("効果"); advance(300)
+                        node("効果の文を追加").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                        advance(300); shot("0")
                     }
                 }
                 run {

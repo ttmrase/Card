@@ -93,6 +93,8 @@ import com.cardforge.ui.theme.*
  * - [trailing] は見出しの右の操作（「追加・編集」など）。
  * - [collapsible] を true にすると、見出しの行を押して開け閉めできる（右に向きの変わる矢印が出る）。
  *   最初に開いているかは [initiallyExpanded]。開け閉めの状態は、画面を行き来しても残る。
+ * - 開け閉めを呼ぶ側で決めたいとき（「その欄へ」で畳んだ箱を開けて見せる、など）は、[expanded] に今の状態を渡し、
+ *   [onExpandedChange] で見出しが押されたことを受け取る。[expanded] が null なら、これまでどおり箱が自分で覚える。
  */
 @Composable
 fun SectionCard(
@@ -102,10 +104,14 @@ fun SectionCard(
     subtitle: String? = null,
     collapsible: Boolean = false,
     initiallyExpanded: Boolean = true,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    var expandedState by rememberSaveable { mutableStateOf(initiallyExpanded) }
-    val expanded = !collapsible || expandedState
+    var ownExpanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    // 呼ぶ側が状態を持つなら、それに従う。持たないなら、ここで覚えたものを使う。
+    val expandedState = expanded ?: ownExpanded
+    val open = !collapsible || expandedState
     val shape = MaterialTheme.shapes.medium
     Column(
         modifier
@@ -119,9 +125,12 @@ fun SectionCard(
             Modifier
                 .clickable(
                     role = Role.Button,
-                    onClickLabel = if (expanded) "閉じる" else "開く"
-                ) { expandedState = !expandedState }
-                .semantics { stateDescription = if (expanded) "開いています" else "閉じています" }
+                    onClickLabel = if (open) "閉じる" else "開く"
+                ) {
+                    ownExpanded = !expandedState
+                    onExpandedChange?.invoke(!expandedState)
+                }
+                .semantics { stateDescription = if (open) "開いています" else "閉じています" }
                 .defaultMinSize(minHeight = Dimens.touchMin + Space.sm)
                 .padding(start = Space.lg, end = Space.md, top = Space.xs, bottom = Space.xs)
         } else {
@@ -158,7 +167,7 @@ fun SectionCard(
             trailing?.invoke()
             if (collapsible) {
                 val turn by animateFloatAsState(
-                    targetValue = if (expanded) 180f else 0f,
+                    targetValue = if (open) 180f else 0f,
                     animationSpec = tween(Motion.Base),
                     label = "sectionChevron"
                 )
@@ -172,7 +181,7 @@ fun SectionCard(
                 )
             }
         }
-        if (expanded) {
+        if (open) {
             Column(
                 Modifier.padding(
                     start = Space.lg,

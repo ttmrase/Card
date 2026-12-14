@@ -1,22 +1,17 @@
 package com.cardforge.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
-import com.cardforge.ui.theme.Surface2
+import com.cardforge.ui.theme.Space
 
 /**
  * 数値の指定。固定値のほか「条件を満たすカードの枚数×係数」を組み立てられる。
+ *
+ * 数えるカードの指定（もう1組の「誰の・どこの…」）は、外側の対象指定と見分けられるよう箱に入れて出す。
  */
 @Composable
 fun ValueSpecEditor(
@@ -33,7 +28,7 @@ fun ValueSpecEditor(
     // 「決まった数」に最後に入っていた数。別の決め方に切り替えて「決まった数」へ戻したときに、その数から始める
     // （以前は 0 から始まり、「0枚ドローする」のようになった）。画面には出さないので、見張らない入れ物でよい。
     val lastFixed = remember { LastFixedValue() }.also { it.see(spec) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
         Dropdown(
             label = "決め方",
             items = if (allowFixed) ValueKind.all else ValueKind.all - ValueKind.FIXED,
@@ -49,49 +44,33 @@ fun ValueSpecEditor(
             ) { onChange(FixedValue(it)) }
 
             is CountValue -> {
-                Text(
-                    "数えるカード",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                CardScopeEditor(
-                    scope = spec.scope,
-                    master = master,
-                    showCount = false
-                ) { onChange(spec.copy(scope = it)) }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BoundedNumberField("1枚あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(multiplier = it))
-                    }
-                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(base = it))
-                    }
+                NestedBox("数えるカード") {
+                    CardScopeEditor(
+                        scope = spec.scope,
+                        master = master,
+                        showCount = false
+                    ) { onChange(spec.copy(scope = it)) }
+                }
+                MultiplierRow("1枚あたり", spec.multiplier, spec.base, { onChange(spec.copy(multiplier = it)) }) {
+                    onChange(spec.copy(base = it))
                 }
             }
 
             is AffectedCountValue -> {
-                Text(
+                HelpLine(
                     "直前の処理（破壊した・墓地へ送った等）で扱ったカードの数を使います。" +
-                        "「破壊した数だけ特殊召喚する」のような効果に使います。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "「破壊した数だけ特殊召喚する」のような効果に使います。"
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BoundedNumberField("1枚あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(multiplier = it))
-                    }
-                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(base = it))
-                    }
+                MultiplierRow("1枚あたり", spec.multiplier, spec.base, { onChange(spec.copy(multiplier = it)) }) {
+                    onChange(spec.copy(base = it))
                 }
             }
 
             is LevelValue -> {
-                Dropdown("どのモンスターのレベルか", LevelSource.all, spec.source, { it.label }) {
+                ChoiceField("どのモンスターのレベルか", LevelSource.all, spec.source, { it.label }) {
                     onChange(spec.copy(source = it))
                 }
-                Text(
+                HelpLine(
                     when (spec.source) {
                         LevelSource.EVENT_CARD ->
                             "【条件】に書いた出来事（召喚された・破壊された等）のモンスターのレベルです。"
@@ -105,53 +84,45 @@ fun ValueSpecEditor(
                             "この効果で特殊召喚するモンスターのレベルです。【コスト】に使うと、" +
                                 "コストを払うときに出すモンスターを先に選びます。" +
                                 "足りるモンスターがいなければ発動できません。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BoundedNumberField("レベル1あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(multiplier = it))
-                    }
-                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(base = it))
-                    }
+                MultiplierRow("レベル1あたり", spec.multiplier, spec.base, { onChange(spec.copy(multiplier = it)) }) {
+                    onChange(spec.copy(base = it))
                 }
             }
 
             is CounterValue -> {
-                Text(
-                    "カウンターが乗っているカード",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                CardScopeEditor(
-                    scope = spec.scope,
-                    master = master,
-                    showCount = false
-                ) { onChange(spec.copy(scope = it)) }
+                NestedBox("カウンターが乗っているカード") {
+                    CardScopeEditor(
+                        scope = spec.scope,
+                        master = master,
+                        showCount = false
+                    ) { onChange(spec.copy(scope = it)) }
+                }
                 CounterPicker(master, spec.counterId) { onChange(spec.copy(counterId = it)) }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BoundedNumberField("1個あたり", spec.multiplier, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(multiplier = it))
-                    }
-                    BoundedNumberField("固定で足す", spec.base, Modifier.weight(1f), allowNegative = true) {
-                        onChange(spec.copy(base = it))
-                    }
+                MultiplierRow("1個あたり", spec.multiplier, spec.base, { onChange(spec.copy(multiplier = it)) }) {
+                    onChange(spec.copy(base = it))
                 }
             }
         }
 
-        HorizontalDivider()
-        Surface(color = Surface2, shape = MaterialTheme.shapes.small) {
-            Text(
-                EffectTextRenderer.valueToText(spec, master),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(8.dp)
-            )
-        }
+        // 数えて決める数は、どう読まれるかを文で確かめられるようにする（決まった数は、欄の数字がそのまま）。
+        if (spec !is FixedValue) SentenceBox(EffectTextRenderer.valueToText(spec, master))
+    }
+}
+
+/** 「1枚あたり」と「固定で足す」の2つの欄。どちらもマイナスを打てる。 */
+@Composable
+private fun MultiplierRow(
+    perLabel: String,
+    multiplier: Int,
+    base: Int,
+    onMultiplier: (Int) -> Unit,
+    onBase: (Int) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+        BoundedNumberField(perLabel, multiplier, Modifier.weight(1f), allowNegative = true, onValueChange = onMultiplier)
+        BoundedNumberField("固定で足す", base, Modifier.weight(1f), allowNegative = true, onValueChange = onBase)
     }
 }
 
