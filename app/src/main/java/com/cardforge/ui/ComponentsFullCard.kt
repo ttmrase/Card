@@ -444,7 +444,7 @@ private fun spokenCard(card: CardDef, attribute: String?, race: String?, atk: In
             CardKind.MONSTER -> {
                 append(if (card.isToken) "トークン" else "モンスター")
                 append("、レベル").append(card.level)
-                if (attribute != null) append("、").append(attribute).append("属性")
+                if (attribute != null) append("、").append(spokenAttribute(attribute))
                 if (race != null) append("、").append(race)
                 append("。攻撃力 ").append(atk).append("、守備力 ").append(def).append("。")
             }

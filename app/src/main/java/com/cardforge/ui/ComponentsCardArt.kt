@@ -786,8 +786,11 @@ internal fun AttributeBadge(attribute: String, diameter: Dp, modifier: Modifier 
     val tone = remember(attribute) { attributeTone(attribute) }
     val letter = remember(attribute) { attribute.substring(0, attribute.offsetByCodePoints(0, 1)) }
     // 印に出すのは頭の1文字だけ。読み上げには、属性の名前をそのまま伝える。
-    RoundBadge(letter, tone.badgeFill, tone.badgeRing, diameter, modifier, spoken = "${attribute}属性")
+    RoundBadge(letter, tone.badgeFill, tone.badgeRing, diameter, modifier, spoken = spokenAttribute(attribute))
 }
+
+/** 属性の読み方。「闇」→「闇属性」。名前がもう「属性」で終わっていれば（自分で作った「闇属性」など）、そのまま。 */
+internal fun spokenAttribute(name: String): String = if (name.endsWith("属性")) name else "${name}属性"
 
 /** 丸い印。[fill] の地に [ring] の縁、中央に白い1文字。大きさは dp で決まり、文字の大きさの設定では変わらない。 */
 @Composable
