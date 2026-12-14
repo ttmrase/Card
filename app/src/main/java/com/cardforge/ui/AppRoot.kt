@@ -644,7 +644,8 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
             onOpenCards = { push(Screen.CardList) },
             onOpenDecks = { push(Screen.DeckList) },
             onOpenMaster = { push(Screen.MasterData) },
-            onStartDuel = { push(Screen.DuelSetup) }
+            onStartDuel = { push(Screen.DuelSetup) },
+            lastSetup = repository.settings.lastSetup
         )
 
         Screen.CardList -> CardListScreen(

@@ -59,7 +59,9 @@ object LibraryScenes {
         // 指で押すと始まる。中身はいちばん下まで送れる。
         "lib-setup-start" to { setupStart() },
         // デッキを選ぶシート（使えないデッキは理由つきで並び、選べない）と、2人で交代するときの名前。
-        "lib-setup-pick" to { setupPick() }
+        "lib-setup-pick" to { setupPick() },
+        // ホームから遊び方と設定を開く（上のバーのボタンと、下の2つの箱）。前回のデュエル・使えるデッキが無いときの文。
+        "lib-home" to { homeEntries() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -294,6 +296,60 @@ object LibraryScenes {
                 tapNow("デュエル開始"); advance(300)
                 val c = started
                 out.println("CHECK lib-setup-pick-$tag started: ${c?.playerAName} vs ${c?.playerBName}, second deck for 2P: ${c?.deckBId == second.id && c?.deckAId == starter.id}, names kept: ${repo.settings.lastSetup?.nameA == "たろう"}")
+            }
+        }
+    }
+
+    /**
+     * ホームから遊び方と設定に行ける（どちらも作ってあったが、どの画面からも開けなかった）。上のバーのボタンと、
+     * いちばん下の2つの箱の、どちらからでも開く。アプリの土台（AppRoot）を通して確かめる。
+     */
+    private fun homeEntries() {
+        for ((tag, w, h, fs) in listOf(Quad("360", 360, 640, 1f), Quad("400fs13", 400, 860, 1.3f), Quad("360fs13", 360, 640, 1.3f))) {
+            val repo = freshRepository()
+            sceneAt("lib-home-$tag", w, h, fs, content = { com.cardforge.ui.AppRoot(repo) }) {
+                shot("0")
+                // 上のバーの「遊び方」。
+                tapDesc("遊び方"); advance(700)
+                shot("1-help")
+                val help = exists("効果の書き方") && !exists("デュエルを始める")
+                tapDesc("戻る"); advance(700)
+                // 上のバーの「設定」。
+                tapDesc("設定"); advance(800)
+                shot("2-settings")
+                val settings = exists("サウンドテスト") || exists("効果音")
+                swipe(wDp / 2f, hDp * 0.35f, wDp / 2f, hDp * 0.98f, ms = 200); advance(800)
+                val closed = !exists("効果音")
+                out.println("CHECK lib-home-$tag top bar: guide opens: $help settings open: $settings and close: $closed")
+                // いちばん下の箱（文字で読める入口）。
+                swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.1f); advance(1200)
+                swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.1f); advance(1200)
+                shot("3-bottom")
+                tapNow("ルールと画面の見方"); advance(700)
+                val helpFromTile = exists("効果の書き方") && !exists("デュエルを始める")
+                tapDesc("戻る"); advance(700)
+                tapNow("音・振動・演出の速さ"); advance(800)
+                val settingsFromTile = exists("効果音")
+                shot("4-settings-from-tile")
+                out.println("CHECK lib-home-$tag tiles: guide opens: $helpFromTile settings open: $settingsFromTile")
+            }
+        }
+        // 前回のデュエルの設定があるとき、使えるデッキが無いとき、カードもデッキも無いとき。
+        run {
+            val repo = freshRepository()
+            val starter = repo.library.decks.first()
+            repo.updateSettings { it.copy(lastSetup = LastSetup(versusAi = true, deckAId = starter.id, deckBId = starter.id)) }
+            sceneAt("lib-home-last", 360, 640, 1f, content = { com.cardforge.ui.AppRoot(repo) }) {
+                shot("0")
+                out.println("CHECK lib-home-last names the last duel: ${exists("前回：「スターターデッキ」で AI")}")
+            }
+        }
+        run {
+            val repo = freshRepository()
+            repo.library.decks.forEach { repo.deleteDeck(it.id) }
+            sceneAt("lib-home-nodeck", 360, 640, 1.3f, content = { com.cardforge.ui.AppRoot(repo) }) {
+                shot("0")
+                out.println("CHECK lib-home-nodeck says what to do next: ${exists("デュエルに使えるデッキがまだありません")}")
             }
         }
     }
