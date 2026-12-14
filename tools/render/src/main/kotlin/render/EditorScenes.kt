@@ -718,9 +718,10 @@ object EditorScenes {
                 check("a zero amount is the second note", existsDesc("カードの確かめ（2件）"))
 
                 // ---- 注意3（決して働かない）: この効果を持つカード自身を動かすコスト ----
-                tap("コストを追加"); advance(400)
-                tapNow("コストの種類"); advance(500)
-                tapNow("カードを動かす（対象を自由に指定）"); advance(700)
+                // 足すときは、種類の一覧が先に開いている。一覧の項目を押す（後ろの欄ではなく）。
+                tap("コストを追加"); advance(700)
+                reachInSheet("カードを動かす（対象を自由に指定）")
+                frontNode("カードを動かす（対象を自由に指定）").performClick(); advance(800)
                 tapNow("このカード自身"); advance(300)
                 shot("1-cost-dialog")
                 tapNow("決定"); advance(400)
@@ -1052,10 +1053,10 @@ object EditorScenes {
                 swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.3f); advance(900); shot("dialog-action-2-detail")
                 tapDesc("閉じる"); advance(400)
                 // 種類の一覧（まとまりごとの見出し）。
-                tap("効果の文を追加"); advance(500)
-                tapNow("どうする"); advance(700); shot("dialog-action-types")
+                // 足すときは、種類の一覧が先に開いている。
+                tap("効果の文を追加"); advance(900); shot("dialog-action-types")
                 reachInSheet("攻撃力・守備力を変化させる")
-                tapNow("攻撃力・守備力を変化させる"); advance(800); shot("dialog-action-stat")
+                frontNode("攻撃力・守備力を変化させる").performClick(); advance(800); shot("dialog-action-stat")
                 swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.25f); advance(900); shot("dialog-action-stat-1")
                 tapDesc("閉じる"); advance(400)
                 // 条件・コスト・回数の制限。

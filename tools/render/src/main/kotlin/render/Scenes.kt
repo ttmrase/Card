@@ -85,8 +85,9 @@ object Scenes {
             val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
             scene("edit-dialogs", { CardEditScreen(repo, id, {}) }) {
                 tapNow("効果"); advance(300)
+                // 足すときは、種類の一覧が先に開く。上がりきってから撮る。
                 tap("効果の文を追加")
-                advance(300)
+                advance(900)
                 shot("0-action-dialog")
             }
         },
