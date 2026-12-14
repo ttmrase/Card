@@ -1,26 +1,37 @@
 package com.cardforge.ui
 
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,20 +47,31 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.zIndex
 import com.cardforge.game.CardInstance
 import com.cardforge.game.GameEngine
 import com.cardforge.game.PlayerState
 import com.cardforge.model.DeckRules
 import com.cardforge.model.Phase
+import com.cardforge.model.ZoneType
 import com.cardforge.ui.theme.*
 
 // ===========================================================================
-// デュエルの盤面の部品
+// デュエルの盤面の部品：プレイヤーの欄・手札・中央の帯
 // ===========================================================================
+//
+// 盤面の文字は DuelType の段階だけを使う。盤面は呼ぶ側が CappedFontScale(1.15f) で囲むので、
+// 端末の文字を大きくしていても、欄や帯から文字がはみ出さない。
 
 /** カードの縦横比（幅 ÷ 高さ）。 */
 const val CARD_ASPECT = 0.72f
@@ -64,24 +86,36 @@ enum class SlotKind { MONSTER, SPELL_TRAP }
 // プレイヤーの欄
 // ---------------------------------------------------------------------------
 
+/**
+ * プレイヤー1人の欄：名前・ライフ・デッキ／墓地／除外の枚数。
+ *
+ * - 名前は入りきらなければ「…」で切る（黙って途中で消えると、2人対戦でどちらの欄か分からなくなる）。
+ * - 墓地と除外は押すと中身が開く（[onOpenZone]）。押せる範囲は 44dp 以上を取る。
+ * - [summonsLeft] は通常召喚の残り回数。その人の番のときだけ渡す（null なら出さない）。
+ * - [statusCount] は、その人にいま掛かっている効果（「〜できない」など）の数。1つ以上あれば印を出し、
+ *   名前のあたりを押すと [onOpenStatus] で中身を見られる。
+ */
 @Composable
 fun PlayerPanel(
     player: PlayerState,
     isTurnPlayer: Boolean,
     thinking: Boolean,
     fx: DuelFx,
-    onOpenZone: (String, List<CardInstance>) -> Unit,
-    modifier: Modifier = Modifier
+    onOpenZone: (PlayerState, ZoneType) -> Unit,
+    modifier: Modifier = Modifier,
+    summonsLeft: Int? = null,
+    statusCount: Int = 0,
+    onOpenStatus: (() -> Unit)? = null
 ) {
     val index = player.index
     val life by animateIntAsState(fx.shownLife(index), tween(700), label = "life")
     val fraction = (life.toFloat() / DeckRules.STARTING_LIFE).coerceIn(0f, 1f)
     val lifeColor = when {
-        fraction > 0.5f -> Boost
-        fraction > 0.25f -> Gold
-        else -> Danger
+        fraction > 0.5f -> LpHigh
+        fraction > 0.25f -> LpMid
+        else -> LpLow
     }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = MaterialTheme.shapes.small
 
     Row(
         modifier
@@ -90,93 +124,159 @@ fun PlayerPanel(
             .graphicsLayer { translationX = fx.panelShake(index) }
             .clip(shape)
             .background(if (isTurnPlayer) Surface2 else Surface1)
-            .border(if (isTurnPlayer) 1.5.dp else 0.5.dp, if (isTurnPlayer) Gold else Color.White.copy(alpha = 0.08f), shape)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // 名前の頭文字の丸。手番のときは金色。
-        Box(
-            Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(if (isTurnPlayer) Gold else Surface2),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                player.name.take(1),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (isTurnPlayer) Ink else Color.White
+            .border(
+                if (isTurnPlayer) 1.5.dp else Dimens.hairline,
+                if (isTurnPlayer) Gold else OutlineVariant,
+                shape
             )
-        }
-        Column(
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // 名前とライフ。掛かっている効果があれば、ここを押して確かめられる。
+        Row(
             Modifier
                 .weight(1f)
-                .onGloballyPositioned { fx.anchor(Anchor.lp(index), it.windowRect()) },
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .then(
+                    if (onOpenStatus != null && statusCount > 0) {
+                        Modifier
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .clickable(onClickLabel = "掛かっている効果を見る", role = Role.Button, onClick = onOpenStatus)
+                    } else Modifier
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    player.name,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isTurnPlayer) Gold else Color.White.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (thinking) {
-                    Text("  思考中…", fontSize = 10.sp, color = Accent)
-                }
-                Spacer(Modifier.weight(1f))
-                Text("LP ", fontSize = 10.sp, color = Color.White.copy(alpha = 0.6f))
-                Text(life.toString(), fontSize = 17.sp, fontWeight = FontWeight.Black, color = Color.White)
-            }
-            // LP の残り。
-            Canvas(
+            // 名前の頭文字の丸。手番のときは金色。2人対戦の「1P」「2P」は数字で見分けられる。
+            Box(
                 Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (isTurnPlayer) Gold else Surface3),
+                contentAlignment = Alignment.Center
             ) {
-                drawRoundRect(Color.White.copy(alpha = 0.08f), cornerRadius = CornerRadius(size.height, size.height))
-                drawRoundRect(
-                    Brush.horizontalGradient(listOf(lifeColor.darken(0.2f), lifeColor.lighten(0.2f))),
-                    size = Size(size.width * fraction, size.height),
-                    cornerRadius = CornerRadius(size.height, size.height)
+                Text(
+                    player.name.take(1),
+                    style = DuelType.BoardTitle,
+                    color = if (isTurnPlayer) OnGold else OnSurface,
+                    maxLines = 1
                 )
+            }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .onGloballyPositioned { fx.anchor(Anchor.lp(index), it.windowRect()) },
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        player.name,
+                        style = DuelType.BoardTitle,
+                        color = if (isTurnPlayer) GoldBright else OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
+                    Text(
+                        life.toString(),
+                        style = DuelType.Lp,
+                        color = OnSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // LP の残り。
+                    Canvas(
+                        Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                    ) {
+                        val round = CornerRadius(size.height, size.height)
+                        drawRoundRect(Color.White.copy(alpha = 0.08f), cornerRadius = round)
+                        drawRoundRect(
+                            Brush.horizontalGradient(listOf(lifeColor.darken(0.2f), lifeColor.lighten(0.2f))),
+                            size = Size(size.width * fraction, size.height),
+                            cornerRadius = round
+                        )
+                    }
+                    when {
+                        thinking -> PanelNote("考え中…", AccentBright)
+                        statusCount > 0 -> PanelNote("効果 $statusCount", GoldBright)
+                    }
+                    // 通常召喚がまだ残っているか。残っていれば金、使い切ったら沈める。
+                    if (summonsLeft != null) {
+                        PanelNote(
+                            if (summonsLeft > 0) "召喚 あと$summonsLeft" else "召喚 済み",
+                            if (summonsLeft > 0) GoldBright else OnSurfaceMuted
+                        )
+                    }
+                }
             }
         }
-        ZonePill("デッキ", player.deck.size, Modifier.onGloballyPositioned { fx.anchor(Anchor.deck(index), it.windowRect()) })
         ZonePill(
-            "墓地",
-            player.graveyard.size,
-            Modifier
-                .onGloballyPositioned { fx.anchor(Anchor.grave(index), it.windowRect()) }
-                .clickable { onOpenZone("${player.name}の墓地", player.graveyard.toList()) },
-            highlight = true
+            "デッキ", player.deck.size,
+            Modifier.onGloballyPositioned { fx.anchor(Anchor.deck(index), it.windowRect()) }
         )
         ZonePill(
-            "除外",
-            player.banished.size,
-            Modifier
-                .onGloballyPositioned { fx.anchor(Anchor.banish(index), it.windowRect()) }
-                .clickable { onOpenZone("${player.name}の除外ゾーン", player.banished.toList()) },
-            highlight = true
+            "墓地", player.graveyard.size,
+            Modifier.onGloballyPositioned { fx.anchor(Anchor.grave(index), it.windowRect()) },
+            description = "${player.name}の墓地",
+            onClick = { onOpenZone(player, ZoneType.GRAVEYARD) }
+        )
+        ZonePill(
+            "除外", player.banished.size,
+            Modifier.onGloballyPositioned { fx.anchor(Anchor.banish(index), it.windowRect()) },
+            description = "${player.name}の除外ゾーン",
+            onClick = { onOpenZone(player, ZoneType.BANISHED) }
         )
     }
 }
 
+/** 欄の中の小さな注記（「考え中…」「召喚 あと1」）。 */
 @Composable
-private fun ZonePill(label: String, count: Int, modifier: Modifier = Modifier, highlight: Boolean = false) {
+private fun PanelNote(text: String, color: Color) {
+    Text(text, style = DuelType.BoardLabel, color = color, maxLines = 1, softWrap = false)
+}
+
+/** デッキ・墓地・除外の枚数。[onClick] があれば押せる（見出しを金色にして、押せることを示す）。 */
+@Composable
+private fun ZonePill(
+    label: String,
+    count: Int,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    onClick: (() -> Unit)? = null
+) {
     Column(
         modifier
-            .clip(RoundedCornerShape(6.dp))
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+            .clip(MaterialTheme.shapes.extraSmall)
             .background(Color.White.copy(alpha = 0.05f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .border(Dimens.hairline, GoldDeep.copy(alpha = 0.5f), MaterialTheme.shapes.extraSmall)
+                        .clickable(onClickLabel = "中身を見る", role = Role.Button, onClick = onClick)
+                        .semantics { if (description != null) contentDescription = "$description ${count}枚" }
+                } else Modifier
+            )
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Text(label, fontSize = 8.sp, color = if (highlight) Gold else Color.White.copy(alpha = 0.55f))
-        Text(count.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text(
+            label,
+            style = DuelType.BoardLabel,
+            color = if (onClick != null) GoldBright else OnSurfaceMuted,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(count.toString(), style = DuelType.BoardCount, color = OnSurface, maxLines = 1, softWrap = false)
     }
 }
 
@@ -184,43 +284,74 @@ private fun ZonePill(label: String, count: Int, modifier: Modifier = Modifier, h
 // 手札
 // ---------------------------------------------------------------------------
 
-/** 相手の手札。裏向きに重ねて並べ、公開されたカードだけ表にする。 */
+/**
+ * 相手の手札。裏向きに重ねて並べ、公開されたカードだけ表にする。枚数は数字でも出す。
+ * [concealAll] を立てると、公開中のカードも裏で描く（端末を渡している途中に使う）。
+ */
 @Composable
 fun OpponentHand(
     player: PlayerState,
     turn: Int,
     fx: DuelFx,
     onInspect: (CardInstance) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    concealAll: Boolean = false
 ) {
     Row(
         modifier
             .fillMaxWidth()
             .onGloballyPositioned { fx.anchor(Anchor.hand(player.index), it.windowRect()) },
-        horizontalArrangement = Arrangement.Center
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val shown = player.hand.take(12)
-        shown.forEachIndexed { i, card ->
-            val revealed = card.isRevealed(turn)
-            Box(
-                Modifier
-                    .offset(x = (-9 * i).dp)
-                    .size(30.dp, 42.dp)
-                    .onGloballyPositioned { fx.place(card, it.windowRect(), revealed, false) }
-                    .graphicsLayer { rotationZ = (i - (shown.size - 1) / 2f) * 3f }
-                    .then(if (revealed) Modifier.clickable { onInspect(card) } else Modifier)
-            ) {
-                if (revealed) CardFace(card.card, Modifier.fillMaxSize())
-                else CardBack(Modifier.fillMaxSize())
+        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+            val shown = player.hand.take(12)
+            val cardW = 26.dp
+            val cardH = cardW / CARD_ASPECT
+            // 重ねる幅は、枚数が増えたら詰める（行からはみ出さないように）。
+            val step = if (shown.size <= 1) 0.dp else min(17.dp, (maxWidth - cardW) / (shown.size - 1))
+            // 重ねたあとの幅を自分の幅にする。こうしないと、行の中央に来ない（枚数が多いほど左へ寄っていた）。
+            Box(Modifier.size(width = cardW + step * (shown.size - 1).coerceAtLeast(0), height = cardH)) {
+                shown.forEachIndexed { i, card ->
+                    val revealed = !concealAll && card.isRevealed(turn)
+                    key(card.uid) {
+                        Box(
+                            Modifier
+                                .offset(x = step * i)
+                                .size(cardW, cardH)
+                                .onGloballyPositioned { fx.place(card, it.windowRect(), revealed, false) }
+                                .graphicsLayer { rotationZ = (i - (shown.size - 1) / 2f) * 3f }
+                                .then(
+                                    if (revealed) Modifier.clickable(onClickLabel = "詳細を表示") { onInspect(card) }
+                                    else Modifier
+                                )
+                        ) {
+                            if (revealed) CardFace(card.card, Modifier.fillMaxSize())
+                            else CardBack(Modifier.fillMaxSize())
+                        }
+                    }
+                }
             }
         }
-        if (player.hand.size > shown.size) {
-            Text("+${player.hand.size - shown.size}", fontSize = 10.sp, color = Color.White.copy(alpha = 0.6f))
-        }
+        // 重なった裏面は数えにくいので、枚数を数字でも出す。
+        Text(
+            "手札 ${player.hand.size}",
+            style = DuelType.BoardLabel,
+            color = OnSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
-/** 自分の手札。横に並べ、多いときは横にスクロールする。 */
+/**
+ * 自分の手札。幅に収まるように重ねて並べる（横に送らないので、何枚あっても全部が見える）。
+ *
+ * - カードの幅は、置き場の幅と高さから決める（幅 ÷ 5.6 を 62〜84dp に収め、高さに入らなければ縮める）。
+ * - 枚数が多いと重なりが増える。重なったカードは、左側の見えている帯を押して選ぶ。
+ * - [selected] のカードはせり上げて、いちばん手前に描く。使えるカード（[markOf] が印を返すもの）は少しだけ上げる。
+ * - 並びが変わるときは、1枚ずつ新しい位置へすべらせる。
+ */
 @Composable
 fun OwnHand(
     player: PlayerState,
@@ -229,193 +360,233 @@ fun OwnHand(
     markOf: (CardInstance) -> SlotMark?,
     onClick: (CardInstance) -> Unit,
     onLongClick: (CardInstance) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selected: CardInstance? = null
 ) {
-    val listState = rememberLazyListState()
-    // 横並びのリストは、見えていた先頭のカードを基準に位置を保つ。そのため、発動をやめて
-    // カードが手札の先頭に戻ってくると、そのカードが左へ隠れてしまう。
-    // 先頭を見ていたのなら、戻ってきたカードが見えるように先頭へ合わせ直す。
-    val firstUid = player.hand.firstOrNull()?.uid
-    LaunchedEffect(firstUid) {
-        // 並べ直しが済むのを1コマ待ってから位置を見る。
-        withFrameNanos { }
-        if (listState.firstVisibleItemIndex == 1 && listState.firstVisibleItemScrollOffset == 0) {
-            listState.scrollToItem(0)
-        }
-    }
-    LazyRow(
+    BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .onGloballyPositioned { fx.anchor(Anchor.hand(player.index), it.windowRect()) },
-        state = listState,
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            .onGloballyPositioned { fx.anchor(Anchor.hand(player.index), it.windowRect()) }
+            .padding(horizontal = 4.dp)
     ) {
-        items(player.hand, key = { it.uid }) { card ->
-            val mark = markOf(card)
-            val pulse = if (mark?.pulse == true) {
-                rememberInfiniteTransition(label = "hand").animateFloat(
-                    mark.low, 0.75f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse"
+        // 同じカードが2度入ることは無いはずだが、入っていても並びの鍵が重ならないようにする。
+        val cards = player.hand.distinct()
+        val n = cards.size
+        val cardW = min((maxWidth / 5.6f).coerceIn(62.dp, 84.dp), (maxHeight - HAND_LIFT) * CARD_ASPECT)
+        val cardH = cardW / CARD_ASPECT
+        val gap = 5.dp
+        val step = if (n <= 1) 0.dp else min(cardW + gap, (maxWidth - cardW) / (n - 1))
+        val start = (maxWidth - (cardW + step * (n - 1).coerceAtLeast(0))) / 2
+
+        cards.forEachIndexed { i, card ->
+            key(card.uid) {
+                val mark = markOf(card)
+                val lifted = card === selected
+                val x by animateDpAsState(start + step * i, tween(Motion.Base), label = "handX")
+                // 上の余白（HAND_LIFT）の中で上げ下げする。選んだカードはいちばん上まで、使えるカードは少しだけ。
+                val y by animateDpAsState(
+                    when {
+                        lifted -> 0.dp
+                        mark != null -> HAND_LIFT - 5.dp
+                        else -> HAND_LIFT
+                    },
+                    tween(Motion.Fast),
+                    label = "handY"
                 )
-            } else null
-            Box(
-                Modifier
-                    .size(width = 62.dp, height = 86.dp)
-                    .onGloballyPositioned { fx.place(card, it.windowRect(), true, false) }
-                    .graphicsLayer { alpha = if (fx.isHidden(card)) 0f else 1f }
-                    .drawWithContent {
-                        drawContent()
-                        if (mark != null) {
-                            drawRoundRect(
-                                mark.color.copy(alpha = pulse?.value ?: 1f),
-                                topLeft = Offset(-3f, -3f),
-                                size = Size(size.width + 6f, size.height + 6f),
-                                cornerRadius = CornerRadius(12f, 12f),
-                                style = Stroke(width = mark.width)
-                            )
+                val pulse = if (mark?.pulse == true) {
+                    rememberInfiniteTransition(label = "hand").animateFloat(
+                        mark.low, 0.75f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse"
+                    )
+                } else null
+                Box(
+                    Modifier
+                        .offset(x = x, y = y)
+                        .zIndex(if (lifted) n + 1f else i.toFloat())
+                        .size(width = cardW, height = cardH)
+                        .onGloballyPositioned { fx.place(card, it.windowRect(), true, false) }
+                        .graphicsLayer { alpha = if (fx.isHidden(card)) 0f else 1f }
+                        .drawWithContent {
+                            drawContent()
+                            if (lifted) {
+                                drawRoundRect(
+                                    SlotMark.CHOSEN.color,
+                                    topLeft = Offset(-3f, -3f),
+                                    size = Size(size.width + 6f, size.height + 6f),
+                                    cornerRadius = CornerRadius(12f, 12f),
+                                    style = Stroke(width = SlotMark.CHOSEN.width)
+                                )
+                            } else if (mark != null) {
+                                drawRoundRect(
+                                    mark.color.copy(alpha = pulse?.value ?: 1f),
+                                    topLeft = Offset(-3f, -3f),
+                                    size = Size(size.width + 6f, size.height + 6f),
+                                    cornerRadius = CornerRadius(12f, 12f),
+                                    style = Stroke(width = mark.width)
+                                )
+                            }
                         }
-                    }
-                    .tapOrHold(onClick = { onClick(card) }, onLongClick = { onLongClick(card) })
-            ) {
-                CardFace(card.card, Modifier.fillMaxSize(), atk = engine.atkOf(card), def = engine.defOf(card))
+                        .tapOrHold(onClick = { onClick(card) }, onLongClick = { onLongClick(card) })
+                ) {
+                    CardFace(card.card, Modifier.fillMaxSize(), atk = engine.atkOf(card), def = engine.defOf(card))
+                }
             }
         }
     }
 }
 
+/** 手札のカードをせり上げる高さ。手札の置き場は、カードの高さにこれを足した高さにする。 */
+val HAND_LIFT: Dp = 12.dp
+
 // ---------------------------------------------------------------------------
-// 盤面の中央：フェイズの進み具合と操作
+// 盤面の中央の帯：いまのフェイズと、フェイズを進める操作
 // ---------------------------------------------------------------------------
 
+/** 帯に出す、フェイズの短い名前。 */
 private val phaseShort = mapOf(
-    Phase.DRAW to "DP",
-    Phase.MAIN1 to "M1",
-    Phase.BATTLE to "BP",
-    Phase.MAIN2 to "M2",
-    Phase.END to "EP"
+    Phase.DRAW to "ドロー",
+    Phase.MAIN1 to "メイン1",
+    Phase.BATTLE to "バトル",
+    Phase.MAIN2 to "メイン2",
+    Phase.END to "エンド"
 )
 
+/**
+ * 「次へ」を押したときに移るフェイズ。エンドフェイズの次（相手のターン）は null。
+ *
+ * 進め方そのものはエンジン（[GameEngine.advancePhase]）が持つ。ここは、ボタンに行き先を書くためだけに同じ順を
+ * たどる（最初のターンにはバトルフェイズが無い）。エンジンと食い違わないことは DuelStripTest で確かめている。
+ */
+internal fun nextPhaseOf(phase: Phase, turn: Int): Phase? = when (phase) {
+    Phase.DRAW -> Phase.MAIN1
+    Phase.MAIN1 -> if (turn == 1) Phase.MAIN2 else Phase.BATTLE
+    Phase.BATTLE -> Phase.MAIN2
+    Phase.MAIN2 -> Phase.END
+    Phase.END -> null
+}
+
+/** 「次へ」のボタンの文言。行き先を書く。 */
+internal fun nextPhaseLabel(phase: Phase, turn: Int): String? =
+    nextPhaseOf(phase, turn)?.let { "${phaseShort.getValue(it)}へ" }
+
+/**
+ * 盤面の中央の帯。1度に1つの内容だけを出す（いくつも並べると、狭い画面で入りきらない）。
+ *
+ * - 攻撃の相手を選んでいる間（[attacking]）：案内と「やめる」。
+ * - 自分の番（[mine]）：いまのフェイズ、「〇〇へ」（次のフェイズ。塗りのボタン）、「ターン終了」（縁だけのボタン）。
+ *   ターン終了を目立たせないのは、押し間違えると取り返しがつかないため。エンドフェイズでは「〇〇へ」を出さない
+ *   （どちらを押してもターンが終わるので）。
+ * - それ以外：いまのフェイズと「〇〇のターン」。
+ */
 @Composable
 fun PhaseStrip(
     phase: Phase,
+    turn: Int,
     turnOwner: String,
+    mine: Boolean,
     interactive: Boolean,
-    waiting: Boolean,
     attacking: Boolean,
-    canAttackDirectly: Boolean,
     fx: DuelFx,
     onCancelAttack: () -> Unit,
-    onDirectAttack: () -> Unit,
     onNextPhase: () -> Unit,
     onEndTurn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val shape = MaterialTheme.shapes.small
     Row(
         modifier
             .fillMaxWidth()
             .onGloballyPositioned { fx.anchor(Anchor.CENTER, it.windowRect()) }
-            .clip(RoundedCornerShape(10.dp))
+            .clip(shape)
             .background(
                 Brush.horizontalGradient(
-                    listOf(Surface1.copy(alpha = 0.9f), Surface2.copy(alpha = 0.95f), Surface1.copy(alpha = 0.9f))
+                    listOf(Surface1.copy(alpha = 0.92f), Surface2.copy(alpha = 0.96f), Surface1.copy(alpha = 0.92f))
                 )
             )
-            .border(0.5.dp, Gold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .border(Dimens.hairline, Gold.copy(alpha = 0.35f), shape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (attacking) {
             Text(
-                "攻撃対象を選択",
-                color = Danger,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
+                "攻撃する相手を選ぶ",
+                style = DuelType.BoardTitle,
+                color = DangerText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (canAttackDirectly) {
-                CompactButton("直接攻撃", filled = true, color = Danger, onClick = onDirectAttack)
-            }
-            CompactButton("やめる", onClick = onCancelAttack)
+            CompactButton("やめる", ButtonVariant.Outline, onClick = onCancelAttack)
             return@Row
         }
 
-        // フェイズの並び。今のフェイズを金色で示す。
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            Phase.all.forEach { p ->
-                val current = p == phase
-                val passed = p.ordinal < phase.ordinal
-                Box(
-                    Modifier
-                        .size(width = 27.dp, height = 22.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(
-                            when {
-                                current -> Gold
-                                passed -> Color.White.copy(alpha = 0.06f)
-                                else -> Color.Transparent
-                            }
-                        )
-                        .border(0.5.dp, if (current) Gold else Color.White.copy(alpha = 0.15f), RoundedCornerShape(5.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        phaseShort[p].orEmpty(),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = when {
-                            current -> Ink
-                            passed -> Color.White.copy(alpha = 0.35f)
-                            else -> Color.White.copy(alpha = 0.7f)
-                        }
-                    )
-                }
+        PhaseBadge(phase, turn)
+        if (mine) {
+            Spacer(Modifier.weight(1f))
+            val next = nextPhaseLabel(phase, turn)
+            if (next != null) {
+                CompactButton(
+                    next,
+                    ButtonVariant.Primary,
+                    // 見えている文言は行き先だけ（「バトルへ」）なので、読み上げには「次のフェイズ」を添える。
+                    modifier = Modifier.semantics { text = AnnotatedString("次のフェイズ") },
+                    enabled = interactive,
+                    onClick = onNextPhase
+                )
             }
-        }
-        Spacer(Modifier.weight(1f))
-        if (waiting) {
+            CompactButton("ターン終了", ButtonVariant.Outline, enabled = interactive, onClick = onEndTurn)
+        } else {
             Text(
                 "${turnOwner}のターン",
-                fontSize = 11.sp,
-                color = Color.White.copy(alpha = 0.7f),
-                maxLines = 1
+                style = DuelType.BoardTitle,
+                color = OnSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    // ボタンのある状態と同じ高さにして、番が替わっても帯の高さが動かないようにする。
+                    .defaultMinSize(minHeight = Dimens.buttonCompact)
+                    .padding(top = 10.dp)
             )
-        } else {
-            CompactButton("次のフェイズ", enabled = interactive, onClick = onNextPhase)
-            CompactButton("ターン終了", filled = true, enabled = interactive, onClick = onEndTurn)
         }
     }
 }
 
-/** 盤面の中で使う小さなボタン。文字が折り返さないよう、余白を詰めてある。 */
+/**
+ * いまのフェイズ。名前と、5つのフェイズのどこにいるかの点。
+ * 「DP・M1・BP…」の略号は覚えていないと読めないので、いまのフェイズだけを名前で書く。
+ * 最初のターンはバトルフェイズが無いので、その点を抜いて描く。
+ */
 @Composable
-fun CompactButton(
-    label: String,
-    enabled: Boolean = true,
-    filled: Boolean = false,
-    color: Color = Accent,
-    onClick: () -> Unit
-) {
-    val padding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-    val content: @Composable RowScope.() -> Unit = {
-        Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold)
-    }
-    if (filled) {
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            contentPadding = padding,
-            colors = ButtonDefaults.buttonColors(containerColor = color),
-            modifier = Modifier.height(32.dp),
-            content = content
+private fun PhaseBadge(phase: Phase, turn: Int) {
+    Column(
+        Modifier.semantics(mergeDescendants = true) { contentDescription = phase.label },
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            phaseShort.getValue(phase),
+            style = DuelType.BoardTitle,
+            color = GoldBright,
+            maxLines = 1,
+            softWrap = false
         )
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            enabled = enabled,
-            contentPadding = padding,
-            modifier = Modifier.height(32.dp),
-            content = content
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Phase.all.forEach { p ->
+                val skipped = p == Phase.BATTLE && turn == 1
+                Box(
+                    Modifier
+                        .size(width = 9.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .then(
+                            when {
+                                skipped -> Modifier.border(Dimens.hairline, OutlineVariant, RoundedCornerShape(2.dp))
+                                p == phase -> Modifier.background(Gold)
+                                p.ordinal < phase.ordinal -> Modifier.background(Gold.copy(alpha = 0.35f))
+                                else -> Modifier.background(Color.White.copy(alpha = 0.16f))
+                            }
+                        )
+                )
+            }
+        }
     }
 }

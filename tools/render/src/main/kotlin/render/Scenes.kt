@@ -116,8 +116,9 @@ object Scenes {
             scene("duel-board", { DuelTable(c, repo.library.master, {}, {}) }) {
                 advance(200)
                 shot("0")
-                // 自分のモンスター（守護竜）をタップ → 行動ダイアログ
-                tapAt(120f, 510f)
+                // 自分のモンスター（守護竜）を押す → カードの欄（盤面の下側に重なる）
+                advance(1600)
+                tapNow("アララギの守護竜")
                 advance(300)
                 shot("1-action")
             }
