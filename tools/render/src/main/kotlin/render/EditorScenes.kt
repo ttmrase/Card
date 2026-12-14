@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import com.cardforge.model.*
@@ -74,7 +75,10 @@ object EditorScenes {
         // 変えるとすぐ変わる。3つの大きさで、変える前と後の絵の違いを画素で比べる。
         "editor-art-follows" to { editorArtFollows() },
         // 作り直した編集画面と編集ダイアログを、3つの大きさでひととおり撮る（見た目の確認用。操作もして、欄が押せることを見る）。
-        "editor-look" to { editorLook() }
+        "editor-look" to { editorLook() },
+        // 新しいモンスターに、誘発効果（条件1つ・コスト1つ・処理2つ）を、指で押す操作だけで作って保存する。
+        // 3つの大きさで、どの欄・どのボタンにも届くことと、保存したカードが狙いどおりであることを確かめる。押した回数も出す。
+        "editor-compose" to { editorCompose() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -880,15 +884,123 @@ object EditorScenes {
         if (failures.isNotEmpty()) throw AssertionError("editor-art-follows FAILED (${failures.size}):\n" + failures.joinToString("\n"))
     }
 
+    /**
+     * その文言ぴったりの要素のうち、いちばん手前（最後に開いた窓）のもの。
+     * 一覧の後ろの入力欄が、いま選ばれている同じ文言を出していることがある（コストの種類の「ライフを払う」など）。
+     * 先頭の要素を指すと後ろの欄の位置を押すことになり、その位置に重なった別の項目が選ばれてしまう。
+     */
+    private fun Scene.frontNode(text: String): androidx.compose.ui.test.SemanticsNodeInteraction {
+        val nodes = compose().onAllNodes(androidx.compose.ui.test.hasText(text, substring = false))
+        val count = nodes.fetchSemanticsNodes().size
+        require(count > 0) { "「$text」の要素が無い" }
+        return nodes[count - 1]
+    }
+
     /** 下から出た一覧を、その項目が画面に入るまで送る（一覧は行をまとめて組むので、項目は最初からある）。 */
     private fun Scene.reachInSheet(text: String) {
         repeat(10) {
-            val n = node(text).fetchSemanticsNode()
-            val y = (n.positionInWindow.y + n.size.height) / density
-            if (y < hDp - 40f && n.positionInWindow.y / density > hDp * 0.2f) return
+            val n = frontNode(text).fetchSemanticsNode()
+            // 開いたばかりの一覧は先頭から並ぶので、下に隠れている項目だけを送って出す。
+            val bottom = (n.positionInWindow.y + n.size.height) / density
+            if (bottom < hDp - 40f) return
             swipe(wDp / 2f, hDp * 0.8f, wDp / 2f, hDp * 0.5f, ms = 300)
             advance(1000)
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 効果を1つ、最初から作る
+    // -----------------------------------------------------------------------
+
+    private fun editorCompose() {
+        val failures = mutableListOf<String>()
+        for (size in threeSizes) {
+            val name = "editor-compose-${size.tag}"
+            val repo = freshRepository()
+            val master = repo.library.master
+            var saves = 0
+            var taps = 0
+            var done = 0
+            fun check(label: String, ok: Boolean) {
+                out.println("CHECK $name $label: $ok")
+                done++
+                if (!ok) failures += "$name $label"
+            }
+            // 作りたい効果: このカードが召喚・特殊召喚された場合、ライフを500払って、1枚ドローし、相手に500ダメージ。
+            val wanted = EffectText(
+                clauses = listOf(
+                    EffectClause(
+                        conditions = listOf(EventCondition(GameEventType.SUMMONED, PlayerRef.OPPONENT, selfOnly = true)),
+                        costs = listOf(PayLifeCost(500)),
+                        actions = listOf(DrawAction(PlayerRef.SELF, 1), DamageAction(PlayerRef.OPPONENT, 500))
+                    )
+                )
+            )
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, null, onBack = { saves++ }) }) {
+                /** 画面の中の要素を、見える所まで送ってから指で押す。 */
+                fun press(text: String) {
+                    tap(text); advance(300); taps++
+                }
+                /** 下に固定されたボタン・開いた一覧の項目を、その場で指で押す。 */
+                fun pressNow(text: String) {
+                    tapNow(text); advance(400); taps++
+                }
+                /** 下から出た一覧の項目を、見える所まで送ってから押す。 */
+                fun pickInSheet(text: String) {
+                    // 一覧が上がりきるのを待つ（動いている間に押すと、指の下を別の項目が通る）。
+                    advance(600)
+                    reachInSheet(text)
+                    frontNode(text).performClick(); advance(800); taps++
+                }
+                advance(300)
+                replaceText("カード名", "見習いの竜")
+                pressNow("効果")
+                shot("0-effect-tab-empty")
+                press("効果を作る")
+                shot("1-effect-1-created")
+
+                // ---- 【条件】このカードが召喚・特殊召喚された場合 ----
+                press("条件を追加")
+                shot("2-condition-types")
+                pickInSheet("〜した場合／〜したターン（出来事）")
+                press("このカード自身が対象のときだけ")
+                shot("3-condition")
+                pressNow("決定")
+
+                // ---- 【コスト】ライフを500払う ----
+                press("コストを追加")
+                pickInSheet("ライフを払う")
+                shot("4-cost")
+                pressNow("決定")
+
+                // ---- 【効果】1枚ドローする。相手に500ダメージ ----
+                press("効果の文を追加")
+                shot("5-action-types")
+                pickInSheet("ドローする")
+                pressNow("決定")
+                press("効果の文を追加")
+                pickInSheet("ダメージを与える")
+                press("相手")
+                shot("6-damage")
+                pressNow("決定")
+                shot("7-composed")
+
+                // 箱の上に、カードに出る文がそのまま出ている。
+                val draft = CardDef(id = "x", name = "見習いの竜", kind = CardKind.MONSTER, effect = wanted)
+                val line = EffectTextRenderer.renderGenerated(draft, master).lines().first { it.startsWith("①：") }
+                out.println("$name カードに出る文: $line")
+                check("the effect box shows the printed line", exists(line))
+
+                pressNow("保存")
+                val stored = repo.library.cards.firstOrNull { it.name == "見習いの竜" }
+                out.println("$name 押した回数（名前の入力を除く）: $taps")
+                if (stored != null && stored.effect != wanted) out.println("$name 保存された効果: ${stored.effect}")
+                check("saved with exactly the effect that was composed", saves == 1 && stored?.effect == wanted)
+                check("the saved card has no problem and no note", stored != null && checkBeforeSave(stored, repo.library).issues.isEmpty())
+            }
+            if (done != 3) failures += "$name: 確かめた数が $done / 3（途中で止まった）"
+        }
+        if (failures.isNotEmpty()) throw AssertionError("editor-compose FAILED (${failures.size}):\n" + failures.joinToString("\n"))
     }
 
     // -----------------------------------------------------------------------

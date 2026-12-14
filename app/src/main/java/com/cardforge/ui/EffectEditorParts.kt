@@ -82,6 +82,7 @@ internal fun <T> ChoiceField(
 /**
  * 選択肢の多い「選ぶ」欄。押すと下から一覧が出る。[groups] を渡すと、一覧をまとまりごとの見出しで区切る
  * （30種類ある「どうする」のように、1列に並べると探しにくいもの）。
+ * [initiallyOpen] を true にすると、一覧を開いた状態で始める（新しく足すとき、最初に種類を選ばせる）。
  */
 @Composable
 internal fun <T> SheetSelect(
@@ -92,9 +93,10 @@ internal fun <T> SheetSelect(
     modifier: Modifier = Modifier,
     placeholder: String = "未選択",
     groups: List<Pair<String, List<T>>>? = null,
+    initiallyOpen: Boolean = false,
     onSelect: (T) -> Unit
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(initiallyOpen) }
     SelectField(label, selected?.let(itemLabel), modifier, placeholder, expanded = open) { open = true }
     if (!open) return
     if (groups == null) {

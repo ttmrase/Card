@@ -162,6 +162,8 @@ fun CardEditScreen(
             snack.currentSnackbarData?.dismiss()
             return
         }
+        // 消したことの手応え（低い音と、軽い振動）。
+        feedback.both(Sfx.DELETE, Haptic.TAP)
         scope.launch {
             if (snack.showMessage(undoMessage, "元に戻す") && card == next) {
                 card = before
@@ -486,6 +488,8 @@ fun CardEditScreen(
                 title = "効果を置き換える",
                 message = "いまの効果を消して、「${preset.name}」に置き換えます。",
                 confirmLabel = "置き換える",
+                // 手応えは、下書きを書き換える所（edit）が返す。
+                confirmSound = null,
                 onConfirm = {
                     effectState.structureChanged()
                     edit(card.copy(effect = preset.effect), "効果を「${preset.name}」に置き換えました。")
@@ -502,7 +506,8 @@ fun CardEditScreen(
                 title = "効果をすべて消す",
                 message = "このカードの効果（${card.effect?.clauses?.size ?: 0}個）と、共通の指定を消します。",
                 confirmLabel = "消す",
-                confirmSound = Sfx.DELETE,
+                // 消した音は、下書きを書き換える所（edit）が返す。
+                confirmSound = null,
                 onConfirm = {
                     effectState.structureChanged()
                     edit(card.copy(effect = null), "効果を消しました。")
@@ -517,6 +522,7 @@ fun CardEditScreen(
                 title = "手直しをやめる",
                 message = "書き直した文を捨てて、効果から組み立てた文に戻します。",
                 confirmLabel = "やめる",
+                confirmSound = null,
                 onConfirm = {
                     edit(card.withTextOverride(null, master), "手直しした文を捨てました。")
                     confirmingDropOverride = false
@@ -1121,7 +1127,9 @@ private fun ColumnScope.EffectTab(
     // 効果を写せるカードが、ほかにあるか。
     val canCopy = library.cards.any { it.id != card.id && it.effect?.isEmpty == false }
 
-    if (showLegend) EffectLegend(onClose = onCloseLegend, onOpenGuide = onOpenGuide)
+    // 文の読みかたの案内は、効果を作ってから出す（まだ効果が無いうちは、「効果を作る」のボタンを画面の上に置く。
+    // 小さな画面では、案内が先にあるとボタンが画面の下に隠れる）。
+    if (showLegend && effect != null) EffectLegend(onClose = onCloseLegend, onOpenGuide = onOpenGuide)
 
     // 効果そのものが無い・足りないことの知らせ（「魔法カードには効果が必要です」など）。
     val found = issues.field(CardField.EFFECT)

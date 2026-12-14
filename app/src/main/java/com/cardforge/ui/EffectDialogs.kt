@@ -378,6 +378,8 @@ fun ActionDialog(
             groups = actionTypeGroups,
             // 古い書き方は一覧に無い。開いたときは、その名前を欄に出す。
             placeholder = type.label,
+            // 新しく足すときは、まず「どうする」の一覧から選ぶ（1回押せば、その種類の欄が出る）。
+            initiallyOpen = initial == null,
             onSelect = { type = it }
         )
 
@@ -874,7 +876,10 @@ fun ConditionDialog(
         onCancel = onDismiss,
         onConfirm = { onConfirm(keepIfUntouched(initial, opened, build())) }
     ) {
-        SheetSelect("条件の種類", ConditionType.entries.toList(), type, { it.label }) { type = it }
+        // 新しく足すときは、まず種類の一覧から選ぶ。
+        SheetSelect(
+            "条件の種類", ConditionType.entries.toList(), type, { it.label }, initiallyOpen = initial == null
+        ) { type = it }
 
         when (type) {
             ConditionType.EVENT -> {
@@ -1152,7 +1157,10 @@ fun CostDialog(
         onCancel = onDismiss,
         onConfirm = { onConfirm(keepIfUntouched(initial, opened, build())) }
     ) {
-        SheetSelect("コストの種類", CostType.entries.toList(), type, { it.label }) { type = it }
+        // 新しく足すときは、まず種類の一覧から選ぶ。
+        SheetSelect(
+            "コストの種類", CostType.entries.toList(), type, { it.label }, initiallyOpen = initial == null
+        ) { type = it }
 
         when (type) {
             CostType.MOVE -> {
