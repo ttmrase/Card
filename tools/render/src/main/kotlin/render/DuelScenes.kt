@@ -2262,7 +2262,10 @@ object DuelScenes {
                                         once("attack-called-off")
                                         heldBack += attacker
                                         attacksCalledOff++
-                                        tapNow("やめる")
+                                        // 欄の「やめる」を押す（相手が多くて欄が高いと、帯の「やめる」は欄の下に隠れる）。
+                                        tapLast("やめる")
+                                        advance(150)
+                                        check(!exists("攻撃する相手を選ぶ")) { "$name: 「やめる」 did not leave the attack mode" }
                                     } else if (ui { s.mayKnow(target, me) }) tapLast(target.card.name)
                                     else tapNow(ui { s.hiddenLabel(target) })
                                 }
