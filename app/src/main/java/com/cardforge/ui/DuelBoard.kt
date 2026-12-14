@@ -1,5 +1,6 @@
 package com.cardforge.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -30,8 +31,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +47,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -94,6 +100,7 @@ enum class SlotKind { MONSTER, SPELL_TRAP }
  * - [summonsLeft] は通常召喚の残り回数。その人の番のときだけ渡す（null なら出さない）。
  * - [statusCount] は、その人にいま掛かっている効果（「〜できない」など）の数。1つ以上あれば印を出し、
  *   名前のあたりを押すと [onOpenStatus] で中身を見られる。
+ * - [graveUsable] は、墓地に、いま発動できるカードがあるか。あれば墓地の札を金色に光らせる（開かないと気付けないため）。
  */
 @Composable
 fun PlayerPanel(
@@ -105,7 +112,8 @@ fun PlayerPanel(
     modifier: Modifier = Modifier,
     summonsLeft: Int? = null,
     statusCount: Int = 0,
-    onOpenStatus: (() -> Unit)? = null
+    onOpenStatus: (() -> Unit)? = null,
+    graveUsable: Boolean = false
 ) {
     val index = player.index
     val life by animateIntAsState(fx.shownLife(index), tween(700), label = "life")
@@ -226,6 +234,7 @@ fun PlayerPanel(
             "墓地", player.graveyard.size,
             Modifier.onGloballyPositioned { fx.anchor(Anchor.grave(index), it.windowRect()) },
             description = "${player.name}の墓地",
+            marked = graveUsable,
             onClick = { onOpenZone(player, ZoneType.GRAVEYARD) }
         )
         ZonePill(
@@ -243,24 +252,32 @@ private fun PanelNote(text: String, color: Color) {
     Text(text, style = DuelType.BoardLabel, color = color, maxLines = 1, softWrap = false)
 }
 
-/** デッキ・墓地・除外の枚数。[onClick] があれば押せる（見出しを金色にして、押せることを示す）。 */
+/**
+ * デッキ・墓地・除外の枚数。[onClick] があれば押せる（見出しを金色にして、押せることを示す）。
+ * [marked] なら、中に使えるカードがある印として、金色で縁取って塗る。
+ */
 @Composable
 private fun ZonePill(
     label: String,
     count: Int,
     modifier: Modifier = Modifier,
     description: String? = null,
+    marked: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
     Column(
         modifier
             .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
             .clip(MaterialTheme.shapes.extraSmall)
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(if (marked) GoldContainer else Color.White.copy(alpha = 0.05f))
             .then(
                 if (onClick != null) {
                     Modifier
-                        .border(Dimens.hairline, GoldDeep.copy(alpha = 0.5f), MaterialTheme.shapes.extraSmall)
+                        .border(
+                            if (marked) 1.5.dp else Dimens.hairline,
+                            if (marked) Gold else GoldDeep.copy(alpha = 0.5f),
+                            MaterialTheme.shapes.extraSmall
+                        )
                         .clickable(onClickLabel = "中身を見る", role = Role.Button, onClick = onClick)
                         .semantics { if (description != null) contentDescription = "$description ${count}枚" }
                 } else Modifier
@@ -349,7 +366,7 @@ fun OpponentHand(
  *
  * - カードの幅は、置き場の幅と高さから決める（幅 ÷ 5.6 を 62〜84dp に収め、高さに入らなければ縮める）。
  * - 枚数が多いと重なりが増える。重なったカードは、左側の見えている帯を押して選ぶ。
- * - [selected] のカードはせり上げて、いちばん手前に描く。使えるカード（[markOf] が印を返すもの）は少しだけ上げる。
+ * - [selected] のカードはせり上げて、金色で縁取る。使えるカード（[markOf] が印を返すもの）は少しだけ上げる。
  * - 並びが変わるときは、1枚ずつ新しい位置へすべらせる。
  */
 @Composable
@@ -401,7 +418,9 @@ fun OwnHand(
                 Box(
                     Modifier
                         .offset(x = x, y = y)
-                        .zIndex(if (lifted) n + 1f else i.toFloat())
+                        // 重なりの順は並びのまま（選んだカードも手前に出さない）。手前に出すと、重なった手札では
+                        // 右隣のカードの見えている帯まで覆ってしまい、隣を押せなくなる。選んだことは、せり上がりと縁で示す。
+                        .zIndex(i.toFloat())
                         .size(width = cardW, height = cardH)
                         .onGloballyPositioned { fx.place(card, it.windowRect(), true, false) }
                         .graphicsLayer { alpha = if (fx.isHidden(card)) 0f else 1f }
@@ -559,6 +578,17 @@ fun PhaseStrip(
  */
 @Composable
 private fun PhaseBadge(phase: Phase, turn: Int) {
+    // フェイズが替わったら、名前をひと弾みさせる（相手がバトルフェイズに入ったことに気付けるように）。
+    // 最初に描くときは弾ませない。大きさは描くときにだけ読む。
+    val pop = remember { Animatable(1f) }
+    var shown by remember { mutableStateOf(phase to turn) }
+    LaunchedEffect(phase, turn) {
+        if (shown != phase to turn) {
+            shown = phase to turn
+            pop.snapTo(1.35f)
+            pop.animateTo(1f, tween(Motion.Slowest))
+        }
+    }
     Column(
         Modifier.semantics(mergeDescendants = true) { contentDescription = phase.label },
         verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -568,7 +598,12 @@ private fun PhaseBadge(phase: Phase, turn: Int) {
             style = DuelType.BoardTitle,
             color = GoldBright,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            modifier = Modifier.graphicsLayer {
+                scaleX = pop.value
+                scaleY = pop.value
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            }
         )
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             Phase.all.forEach { p ->

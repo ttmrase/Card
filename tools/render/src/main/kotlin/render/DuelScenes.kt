@@ -80,6 +80,10 @@ object DuelScenes {
         put("duel-full-cpu") { fullDuel("duel-full-cpu", versusAi = true) }
         put("duel-full-2p") { fullDuel("duel-full-2p", versusAi = false) }
         put("duel-full-2p-strict") { fullDuel("duel-full-2p-strict", versusAi = false, strict = true) }
+        // 手札が多いとき（13枚）：全部が見えて、どのカードも押せる。小さい画面とふつうの画面。
+        put("duel-hand") { manyCards("duel-hand", lookSizes[0]) }
+        put("duel-hand-s10") { manyCards("duel-hand-s10", lookSizes[1]) }
+        put("duel-hand-s13") { manyCards("duel-hand-s13", lookSizes[2]) }
         // 戻る（ハーネスでは BackPresses）の扱い。見た目ではなく振る舞いの確認なので、大きさは1つだけ。
         put("duel-back") { backPresses("duel-back", sizes.first()) }
         // エンジンが出す合図（セット・反転・無効・命中・手札に加える）と、その音の順番。振る舞いの確認なので1つだけ。
@@ -252,15 +256,30 @@ object DuelScenes {
      * 盤面の、裏向きで文字の無いカードの枠（長押しもできる、文字の無い押せる要素）を、上から下・左から右の順に返す。
      * 場面の大きさが変わっても押せるよう、決め打ちの座標ではなく、いまの画面の押せる要素の一覧から探す。
      */
-    private fun Scene.faceDownSlots(scene: String): List<Spot> {
+    private fun Scene.faceDownSlots(scene: String): List<Spot> =
+        cardSpots(scene).filter { it.text == null }.sortedWith(compareBy({ it.y }, { it.x }))
+
+    /** いまの画面の、カード（長押しもできる押せる要素）の場所の一覧。文字のあるものは、その文字（名前から始まる）付き。 */
+    private fun Scene.cardSpots(scene: String): List<Spot> {
         dumpClickables("probe")
         val line = Regex("""\[.{5}] (\d+)x(\d+) at\((-?\d+),(-?\d+)\) role=\S+ long=(true|false) text=(.*?) cd=(.*)""")
         return File(outDir, "clickables-$scene-probe.txt").readLines().mapNotNull { row ->
             val m = line.find(row) ?: return@mapNotNull null
             val (w, h, x, y, long, text, cd) = m.destructured
-            if (long != "true" || text != "null" || !cd.startsWith("null")) null
-            else Spot(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), null)
-        }.sortedWith(compareBy({ it.y }, { it.x }))
+            if (long != "true" || !cd.startsWith("null")) null
+            else Spot(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), text.takeIf { it != "null" })
+        }
+    }
+
+    /**
+     * 手札のカード [cardName] を押す。重なった手札では、カードの真ん中は右隣のカードの下にあるので、左端の
+     * 見えている帯（人が実際に押す所）を押す。
+     */
+    private fun Scene.tapHandCard(scene: String, cardName: String) {
+        // 一覧の文字は28字で切ってあるので、名前の頭で探す。
+        val spot = cardSpots(scene).lastOrNull { it.text?.startsWith(cardName.take(20)) == true }
+            ?: error("$scene: no card on screen: $cardName")
+        tapAt(spot.x + 8f, spot.cy)
     }
 
     /**
@@ -1953,6 +1972,22 @@ object DuelScenes {
             deck.id, deck.id, if (versusAi) "あなた" else "1P", if (versusAi) "CPU" else "2P", versusAi, firstPlayer = 0
         )
         val c = DuelController(repo.library, config)
+        if (versusAi) {
+            // AI 戦の最初の手札に、リリース無しで出せるモンスターを2体入れておく（デッキのカードと入れ替える）。
+            // 手札が上級モンスターばかりだと、召喚も攻撃も1度も通らないまま負けて、画面の操作を見られない。
+            val me = c.state.players[0]
+            fun light(card: CardInstance) = card.card.kind == CardKind.MONSTER && card.card.tributesRequired == 0
+            var need = 2 - me.hand.count { light(it) }
+            while (need > 0) {
+                val out = me.hand.indexOfFirst { !light(it) }
+                val from = me.deck.indexOfFirst { light(it) }
+                if (out < 0 || from < 0) break
+                val swapped = me.hand[out]
+                me.hand[out] = me.deck[from]
+                me.deck[from] = swapped
+                need--
+            }
+        }
         uniqueNames(c)
         val s = c.state
         // 演出は最速（場面を短くするため）。ターン終了の前の確認は入れたまま（確認の窓も通る）。
@@ -2060,6 +2095,8 @@ object DuelScenes {
                 if (coverUp()) {
                     look("cover")
                     covers++
+                    // 覆いの文字は少し遅れて浮かぶ。撮るのは出きってから。
+                    if (covers == 1 || (s.turn >= 2 && "cover-later" !in taken)) advance(300)
                     if (covers == 1) once("cover-start") else if (s.turn >= 2) once("cover-later")
                     takePhone()
                     advance(200)
@@ -2223,6 +2260,18 @@ object DuelScenes {
             advance(1200)
             look("result")
             shot("9-result")
+            // 決着の画面から、ログ（ターンごとの見出し）と最後の盤面を見る。
+            tapNow("ログを見る")
+            advance(700)
+            look("log after the result")
+            check(exists("デュエルログ") && exists("ターン${s.turn}：")) { "the log sheet has no header for the last turn" }
+            shot("9-result-log")
+            tapNow("閉じる")
+            advance(700)
+            tapNow("盤面を見る")
+            advance(400)
+            look("board after the result")
+            shot("9-result-board")
             val outcome = s.outcome
             notes += "finished on turn ${s.turn}: winner=${s.winnerIndex?.let { s.players[it].name }} reason=${outcome?.text} " +
                 "life=${s.players.map { "${it.name} ${it.life}" }} conceded by the pilot=$conceded"
@@ -2232,6 +2281,57 @@ object DuelScenes {
             notes += "shots: ${taken.sorted()}"
             notes += "log lines: ${s.log.size}; wall time ${(System.currentTimeMillis() - started) / 1000}s; loop iterations $iterations"
             println("$name ok: turn=${s.turn} winner=${s.winnerIndex} covers=$covers checks=${watch.checks} fallback=$fallbackAnswers")
+        }
+        note(name, notes)
+    }
+    /**
+     * 手札が多いとき（must 7）。13枚でも横に送らずに全部が見え、端のカードも重なった真ん中のカードも押して選べる。
+     * 選んだカードはせり上がって手前に出る。1枚減ると、残りが詰め直される。
+     */
+    private fun manyCards(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val me = c.state.players[0]
+        c.state.players[1].hand.clear()
+        me.hand.clear()
+        // 1枚ずつ名前を変えて、押したカードがどれかを欄の見出しで確かめられるようにする。
+        val names = listOf(
+            "残響の巨神", "先読みの書", "宵の帰還", "アララギの巫女", "警告の妖精", "アララギの号令", "嘆きの巫子",
+            "知識の巻物", "巡りの祈り", "累なる怨嗟", "終わらない祝祭", "アララギの儀式", "静寂の結界"
+        )
+        names.forEachIndexed { i, n ->
+            val def = repo.library.cards.first { it.name == n }
+            me.hand.add(CardInstance(newId(), def.copy(name = "$n・${i + 1}")).also { it.ownerIndex = 0 })
+        }
+        val notes = mutableListOf<String>()
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            shot("0-thirteen")
+            dumpClickables("hand")
+            // 左端・真ん中・右端のカードを順に押す。押したカードの欄が開く（見出しがそのカードの名前）。
+            // 欄を開いたまま、隣のカード（7 → 8）にも替えられる（選んだカードが隣の帯を覆わない）。
+            for (i in listOf(0, 6, 7, 12, 3, 11)) {
+                val target = me.hand[i].card.name
+                tapHandCard(name, target)
+                advance(350)
+                // 欄の見出しと手札の2か所にその名前があれば、そのカードの欄が開いている。
+                val opened = dumpTexts().count { it == target } >= 2
+                notes += "tap on card ${i + 1} of ${me.hand.size}: panel opened for it = $opened"
+                check(opened) { "$name: the tap on hand card ${i + 1} did not open its panel" }
+                if (i == 6) shot("1-middle-selected")
+            }
+            tapDesc("閉じる")
+            advance(300)
+            // 1枚セットすると、残りの12枚が詰め直される。
+            val trap = me.hand[2]
+            tapHandCard(name, trap.card.name)
+            advance(350)
+            tapNow("セットする")
+            advance(1500)
+            check(me.hand.size == 12 && me.hand.none { it === trap }) { "$name: the trap was not set" }
+            shot("2-twelve")
+            notes += "after setting one card: ${me.hand.size} cards in hand"
+            println("$name ok")
         }
         note(name, notes)
     }

@@ -262,8 +262,11 @@ fun DuelTable(
     var notice by remember { mutableStateOf<String?>(null) }
 
     // カードの選択で、いま選んでいるカード。盤面のカードを押しても選べるよう、欄の外で持つ。
-    val picks = remember(prompt) { mutableStateListOf<CardInstance>() }
-    var promptCollapsed by remember(prompt) { mutableStateOf(false) }
+    // 鍵は「待っている問い合わせ」そのもの（画面に出しているかどうかではなく）。遊び方を開いて欄がいったん消えても、
+    // 同じ問い合わせなら、選びかけのカードは残る。
+    val pending = controller.pendingPrompt
+    val picks = remember(pending) { mutableStateListOf<CardInstance>() }
+    var promptCollapsed by remember(pending) { mutableStateOf(false) }
     // 問い合わせが出たら、開いていたカードの欄や攻撃の相手選びは片付ける（欄は1度に1つ）。
     LaunchedEffect(prompt) {
         if (prompt != null) {
@@ -543,6 +546,8 @@ fun DuelTable(
                                 summonsLeft = if (state.turnPlayerIndex == bottom.index && !state.finished) {
                                     (bottom.normalSummonLimit - bottom.normalSummonsUsed).coerceAtLeast(0)
                                 } else null,
+                                // 墓地に、いま発動できるカードがある。
+                                graveUsable = usable.any { card -> bottom.graveyard.any { it === card } },
                                 statusCount = bottomStatus,
                                 onOpenStatus = { statusFor = bottom; selected = null }
                             )
