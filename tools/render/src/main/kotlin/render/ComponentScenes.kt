@@ -50,9 +50,19 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.cardforge.data.deckProblems
 import com.cardforge.game.BoardSignalKind
 import com.cardforge.model.CardDef
+import com.cardforge.model.CardIssue
 import com.cardforge.model.CardKind
+import com.cardforge.model.Deck
+import com.cardforge.model.EffectPart
+import com.cardforge.model.IssueCode
+import com.cardforge.model.IssueSeverity
+import com.cardforge.model.IssueTarget
+import com.cardforge.model.Library
+import com.cardforge.model.SaveCheck
+import com.cardforge.model.checkBeforeSave
 import com.cardforge.model.MasterData
 import com.cardforge.model.NamedEntry
 import com.cardforge.model.Phase
@@ -915,6 +925,84 @@ object ComponentScenes {
         val n = fetchSemanticsNode()
         return n.size.height > 0 && kotlin.math.abs(n.boundsInWindow.height - n.size.height) < 1f &&
             kotlin.math.abs(n.boundsInWindow.width - n.size.width) < 1f
+    }
+
+    // ------------------------------------------------------------------ 確かめの一覧（カード・デッキ）
+
+    /** 効果の中の長い注意の文（確かめの側が実際に出す文）。行が3〜4行に折り返しても読めるかを見る。 */
+    private fun longIssues(): List<CardIssue> = listOf(
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Clause(1, EffectPart.COST, 0),
+            "「この効果を持つカード自身」を「カードを動かす」【コスト】にすることはできません（払えません）。この効果は発動できません。" +
+                "このカード自身をコストにするなら、コストの種類を「このカードを墓地へ送る」か「このカードを除外する」にしてください。",
+            IssueCode.SELF_MOVE_COST, effectNeverRuns = true
+        ),
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Clause(0, EffectPart.STEP, 1),
+            "決まった枚数のドローが、デッキの上限（60枚）より多くなっています。最後まで処理できないので、この効果は発動できません。",
+            IssueCode.COUNT_OVER_DECK, effectNeverRuns = true
+        ),
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Clause(0, EffectPart.LIMIT),
+            "この効果は【強制】で回数の【制限】（「1ターンに1度」など）が無く、自分の処理で起きる出来事にまた誘発します。" +
+                "続けて何度も発動します。止めたいときは、回数の【制限】を付けるか、【任意】にするか、「何が原因で起きたか」を" +
+                "「相手の効果によって」などにしてください。",
+            IssueCode.SELF_FEEDING_TRIGGER
+        ),
+        CardIssue(
+            IssueSeverity.WARNING, IssueTarget.Common(EffectPart.CONDITION, 0),
+            "この【条件】は、相手の手札・デッキのカードを中身で数えます。相手のカードが公開されている間だけ満たされます。",
+            IssueCode.HIDDEN_CONDITION
+        )
+    )
+
+    /** カードの確かめとデッキの確かめの見本。[page] 0 = カード、1 = デッキ、2 = 問題なし。 */
+    @Composable
+    private fun ChecksHost(page: Int, library: Library, jumped: (String) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        ScreenScaffold(title = "確かめの一覧の見本", onBack = {}) { padding ->
+            Column(
+                Modifier.padding(padding).fillMaxSize().verticalScroll(remember(page) { ScrollState(0) }).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                when (page) {
+                    0 -> {
+                        // 名前が空で、効果の無い魔法カード: 本物の確かめが「保存できない」を2つ返す。そこへ、効果の中の長い注意を足す。
+                        val broken = CardDef(id = "broken", name = " ", kind = CardKind.SPELL)
+                        val check = SaveCheck(checkBeforeSave(broken, library).issues + longIssues())
+                        Caption("CheckSummaryBanner（一覧を開く前の1行）")
+                        CheckSummaryBanner(check.issues.map { it.toCheckItem() }) { open = true }
+                        Caption("CardCheckList（行を押すと、その欄へ）")
+                        CardCheckList(check) { target -> jumped(target.label) }
+                    }
+                    1 -> {
+                        // 3枚しか無く、同名カードが4枚、トークン入り、もう無いカード入りのデッキ。
+                        val token = CardDef(id = "token-1", name = "羊トークン", kind = CardKind.MONSTER, isToken = true)
+                        val twin = library.cards.first { it.kind == CardKind.MONSTER }
+                        val lib = library.copy(cards = library.cards + token)
+                        val deck = Deck(id = "d", name = "確かめるデッキ", cardIds = List(4) { twin.id } + token.id + "gone-1" + "gone-2")
+                        Caption("DeckCheckList（デュエルに使えない理由）")
+                        DeckCheckList(lib.deckProblems(deck)) { problem -> jumped(problem.short) }
+                        Caption("注意だけのとき（働かない設定・確かめておきたいこと）")
+                        val notes = longIssues().map { it.toCheckItem() }
+                        CheckSummaryBanner(notes)
+                        CheckList(notes.takeLast(2))
+                    }
+                    else -> {
+                        Caption("問題が無いデッキ")
+                        DeckCheckList(emptyList())
+                        Caption("問題が無いカード（何も出さない）")
+                        CardCheckList(SaveCheck(emptyList()))
+                        Text("（ここまで）", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
+                    }
+                }
+            }
+        }
+        if (open) {
+            AppSheet(onDismiss = { open = false }, title = "カードの確かめ") {
+                CardCheckList(SaveCheck(longIssues())) { target -> jumped(target.label) }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ セクション・案内・空の状態・一覧の行
@@ -2023,6 +2111,45 @@ object ComponentScenes {
                             check(result == "600ダメージ／メモ「あとで直す」") { "決定の結果が違う: $result" }
                         }
                     }
+                }
+            }
+        },
+        // 確かめの一覧（カード・デッキ）。長い文が折り返して全部読めること、行を押すと行き先が届くことを見る。
+        "components-checks" to {
+            val library = freshRepository().library
+            for (v in listOf(Variant("360", 360, 640, 1.0f), Variant("400fs13", 400, 860, 1.3f), Variant("360fs13", 360, 640, 1.3f))) {
+                var page by mutableIntStateOf(0)
+                val jumped = mutableListOf<String>()
+                sceneAt("components-checks-${v.key}", v.w, v.h, v.fs, content = { ChecksHost(page, library) { jumped += it } }) {
+                    advance(300)
+                    shot("1-card")
+                    dumpClickables("card")
+                    // 行を押すと、その問題の場所が届く。
+                    tapNow("カード名が空です。カード名を入力してください。")
+                    check(jumped == listOf("カード名")) { "行を押しても、行き先が届かない: $jumped" }
+                    // 長い文は、切れずに全部出ている（下の方の行は送って確かめる）。
+                    drag("確かめの一覧の見本", hDp * 0.8f, hDp * 0.25f); shot("2-card-more")
+                    drag("確かめの一覧の見本", hDp * 0.8f, hDp * 0.25f); shot("3-card-end")
+                    for (text in listOf("続けて何度も発動します", "公開されている間だけ満たされます", "このカードを除外する")) {
+                        check(shownInFull(text)) { "文が切れている: $text" }
+                    }
+                    // 要約の1行から、一覧のシートを開ける。
+                    drag("確かめの一覧の見本", hDp * 0.25f, hDp * 0.8f); drag("確かめの一覧の見本", hDp * 0.25f, hDp * 0.8f)
+                    advance(1200)
+                    tapNow("確かめる"); advance(500)
+                    shot("4-sheet")
+                    check(exists("カードの確かめ")) { "「確かめる」を押しても、一覧が開かない" }
+                    dragDown("カードの確かめ"); advance(600)
+                    page = 1; advance(300)
+                    shot("5-deck")
+                    dumpClickables("deck")
+                    jumped.clear()
+                    tapNow("同じカードは3枚まで")
+                    check(jumped.size == 1 && jumped[0].endsWith("が4枚")) { "同名カードの行を押しても届かない: $jumped" }
+                    drag("確かめの一覧の見本", hDp * 0.8f, hDp * 0.25f); shot("6-deck-more")
+                    page = 2; advance(300)
+                    shot("7-ok")
+                    check(exists("デュエルで使えます。")) { "問題の無いデッキに、使えることが出ていない" }
                 }
             }
         },
