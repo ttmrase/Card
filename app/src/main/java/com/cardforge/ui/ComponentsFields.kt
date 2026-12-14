@@ -1119,6 +1119,8 @@ private class NumberBoxPolicy(private val steppers: Boolean, private val neededW
 /**
  * 小さな範囲の数を − ＋ で選ぶ（レベル 1〜12 など）。キーボードは出ない。
  * [valueText] で表示を変えられる（例: { "★$it" }）。
+ * [compact] を true にすると、数字の欄を文字の幅まで詰める（一覧の行の右に置く枚数の ± など、横幅を取れない所で使う。
+ * − と ＋ の押せる幅 48dp は変わらない）。
  */
 @Composable
 fun Stepper(
@@ -1128,6 +1130,7 @@ fun Stepper(
     label: String = "",
     step: Int = 1,
     valueText: (Int) -> String = { it.toString() },
+    compact: Boolean = false,
     onValueChange: (Int) -> Unit
 ) {
     val name = label.ifBlank { "値" }
@@ -1151,8 +1154,8 @@ fun Stepper(
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 modifier = Modifier
-                    .widthIn(min = 64.dp)
-                    .padding(horizontal = Space.sm)
+                    .widthIn(min = if (compact) 28.dp else 64.dp)
+                    .padding(horizontal = if (compact) Space.xxs else Space.sm)
                     // 値が変わったら読み上げる。
                     .semantics { liveRegion = LiveRegionMode.Polite }
             )

@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -59,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardKind
 import com.cardforge.ui.theme.*
@@ -431,12 +434,16 @@ fun ListCard(
 /**
  * ふつうの一覧の行。左に絵（[leading]。カードなら CardThumb）、題と補足、右に操作を1つ（[trailing]）。
  *
- * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで。[tags] には [Tag] を並べる。
+ * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで。[tags] には [Tag] を並べる
+ *   （幅に入りきらなければ次の段へ折り返す。1つで幅を超えるタグは「…」で省略される）。
  *   右の操作が幅を取る行（枚数の ± など）では [titleMaxLines] を 2 にして、名前が数文字で切れないようにする。
  * - [trailing] は1つだけ: 枚数の ± 、右向きの矢印、「その他」メニュー（[RowMenu]）のどれか。
  *   行の中に削除のボタンを直接置かない（メニューに入れる）。
+ * - [trailingInset] は、右の操作と行の右端の間。アイコンのボタン（[RowMenu]・矢印）は自分の中に余白を持つので、
+ *   既定では詰めてある。縁のある箱（[Stepper] など）を置くときは Space.md を渡す（ほかの三辺と同じ余白になる）。
  * - 高さは最小 72dp。文字が大きければ伸びる。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ListRow(
     title: String,
@@ -451,6 +458,7 @@ fun ListRow(
     onClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = if (onLongClick != null) "詳細を表示" else null,
+    trailingInset: Dp = Space.xs,
     onClick: (() -> Unit)? = null
 ) {
     ListCard(
@@ -461,10 +469,10 @@ fun ListRow(
         onLongClickLabel = onLongClickLabel,
         selected = selected,
         enabled = enabled,
-        // 右の操作は自分で 48dp の押せる範囲を持つので、右の余白は詰める。
+        // 右の操作がアイコンのボタンなら、自分で 48dp の押せる範囲を持つので、右の余白は詰める（trailingInset の既定）。
         contentPadding = PaddingValues(
             start = Space.md,
-            end = if (trailing != null) Space.xs else Space.md,
+            end = if (trailing != null) trailingInset else Space.md,
             top = Space.md,
             bottom = Space.md
         )
@@ -495,12 +503,13 @@ fun ListRow(
                     )
                 }
                 if (tags != null) {
-                    Row(
+                    // 折り返す行に並べる。1行に並べると、幅が足りないときに後ろのタグが幅 0 になり、
+                    // 「…」も出ないまま黙って消える（右に枚数の ± を置いた行で起きていた）。
+                    FlowRow(
                         Modifier.padding(top = Space.xxs),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = tags
-                    )
+                        verticalArrangement = Arrangement.spacedBy(Space.xs)
+                    ) { tags() }
                 }
             }
             if (trailing != null) {

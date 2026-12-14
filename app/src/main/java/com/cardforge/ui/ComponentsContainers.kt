@@ -56,6 +56,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -557,6 +558,30 @@ fun <T> PickerSheet(
 private const val PreviewMaxHeightFraction = 0.28f
 
 /**
+ * 全画面のダイアログを「詰めた形」にする高さ（文字が標準の大きさのとき。文字を大きくしている端末では、その倍率を掛ける）。
+ * キーボードが出ると、使える高さはこれを下回る（360x640 の端末で 290dp ほど）。
+ */
+private val FullScreenCompactHeight: Dp = 460.dp
+
+/** 詰めた形のとき、見本に見せる行数（本文の行の高さで数える）。残りは見本の中で送れる。 */
+private const val CompactPreviewLines = 2
+
+/**
+ * 全画面のダイアログの窓の指定。
+ *
+ * decorFitsSystemWindows = false で、窓を画面の端まで広げ、上下のバーとキーボードの寸法を中身に渡してもらう。
+ * これが無い（既定の true の）ままだと、寸法は窓の側で使い切られて中身には 0 が届く。imePadding や
+ * statusBarsPadding が効かず、キーボードが出たときは窓ごと上へずらされて、下の決定のボタンがキーボードの下に、
+ * 上の ✕ が画面の外に出る。Android 11 以前では、この指定で窓が「キーボードの分だけ縮む」動きにもなる。
+ */
+internal val FullScreenDialogProperties = DialogProperties(
+    dismissOnBackPress = true,
+    dismissOnClickOutside = false,
+    usePlatformDefaultWidth = false,
+    decorFitsSystemWindows = false
+)
+
+/**
  * 画面いっぱいに開く編集用のダイアログ。入力欄がいくつもある編集（効果の文・条件・コスト）に使う。
  *
  * 上から順に: ✕ と題（[breadcrumb] があれば題の上に小さく「効果① › 効果の文」のように出す）、
@@ -568,6 +593,9 @@ private const val PreviewMaxHeightFraction = 0.28f
  * - 決定のボタンは [confirmEnabled] が false の間は押せない。そのとき [confirmHint] に理由を書くと
  *   ボタンの上に出る（「カード名を入力してください」など）。
  * - キーボードが出ると、その分だけ全体が縮む（決定のボタンはキーボードのすぐ上に残る）。
+ *   縮んで高さが足りなくなったら、上下の固定の部分を詰めて、入力欄の見える場所を空ける:
+ *   題は小さく1行（[breadcrumb] は出さない）、見本は2行分まで（中で送れる）、決定は小さなボタンにして、
+ *   押せない理由はその左に2行まで。
  */
 @Composable
 fun FullScreenDialog(
@@ -583,11 +611,7 @@ fun FullScreenDialog(
 ) {
     Dialog(
         onDismissRequest = onCancel,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
+        properties = FullScreenDialogProperties
     ) {
         Surface(color = Ink, contentColor = OnSurface, modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(
@@ -595,7 +619,15 @@ fun FullScreenDialog(
                     .fillMaxSize()
                     .imePadding()
             ) {
-                val previewMax = maxHeight * PreviewMaxHeightFraction
+                val density = LocalDensity.current
+                // キーボードが出ているなどで高さが足りないとき。固定の部分をそのままにすると、文字の大きい端末では
+                // 本文（入力欄）の見える高さが無くなる。
+                val compact = maxHeight < FullScreenCompactHeight * maxOf(1f, density.fontScale)
+                val previewMax = if (compact) {
+                    with(density) { (MaterialTheme.typography.bodyMedium.lineHeight * CompactPreviewLines).toDp() } + Space.xs * 2
+                } else {
+                    maxHeight * PreviewMaxHeightFraction
+                }
                 Column(Modifier.fillMaxSize()) {
                     // ---- 上のバー ----
                     Surface(color = Surface1) {
@@ -604,7 +636,7 @@ fun FullScreenDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .statusBarsPadding()
-                                    .heightIn(min = Dimens.topBar)
+                                    .heightIn(min = if (compact) Dimens.touchMin else Dimens.topBar)
                                     .padding(horizontal = Space.xs),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -615,9 +647,9 @@ fun FullScreenDialog(
                                 Column(
                                     Modifier
                                         .weight(1f)
-                                        .padding(vertical = Space.xs)
+                                        .padding(vertical = if (compact) 0.dp else Space.xs)
                                 ) {
-                                    if (breadcrumb != null) {
+                                    if (breadcrumb != null && !compact) {
                                         Text(
                                             breadcrumb,
                                             style = MaterialTheme.typography.labelSmall,
@@ -628,7 +660,7 @@ fun FullScreenDialog(
                                     }
                                     Text(
                                         title,
-                                        style = MaterialTheme.typography.titleLarge,
+                                        style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.semantics { heading() }
@@ -650,7 +682,7 @@ fun FullScreenDialog(
                                         .heightIn(max = previewMax)
                                         .scrollEdgeFade(previewScroll, Surface2)
                                         .verticalScroll(previewScroll)
-                                        .padding(horizontal = Space.lg, vertical = Space.md),
+                                        .padding(horizontal = Space.lg, vertical = if (compact) Space.xs else Space.md),
                                     contentAlignment = Alignment.TopCenter
                                 ) {
                                     Box(
@@ -682,7 +714,7 @@ fun FullScreenDialog(
                             content = content
                         )
                     }
-                    // ---- 下のバー（押せない理由があれば、ボタンのすぐ上に出す） ----
+                    // ---- 下のバー（押せない理由があれば、ボタンのすぐ上に出す。詰めた形ではボタンの左） ----
                     Surface(color = Surface1) {
                         Column {
                             HorizontalDivider(thickness = Dimens.hairline, color = OutlineVariant)
@@ -692,26 +724,57 @@ fun FullScreenDialog(
                                     .navigationBarsPadding(),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Column(
-                                    Modifier
-                                        .widthIn(max = Dimens.contentMaxWidth)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = Space.lg, vertical = Space.md),
-                                    verticalArrangement = Arrangement.spacedBy(Space.sm)
-                                ) {
-                                    if (!confirmEnabled && confirmHint != null) {
-                                        Text(
-                                            confirmHint,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = OnSurfaceVariant
+                                val hint = confirmHint?.takeIf { !confirmEnabled }
+                                if (compact) {
+                                    Row(
+                                        Modifier
+                                            .widthIn(max = Dimens.contentMaxWidth)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = Space.lg, vertical = Space.sm),
+                                        horizontalArrangement = Arrangement.spacedBy(Space.md),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (hint != null) {
+                                            Text(
+                                                hint,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = OnSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        PrimaryButton(
+                                            confirmLabel,
+                                            // 理由が無ければ幅いっぱい。あれば、理由に幅を譲る。
+                                            (if (hint == null) Modifier.weight(1f) else Modifier)
+                                                .heightIn(min = Dimens.buttonCompact),
+                                            enabled = confirmEnabled,
+                                            onClick = onConfirm
                                         )
                                     }
-                                    PrimaryButton(
-                                        confirmLabel,
-                                        Modifier.fillMaxWidth(),
-                                        enabled = confirmEnabled,
-                                        onClick = onConfirm
-                                    )
+                                } else {
+                                    Column(
+                                        Modifier
+                                            .widthIn(max = Dimens.contentMaxWidth)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = Space.lg, vertical = Space.md),
+                                        verticalArrangement = Arrangement.spacedBy(Space.sm)
+                                    ) {
+                                        if (hint != null) {
+                                            Text(
+                                                hint,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = OnSurfaceVariant
+                                            )
+                                        }
+                                        PrimaryButton(
+                                            confirmLabel,
+                                            Modifier.fillMaxWidth(),
+                                            enabled = confirmEnabled,
+                                            onClick = onConfirm
+                                        )
+                                    }
                                 }
                             }
                         }

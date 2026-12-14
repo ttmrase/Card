@@ -867,6 +867,56 @@ object ComponentScenes {
         }
     }
 
+    // ------------------------------------------------------------------ 全画面のダイアログ（キーボードが出た高さ）
+
+    private const val FsdBreadcrumb = "アララギの守護竜 › 効果① › 効果の文 2"
+    private const val FsdHint = "対象が選ばれていません。「だれに」を選ぶと決定できます。"
+
+    /** 全画面のダイアログを、開いたままの形で置く。[blocked] なら決定は押せず、理由が出る。 */
+    @Composable
+    private fun FullScreenHost(blocked: Boolean, result: (String) -> Unit) {
+        var amount by remember { mutableIntStateOf(500) }
+        var note by remember { mutableStateOf("") }
+        var open by remember { mutableStateOf(true) }
+        Box(Modifier.fillMaxSize().background(Ink)) { Text("後ろの画面", color = OnSurfaceMuted) }
+        if (!open) return
+        FullScreenDialog(
+            title = "効果の文を編集",
+            breadcrumb = FsdBreadcrumb,
+            preview = {
+                EffectTextView(
+                    "【効果】相手に${amount}ダメージを与える。その後、自分はデッキから1枚ドローする。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmEnabled = !blocked,
+            confirmHint = FsdHint,
+            onCancel = { result("やめた"); open = false },
+            onConfirm = { result("${amount}ダメージ／メモ「$note」"); open = false }
+        ) {
+            NumberField("与える量", amount, step = 100, min = 0) { amount = it }
+            AppTextField(note, { note = it }, "メモ", placeholder = "自分用の覚え書き")
+            Text(
+                "ここから下は、本文が長いときに送れることを確かめるための文です。".repeat(6),
+                style = MaterialTheme.typography.bodySmall,
+                color = OnSurfaceVariant
+            )
+        }
+    }
+
+    /** いちばん手前の窓の中で、縦に送れる領域の高さ（dp）。上から順。全画面のダイアログでは、最後が本文。 */
+    private fun Scene.scrollAreaHeights(): List<Float> =
+        ui().onAllNodes(androidx.compose.ui.test.SemanticsMatcher("scrolls") {
+            it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange)
+        }).fetchSemanticsNodes().map { it.size.height / density }
+
+    /** その要素が、切れずに全部画面に出ているか。 */
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.fullyShown(): Boolean {
+        val n = fetchSemanticsNode()
+        return n.size.height > 0 && kotlin.math.abs(n.boundsInWindow.height - n.size.height) < 1f &&
+            kotlin.math.abs(n.boundsInWindow.width - n.size.width) < 1f
+    }
+
     // ------------------------------------------------------------------ セクション・案内・空の状態・一覧の行
 
     /** セクション・案内の帯・一覧の行・空の状態の見本。[page] で切り替える。 */
@@ -956,7 +1006,15 @@ object ComponentScenes {
                                 titleMaxLines = 2,
                                 supporting = "デッキに${copies}枚",
                                 leading = { CardThumb(cards[3]) },
-                                trailing = { Stepper(copies, 0..3, valueText = { "×$it" }) { copies = it } },
+                                // 右の操作が幅を取る行。タグは入りきらなければ折り返す（黙って消えない）。
+                                tags = {
+                                    Tag(cards[3].kind.label, color = kindTextColor(cards[3].kind))
+                                    Tag("永続")
+                                },
+                                // 行の右に置くので、数字の欄を詰めた形にする（題に幅を残す）。
+                                trailing = { Stepper(copies, 0..3, valueText = { "×$it" }, compact = true) { copies = it } },
+                                // 縁のある箱を右に置くときは、右の余白をほかの三辺と同じにする。
+                                trailingInset = Space.md,
                                 onClickLabel = "1枚追加",
                                 onLongClick = { last = "${cards[3].name}の詳細" },
                                 onClick = { if (copies < 3) copies++ }
@@ -1891,6 +1949,13 @@ object ComponentScenes {
                     tapDesc("${cards[0].name}の操作"); advance(300); shot("rows-3-menu")
                     tapNow("複製"); advance(300); shot("rows-4-menu-picked")
                     drag("並べる部品の見本", hDp * 0.8f, hDp * 0.2f); shot("rows-5-more")
+                    // 右に ± を置いた行（R2-8）: タグは2つとも幅を持ち、± の箱の右は行の右端から 12dp。
+                    val tagWidths = widthsOf("永続")
+                    check(tagWidths.isNotEmpty() && tagWidths.all { it > 0 }) { "± のある行で、2つ目のタグの幅が無い: $tagWidths" }
+                    check(shownInFull("永続")) { "± のある行で、2つ目のタグが切れている" }
+                    val plusRight = described("値を増やす").fetchSemanticsNode().boundsInWindow.right / density
+                    val inset = wDp - 16f - plusRight
+                    check(inset in 11f..13.5f) { "± の箱の右の余白が ${inset}dp（12dp のはず）" }
                     page = 2; advance(300)
                     shot("empty-1")
                     dumpClickables("empty")
@@ -1900,6 +1965,67 @@ object ComponentScenes {
             }
         },
         // カードの小さな絵・表・詳細の見本。
+        // 全画面のダイアログ: ふつうの高さと、キーボードが出たときの高さ（窓の高さで代える。ハーネスのダイアログは
+        // キーボードの分を知らない）。高さが足りないときに、入力欄が見えて、決定まで操作できることを確かめる。
+        "components-fullscreen" to {
+            // ふつうの高さ（決定 11 の2通りと、狭くて文字の大きい 360x640・1.3倍）: 題の上の道筋も、理由も、そのまま出る。
+            for (v in listOf(Variant("360", 360, 640, 1.0f), Variant("400fs13", 400, 860, 1.3f), Variant("360fs13", 360, 640, 1.3f))) {
+                for (blocked in listOf(false, true)) {
+                    var result by mutableStateOf("")
+                    sceneAt("components-fullscreen-${v.key}${if (blocked) "-blocked" else ""}", v.w, v.h, v.fs, content = {
+                        FullScreenHost(blocked) { result = it }
+                    }) {
+                        advance(300)
+                        shot("1")
+                        check(exists(FsdBreadcrumb)) { "ふつうの高さなのに、題の上の道筋が出ていない" }
+                        check(described("与える量を100増やす").fullyShown()) { "入力欄の ＋ が見えていない" }
+                        if (blocked) {
+                            check(shownInFull(FsdHint)) { "押せない理由が切れている" }
+                            tapNow("決定")
+                            check(result.isEmpty()) { "押せないはずの決定が押せた" }
+                        } else {
+                            described("与える量を100増やす").performClick(); advance(150)
+                            tapNow("決定"); advance(300)
+                            check(result.startsWith("600")) { "決定の結果が違う: $result" }
+                            shot("2-confirmed")
+                        }
+                    }
+                }
+            }
+            // キーボードが出た高さ。360x640 の端末（上下のバー 72dp、キーボード 280dp）で 288dp、バーを引かなければ 360dp。
+            // 400x860・文字1.3倍の端末（キーボード 300dp）で 488dp。
+            for ((w, h, fs) in listOf(Triple(360, 288, 1.0f), Triple(360, 288, 1.3f), Triple(360, 360, 1.3f), Triple(400, 488, 1.3f))) {
+                for (blocked in listOf(false, true)) {
+                    var result by mutableStateOf("")
+                    val name = "components-fullscreen-ime-${w}x$h-fs${(fs * 10).toInt()}${if (blocked) "-blocked" else ""}"
+                    sceneAt(name, w, h, fs, content = { FullScreenHost(blocked) { result = it } }) {
+                        advance(300)
+                        shot("1")
+                        val body = scrollAreaHeights().last()
+                        println("$name: body=%.0fdp of %ddp".format(body, h))
+                        // ラベル付きの入力欄1つ（文字1.3倍で 90dp ほど）が、切れずに見える高さ。
+                        check(body >= 96f) { "本文の見える高さが ${body.toInt()}dp しかない" }
+                        check(!exists(FsdBreadcrumb)) { "高さが足りないのに、題の上の道筋を出したまま" }
+                        check(described("与える量を100増やす").fullyShown()) { "入力欄の ＋ が見えていない" }
+                        check(node("決定").fullyShown()) { "決定のボタンが切れている" }
+                        if (blocked) {
+                            check(exists(FsdHint)) { "押せない理由が出ていない" }
+                            tapNow("決定")
+                            check(result.isEmpty()) { "押せないはずの決定が押せた" }
+                        } else {
+                            // その場で値を変え、見本の文が追従し、メモを打って、決定まで行ける。
+                            described("与える量を100増やす").performClick(); advance(150)
+                            check(exists("600ダメージ")) { "＋ を押しても、見本の文が変わらない" }
+                            reveal("効果の文を編集") { field("メモ") }
+                            field("メモ").performTextReplacement("あとで直す"); advance(150)
+                            shot("2-edited")
+                            tapNow("決定"); advance(300)
+                            check(result == "600ダメージ／メモ「あとで直す」") { "決定の結果が違う: $result" }
+                        }
+                    }
+                }
+            }
+        },
         "components-cards" to {
             val samples = cardSamples()
             // 文字 2.0 倍でも、カードの表の中の文字は変わらない（詳細の文は設定どおりに大きくなる）。
