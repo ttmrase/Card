@@ -8,6 +8,9 @@ class Context {
         java.io.File(System.getProperty("cardforge.cache", "cache")).apply { mkdirs() }
     val contentResolver: ContentResolver = ContentResolver()
     val applicationContext: Context get() = this
+
+    /** 共有などで、ほかの画面を開く。描画確認では、渡した文を [FakeShare] に控えるだけ。 */
+    fun startActivity(intent: Intent) = FakeShare.start(intent)
 }
 
 class ContentResolver {
@@ -44,5 +47,56 @@ object FakeFiles {
                 })
             } else null
         else -> null
+    }
+}
+
+/**
+ * 「共有」（ほかのアプリへ文を渡す）の置き換え。渡そうとした文は [FakeShare.texts] に入る（場面が、何を渡したかを確かめる）。
+ * [FakeShare.fail] を true にすると、共有先を開けなかったことにする。
+ */
+class Intent(val action: String? = null) {
+    var type: String? = null
+    private val extras = HashMap<String, Any?>()
+
+    fun putExtra(name: String, value: String?): Intent {
+        extras[name] = value
+        return this
+    }
+
+    internal fun putExtra(name: String, value: Intent): Intent {
+        extras[name] = value
+        return this
+    }
+
+    fun getStringExtra(name: String): String? = extras[name] as? String
+
+    internal fun inner(): Intent? = extras[EXTRA_INTENT] as? Intent
+
+    companion object {
+        const val ACTION_SEND = "android.intent.action.SEND"
+        const val ACTION_CHOOSER = "android.intent.action.CHOOSER"
+        const val EXTRA_TEXT = "android.intent.extra.TEXT"
+        const val EXTRA_INTENT = "android.intent.extra.INTENT"
+        const val EXTRA_TITLE = "android.intent.extra.TITLE"
+
+        fun createChooser(target: Intent, title: CharSequence?): Intent =
+            Intent(ACTION_CHOOSER).putExtra(EXTRA_INTENT, target).putExtra(EXTRA_TITLE, title?.toString())
+    }
+}
+
+object FakeShare {
+    /** 共有に渡された文（古い順）。 */
+    val texts = mutableListOf<String>()
+    var fail: Boolean = false
+
+    fun reset() {
+        texts.clear()
+        fail = false
+    }
+
+    internal fun start(intent: Intent) {
+        if (fail) error("共有先が無い")
+        val send = intent.inner() ?: intent
+        send.getStringExtra(Intent.EXTRA_TEXT)?.let { texts += it }
     }
 }

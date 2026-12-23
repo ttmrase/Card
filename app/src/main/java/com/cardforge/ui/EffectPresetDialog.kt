@@ -3,8 +3,10 @@ package com.cardforge.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -32,6 +34,9 @@ import com.cardforge.ui.theme.*
  *
  * ほかのカードの効果を見本として並べるのにも使う（[title] と [emptyText] を替え、[readOnly] を true にすると、
  * 名前の変更と削除のメニューを出さない。[newestFirst] を false にすると、渡した順のまま並べる）。
+ *
+ * [onShare]・[onCopy] を渡すと、行のメニューに「共有する」「コピーする」が出る（その効果1つを、文にして人に渡す）。
+ * 選ぶと、シートを閉じてから呼ぶ（知らせは後ろの画面の下に出るので、シートが開いたままだと見えない）。
  */
 @Composable
 fun EffectPresetDialog(
@@ -48,7 +53,9 @@ fun EffectPresetDialog(
     title: String = "保存した効果",
     emptyText: String = "保存した効果がありません。",
     readOnly: Boolean = false,
-    newestFirst: Boolean = true
+    newestFirst: Boolean = true,
+    onShare: ((EffectPreset) -> Unit)? = null,
+    onCopy: ((EffectPreset) -> Unit)? = null
 ) {
     var renaming by remember { mutableStateOf<EffectPreset?>(null) }
     var deleting by remember { mutableStateOf<EffectPreset?>(null) }
@@ -95,7 +102,13 @@ fun EffectPresetDialog(
                         )
                         if (!readOnly) {
                             RowMenu(
-                                listOf(
+                                listOfNotNull(
+                                    onShare?.let { share ->
+                                        MenuAction("共有する", Icons.Rounded.Share) { close(); share(preset) }
+                                    },
+                                    onCopy?.let { copy ->
+                                        MenuAction("コピーする", Icons.Rounded.ContentCopy) { close(); copy(preset) }
+                                    },
                                     MenuAction("名前を変える", Icons.Rounded.Edit) { renaming = preset },
                                     MenuAction("削除する", Icons.Rounded.Delete, danger = true) { deleting = preset }
                                 ),

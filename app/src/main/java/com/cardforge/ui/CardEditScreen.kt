@@ -117,6 +117,8 @@ fun CardEditScreen(
     var savingPreset by remember { mutableStateOf(false) }
     var loadingPreset by remember { mutableStateOf(false) }
     var copyingFromCards by remember { mutableStateOf(false) }
+    // 人からもらった効果の取り込み（文を貼っている途中で画面を作り直されても、開いたままにする）。
+    var importingEffects by rememberSaveable { mutableStateOf(false) }
     var pendingReplace by remember { mutableStateOf<EffectPreset?>(null) }
     var confirmingClearEffect by remember { mutableStateOf(false) }
     var confirmingDropOverride by remember { mutableStateOf(false) }
@@ -126,6 +128,8 @@ fun CardEditScreen(
     val feedback = LocalFeedback.current
     val nav = LocalAppNav.current
     val snack = remember { SnackbarHostState() }
+    // 保存した効果を1つ、文にして人に渡す係（コピー・共有）。
+    val effectSharer = rememberEffectSharer(repository, snack)
     val anchors = remember { EditorAnchors() }
     val effectState = remember { EffectEditorState() }
     val nameFocus = remember { FocusRequester() }
@@ -383,6 +387,7 @@ fun CardEditScreen(
                             onSavePreset = { savingPreset = true },
                             onLoadPreset = { loadingPreset = true },
                             onCopyFromCards = { copyingFromCards = true },
+                            onImportEffects = { importingEffects = true },
                             onClearEffect = {
                                 // 中身のある効果を消すときだけ、先に確かめる（どちらも「元に戻す」は出る）。
                                 if (card.effect?.isEmpty == false) confirmingClearEffect = true
@@ -506,7 +511,18 @@ fun CardEditScreen(
                 onReplace = replaceWith,
                 onAppend = appendFrom,
                 onDelete = { repository.deleteEffectPreset(it.id) },
-                onRename = { preset, name -> repository.renameEffectPreset(preset.id, name) }
+                onRename = { preset, name -> repository.renameEffectPreset(preset.id, name) },
+                onShare = { effectSharer.share(listOf(it.id)) },
+                onCopy = { effectSharer.copy(listOf(it.id)) }
+            )
+        }
+
+        if (importingEffects) {
+            // 取り込むのは「保存した効果」の一覧。いま編集しているカードは変わらない（使うなら、取り込んだあと呼び出す）。
+            EffectImportFlow(
+                repository = repository,
+                onClose = { importingEffects = false },
+                onImported = { result -> scope.announceEffectImport(repository, snack, feedback, result) }
             )
         }
 
@@ -1231,6 +1247,7 @@ private fun ColumnScope.EffectTab(
     onSavePreset: () -> Unit,
     onLoadPreset: () -> Unit,
     onCopyFromCards: () -> Unit,
+    onImportEffects: () -> Unit,
     onClearEffect: () -> Unit
 ) {
     val effect = card.effect
@@ -1287,6 +1304,8 @@ private fun ColumnScope.EffectTab(
         OutlineButton("保存した効果 ($presets)", Modifier.fillMaxWidth(), enabled = presets > 0, onClick = onLoadPreset)
         // ほかのカードの効果も、見本や材料として写せる（置き換える・後ろに足す）。
         OutlineButton("ほかのカードの効果を写す", Modifier.fillMaxWidth(), enabled = canCopy, onClick = onCopyFromCards)
+        // 人が書き出した効果の文・ファイルを、保存した効果に入れる。人に渡すのは「保存した効果」の行のメニューから。
+        OutlineButton("もらった効果を取り込む", Modifier.fillMaxWidth(), onClick = onImportEffects)
     }
 
     DangerTextAction("このカードの効果をすべて消す", Modifier.align(Alignment.CenterHorizontally), onClick = onClearEffect)

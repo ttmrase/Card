@@ -35,6 +35,8 @@ data class ExchangeSelection(val cardIds: Set<String>, val deckIds: Set<String>)
  *
  * [autoAdded] は、選んだもののほかに自動で入るカード（効果で出すトークンなど）を調べる関数
  * （`{ cards, decks -> repository.exportContents(cards, decks).added }`）。渡すと、その枚数と理由をボタンの上に出す。
+ * [effectsCarried] は、その選び方で一緒に入る保存した効果の数を調べる関数
+ * （`{ cards, decks -> repository.effectsInExport(cards, decks).size }`。全部を選んだときだけ入る）。渡すと、その数も出す。
  */
 @Composable
 fun ExchangeSelectionDialog(
@@ -45,7 +47,8 @@ fun ExchangeSelectionDialog(
     master: MasterData,
     onDismiss: () -> Unit,
     onConfirm: (ExchangeSelection) -> Unit,
-    autoAdded: ((List<CardDef>, List<Deck>) -> List<AddedForExport>)? = null
+    autoAdded: ((List<CardDef>, List<Deck>) -> List<AddedForExport>)? = null,
+    effectsCarried: ((List<CardDef>, List<Deck>) -> Int)? = null
 ) {
     val selectedCards = remember { mutableStateListOf<String>().apply { addAll(cards.map { it.id }) } }
     val selectedDecks = remember { mutableStateListOf<String>().apply { addAll(decks.map { it.id }) } }
@@ -71,6 +74,12 @@ fun ExchangeSelectionDialog(
         val chosenCards = cards.filter { it.id in selectedCards }
         val chosenDecks = decks.filter { it.id in selectedDecks }
         autoAdded?.invoke(chosenCards, chosenDecks).orEmpty()
+    }
+    // 一緒に入る保存した効果の数（カードとデッキを全部選んだときだけ）。
+    val carriedEffects = remember(effectsCarried, selectedCards.toList(), selectedDecks.toList()) {
+        val chosenCards = cards.filter { it.id in selectedCards }
+        val chosenDecks = decks.filter { it.id in selectedDecks }
+        effectsCarried?.invoke(chosenCards, chosenDecks) ?: 0
     }
 
     AppSheet(
@@ -155,6 +164,13 @@ fun ExchangeSelectionDialog(
                 Text(
                     "ほかに${added.size}枚が自動で入ります（「${first.card.name}」：${first.reason}" +
                         (if (added.size > 1) " など" else "") + "）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OnSurfaceVariant
+                )
+            }
+            if (carriedEffects > 0) {
+                Text(
+                    "全部を選んでいるので、保存した効果${carriedEffects}個も入ります。",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant
                 )
@@ -396,9 +412,9 @@ private fun sameNames(names: List<String>, max: Int = 6): String =
     names.take(max).joinToString("、") { if (it.startsWith("デッキ")) it else "「$it」" } +
         if (names.size > max) " ほか${names.size - max}件" else ""
 
-/** まとまりの見出し（金）と件数、その下の説明。右に操作を1つ置ける。 */
+/** まとまりの見出し（金）と件数、その下の説明。右に操作を1つ置ける。保存した効果の書き出し・取り込みでも使う。 */
 @Composable
-private fun ImportGroupTitle(
+internal fun ImportGroupTitle(
     title: String,
     count: Int,
     explanation: String?,
@@ -422,9 +438,9 @@ private fun ImportGroupTitle(
     }
 }
 
-/** チェックで選ぶ行（取り込む新しいカード・デッキ、書き出すカード・デッキ）。行のどこを押しても切り替わる。 */
+/** チェックで選ぶ行（取り込む新しいカード・デッキ、書き出すカード・デッキ・保存した効果）。行のどこを押しても切り替わる。 */
 @Composable
-private fun ImportCheckRow(
+internal fun ImportCheckRow(
     title: String,
     supporting: String,
     checked: Boolean,

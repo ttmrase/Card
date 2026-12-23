@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
@@ -61,13 +62,16 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - 並び順は設定に残る（[com.cardforge.data.AppSettings.cardSort]）。
  * - 消したあと・取り込んだあとは、1回だけ「元に戻す」を出す。
  * - 編集や新規作成から戻ると、保存したカードまで送って、縁を光らせる。
+ * - [onOpenEffects] を渡すと、右上のメニュー（取り込み・書き出し）に「保存した効果」への入口が出る
+ *   （取り込み・書き出しを探してここを開いた人が、効果のほうにも行けるように）。
  */
 @Composable
 fun CardListScreen(
     repository: LibraryRepository,
     onBack: () -> Unit,
     onEdit: (String) -> Unit,
-    onCreate: () -> Unit
+    onCreate: () -> Unit,
+    onOpenEffects: (() -> Unit)? = null
 ) {
     val library = repository.library
     val master = library.master
@@ -279,6 +283,12 @@ fun CardListScreen(
                     close()
                     choosingExport = true
                 }
+                if (onOpenEffects != null) {
+                    AppMenuItem("保存した効果の取り込み・書き出し", icon = Icons.Rounded.Bookmarks) {
+                        close()
+                        onOpenEffects()
+                    }
+                }
             }
         },
         floatingAction = {
@@ -449,7 +459,9 @@ fun CardListScreen(
                 exportSelection = selection
                 exportLauncher.launch("cardforge-cards.json")
             },
-            autoAdded = { cards, decks -> repository.exportContents(cards, decks).added }
+            autoAdded = { cards, decks -> repository.exportContents(cards, decks).added },
+            // カードとデッキを全部選んだ書き出し（機種変更など）には、保存した効果も全部入る。
+            effectsCarried = { cards, decks -> repository.effectsInExport(cards, decks).size }
         )
     }
 

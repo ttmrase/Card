@@ -12,6 +12,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Style
@@ -49,6 +50,7 @@ import com.cardforge.ui.theme.*
  * （上のバーは慣れた人の近道、下の箱は文字で読める入口）。
  *
  * [lastSetup] は前回のデュエルの設定。渡すと、「デュエルを始める」の下に前回の組み合わせを出す。
+ * [onOpenEffects] は「保存した効果」（効果の書き出し・取り込みの場所）を開く。
  */
 @Composable
 fun HomeScreen(
@@ -57,7 +59,8 @@ fun HomeScreen(
     onOpenDecks: () -> Unit,
     onOpenMaster: () -> Unit,
     onStartDuel: () -> Unit,
-    lastSetup: LastSetup? = null
+    lastSetup: LastSetup? = null,
+    onOpenEffects: () -> Unit = {}
 ) {
     val nav = LocalAppNav.current
     ScreenScaffold(
@@ -125,6 +128,15 @@ fun HomeScreen(
                 subtitle = "カードに付ける属性・種族・カテゴリを作る、直す。",
                 count = null,
                 onClick = onOpenMaster
+            )
+            // 保存した効果は、カードやデッキと同じ「自分の持ち物」。人に渡す・人からもらう場所なので、
+            // カードを開かなくても行けるよう、ここに入口を置く。
+            HomeRow(
+                icon = Icons.Rounded.Bookmarks,
+                title = "保存した効果",
+                subtitle = "とっておいた効果を見る、人に渡す、人からもらう。",
+                count = "${library.effectPresets.size}個",
+                onClick = onOpenEffects
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
