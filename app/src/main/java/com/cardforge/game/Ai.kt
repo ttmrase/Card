@@ -195,10 +195,15 @@ class AiInteraction internal constructor(
     /** 写しの中で、決めた選択肢を答える「発動する内容を選択」。 */
     private val forced: ForcedEffect?,
     /** 写しの中で、このカードの「発動する内容を選択」を聞かれたら、選択肢と答えを残す。 */
-    private val choices: EffectChoiceLog? = null
+    private val choices: EffectChoiceLog? = null,
+    /** 重み・判断の境目と学んだカードの値（a1）。既定はいまの定数そのまま。 */
+    private val tuning: CpuTuning = CpuTuning.NEUTRAL
 ) : Interaction {
 
     constructor(state: GameState, aiIndex: Int) : this(state, aiIndex, false, null)
+
+    /** 調整値（a1：学んだこと）を使う CPU。[tuning] が [CpuTuning.NEUTRAL] なら、上の作り方と同じ。 */
+    constructor(state: GameState, aiIndex: Int, tuning: CpuTuning) : this(state, aiIndex, false, null, null, tuning)
 
     /** 読むための「もしも」の盤面（攻撃力の読み・「発動する内容を選択」の試し）。 */
     internal val sandbox = CpuSandbox(state, aiIndex)
@@ -261,7 +266,13 @@ class AiInteraction internal constructor(
 
     /** CPU から見た値（見えないカードは決まった値）。 */
     private fun worth(card: CardInstance, info: PromptInfo): Double =
-        CpuEffectSense.cardWorth(card, state, aiIndex, info.hides(card))
+        if (tuning.noCards || info.hides(card)) CpuEffectSense.cardWorth(card, state, aiIndex, info.hides(card))
+        else CpuEffectSense.cardWorth(card, state, aiIndex) + learnedWorth(card)
+
+    /** 学んだカードの値（a1）：手札にあれば手札の値、ほかは場の値。知ってはいけないカードは 0（[CpuTuning.fieldValue]）。 */
+    private fun learnedWorth(card: CardInstance): Double =
+        if (state.locationOf(card)?.zone == com.cardforge.model.ZoneType.HAND) tuning.handValue(card, state, aiIndex)
+        else tuning.fieldValue(card, state, aiIndex)
 
     /**
      * 手放すカードを選ぶときの、自分のカードの値。手札のカードは、手札に残しておく値（[CpuHandRules.keepWorth]：出せない
@@ -350,14 +361,14 @@ class AiInteraction internal constructor(
         val keepForLethal = threat < CpuEffectSense.DECISIVE && inDanger()
         val best = candidates.map { card ->
             card to if (CpuEffectSense.negates(card)) {
-                val need = if (negators <= 1) LAST_NEGATE_AT else NEGATE_AT
+                val need = if (negators <= 1) tuning.weights.lastNegateAt else tuning.weights.negateAt
                 if (threat >= need && !keepForLethal) threat else 0.0
             } else {
                 val effect = card.card.effect
                 val value = effect?.clauses?.indices?.maxOfOrNull {
                     CpuEffectSense.clauseValue(effect, it, aiIndex, aiIndex, state)
                 } ?: 0.0
-                if (value >= OTHER_RESPONSE_AT) value else 0.0
+                if (value >= tuning.weights.otherResponseAt) value else 0.0
             }
         }.filter { it.second > 0.0 }.maxByOrNull { it.second }
         return best?.let { listOf(it.first) } ?: emptyList()
@@ -400,6 +411,7 @@ class AiInteraction internal constructor(
                 val atk = card.atkValue
                 val myBest = me.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue }
                 var t = CpuEffectSense.monsterWorth(atk, card.defValue)
+                if (!tuning.noCards) t += tuning.fieldValue(card, state, aiIndex)
                 if (card.card.effect?.isEmpty == false) t += 300.0
                 if (myBest != null && atk > myBest) t += 0.5 * (atk - myBest)
                 t
@@ -418,7 +430,7 @@ class AiInteraction internal constructor(
             if (damage >= life) CpuEffectSense.DECISIVE else CpuJudge.lifeValue(life) - CpuJudge.lifeValue(life - damage) + 200.0
         if (target == null) return if (direct) hit(atk) else 0.0
         if (state.ownerIndexOf(target) != aiIndex) return 0.0
-        val value = CpuJudge.worth(this, target)
+        val value = CpuJudge.worth(this, target, tuning, aiIndex)
         return if (!target.faceDown && target.position == Position.ATTACK) {
             val mine = atkOf(target)
             if (atk > mine) value + (if (atk - mine >= life) CpuEffectSense.DECISIVE else hit(atk - mine) - 200.0) else 0.0
@@ -442,7 +454,7 @@ class AiInteraction internal constructor(
                     ?.filter { state.phase in effect.phasesFor(it) }
                     ?.maxOfOrNull { CpuEffectSense.clauseValue(effect, it, aiIndex, aiIndex, state) } ?: 0.0)
             }
-            .filter { it.second >= PHASE_ACTIVATION_AT }
+            .filter { it.second >= tuning.weights.phaseActivationAt }
             .maxByOrNull { it.second }
         return best?.let { listOf(it.first) } ?: emptyList()
     }
@@ -601,7 +613,12 @@ class AiController(
      */
     private val whatIfWorkPerDecision: Long = WHAT_IF_WORK_PER_DECISION,
     /** 1つの判断で、点数がエンジンに尋ねてよい手間。既定は [SCORE_WORK_PER_DECISION]（テストが小さくして渡す）。 */
-    private val scoreWorkPerDecision: Long = SCORE_WORK_PER_DECISION
+    private val scoreWorkPerDecision: Long = SCORE_WORK_PER_DECISION,
+    /**
+     * 重み・判断の境目と学んだカードの値（a1：CPU の学習）。既定はいまの定数そのまま（学んだことが無い CPU と同じ手）。
+     * 問い合わせに答える側（[AiInteraction]）にも同じものを渡す。
+     */
+    private val tuning: CpuTuning = CpuTuning.NEUTRAL
 ) {
 
     private val state get() = engine.state
@@ -862,7 +879,7 @@ class AiController(
                 if (!stillMine()) return MainDecision(null, aborted = true)
             }
             val unitsAtStart = meter.units
-            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter) to opponentLife() } ?: return MainDecision(null)
+            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning) to opponentLife() } ?: return MainDecision(null)
             val (baseScore, baseLife) = baseline
             val tried = ArrayList<String>()
             val discovered = ArrayList<Move>()
@@ -872,8 +889,8 @@ class AiController(
             var bestGain = 0.0
             val workAtStart = sandbox.work
             while (queue.isNotEmpty()) {
-                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision ||
-                    meter.units - unitsAtStart >= scoreWorkPerDecision
+                if (tried.size >= tuning.lookAhead || sandbox.work - workAtStart >= whatIfWorkPerDecision * tuning.workScale ||
+                    meter.units - unitsAtStart >= scoreWorkPerDecision * tuning.workScale
                 ) break
                 val move = queue.removeFirst()
                 if (pauseMillis > 0) {
@@ -884,11 +901,11 @@ class AiController(
                 val log = move.card?.takeIf { move.label == null }?.let { EffectChoiceLog(it) }
                 val toAttack = move.turns?.takeIf { state.phase == Phase.MAIN1 }
                 val result = sandbox.look(
-                    { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log) },
+                    { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log, tuning = tuning) },
                     { move.act(this, state.players[aiIndex]) }
                 ) {
                     val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
-                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter) to opponentLife()
+                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter, tuning) to opponentLife()
                 }
                 if (log != null && log.options.size > 1) {
                     // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。
@@ -964,8 +981,8 @@ class AiController(
         }
         val activatable = ask { activatableCards(me) }
         val (traps, others) = activatable.partition { it.card.kind == CardKind.TRAP }
-        for (card in others.sortedByDescending { staticValue(it) }.take(MAX_ACTIVATION_SIMS)) {
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, MIN_GAIN, card = card) { p -> activateCard(card, p) })
+        for (card in others.sortedByDescending { staticValue(it) }.take(tuning.activationSims)) {
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.minGain, card = card) { p -> activateCard(card, p) })
         }
 
         // 相手の表のモンスターのいちばん高い攻撃力。守備表示でも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
@@ -979,14 +996,14 @@ class AiController(
         val chosen = plain.sortedByDescending { it.card.atk }.take(2) +
             tributed.sortedByDescending { it.card.atk }.take(1) + faceUp.filter { summonTrigger(it) }
         for (monster in chosen) {
-            add(Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN, summons = monster) { p -> normalSummon(monster, p, false) })
+            add(Move("summon:${monster.uid}", AiStep.SUMMON, tuning.weights.minGain, summons = monster) { p -> normalSummon(monster, p, false) })
         }
         monsters
             .filter { it.card.def > it.card.atk || (threat != null && threat > it.card.atk) || !ask { canNormalSummon(it, me, false) } }
             .filter { ask { canNormalSummon(it, me, true) } }
             .maxByOrNull { max(it.card.def, it.card.atk) }
             ?.let { monster ->
-                add(Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN, winsTies = monster.card.def > monster.card.atk, summons = monster) { p ->
+                add(Move("set:${monster.uid}", AiStep.SUMMON, tuning.weights.minGain, winsTies = monster.card.def > monster.card.atk, summons = monster) { p ->
                     normalSummon(monster, p, true)
                 })
             }
@@ -1001,13 +1018,13 @@ class AiController(
             }
             if (useful && ask { canChangePosition(monster, me) }) {
                 // 表示形式の変更（裏側からは反転召喚）。見せ方は召喚と同じ種類の手。
-                add(Move("position:${monster.uid}", AiStep.SUMMON, MIN_GAIN, turns = monster) { p -> changePosition(monster, p) })
+                add(Move("position:${monster.uid}", AiStep.SUMMON, tuning.weights.minGain, turns = monster) { p -> changePosition(monster, p) })
             }
         }
 
         // 罠は相手のターンの応答に残しておく価値があるので、自分のメインフェイズにはよほど得なときだけ。
         traps.maxByOrNull { staticValue(it) }?.let { card ->
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, TRAP_HOLD, card = card) { p -> activateCard(card, p) })
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.trapHold, card = card) { p -> activateCard(card, p) })
         }
         return moves
     }
@@ -1124,7 +1141,8 @@ class AiController(
                 }
                 for (gone in result.destroyed) {
                     asked(); asked()
-                    val worth = CpuEffectSense.monsterWorth(engine.atkOf(gone), engine.defOf(gone))
+                    val worth = CpuEffectSense.monsterWorth(engine.atkOf(gone), engine.defOf(gone)) +
+                        (if (tuning.noCards) 0.0 else tuning.fieldValue(gone, board, aiIndex))
                     value += if (board.ownerIndexOf(gone) == aiIndex) -worth else worth
                 }
                 value

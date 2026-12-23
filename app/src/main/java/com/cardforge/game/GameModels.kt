@@ -754,13 +754,18 @@ object GameSetup {
         nameB: String,
         firstPlayer: Int = 0,
         /** デッキのシャッフルに使う乱数。テストで種を決めると、同じ並びを再現できる。 */
-        random: kotlin.random.Random = kotlin.random.Random.Default
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+        /**
+         * カードの実体の番号（[CardInstance.uid]）の作り方。既定はでたらめな番号。CPU の学習（a1）は、同じ種で同じ対戦に
+         * なるよう、決まった番号を渡す（同じ中身のカードの間の並びに番号を使うところがあるため）。
+         */
+        newUid: () -> String = ::newId
     ): GameState {
         val p0 = PlayerState(0, nameA)
         val p1 = PlayerState(1, nameB)
 
-        fillDeck(p0, library, deckA, random)
-        fillDeck(p1, library, deckB, random)
+        fillDeck(p0, library, deckA, random, newUid)
+        fillDeck(p1, library, deckB, random, newUid)
 
         val state = GameState(listOf(p0, p1), library.master)
         state.tokenDefs = library.cards.filter { it.isToken }
@@ -783,9 +788,9 @@ object GameSetup {
         return state
     }
 
-    private fun fillDeck(player: PlayerState, library: Library, deck: Deck, random: kotlin.random.Random) {
+    private fun fillDeck(player: PlayerState, library: Library, deck: Deck, random: kotlin.random.Random, newUid: () -> String) {
         val instances = deck.cardIds.mapNotNull { id ->
-            library.card(id)?.let { CardInstance(newId(), it).also { inst -> inst.ownerIndex = player.index } }
+            library.card(id)?.let { CardInstance(newUid(), it).also { inst -> inst.ownerIndex = player.index } }
         }
         player.deck.addAll(instances.shuffled(random))
     }

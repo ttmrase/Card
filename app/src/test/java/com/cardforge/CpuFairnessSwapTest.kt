@@ -133,7 +133,10 @@ class CpuFairnessSwapTest {
      */
     private enum class Cheat { SKIP_MAIN1, SKIP_BATTLE }
 
-    private fun play(lib: Library, lay: Layout, hidden: List<List<CardDef>>, seed: Long, oppTurn: Boolean = false, cheat: Cheat? = null): Run {
+    private fun play(
+        lib: Library, lay: Layout, hidden: List<List<CardDef>>, seed: Long, oppTurn: Boolean = false, cheat: Cheat? = null,
+        tuning: CpuTuning = CpuTuning.NEUTRAL
+    ): Run {
         val state = GameState(listOf(PlayerState(0, "あなた"), PlayerState(1, "CPU")), lib.master)
         state.tokenDefs = lib.cards.filter { it.isToken }
         state.turnPlayerIndex = 1; state.turn = 4; state.phase = Phase.DRAW
@@ -156,7 +159,7 @@ class CpuFairnessSwapTest {
 
         val trace = ArrayList<String>()
         val rec = Recorder(state, hiddenInst, trace)
-        val cpuSide = CpuSide(AiInteraction(state, 1), rec)
+        val cpuSide = CpuSide(AiInteraction(state, 1, tuning), rec)
         val engine = GameEngine(state, Routed(Decline(), cpuSide), kotlin.random.Random(seed))
         if (oppTurn) return playOpponentTurn(state, engine, rec, trace)
         state.listener = object : GameStateListener {
@@ -176,7 +179,7 @@ class CpuFairnessSwapTest {
             try {
                 // 見える手のあとごとに（フェイズを進めたあとも）、エンジンが見せている打てる手を記録する。
                 var firstPause = true
-                val ai = AiController(engine, 1, pacer = {
+                val ai = AiController(engine, 1, tuning = tuning, pacer = {
                     rec.add(legal(engine, state))
                     // 対照のずる：フェイズを終えるのは CPU の1手と同じく見える手なので、そのあとの打てる手も記録する。
                     val peeked = cheat != null && you.hand.any { it.card.kind == CardKind.TRAP }
@@ -239,7 +242,11 @@ class CpuFairnessSwapTest {
     /** [mixed]：[aiDiff] のうち、片方の世界ではエンジンの行、もう片方では CPU の行で食い違ったもの（打つ・見送るの違い）。 */
     private class Tally(val compared: Int, val same: Int, val engineDiff: Int, val aiDiff: Int, val mixed: Int, val truncated: Int, val reports: List<String>)
 
-    private fun runSwap(n: Int, firstSeed: Long, oppTurn: Boolean = false, cheat: Cheat? = null): Tally {
+    private fun runSwap(
+        n: Int, firstSeed: Long, oppTurn: Boolean = false, cheat: Cheat? = null,
+        /** 学んだ CPU で確かめるときの調整値（a1）。ライブラリごとに作る。 */
+        tuningFor: (Library) -> CpuTuning = { CpuTuning.NEUTRAL }
+    ): Tally {
         val base = RgCardGen.base()
         var same = 0; var engineDiff = 0; var aiDiff = 0; var mixed = 0; var truncated = 0; var compared = 0
         val reports = ArrayList<String>()
@@ -274,8 +281,9 @@ class CpuFairnessSwapTest {
                 List(lay.hiddenCounts[2]) { all.filter { it.kind != CardKind.MONSTER }.let { m -> m[r.nextInt(m.size)] } },
                 List(lay.hiddenCounts[3]) { all[r.nextInt(all.size)] }
             )
-            val a = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 1)), seed, oppTurn, cheat)
-            val b = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 2)), seed, oppTurn, cheat)
+            val tuning = tuningFor(lib)
+            val a = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 1)), seed, oppTurn, cheat, tuning)
+            val b = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 2)), seed, oppTurn, cheat, tuning)
             if (System.getenv("CPU_SWAP_DEBUG")?.toLongOrNull() == seed) {
                 println("A:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
             }
@@ -333,6 +341,39 @@ class CpuFairnessSwapTest {
         val text = "positions=${t.compared} same=${t.same} differences: engine-or-human=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
             "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
         System.getenv("CPU_SWAP_OUT")?.let { File("$it.opp").writeText(text) }
+        assertEquals(text, 0, t.aiDiff)
+    }
+
+    /**
+     * 学んだ CPU（a1）。ライブラリの全部のカード（人の見えないカードも）に、大きな学んだ値を付け、重みも変えた CPU。学んだ
+     * 値は CPU が知ってよいカードにだけ使うので、見えないカードを入れ替えても、CPU の判断は変わらない。学習で付く値より
+     * 大きく、全部のカードに付けてあるので、見えないカードの値を少しでも読めば違いが出る。
+     */
+    private fun learned(lib: Library): CpuTuning = CpuTuning(
+        CpuWeights(incoming = 0.6, monster = 1.15, handCard = 420.0, minGain = 40.0, negateAt = 600.0, trapHold = 650.0),
+        lib.cards.associate { c ->
+            val r = kotlin.random.Random(c.id.hashCode())
+            c.id to CpuCardValue(r.nextDouble(-900.0, 900.0), r.nextDouble(-500.0, 500.0))
+        }
+    )
+
+    @org.junit.Test
+    fun `with learned values the cpu's own decisions still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 100
+        val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = ::learned)
+        val text = "learned: positions=${t.compared} same=${t.same} differences: engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
+            "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
+        System.getenv("CPU_SWAP_OUT")?.let { File("$it.learned").writeText(text) }
+        assertEquals(text, 0, t.aiDiff)
+    }
+
+    @org.junit.Test
+    fun `with learned values the cpu's answers in the human's turn still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 100
+        val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, tuningFor = ::learned)
+        val text = "learned: positions=${t.compared} same=${t.same} differences: engine-or-human=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
+            "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
+        System.getenv("CPU_SWAP_OUT")?.let { File("$it.learned.opp").writeText(text) }
         assertEquals(text, 0, t.aiDiff)
     }
 
