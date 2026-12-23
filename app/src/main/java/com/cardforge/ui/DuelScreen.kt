@@ -354,10 +354,10 @@ fun DuelTable(
             }
         }
     }
-    // 長押しは、いつでもカードを大きく見る。指を離す前に開くので、振動で「開いた」と伝える。
+    // 長押しは、いつでもカードを大きく見る。「開いた」の振動は、長押しを受ける共通の部品（tapOrHold）が返す
+    // （ここでも返すと、1回の長押しで2度求めることになる）。
     val onCardHold: (CardInstance) -> Unit = { card ->
         if (controller.mayInspect(card, bottomIndex)) {
-            feedback.haptic(Haptic.HEAVY)
             detail = card
         } else {
             notice = hiddenNotice(card, state.locationOf(card)?.zone)
@@ -499,7 +499,16 @@ fun DuelTable(
                                 turn = state.turn,
                                 fx = fx,
                                 onInspect = onCardTap,
-                                modifier = Modifier.height(38.dp)
+                                modifier = Modifier.height(38.dp),
+                                // 直前の出来事の字幕は、相手の手札の行の右側に出す（手札には重ねない）。
+                                trailing = {
+                                    // 上の欄のライフが動いている間は、浮かぶ数字と重なるので字幕を隠す。
+                                    val lifeMoving = fx.playing.any {
+                                        (it.signal.kind == BoardSignalKind.DAMAGE || it.signal.kind == BoardSignalKind.RECOVER) &&
+                                            it.signal.playerIndex == top.index
+                                    }
+                                    SignalCaption(caption, hidden = lifeMoving) { caption = null }
+                                }
                             )
                             ZoneRow(
                                 zones = top.spellTrapZones,
@@ -593,7 +602,8 @@ fun DuelTable(
                             )
                         }
 
-                        // 字幕とお知らせ。演出の層より先に置く（ダメージの数字が字幕の下敷きにならないように）。
+                        // お知らせ。演出の層より先に置く（ダメージの数字がお知らせの下敷きにならないように）。
+                        // 直前の出来事の字幕は、盤面の中（相手の手札の行の右側）に置いてある。
                         Column(
                             Modifier
                                 .align(Alignment.TopCenter)
@@ -602,12 +612,6 @@ fun DuelTable(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             ToastStack(controller, notice) { notice = null }
-                            // 上の欄のライフが動いている間は、数字と重なるので字幕を隠す。
-                            val lifeMoving = fx.playing.any {
-                                (it.signal.kind == BoardSignalKind.DAMAGE || it.signal.kind == BoardSignalKind.RECOVER) &&
-                                    it.signal.playerIndex == top.index
-                            }
-                            SignalCaption(caption, hidden = lifeMoving) { caption = null }
                         }
 
                         DuelFxLayer(
@@ -672,7 +676,15 @@ fun DuelTable(
                                         bottomIndex = bottomIndex,
                                         canOperate = interactive,
                                         // 相手の場が見えたままになる高さまで。入りきらない分は欄の中で送る。
-                                        maxHeight = aboveHand * (if (aboveHand < 520.dp) 0.66f else 0.55f),
+                                        // 低い画面で文字を大きくしていると、カードの絵と攻守だけで欄が埋まり、できない理由・
+                                        // 攻守の内訳・効果の文を読む所が3行ほどしか残らない。そのときは、相手の欄と手札の行
+                                        // （字幕の出る所）だけを残して上まで使う。欄は中身の分しか伸びないので、短いカードでは
+                                        // 低いまま。
+                                        maxHeight = when {
+                                            aboveHand >= 520.dp -> aboveHand * 0.55f
+                                            fullDensity.fontScale > 1.15f -> aboveHand - 100.dp
+                                            else -> aboveHand * 0.66f
+                                        },
                                         onClose = { selected = null },
                                         onShowFull = { detail = picked },
                                         onStartAttack = {

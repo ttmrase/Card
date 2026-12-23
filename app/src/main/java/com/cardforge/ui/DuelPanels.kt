@@ -312,21 +312,26 @@ internal fun CardPanel(
         onClose = onClose,
         buttons = if (possible.isEmpty()) null else {
             {
-                val best = possible.first()
-                val rest = possible.drop(1)
-                if (rest.size == 1 && best.label.length <= SHORT_LABEL && rest[0].label.length <= SHORT_LABEL) {
-                    // 短い文言の操作が2つだけなら、横に並べて欄を低くする（主役は右）。
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                        SecondaryButton(rest[0].label, Modifier.weight(1f), enabled = canOperate, onClick = rest[0].run)
-                        PrimaryButton(best.label, Modifier.weight(1f), enabled = canOperate, onClick = best.run)
-                    }
-                } else {
-                    // いちばん上の操作を主役のボタンに、残りは2つずつ並べる。
-                    PrimaryButton(best.label, Modifier.fillMaxWidth(), enabled = canOperate, onClick = best.run)
-                    rest.chunked(2).forEach { pair ->
+                // 低い画面では、ボタンの文字だけ、拡大を盤面と同じ 1.15 倍までにする。端末の文字を 1.3 倍にしていると、
+                // 半分の幅のボタンで「守備表示にす／る」と1文字だけ折り返し、ボタンが2行ぶんの高さになって、
+                // 上の読む所がさらに狭くなる。
+                CappedFontScale(if (compact) 1.15f else Float.MAX_VALUE) {
+                    val best = possible.first()
+                    val rest = possible.drop(1)
+                    if (rest.size == 1 && best.label.length <= SHORT_LABEL && rest[0].label.length <= SHORT_LABEL) {
+                        // 短い文言の操作が2つだけなら、横に並べて欄を低くする（主役は右）。
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                            pair.forEach { action ->
-                                SecondaryButton(action.label, Modifier.weight(1f), enabled = canOperate, onClick = action.run)
+                            SecondaryButton(rest[0].label, Modifier.weight(1f), enabled = canOperate, onClick = rest[0].run)
+                            PrimaryButton(best.label, Modifier.weight(1f), enabled = canOperate, onClick = best.run)
+                        }
+                    } else {
+                        // いちばん上の操作を主役のボタンに、残りは2つずつ並べる。
+                        PrimaryButton(best.label, Modifier.fillMaxWidth(), enabled = canOperate, onClick = best.run)
+                        rest.chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                                pair.forEach { action ->
+                                    SecondaryButton(action.label, Modifier.weight(1f), enabled = canOperate, onClick = action.run)
+                                }
                             }
                         }
                     }

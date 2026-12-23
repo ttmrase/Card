@@ -29,8 +29,10 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -326,7 +328,6 @@ private fun SelectionPanel(
     maxHeight: Dp,
     onPreview: (CardInstance) -> Unit
 ) {
-    val feedback = LocalFeedback.current
     val state = controller.state
     val engine = controller.engine
     // 選べるものの無い窓（2人で1台の「厳しい受け渡し」で来る）。答えは「進む」しか無い。
@@ -371,6 +372,17 @@ private fun SelectionPanel(
             }
         }
     ) {
+        // いま何枚選んでいるかは、候補を送っても見えているよう、送れる一覧の外（見出しのすぐ下）に固定する。
+        // 一覧の先頭に置いていたときは、候補を下へ送ると画面の外へ出て、あと何枚選ぶのかが分からなくなった
+        // （360x640 の手札の上限）。
+        if (!empty) {
+            Text(
+                "選択 ${picks.size} / ${prompt.max}　（長押しで効果を確認）",
+                style = MaterialTheme.typography.labelMedium,
+                color = GoldBright,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 76.dp),
             modifier = Modifier
@@ -379,24 +391,21 @@ private fun SelectionPanel(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    PromptContext(prompt.info, master, onPreview)
-                    if (empty) {
-                        // 誘発の空の窓は、見出しがもう「ここで発動できる効果はありません。」と言っている。
-                        if (prompt.info.purpose != PromptPurpose.OPTIONAL_TRIGGER) {
+            // 誘発の空の窓は、見出しがもう「ここで発動できる効果はありません。」と言っている。
+            val saysEmpty = empty && prompt.info.purpose != PromptPurpose.OPTIONAL_TRIGGER
+            // 添えるものが何も無いときは、空の行を置かない（候補の上に、すき間だけが空く）。
+            val info = prompt.info
+            if (saysEmpty || info.subject != null || info.source != null || info.trigger != null || info.action != null) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                        PromptContext(info, master, onPreview)
+                        if (saysEmpty) {
                             Text(
                                 "ここで選べるカードはありません。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnSurfaceVariant
                             )
                         }
-                    } else {
-                        Text(
-                            "選択 ${picks.size} / ${prompt.max}　（長押しで効果を確認）",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = GoldBright
-                        )
                     }
                 }
             }
@@ -414,12 +423,8 @@ private fun SelectionPanel(
                     atk = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.atkOf(card),
                     def = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.defOf(card),
                     onClick = { togglePick(prompt, picks, card) },
-                    onLongClick = {
-                        if (!hidden) {
-                            feedback.haptic(Haptic.HEAVY)
-                            onPreview(card)
-                        }
-                    }
+                    // 長押しの振動は、共通の部品（tapOrHold）が返す。
+                    onLongClick = { if (!hidden) onPreview(card) }
                 )
             }
         }
