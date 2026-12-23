@@ -75,6 +75,8 @@ object DuelScenes {
         // 2人で1台の受け渡し：覆い・問い合わせ・お知らせ・ログが、端末を持っている人のものだけになること。
         put("duel-handover") { handover("duel-handover", strict = false) }
         put("duel-handover-strict") { handover("duel-handover-strict", strict = true) }
+        // 「厳しい受け渡し」の切り替え：デュエルのメニューと設定のシートが、同じ1つの設定であること。
+        put("duel-handover-setting") { handoverSetting("duel-handover-setting") }
         for (size in lookSizes) {
             put("duel-handover-look${size.suffix}") { handoverLook("duel-handover-look${size.suffix}", size) }
         }
@@ -107,6 +109,10 @@ object DuelScenes {
         for (size in lookSizes) {
             put("duel-fx-status${size.suffix}") { fxStatus("duel-fx-status${size.suffix}", size) }
         }
+        // 直前の出来事の字幕が、相手の手札に重ならないこと。4つの大きさ。
+        for (size in lookSizes) {
+            put("duel-fx-caption${size.suffix}") { fxCaption("duel-fx-caption${size.suffix}", size) }
+        }
         // 演出のコマ送り（標準の速さ）。出来事ごとに、本物のエンジンを通して撮る。大きさは、ふつうの画面と、小さい画面で文字を大きく。
         for (size in listOf(lookSizes[0], lookSizes[2])) {
             put("duel-fx-battle${size.suffix}") { fxBattle("duel-fx-battle${size.suffix}", size) }
@@ -115,6 +121,9 @@ object DuelScenes {
             put("duel-fx-hand${size.suffix}") { fxHand("duel-fx-hand${size.suffix}", size) }
             put("duel-fx-moves${size.suffix}") { fxMoves("duel-fx-moves${size.suffix}", size) }
         }
+        // 当たってから破壊までに別の効果が割り込む戦闘：その間、当てられたモンスターにひびが入っている。
+        put("duel-fx-wound") { fxWound("duel-fx-wound", lookSizes[0]) }
+        put("duel-fx-wound-s13") { fxWound("duel-fx-wound-s13", lookSizes[2]) }
         // 設定の「最速」での戦闘（32ms 刻み）。速くしても、宣言 → 当たり → 結果の順が追えること。
         put("duel-fx-battle-fastest") {
             fxBattle("duel-fx-battle-fastest", lookSizes[0], com.cardforge.data.FxSpeed.FASTEST)
@@ -311,6 +320,30 @@ object DuelScenes {
         val spot = cardSpots(scene).lastOrNull { it.text?.startsWith(cardName.take(20)) == true }
             ?: error("$scene: no card on screen: $cardName")
         tapAt(spot.x + 8f, spot.cy)
+    }
+
+    /**
+     * 問い合わせの欄に並んでいる候補のカードの場所（左上から右へ、上から下へ）。欄のボタンの下に隠れている段は除く。
+     *
+     * 候補を名前で押すと、同じ名前のカードが2枚あるときに、どちらに当たるかがシャッフルしだいになる（1枚を選んで、
+     * もう1度押して外してしまう）。人が押すのと同じく、並んでいる場所で押す。
+     */
+    private fun Scene.candidateTiles(scene: String): List<Spot> {
+        dumpClickables("probe")
+        val rows = File(outDir, "clickables-$scene-probe.txt").readLines()
+        // 欄の中身は、欄をたたむボタン（「盤面を見る」）のあとに並ぶ。
+        val from = rows.indexOfLast { it.contains("cd=盤面を見る") }
+        check(from >= 0) { "$scene: no prompt panel on screen" }
+        val line = Regex("""\[.{5}] (\d+)x(\d+) at\((-?\d+),(-?\d+)\) role=(\S+) long=(true|false) text=(.*?) cd=(.*)""")
+        val inPanel = rows.drop(from + 1).mapNotNull { line.find(it)?.destructured }
+        // 欄の下に固定されたボタンの上端。そこより下にはみ出す段は、ボタンの下に隠れている。
+        val buttonsTop = inPanel.filter { (_, _, _, _, role) -> role == "Button" }
+            .minOfOrNull { (_, _, _, y) -> y.toFloat() } ?: hDp.toFloat()
+        return inPanel
+            .filter { (_, _, _, _, _, long) -> long == "true" }
+            .map { (w, h, x, y, _, _, text) -> Spot(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), text.takeIf { it != "null" }) }
+            .filter { it.y + it.h <= buttonsTop + 1f }
+            .sortedWith(compareBy({ it.y }, { it.x }))
     }
 
     /**
@@ -1031,13 +1064,20 @@ object DuelScenes {
 
     /**
      * CPU の1ターンの長さを、設定の「演出の速さ」3段階で計る（AiPacing と DuelFx.caughtUp）。
-     * デッキは毎回シャッフルされるので、CPU の手は回ごとに違う。長さはおおよその目安。
+     *
+     * 3つの速さで、同じ手札・同じデッキの同じターンを通す（[cpuTurnTimeline] と同じ並び）。前はデッキを毎回
+     * シャッフルしたままだったので、速さごとに CPU の手が違い、「標準」と「速い」が同じ長さになることがあった
+     * （手数の少ない標準と、手数の多い速い、を比べていた）。速さの効き方は、同じターンでないと比べられない。
+     * 50ms 刻みで、問い合わせには 200ms おいて答えるので、長さはおおよそ。細かい時刻表は duel-cpu-turn。
      */
     private fun cpuPace(name: String) {
         val notes = mutableListOf<String>()
         for (speed in com.cardforge.data.FxSpeed.entries) {
             val repo = freshRepository()
             val c = stagedDuel(repo, versusAi = true)
+            stack(c, 0, listOf("岩石の門番", "先読みの書", "宵の帰還", "警告の妖精", "知識の巻物"))
+            stack(c, 1, listOf("アララギの巫女", "知識の巻物", "累なる怨嗟", "宵の帰還", "機械騎士ヴェル"))
+            repeat(2) { c.state.players[1].graveyard.add(cardOf(repo, "岩石の門番", owner = 1)) }
             val settings = com.cardforge.data.AppSettings(confirmEndTurn = false, fxSpeed = speed)
             val scene = "$name-${speed.name.lowercase()}"
             sceneAt(scene, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = settings) }) {
@@ -1458,10 +1498,19 @@ object DuelScenes {
             ui { androidx.activity.compose.BackPresses.press() }
             advance(300)
             check(c.pendingPrompt === discard) { "$name: Back answered the discard prompt" }
-            discard.candidates.take(discard.min).forEach { tapLast(it.card.name) }
+            // 候補は、並んでいる場所で押す（名前で押すと、同じ名前の候補が2枚あるときに、片方を選んで外してしまう）。
+            val tiles = candidateTiles(name)
+            check(tiles.size >= discard.min) { "$name: only ${tiles.size} candidate tiles on screen, need ${discard.min}" }
+            tiles.take(discard.min).forEach { tapAt(it.cx, it.cy) }
             advance(200)
             shot("7-hand-limit-picked")
             check(exists("選択 ${discard.min} / ${discard.max}")) { "$name: wrong pick count" }
+            // 候補を下へ送っても、「選択 n / m」は欄の見出しの下に残る（前は一覧の先頭の行で、送ると画面の外へ出た）。
+            val first = tiles.first()
+            swipe(first.cx, first.cy + first.h * 0.3f, first.cx, first.cy - first.h * 1.2f)
+            advance(1200)
+            shot("8-hand-limit-scrolled")
+            check(exists("選択 ${discard.min} / ${discard.max}")) { "$name: the pick count left the screen when the candidates were scrolled" }
             tapNow("決定")
             settle(c)
             check(s.turnPlayerIndex == 1) { "$name: the turn did not pass" }
@@ -1765,7 +1814,7 @@ object DuelScenes {
      * - 受け取った人の手札だけが表で出る。相手の手札と伏せたカードは出ない。相手あてのお知らせも出ない。
      * - 相手に問い合わせ（応答）が出ると、覆いになる。問い合わせは、受け取った人にだけ出る。
      * - ターンが替わると覆いになり、直前の出来事（ログ）が出る。
-     * - メニューの「応答の機会ごとに必ず端末を渡す」で、厳しさを切り替えられる。
+     * - メニューの「応答の機会ごとに、必ず渡す」で、厳しさを切り替えられる。
      */
     private fun handover(name: String, strict: Boolean) {
         val repo = freshRepository()
@@ -1889,12 +1938,12 @@ object DuelScenes {
             // --- メニュー：厳しさの切り替え ---
             tapDesc("メニュー")
             advance(400)
-            check(exists("応答の機会ごとに必ず端末を渡す")) { "no strict switch in the menu" }
+            check(exists(STRICT_SWITCH)) { "no strict switch in the menu" }
             shot("5-menu-switch")
-            tapNow("応答の機会ごとに必ず端末を渡す")
+            tapNow(STRICT_SWITCH)
             advance(300)
             check(c.hotseatStrictWindows == !strict) { "the switch did not change the mode" }
-            tapNow("応答の機会ごとに必ず端末を渡す")
+            tapNow(STRICT_SWITCH)
             advance(300)
             check(c.hotseatStrictWindows == strict) { "the switch did not change the mode back" }
             notes += "strict switch in the menu: toggled to ${!strict} and back to $strict"
@@ -1935,6 +1984,93 @@ object DuelScenes {
             notes += "covers from the end of 1P's turn until 2P could play: $turnCovers after the turn change"
             notes += "leak checks: ${watch.checks} (under the cover: ${watch.underCover}), all clean"
             println("$name ok: checks=${watch.checks}")
+        }
+        note(name, notes)
+    }
+
+    /** 「厳しい受け渡し」の切り替えの名前。デュエルのメニューと、設定のシートで同じ。 */
+    private const val STRICT_SWITCH = "応答の機会ごとに、必ず渡す"
+
+    /**
+     * 「厳しい受け渡し」は1つの設定（7b）。デュエルのメニューの切り替えと、設定のシートの行は、どちらで切り替えても
+     * もう一方に出て、動いているデュエル（コントローラ）にもすぐ効く。画面のつなぎ方は DuelScreen と同じ
+     * （設定は repository.settings、書き換えは repository.updateSettings、歯車で設定のシート）。
+     */
+    private fun handoverSetting(name: String) {
+        val repo = freshRepository()
+        val deck = repo.library.decks.first()
+        val c = DuelController(repo.library, com.cardforge.ui.DuelConfig(deck.id, deck.id, "1P", "2P", false, firstPlayer = 0))
+        repo.updateSettings { it.copy(confirmEndTurn = false, hotseatHandover = true, hotseatStrictWindows = false) }
+        val notes = mutableListOf<String>()
+        sceneAt(name, 360, 640, 1.3f, content = {
+            val showSettings = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            DuelTable(
+                c, repo.library.master, {}, {},
+                settings = repo.settings,
+                onOpenSettings = { showSettings.value = true },
+                onChangeSettings = repo::updateSettings
+            )
+            if (showSettings.value) com.cardforge.ui.SettingsSheet(repo, onDismiss = { showSettings.value = false })
+        }) {
+            fun both(expected: Boolean, where: String) {
+                check(repo.settings.hotseatStrictWindows == expected) { "$name: $where: the stored setting is ${repo.settings.hotseatStrictWindows}" }
+                check(c.hotseatStrictWindows == expected) { "$name: $where: the running duel has ${c.hotseatStrictWindows}" }
+                notes += "$where: setting=${repo.settings.hotseatStrictWindows} duel=${c.hotseatStrictWindows}"
+            }
+            advance(300)
+            takePhone()
+            advance(600)
+            both(false, "start")
+
+            // 1) メニューで入れる → 設定のシートの行も入になっている。
+            tapDesc("メニュー")
+            advance(400)
+            check(exists(STRICT_SWITCH)) { "$name: no strict switch in the menu" }
+            shot("0-menu-off")
+            tapNow(STRICT_SWITCH)
+            advance(300)
+            both(true, "switched on in the duel menu")
+            shot("1-menu-on")
+            tapNow("キャンセル")
+            advance(400)
+            tapDesc("設定")
+            advance(800)
+            // 設定のシートは下まで長く、行は見える所に来るまで置かれない。出てくるまで送ってから押す。
+            var swipes = 0
+            while (!exists(STRICT_SWITCH) && swipes++ < 10) {
+                swipe(wDp / 2f, hDp * 0.8f, wDp / 2f, hDp * 0.35f)
+                advance(1200)
+            }
+            check(exists(STRICT_SWITCH)) { "$name: no strict row in the settings sheet" }
+            // 行の全体が画面に入るよう、もうひと送りしてから撮る。
+            swipe(wDp / 2f, hDp * 0.8f, wDp / 2f, hDp * 0.6f)
+            advance(1200)
+            shot("2-settings-shows-on")
+            tapNow(STRICT_SWITCH)
+            advance(300)
+            // 押す前の絵（入になっている）は、押したあとの値で確かめる：入だったから、押して切になった。
+            both(false, "switched off in the settings sheet")
+            shot("2b-settings-off")
+            // 2) 設定のシートで入れる → メニューの切り替えも入になっている。
+            tapNow(STRICT_SWITCH)
+            advance(300)
+            both(true, "switched on in the settings sheet")
+            shot("3-settings-on")
+            // シートの外（上に残っている幕）を押して閉じる。
+            tapAt(wDp / 2f, 24f)
+            advance(900)
+            check(!exists(STRICT_SWITCH)) { "$name: the settings sheet did not close" }
+            tapDesc("メニュー")
+            advance(400)
+            shot("4-menu-shows-on")
+            // メニューの切り替えを押すと切になる（＝入で出ていた）。
+            tapNow(STRICT_SWITCH)
+            advance(300)
+            both(false, "switched off in the duel menu")
+            shot("5-menu-off-again")
+            tapNow("キャンセル")
+            advance(300)
+            println("$name ok")
         }
         note(name, notes)
     }
@@ -2709,6 +2845,53 @@ object DuelScenes {
     }
 
     /**
+     * 当たってから破壊までに別の効果が割り込む戦闘（must 2「破壊されるモンスターは、破壊されると読める」）。
+     *
+     * 相手の手札に「嘆きの巫子」（戦闘ダメージを受けたときに手札から発動して回復する）を入れておき、守護竜 3500 で
+     * アルマ 2100 を攻撃する。合図の並びは 命中 → ダメージ → 発動（巫子）→ 回復 → 破壊 で、破壊は当たってから
+     * 1.5 秒ほどあとになる。その間、当てられたアルマには、ひびが入ったまま（無傷で立っていない）。
+     */
+    private fun fxWound(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        cpu.spellTrapZones[2] = null
+        val dragon = me.monsterZones[1]!!
+        val alma = cpu.monsterZones[1]!!
+        listOf(dragon, alma).forEach { it.summonedOnTurn = 1 }
+        // 相手の手札を「嘆きの巫子」1枚だけにする（割り込む効果を、いつも同じにする）。
+        cpu.deck.addAll(cpu.hand)
+        cpu.hand.clear()
+        cpu.hand.add(cardOf(repo, "嘆きの巫子", owner = 1))
+        s.phase = Phase.BATTLE
+        val crop = boardCrop(size)
+        val queued = ArrayList<com.cardforge.game.BoardSignalKind>()
+        s.listener = object : com.cardforge.game.GameStateListener {
+            override fun signalled(signal: com.cardforge.game.BoardSignal) {
+                queued += signal.kind
+            }
+        }
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            queued.clear()
+            actNow(c, "attack") { declareAttack(dragon, alma) }
+            film(name, "1-hit-then-trigger", 2400, crop = crop)
+            settle(c)
+            shot("2-after")
+            val kinds = queued.joinToString(" ") { it.name }
+            println("$name: signals = $kinds")
+            val strike = queued.indexOf(com.cardforge.game.BoardSignalKind.STRIKE)
+            val destroyed = queued.indexOf(com.cardforge.game.BoardSignalKind.DESTROYED)
+            check(strike >= 0 && destroyed > strike + 2) { "$name: nothing came between the hit and the destruction ($kinds)" }
+            check(cpu.monsterZones[1] == null) { "$name: the monster was not destroyed" }
+            println("$name ok")
+        }
+        s.listener = null
+    }
+
+    /**
      * セットと反転の演出：自分のモンスターと罠のセット、相手のセット（裏のまま。名前も表も出ない）、
      * 反転召喚、効果で裏にする。
      */
@@ -2772,6 +2955,71 @@ object DuelScenes {
             settle(c)
             shot("5-after")
             println("$name ok: $frames frames checked, no hidden card named")
+        }
+    }
+
+    /**
+     * 直前の出来事の字幕（7e）。字幕は相手の手札の行の右側に出て、手札には重ならない。長い名前は行の中で切れる。
+     * 相手の手札が少ないとき・いちばん詰まるとき（12枚）、名前の無い字幕・長い名前の字幕を、4つの大きさで撮る。
+     */
+    private fun fxCaption(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val cpu = s.players[1]
+        while (cpu.hand.size < 5) cpu.hand.add(cpu.deck.removeAt(0))
+        val long = CardInstance(
+            newId(),
+            CardDef(id = newId(), name = "とても長い名前の決戦兵器ギガント", kind = CardKind.MONSTER, level = 4, atk = 1500, def = 1000)
+        ).also {
+            it.ownerIndex = 1
+            it.summonedOnTurn = 1
+        }
+        cpu.monsterZones[0] = long
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            // 1) 相手が手札から伏せる：手札から出て行くところが、字幕に隠れない。
+            ui {
+                val card = cpu.hand[0]
+                cpu.hand.remove(card)
+                card.faceDown = true
+                cpu.spellTrapZones[4] = card
+                s.signal(
+                    com.cardforge.game.BoardSignalKind.SET, cpu.name, card = card, playerIndex = 1,
+                    from = com.cardforge.model.ZoneType.HAND, to = com.cardforge.model.ZoneType.SPELL_TRAP_ZONE
+                )
+            }
+            advance(96)
+            shot("0-set-leaving-the-hand")
+            advance(200)
+            shot("1-set-caption")
+            check(exists("セット")) { "$name: no caption for the set" }
+            advance(1800)
+            // 2) 長い名前のカードの破壊：字幕は行の中で切れ、手札にも欄にも掛からない。
+            ui {
+                cpu.monsterZones[0] = null
+                cpu.graveyard.add(long)
+                s.signal(com.cardforge.game.BoardSignalKind.DESTROYED, "「${long.card.name}」", card = long, playerIndex = 1)
+            }
+            advance(330)
+            shot("2-long-name")
+            advance(1800)
+            // 3) 相手の手札がいちばん詰まるとき（12枚）に、デッキから1枚加える：着く所が字幕に隠れない。
+            ui { while (cpu.hand.size < 12) cpu.hand.add(cpu.deck.removeAt(0)) }
+            advance(500)
+            ui {
+                val card = cpu.deck.removeAt(0)
+                cpu.hand.add(card)
+                s.signal(
+                    com.cardforge.game.BoardSignalKind.ADDED_TO_HAND, "カード（デッキから）", card = card, playerIndex = 1,
+                    from = com.cardforge.model.ZoneType.DECK, to = com.cardforge.model.ZoneType.HAND,
+                    cardHiddenFrom = setOf(0)
+                )
+            }
+            advance(360)
+            shot("3-added-to-a-full-hand")
+            advance(1500)
+            println("$name ok")
         }
     }
 
