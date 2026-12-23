@@ -109,7 +109,7 @@ fun DuelFxLayer(
             if (layerOf(play.signal.kind) == 0) key(play.signal.id) { FxView(fx, play, state, bottomIndex, hotseat) }
         }
         fx.stance?.let { stance ->
-            key("stance-${stance.card.uid}") { StanceView(stance) }
+            key("stance-${stance.card.uid}") { StanceView(fx, stance) }
         }
         for (layer in 1..3) {
             plays.forEach { play ->
@@ -121,7 +121,8 @@ fun DuelFxLayer(
 
 /** 重ねる順。数が大きいほど手前。 */
 private fun layerOf(kind: BoardSignalKind): Int = when (kind) {
-    BoardSignalKind.STRIKE -> 1
+    // 無効の印は、構えている攻撃モンスターの上に押す（下に描くと、カードに隠れて見えない）。
+    BoardSignalKind.STRIKE, BoardSignalKind.NEGATED -> 1
     BoardSignalKind.DAMAGE, BoardSignalKind.RECOVER -> 2
     BoardSignalKind.TURN_START, BoardSignalKind.ACTIVATED -> 3
     else -> 0
@@ -138,6 +139,8 @@ private fun GhostCard(fx: DuelFx, card: CardInstance, spot: Spot) {
             translationY = push.y
             alpha = fx.ghostAlpha(card)
         }
+            // 攻撃が当たって破壊されると決まったカードは、砕けるまで、ひびの入った見た目で残す。
+            .wounded(fx, card) { spot.rotated }
     ) { SlotCard(card, spot) }
 }
 
@@ -159,7 +162,7 @@ private fun FxView(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int,
         BoardSignalKind.DRAW -> DrawFx(play)
         BoardSignalKind.SET -> if (play.after != null) FlipFx(play, Accent) else SetFx(play)
         BoardSignalKind.FLIPPED -> FlipFx(play, Gold)
-        BoardSignalKind.NEGATED -> NegateFx(play, fx.layerWidth)
+        BoardSignalKind.NEGATED -> NegateFx(fx, play, fx.layerWidth)
         BoardSignalKind.ADDED_TO_HAND -> ArriveFx(play)
     }
 }
@@ -176,7 +179,7 @@ private val Ash = Color(0xFF8E8AA0)
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun StanceView(stance: Stance) {
+private fun StanceView(fx: DuelFx, stance: Stance) {
     val home = stance.home
     val aim = stance.aim
     val mark = stance.aimBounds
@@ -205,6 +208,8 @@ private fun StanceView(stance: Stance) {
             scaleY = scale
             shadowElevation = 14.dp.toPx() * lift
         }
+            // 返り討ちにあった（相手の方が強かった）攻撃モンスターにも、当たった瞬間からひびを入れる。
+            .wounded(fx, stance.card) { home.rotated }
     ) { SlotCard(stance.card, home) }
 }
 
@@ -615,15 +620,30 @@ private fun FlipFx(play: FxPlay, color: Color) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun NegateFx(play: FxPlay, layerWidth: Float) {
+private fun NegateFx(fx: DuelFx, play: FxPlay, layerWidth: Float) {
     val to = play.to ?: return
     val spot = play.from
     val mark = remember(play) { spot?.bounds() ?: Rect(to.center.x - 60f, to.center.y - 80f, to.center.x + 60f, to.center.y + 80f) }
     val by = play.byRect?.center
     val what = play.signal.negated
+    // 攻撃を無効にされたモンスターは、印を押されたあと元の枠へ押し戻される。印はカードに付いて行く
+    // （構えていた場所に残すと、カードだけが印の下から抜けて行く）。
+    val engaged = remember(play) { fx.stance?.takeIf { it.card === play.signal.card } }
+    val startShift = remember(play) { engaged?.shift() ?: Offset.Zero }
+    // いまの、印を動かす量。描画の段階で読む。構えが済んでいれば、カードは元の枠にいる。
+    val carried: () -> Offset = remember(play) {
+        {
+            when {
+                engaged == null -> Offset.Zero
+                fx.stance === engaged -> engaged.shift() - startShift
+                else -> -startShift
+            }
+        }
+    }
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
-        val c = mark.center
+        val move = carried()
+        val c = mark.center + move
         // 無効にしたカードから、無効にされたカードへ光が走る（誰が止めたか）。
         if (by != null) {
             val shot = easeOut(seg(t, 0f, 0.16f))
@@ -636,32 +656,34 @@ private fun NegateFx(play: FxPlay, layerWidth: Float) {
         }
         val a = envelope(t, 0.1f, 0.78f)
         if (a <= 0f) return@Canvas
-        // カードが灰色に沈む。
-        if (spot != null) {
-            drawRoundRect(Ink0, mark.topLeft, mark.size, CornerRadius(6.dp.toPx()), alpha = 0.55f * a)
+        translate(move.x, move.y) {
+            // カードが灰色に沈む。
+            if (spot != null) {
+                drawRoundRect(Ink0, mark.topLeft, mark.size, CornerRadius(6.dp.toPx()), alpha = 0.55f * a)
+            }
+            // 外から内へ閉じる輪（封じる）。
+            val shut = easeOut(seg(t, 0.08f, 0.34f))
+            val pad = 16.dp.toPx() * (1f - shut) + 3.dp.toPx()
+            drawRoundRect(
+                Ash.lighten(0.3f),
+                Offset(mark.left - pad, mark.top - pad),
+                Size(mark.width + pad * 2, mark.height + pad * 2),
+                CornerRadius(8.dp.toPx()),
+                style = strokeOf(3.dp.toPx()),
+                alpha = a
+            )
+            // 打ち消しの斜線を、順に引く。
+            val first = easeOut(seg(t, 0.12f, 0.26f))
+            val second = easeOut(seg(t, 0.2f, 0.34f))
+            val inset = min(mark.width, mark.height) * 0.12f
+            val l = mark.left + inset
+            val r = mark.right - inset
+            val tp = mark.top + inset
+            val b = mark.bottom - inset
+            val width = 5.dp.toPx()
+            if (first > 0f) drawLine(Danger, Offset(l, tp), lerp(Offset(l, tp), Offset(r, b), first), width, StrokeCap.Round, alpha = a)
+            if (second > 0f) drawLine(Danger, Offset(r, tp), lerp(Offset(r, tp), Offset(l, b), second), width, StrokeCap.Round, alpha = a)
         }
-        // 外から内へ閉じる輪（封じる）。
-        val shut = easeOut(seg(t, 0.08f, 0.34f))
-        val pad = 16.dp.toPx() * (1f - shut) + 3.dp.toPx()
-        drawRoundRect(
-            Ash.lighten(0.3f),
-            Offset(mark.left - pad, mark.top - pad),
-            Size(mark.width + pad * 2, mark.height + pad * 2),
-            CornerRadius(8.dp.toPx()),
-            style = strokeOf(3.dp.toPx()),
-            alpha = a
-        )
-        // 打ち消しの斜線を、順に引く。
-        val first = easeOut(seg(t, 0.12f, 0.26f))
-        val second = easeOut(seg(t, 0.2f, 0.34f))
-        val inset = min(mark.width, mark.height) * 0.12f
-        val l = mark.left + inset
-        val r = mark.right - inset
-        val tp = mark.top + inset
-        val b = mark.bottom - inset
-        val width = 5.dp.toPx()
-        if (first > 0f) drawLine(Danger, Offset(l, tp), lerp(Offset(l, tp), Offset(r, b), first), width, StrokeCap.Round, alpha = a)
-        if (second > 0f) drawLine(Danger, Offset(r, tp), lerp(Offset(r, tp), Offset(l, b), second), width, StrokeCap.Round, alpha = a)
     }
     // 何が無効になったかを、短い札で出す（「攻撃 無効」など）。文字はエンジンの言い方のまま。
     val density = LocalDensity.current
@@ -675,6 +697,9 @@ private fun NegateFx(play: FxPlay, layerWidth: Float) {
         at, 140.dp,
         Modifier.graphicsLayer {
             val t = play.progress.value
+            val move = carried()
+            translationX = move.x
+            translationY = move.y
             // 判を押すように、大きいところから落ちる。
             val stamp = easeOut(seg(t, 0.14f, 0.3f))
             val scale = 1.7f - 0.7f * stamp
@@ -1006,7 +1031,18 @@ private fun ShatterFx(play: FxPlay) {
         rect,
         // 録るだけで、ここでは描かない。
         Modifier.drawWithContent { picture.record { this@drawWithContent.drawContent() } }
-    ) { SlotCard(card, spot) }
+    ) {
+        // 攻撃でひびの入っていたカードは、ひびごと録る（砕ける直前に、無傷に戻らない）。
+        // ひびは中身の側の飾りとして重ねる。録っている途中（record の中）で外側の描画の道具から dp を px に直すと、
+        // 道具が自分自身に密度を尋ね続けて止まらなくなる（Compose 1.7）。
+        SlotCard(
+            card, spot,
+            if (play.wounded) Modifier.drawWithContent {
+                drawContent()
+                drawWoundOnSlot(spot.rotated, 1f)
+            } else Modifier
+        )
+    }
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
         // 先に白く光り、そのあと割れて飛ぶ。

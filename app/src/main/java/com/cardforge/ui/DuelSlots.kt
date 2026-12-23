@@ -614,6 +614,8 @@ fun FieldSlot(
                         else -> 1f
                     }
                 }
+                // 攻撃が当たって破壊されると決まったカードは、砕ける演出が始まるまで、ひびの入った見た目にする。
+                .wounded(fx, inst) { shownRotated }
                 .tapOrHold(onClick = { onClick(inst) }, onLongClick = { onLongClick(inst) })
         ) {
             BoardCard(
