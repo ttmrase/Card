@@ -17,6 +17,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -638,23 +641,94 @@ class LibraryRepository internal constructor(
      * [cards] と [decks] を、参照しているマスターデータ・トークン・イラストごと
      * 1つの JSON にまとめる（中身は [exportContents]）。
      */
-    fun buildExport(cards: List<CardDef>, decks: List<Deck>): String {
-        val contents = exportContents(cards, decks)
-        val payload = CardExchange(
-            master = contents.master,
-            cards = contents.cards,
-            decks = contents.decks,
-            images = contents.cards.mapNotNull { card ->
-                val path = card.imagePath ?: return@mapNotNull null
-                val bytes = runCatching { File(path).readBytes() }.getOrNull()
-                    ?: return@mapNotNull null
-                path to encodeImage(bytes)
-            }.toMap()
-        )
-        return json.encodeToString(CardExchange.serializer(), payload)
+    fun buildExport(cards: List<CardDef>, decks: List<Deck>): String =
+        json.encodeToString(CardExchange.serializer(), exchangeOf(exportContents(cards, decks)))
+
+    private fun exchangeOf(contents: ExportContents, master: MasterData = contents.master): CardExchange = CardExchange(
+        master = master,
+        cards = contents.cards,
+        decks = contents.decks,
+        images = contents.cards.mapNotNull { card ->
+            val path = card.imagePath ?: return@mapNotNull null
+            val bytes = runCatching { File(path).readBytes() }.getOrNull()
+                ?: return@mapNotNull null
+            path to encodeImage(bytes)
+        }.toMap()
+    )
+
+    /**
+     * ライブラリを丸ごと書き出す（機種変更などで、別の端末へ移すため）。カード・デッキ・属性など・イラストに加え、
+     * 保存した効果も入れる（以前は入らず、全部の書き出しで移すと保存した効果が無くなっていた）。
+     *
+     * 保存した効果があるときだけ、"effectPresets" の欄を足し、版（formatVersion）を 2 にする。属性などは、カードが使うものに
+     * 保存した効果が使うものを加える。保存した効果が無ければ、前と同じファイル（版 1）。
+     * 前の版のアプリでこのファイルを取り込むと、カード・デッキはそのまま入り、保存した効果だけが読み飛ばされる（CURRENT_EXCHANGE_VERSION）。
+     */
+    fun exportAll(): String {
+        val lib = library
+        if (lib.effectPresets.isEmpty()) return buildExport(lib.cards, lib.decks)
+        val contents = exportContents(lib, lib.cards, lib.decks)
+        val used = contents.master.let { m -> (m.attributes + m.races + m.categories + m.counters).mapTo(HashSet()) { it.id } }
+        val wanted = lib.effectPresets.flatMapTo(used) { preset ->
+            CardReferences.of(CardDef(id = "", name = "", kind = CardKind.SPELL, effect = preset.effect)).masterIds
+        }
+        val master = lib.master.let { m ->
+            MasterData(
+                attributes = m.attributes.filter { it.id in wanted },
+                races = m.races.filter { it.id in wanted },
+                categories = m.categories.filter { it.id in wanted },
+                counters = m.counters.filter { it.id in wanted }
+            )
+        }
+        val tree = json.encodeToJsonElement(CardExchange.serializer(), exchangeOf(contents, master)).jsonObject.toMutableMap()
+        tree["formatVersion"] = JsonPrimitive(CURRENT_EXCHANGE_VERSION)
+        tree["effectPresets"] = presetsToJson(json, lib.effectPresets)
+        return json.encodeToString(JsonObject.serializer(), JsonObject(tree))
     }
 
-    fun exportAll(): String = buildExport(library.cards, library.decks)
+    // -- 保存した効果の書き出しと取り込み（EffectExchange.kt）-------------------
+
+    /**
+     * 保存した効果を書き出す。[ids] の効果（ライブラリの順）、null なら全部。[date] はファイル名に入れる日。
+     * 文は改行の無い1行なので、そのままチャットに貼れる。
+     * 例: `val out = repository.exportEffects(listOf(preset.id), LocalDate.now())` → `copy(out.text)` / `createDocument(out.fileName)`
+     */
+    fun exportEffects(ids: Collection<String>? = null, date: java.time.LocalDate): EffectExport {
+        val lib = library
+        val wanted = ids?.toHashSet()
+        val presets = if (wanted == null) lib.effectPresets else lib.effectPresets.filter { it.id in wanted }
+        return exportEffects(lib, presets, date)
+    }
+
+    /**
+     * 貼り付けた文・ファイルの中身を読み、いまのライブラリに取り込むと何が起きるかを調べる（何も書かない）。決して例外を投げない。
+     * 例: `repository.planEffectImport(text).fold({ plan -> show(plan) }, { error -> show(error.message) })`
+     * 失敗の message は画面にそのまま出せる文（EffectImportMessages）。
+     */
+    fun planEffectImport(text: String): Result<EffectImportPlan> = runCatching {
+        readEffectFile(text).map { planEffectImport(library, it) }.getOrThrow()
+    }.recoverCatching { error ->
+        throw (error as? ImportReadError ?: ImportReadError(EffectImportMessages.UNEXPECTED))
+    }
+
+    /**
+     * 下見 [plan] を、扱い [choices] で取り込む。1回の変更として保存し、「元に戻す」（[undo]）で取り込む前に戻せる。
+     * 下見の後にライブラリが変わっていたら、いまのライブラリで下見をやり直してから取り込む（扱いは同じ番号の効果に使う）。
+     * 例: `val result = repository.applyEffectImport(plan, choices)` → `snackbar(result.message, "元に戻す") { repository.undo() }`
+     */
+    fun applyEffectImport(plan: EffectImportPlan, choices: EffectImportChoices = EffectImportChoices()): EffectImportResult {
+        val before = library
+        val current = if (plan.base === before) plan else planEffectImport(before, plan.file)
+        val merged = mergeEffectImport(before, current, choices)
+        if (merged.library !== before) {
+            commit(merged.library, merged.result.message)
+            persist()
+        } else if (saveFailed) {
+            // 何も変わらなくても、前に書けなかった変更があれば書き直す（カードの取り込みと同じ）。
+            persist()
+        }
+        return merged.result
+    }
 
     /** デッキと、そのデッキが使っているカードだけを書き出す。 */
     fun exportDeck(deck: Deck): String {
