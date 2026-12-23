@@ -471,6 +471,25 @@ class DuelFxQueueTest {
     }
 
     @Test
+    fun `the turn banner yields to an activation band that enters before it has left`() = runBlocking {
+        val s = state()
+        val fx = DuelFx(s)
+        s.signal(BoardSignalKind.TURN_START, "A", playerIndex = 0, amount = 1)
+        s.signal(BoardSignalKind.ACTIVATED, "「x」", card = card("x", CardKind.SPELL), playerIndex = 0)
+        val banner = FxPlay(s.signals.removeAt(0), 1000, null, null, null)
+        val band = FxPlay(s.signals.removeAt(0), 1000, null, null, null)
+        fx.playing += banner
+        assertEquals("alone, the banner is fully shown", 0f, fx.bandFold(banner), 0f)
+        fx.playing += band
+        // 帯が入って 50ms：ターンの帯は、もう半分近く引いている。130ms で消えきる。
+        band.progress.snapTo(0.05f)
+        assertTrue("was ${fx.bandFold(banner)}", fx.bandFold(banner) in 0.3f..0.5f)
+        band.progress.snapTo(0.2f)
+        assertEquals(1f, fx.bandFold(banner), 0f)
+        assertEquals("the newer band does not fold for the older one", 0f, fx.bandFold(band), 0f)
+    }
+
+    @Test
     fun `hurrying shortens what is still queued and ends by itself`() {
         fun total(hurry: Boolean): Long {
             val s = state()
