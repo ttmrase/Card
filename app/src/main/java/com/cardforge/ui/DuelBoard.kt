@@ -54,7 +54,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -140,7 +139,8 @@ fun PlayerPanel(
         modifier
             .fillMaxWidth()
             .onGloballyPositioned { fx.anchor(Anchor.panel(index), it.windowRect()) }
-            .graphicsLayer { translationX = fx.panelShake(index) }
+            // 揺れの量は密度 2 の画面での px。画面の細かさに合わせる（細かい画面で、揺れが小さくならないように）。
+            .graphicsLayer { translationX = fx.panelShake(index) * density * 0.5f }
             .clip(shape)
             .background(if (isTurnPlayer) Surface2 else Surface1)
             .border(
@@ -562,12 +562,13 @@ fun OwnHand(
                                 .matchParentSize()
                                 .graphicsLayer { alpha = if (lifted) 1f else pulse?.value ?: 1f }
                                 .drawBehind {
+                                    val out = at2x(3f)
                                     drawRoundRect(
                                         ring.color,
-                                        topLeft = Offset(-3f, -3f),
-                                        size = Size(size.width + 6f, size.height + 6f),
-                                        cornerRadius = CornerRadius(12f, 12f),
-                                        style = Stroke(width = ring.width)
+                                        topLeft = Offset(-out, -out),
+                                        size = Size(size.width + out * 2f, size.height + out * 2f),
+                                        cornerRadius = CornerRadius(at2x(12f)),
+                                        style = strokeOf(at2x(ring.width))
                                     )
                                 }
                         )

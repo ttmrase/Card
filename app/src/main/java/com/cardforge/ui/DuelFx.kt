@@ -618,7 +618,7 @@ class DuelFx(private val state: GameState) {
                 it.playerIndex == playerIndex
         }?.lifeBefore ?: state.players[playerIndex].life
 
-    /** ダメージを受けた側の欄を揺らす量（px）。描画の段階で読む。 */
+    /** ダメージを受けた側の欄を揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。描画の段階で読む。 */
     fun panelShake(playerIndex: Int): Float {
         if (reducedMotion) return 0f
         for (i in playing.indices) {
@@ -632,7 +632,7 @@ class DuelFx(private val state: GameState) {
         return 0f
     }
 
-    /** 大きなダメージのときに盤面ごと揺らす量（px）。 */
+    /** 大きなダメージのときに盤面ごと揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。 */
     fun boardShake(): Float {
         if (reducedMotion) return 0f
         for (i in playing.indices) {
@@ -647,9 +647,10 @@ class DuelFx(private val state: GameState) {
     }
 
     /**
-     * 発動の帯 [play] を、あとから始まった発動の帯に場所を譲るために畳む割合（0〜1）。描画の段階で読む。
+     * 盤面を横切る帯 [play]（発動の帯・ターンの帯）を、あとから始まった発動の帯に場所を譲るために畳む割合（0〜1）。
+     * 描画の段階で読む。
      * 発動が続くと（魔法に罠で応答した、など）、2つの帯の文字が同じ場所で重なって読めなくなるので、
-     * 新しい帯が入ってくる最初の [BAND_FOLD_MS] で、前の帯を消す。
+     * 新しい帯が入ってくる最初の [BAND_FOLD_MS] で、前の帯を消す。ターンの帯も、去りきる前に発動の帯が来たら同じ。
      */
     fun bandFold(play: FxPlay): Float {
         var fold = 0f

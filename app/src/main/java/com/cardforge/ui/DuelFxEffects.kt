@@ -94,7 +94,7 @@ fun DuelFxLayer(
             }
             // 大きなダメージで盤面が揺れるときは、演出も一緒に揺らす（残像だけが止まって見えないように）。
             .graphicsLayer {
-                val shake = fx.boardShake()
+                val shake = fx.boardShake() * density * 0.5f
                 translationX = shake
                 translationY = shake * 0.4f
             }
@@ -147,7 +147,7 @@ private fun GhostCard(fx: DuelFx, card: CardInstance, spot: Spot) {
 @Composable
 private fun FxView(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int, hotseat: Boolean) {
     when (play.signal.kind) {
-        BoardSignalKind.TURN_START -> TurnBanner(play, state, bottomIndex, hotseat)
+        BoardSignalKind.TURN_START -> TurnBanner(fx, play, state, bottomIndex, hotseat)
         BoardSignalKind.SUMMONED -> SummonFx(play)
         BoardSignalKind.ACTIVATED -> ActivateFx(fx, play, state, bottomIndex)
         BoardSignalKind.ATTACK -> AttackFx(play)
@@ -275,7 +275,10 @@ private fun StrikeFx(play: FxPlay, layerWidth: Float) {
     val held = battle != null && (battle.outcome == BattleOutcome.BLOCKED || battle.outcome == BattleOutcome.STANDOFF ||
         battle.outcome == BattleOutcome.DEFENDER_WINS)
     val guarded = held || battle?.survived?.any { it === play.signal.target } == true
-    val reach = remember(play) { min(max(mark.width, mark.height), 220f).coerceAtLeast(90f) }
+    val fxDensity = LocalDensity.current
+    val reach = remember(play) {
+        with(fxDensity) { min(max(mark.width, mark.height), 110.dp.toPx()).coerceAtLeast(45.dp.toPx()) }
+    }
     val glow = remember(play) {
         Brush.radialGradient(listOf(Color.White, Color.White.copy(alpha = 0f)), contact, reach)
     }
@@ -452,7 +455,7 @@ private fun SummonFx(play: FxPlay) {
         if (ring > 0f && ring < 1f) {
             drawCircle(
                 tint, max(bounds.width, bounds.height) * (0.45f + ring * 0.8f), bounds.center,
-                alpha = (1f - ring) * 0.9f, style = strokeOf(6f * (1f - ring) + 1f)
+                alpha = (1f - ring) * 0.9f, style = strokeOf(at2x(6f * (1f - ring) + 1f))
             )
         }
         sparks(bounds.center, max(bounds.width, bounds.height), seg(t, land, 1f), tint, count = 12, seed = play.signal.id)
@@ -503,6 +506,19 @@ private fun SetFx(play: FxPlay) {
     // 横向き（モンスターのセット）は、回して枠に収まる大きさまで縮める。
     val fit = if (spot.rotated) min(1f, min(rect.width / upright.height, rect.height / upright.width)) else 1f
     val land = DuelFx.SET_LAND
+
+    // 飛んだ跡。置く動きは速い（置く音に合わせて 0.1 秒ほど）ので、どこから置かれたか（だれの手札からか）が、
+    // 着いたあとも少しの間、線で残るようにする。カードより先に描いて、カードの下に敷く。
+    if (source != null) {
+        Canvas(Modifier.fillMaxSize()) {
+            val t = play.progress.value
+            val tail = 1f - seg(t, land * 0.5f, 0.8f)
+            if (tail > 0f) {
+                val head = lerp(source.center, bounds.center, easeInOut(seg(t, 0f, land)))
+                drawLine(AccentBright, source.center, head, 3.dp.toPx(), StrokeCap.Round, alpha = 0.5f * tail)
+            }
+        }
+    }
 
     AtRect(
         upright,
@@ -623,7 +639,13 @@ private fun FlipFx(play: FxPlay, color: Color) {
 private fun NegateFx(fx: DuelFx, play: FxPlay, layerWidth: Float) {
     val to = play.to ?: return
     val spot = play.from
-    val mark = remember(play) { spot?.bounds() ?: Rect(to.center.x - 60f, to.center.y - 80f, to.center.x + 60f, to.center.y + 80f) }
+    val density = LocalDensity.current
+    val mark = remember(play) {
+        // 場所が分からないときは、盤面の中央に、カード1枚ほどの大きさで出す。
+        spot?.bounds() ?: with(density) {
+            Rect(to.center.x - 30.dp.toPx(), to.center.y - 40.dp.toPx(), to.center.x + 30.dp.toPx(), to.center.y + 40.dp.toPx())
+        }
+    }
     val by = play.byRect?.center
     val what = play.signal.negated
     // 攻撃を無効にされたモンスターは、印を押されたあと元の枠へ押し戻される。印はカードに付いて行く
@@ -686,7 +708,6 @@ private fun NegateFx(fx: DuelFx, play: FxPlay, layerWidth: Float) {
         }
     }
     // 何が無効になったかを、短い札で出す（「攻撃 無効」など）。文字はエンジンの言い方のまま。
-    val density = LocalDensity.current
     val at = remember(play) {
         Offset(
             keepInside(mark.center.x, with(density) { 50.dp.toPx() }, layerWidth),
@@ -864,8 +885,8 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
                     glow,
                     topLeft = Offset(bounds.left - pad, bounds.top - pad),
                     size = Size(bounds.width + pad * 2, bounds.height + pad * 2),
-                    cornerRadius = CornerRadius(12f, 12f),
-                    style = strokeOf(5f * (1f - w) + 1.5f),
+                    cornerRadius = CornerRadius(at2x(12f)),
+                    style = strokeOf(at2x(5f * (1f - w) + 1.5f)),
                     alpha = (1f - w) * 0.9f
                 )
             }
@@ -893,10 +914,11 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
         val edge = remember(play) {
             Brush.horizontalGradient(listOf(Color.Transparent, tint.lighten(0.45f), Color.Transparent))
         }
-        val sheen = remember(play) {
+        val sheenHalf = with(LocalDensity.current) { 40.dp.toPx() }
+        val sheen = remember(play, sheenHalf) {
             Brush.horizontalGradient(
                 listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
-                startX = -80f, endX = 80f
+                startX = -sheenHalf, endX = sheenHalf
             )
         }
         Box(
@@ -919,8 +941,9 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
         ) {
             // 帯の上下の光る縁と、帯の中を走る光の筋。
             Canvas(Modifier.fillMaxSize()) {
-                drawRect(edge, size = Size(size.width, 3f))
-                drawRect(edge, topLeft = Offset(0f, size.height - 3f), size = Size(size.width, 3f))
+                val line = at2x(3f)
+                drawRect(edge, size = Size(size.width, line))
+                drawRect(edge, topLeft = Offset(0f, size.height - line), size = Size(size.width, line))
                 // 誰の発動か：帯の入ってくる側の端に、持ち主の色の線（自分は金、相手は赤）。
                 val bar = 5.dp.toPx()
                 drawRect(
@@ -930,7 +953,7 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
                 )
                 val sweep = seg(play.progress.value, 0.12f, 0.7f)
                 translate(left = size.width * (sweep * 1.4f - 0.2f)) {
-                    drawRect(sheen, topLeft = Offset(-80f, 0f), size = Size(160f, size.height))
+                    drawRect(sheen, topLeft = Offset(-sheenHalf, 0f), size = Size(sheenHalf * 2f, size.height))
                 }
             }
             Row(
@@ -979,12 +1002,12 @@ private fun TargetFx(play: FxPlay) {
         val t = play.progress.value
         val close = easeOut(seg(t, 0f, 0.55f))
         val alpha = envelope(t, 0.15f, 0.7f)
-        val pad = bounds.width * 0.55f * (1f - close) + 4f
+        val pad = bounds.width * 0.55f * (1f - close) + at2x(4f)
         val arm = min(bounds.width, bounds.height) * 0.28f
         rotate((1f - close) * 45f, bounds.center) {
-            corners(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad, arm, color, 4f, alpha)
+            corners(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad, arm, color, at2x(4f), alpha)
         }
-        drawCircle(color, 5f * close + 1f, bounds.center, alpha = alpha * 0.8f)
+        drawCircle(color, at2x(5f * close + 1f), bounds.center, alpha = alpha * 0.8f)
     }
 }
 
@@ -1071,13 +1094,13 @@ private fun ShatterFx(play: FxPlay) {
         // 一瞬だけ白く光る。
         val flash = if (t < 0.06f) t / 0.06f else 1f - seg(t, 0.06f, 0.26f)
         if (flash > 0f) {
-            drawRoundRect(Color.White, bounds.topLeft, bounds.size, CornerRadius(10f, 10f), alpha = 0.85f * flash)
+            drawRoundRect(Color.White, bounds.topLeft, bounds.size, CornerRadius(at2x(10f)), alpha = 0.85f * flash)
         }
         val ring = seg(t, 0.12f, 0.7f)
         if (ring > 0.001f && ring < 0.999f) {
             drawCircle(
                 tint, max(bounds.width, bounds.height) * (0.4f + ring), bounds.center,
-                alpha = 1f - ring, style = strokeOf(5f * (1f - ring) + 1f)
+                alpha = 1f - ring, style = strokeOf(at2x(5f * (1f - ring) + 1f))
             )
         }
         sparks(bounds.center, max(bounds.width, bounds.height) * 1.3f, seg(t, 0.12f, 1f), tint, 16, play.signal.id)
@@ -1178,7 +1201,7 @@ private fun BanishFx(play: FxPlay) {
     val card = play.signal.card
     val center = spot?.rect?.center ?: play.to?.center
     if (center != null) {
-        val size = spot?.let { max(it.bounds().width, it.bounds().height) } ?: 80f
+        val size = spot?.let { max(it.bounds().width, it.bounds().height) } ?: with(LocalDensity.current) { 40.dp.toPx() }
         val rim = remember { Accent.lighten(0.4f) }
         val arcs = remember { arrayOf(Accent, Accent.lighten(0.2f), Accent.lighten(0.4f)) }
         Canvas(Modifier.fillMaxSize()) {
@@ -1196,7 +1219,7 @@ private fun BanishFx(play: FxPlay) {
                         topLeft = Offset(center.x - r, center.y - r),
                         size = Size(r * 2, r * 2),
                         alpha = a * (0.9f - i * 0.2f),
-                        style = strokeOf(4f - i)
+                        style = strokeOf(at2x(4f - i))
                     )
                 }
             }
@@ -1303,7 +1326,7 @@ private fun LifeFx(play: FxPlay, damage: Boolean) {
             val t = play.progress.value
             if (damage) {
                 val flash = envelope(t, 0.05f, 0.35f)
-                drawRoundRect(color, area.topLeft, area.size, CornerRadius(14f, 14f), alpha = 0.45f * flash)
+                drawRoundRect(color, area.topLeft, area.size, CornerRadius(at2x(14f)), alpha = 0.45f * flash)
                 if (vignette != null) {
                     // 当たった1〜2コマだけ全体を白く、そのあと縁だけを赤く。
                     val pop = 1f - seg(t, 0f, 0.06f)
@@ -1313,7 +1336,7 @@ private fun LifeFx(play: FxPlay, damage: Boolean) {
                 sparks(area.center, area.height * 1.6f, seg(t, 0f, 0.6f), bright, 10, play.signal.id)
             } else {
                 val glow = envelope(t, 0.1f, 0.6f)
-                drawRoundRect(color, area.topLeft, area.size, CornerRadius(14f, 14f), alpha = 0.3f * glow)
+                drawRoundRect(color, area.topLeft, area.size, CornerRadius(at2x(14f)), alpha = 0.3f * glow)
                 rising(area.center, area.width * 0.5f, t, bright, 18, play.signal.id)
             }
         }
@@ -1366,7 +1389,7 @@ private fun LifeFx(play: FxPlay, damage: Boolean) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun TurnBanner(play: FxPlay, state: GameState, bottomIndex: Int, hotseat: Boolean) {
+private fun TurnBanner(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int, hotseat: Boolean) {
     val playerIndex = play.signal.playerIndex ?: return
     // 2人で1台のときは、どちらの番も金色（どちらも端末を持つ人の番）。
     val mine = hotseat || playerIndex == bottomIndex
@@ -1388,9 +1411,11 @@ private fun TurnBanner(play: FxPlay, state: GameState, bottomIndex: Int, hotseat
         Brush.horizontalGradient(listOf(Color.Transparent, color.lighten(0.3f), Color.Transparent))
     }
 
+    // 帯が去りきる前に、最初の発動の帯が同じ場所へ入ってくることがある（CPU がすぐに魔法を発動したとき）。
+    // 2つの帯の文字が重なって読めなくなるので、発動の帯が入ってきたら、こちらはすぐに場所を譲る（[DuelFx.bandFold]）。
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
-        drawRect(Color.Black, alpha = 0.45f * envelope(t, 0.12f, 0.8f))
+        drawRect(Color.Black, alpha = 0.45f * envelope(t, 0.12f, 0.8f) * (1f - fx.bandFold(play)))
     }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val width = constraints.maxWidth.toFloat()
@@ -1403,13 +1428,15 @@ private fun TurnBanner(play: FxPlay, state: GameState, bottomIndex: Int, hotseat
                     val enter = easeOut(seg(t, 0f, 0.18f))
                     val leave = easeIn(seg(t, 0.78f, 1f))
                     translationX = -(1f - enter) * width + leave * width
+                    alpha = 1f - fx.bandFold(play)
                 }
                 .background(band),
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
-                drawRect(edge, size = Size(size.width, 3f))
-                drawRect(edge, topLeft = Offset(0f, size.height - 3f), size = Size(size.width, 3f))
+                val line = at2x(3f)
+                drawRect(edge, size = Size(size.width, line))
+                drawRect(edge, topLeft = Offset(0f, size.height - line), size = Size(size.width, line))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -1441,6 +1468,6 @@ private fun TurnBanner(play: FxPlay, state: GameState, bottomIndex: Int, hotseat
 private fun FallbackBurst(play: FxPlay, color: Color) {
     val at = play.to?.center ?: return
     Canvas(Modifier.fillMaxSize()) {
-        sparks(at, 70f, play.progress.value, color, 10, play.signal.id)
+        sparks(at, at2x(70f), play.progress.value, color, 10, play.signal.id)
     }
 }

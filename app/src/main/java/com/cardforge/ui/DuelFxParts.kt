@@ -48,6 +48,14 @@ import kotlin.math.sqrt
 // 描画のたびに呼ばれるものばかりなので、どれも物を作らない（数だけで計算する）。
 // ===========================================================================
 
+/**
+ * 画面の細かさ（密度）が 2 の画面で決めた長さ [px] を、いまの画面の細かさに合わせる。
+ *
+ * 線の太さ・角の丸み・粒の大きさを生の px で持つと、細かい画面（密度 3〜3.5 のスマホ）では、決めたときの
+ * 3分の2から半分ほどに細く・小さくなる（確かめに使っている描画の道具は密度 2）。描くときに、これで直す。
+ */
+internal fun DrawScope.at2x(px: Float): Float = px * density * 0.5f
+
 /** [t] の [a]〜[b] の区間を 0〜1 に引き伸ばす。 */
 internal fun seg(t: Float, a: Float, b: Float): Float = ((t - a) / (b - a)).coerceIn(0f, 1f)
 
@@ -106,7 +114,7 @@ internal fun DrawScope.sparks(center: Offset, reach: Float, t: Float, color: Col
         val angle = scatter(seed, i, 1) * 2f * PI.toFloat()
         val speed = 0.55f + scatter(seed, i, 2) * 0.6f
         val d = reach * speed * out
-        val r = (2.5f + scatter(seed, i, 3) * 3.5f) * (1f - t)
+        val r = at2x(2.5f + scatter(seed, i, 3) * 3.5f) * (1f - t)
         drawCircle(
             color,
             r,
@@ -124,7 +132,7 @@ internal fun DrawScope.rising(center: Offset, spread: Float, t: Float, color: Co
         if (local <= 0f || local >= 1f) continue
         val x = center.x + (scatter(seed, i, 5) - 0.5f) * spread * 2f
         val y = center.y + spread * 0.4f - spread * 1.4f * easeOut(local)
-        val r = (2f + scatter(seed, i, 6) * 3f) * (1f - local * 0.6f)
+        val r = at2x(2f + scatter(seed, i, 6) * 3f) * (1f - local * 0.6f)
         drawCircle(color, r, Offset(x, y), alpha = 1f - local)
     }
 }

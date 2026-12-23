@@ -234,12 +234,13 @@ internal fun BoardCard(
                         alpha = ringAlpha?.invoke() ?: 1f
                     }
                     .drawBehind {
+                        val out = at2x(3f)
                         drawRoundRect(
                             ring.color,
-                            topLeft = Offset(-3f, -3f),
-                            size = Size(size.width + 6f, size.height + 6f),
-                            cornerRadius = CornerRadius(10f, 10f),
-                            style = strokeOf(ring.width)
+                            topLeft = Offset(-out, -out),
+                            size = Size(size.width + out * 2f, size.height + out * 2f),
+                            cornerRadius = CornerRadius(at2x(10f)),
+                            style = strokeOf(at2x(ring.width))
                         )
                     }
             )
@@ -522,6 +523,7 @@ private fun DrawScope.drawMarkGlyph(glyph: MarkGlyph, tint: Color) {
 /**
  * 枠の強調。攻撃できる相手、使えるカード、選んでいるカード。
  * 使えるカードは数が多くなりがちなので、細く控えめに光らせる。
+ * [width] は線の太さ（密度 2 の画面での px。描くときに [at2x] で画面の細かさに合わせる）。
  */
 enum class SlotMark(val color: Color, val pulse: Boolean, val width: Float, val low: Float) {
     TARGET(Danger, true, 5f, 0.35f),
@@ -684,7 +686,7 @@ private fun EmptySlotFrame(kind: SlotKind) {
             Color.White,
             topLeft = topLeft,
             size = Size(cardW, cardH),
-            cornerRadius = CornerRadius(10f, 10f),
+            cornerRadius = CornerRadius(at2x(10f)),
             alpha = 0.03f
         )
         // 序盤は空き枠ばかりが目に入るので、線と紋章は控えめにする。
@@ -692,8 +694,8 @@ private fun EmptySlotFrame(kind: SlotKind) {
             frame,
             topLeft = topLeft,
             size = Size(cardW, cardH),
-            cornerRadius = CornerRadius(10f, 10f),
-            style = strokeOf(1.5f),
+            cornerRadius = CornerRadius(at2x(10f)),
+            style = strokeOf(at2x(1.5f)),
             alpha = 0.2f
         )
         drawEmblem(
@@ -757,8 +759,8 @@ private val MatLine = Brush.horizontalGradient(listOf(Color.Transparent, Gold.co
 fun DrawScope.drawDuelMat() {
     drawRect(MatBrush)
     val mid = size.height / 2
-    drawRect(MatLine, topLeft = Offset(0f, mid - 1f), size = Size(size.width, 2f))
+    drawRect(MatLine, topLeft = Offset(0f, mid - at2x(1f)), size = Size(size.width, at2x(2f)))
     // うっすらした円の紋様。
-    drawCircle(Accent, size.minDimension * 0.42f, Offset(size.width / 2, mid), style = strokeOf(2f), alpha = 0.07f)
-    drawCircle(Accent, size.minDimension * 0.3f, Offset(size.width / 2, mid), style = strokeOf(1.5f), alpha = 0.045f)
+    drawCircle(Accent, size.minDimension * 0.42f, Offset(size.width / 2, mid), style = strokeOf(at2x(2f)), alpha = 0.07f)
+    drawCircle(Accent, size.minDimension * 0.3f, Offset(size.width / 2, mid), style = strokeOf(at2x(1.5f)), alpha = 0.045f)
 }
