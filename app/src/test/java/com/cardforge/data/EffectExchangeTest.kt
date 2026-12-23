@@ -600,6 +600,24 @@ class EffectExchangeTest {
     }
 
     @Test
+    fun `choosing every card and deck in the export dialog carries the saved effects`() {
+        val other = CardDef(id = "c-other", name = "ほか", kind = CardKind.SPELL)
+        val repo = repoWith(source.copy(cards = listOf(sheep, other), decks = listOf(Deck("d", "D", listOf("c-other")))))
+        val lib = repo.library
+        // カード一覧の「書き出す内容を選ぶ」で全部を選んだとき（buildExport を全部のカードとデッキで呼ぶ）。
+        assertEquals(presets, repo.effectsInExport(lib.cards, lib.decks))
+        val all = Json.parseToJsonElement(repo.buildExport(lib.cards, lib.decks)).jsonObject
+        assertEquals(3, (all["effectPresets"] as JsonArray).size)
+        // 一部だけなら入れない（前と同じファイル）。
+        assertEquals(emptyList<EffectPreset>(), repo.effectsInExport(listOf(other), lib.decks))
+        assertFalse(Json.parseToJsonElement(repo.buildExport(listOf(other), lib.decks)).jsonObject.containsKey("effectPresets"))
+        assertFalse(Json.parseToJsonElement(repo.exportDeck(lib.decks.single())).jsonObject.containsKey("effectPresets"))
+        // 入れるものを決めて渡すこともできる。
+        val chosen = Json.parseToJsonElement(repo.buildExport(listOf(other), emptyList(), effects = listOf(presets[1]))).jsonObject
+        assertEquals(1, (chosen["effectPresets"] as JsonArray).size)
+    }
+
+    @Test
     fun `an older app reads a new whole-library export and only drops the saved effects`() {
         val text = repoWith(source).exportAll()
         // 前の版の読み方（知らない欄を読み飛ばす CardExchange）。版は気にしない。

@@ -640,9 +640,51 @@ class LibraryRepository internal constructor(
     /**
      * [cards] と [decks] を、参照しているマスターデータ・トークン・イラストごと
      * 1つの JSON にまとめる（中身は [exportContents]）。
+     *
+     * 保存した効果は [effects] を入れる。null（既定）なら、ライブラリの全部のカードと全部のデッキを選んだとき
+     * （機種変更などで丸ごと移すとき）だけ、全部の保存した効果を入れる（[effectsInExport]）。以前は入らず、
+     * 全部を書き出して別の端末へ移すと、保存した効果が無くなっていた。
+     *
+     * 保存した効果を入れるときだけ "effectPresets" の欄を足し、版（formatVersion）を 2 にする。属性などは、カードが
+     * 使うものに保存した効果が使うものを加える。入れないときは、前と同じファイル（版 1、欄も同じ）。
+     * 前の版のアプリで版 2 のファイルを取り込むと、カード・デッキはそのまま入り、保存した効果だけが読み飛ばされる
+     * （どの版も知らない欄を読み飛ばす。b6 以降の版は「新しい版のアプリで書き出したファイルです」とも言う）。
      */
-    fun buildExport(cards: List<CardDef>, decks: List<Deck>): String =
-        json.encodeToString(CardExchange.serializer(), exchangeOf(exportContents(cards, decks)))
+    fun buildExport(cards: List<CardDef>, decks: List<Deck>, effects: List<EffectPreset>? = null): String {
+        val lib = library
+        val contents = exportContents(lib, cards, decks)
+        val presets = effects ?: effectsInExport(cards, decks)
+        if (presets.isEmpty()) return json.encodeToString(CardExchange.serializer(), exchangeOf(contents))
+        val used = contents.master.let { m -> (m.attributes + m.races + m.categories + m.counters).mapTo(HashSet()) { it.id } }
+        val wanted = presets.flatMapTo(used) { preset ->
+            CardReferences.of(CardDef(id = "", name = "", kind = CardKind.SPELL, effect = preset.effect)).masterIds
+        }
+        val master = lib.master.let { m ->
+            MasterData(
+                attributes = m.attributes.filter { it.id in wanted },
+                races = m.races.filter { it.id in wanted },
+                categories = m.categories.filter { it.id in wanted },
+                counters = m.counters.filter { it.id in wanted }
+            )
+        }
+        val tree = json.encodeToJsonElement(CardExchange.serializer(), exchangeOf(contents, master)).jsonObject.toMutableMap()
+        tree["formatVersion"] = JsonPrimitive(CURRENT_EXCHANGE_VERSION)
+        tree["effectPresets"] = presetsToJson(json, presets)
+        return json.encodeToString(JsonObject.serializer(), JsonObject(tree))
+    }
+
+    /**
+     * [buildExport] が、選んだ [cards] と [decks] と一緒に書き出す保存した効果。全部のカードと全部のデッキを選んだときは
+     * 全部の保存した効果、それ以外は無し。書き出しの画面で「保存した効果n個も入ります」と見せるのに使える。
+     * 例: `val effects = repository.effectsInExport(chosenCards, chosenDecks)`
+     */
+    fun effectsInExport(cards: List<CardDef>, decks: List<Deck>): List<EffectPreset> {
+        val lib = library
+        val cardIds = cards.mapTo(HashSet()) { it.id }
+        val deckIds = decks.mapTo(HashSet()) { it.id }
+        val everything = lib.cards.all { it.id in cardIds } && lib.decks.all { it.id in deckIds }
+        return if (everything) lib.effectPresets else emptyList()
+    }
 
     private fun exchangeOf(contents: ExportContents, master: MasterData = contents.master): CardExchange = CardExchange(
         master = master,
@@ -656,34 +698,13 @@ class LibraryRepository internal constructor(
         }.toMap()
     )
 
-    /**
-     * ライブラリを丸ごと書き出す（機種変更などで、別の端末へ移すため）。カード・デッキ・属性など・イラストに加え、
-     * 保存した効果も入れる（以前は入らず、全部の書き出しで移すと保存した効果が無くなっていた）。
-     *
-     * 保存した効果があるときだけ、"effectPresets" の欄を足し、版（formatVersion）を 2 にする。属性などは、カードが使うものに
-     * 保存した効果が使うものを加える。保存した効果が無ければ、前と同じファイル（版 1）。
-     * 前の版のアプリでこのファイルを取り込むと、カード・デッキはそのまま入り、保存した効果だけが読み飛ばされる（CURRENT_EXCHANGE_VERSION）。
-     */
-    fun exportAll(): String {
-        val lib = library
-        if (lib.effectPresets.isEmpty()) return buildExport(lib.cards, lib.decks)
-        val contents = exportContents(lib, lib.cards, lib.decks)
-        val used = contents.master.let { m -> (m.attributes + m.races + m.categories + m.counters).mapTo(HashSet()) { it.id } }
-        val wanted = lib.effectPresets.flatMapTo(used) { preset ->
-            CardReferences.of(CardDef(id = "", name = "", kind = CardKind.SPELL, effect = preset.effect)).masterIds
-        }
-        val master = lib.master.let { m ->
-            MasterData(
-                attributes = m.attributes.filter { it.id in wanted },
-                races = m.races.filter { it.id in wanted },
-                categories = m.categories.filter { it.id in wanted },
-                counters = m.counters.filter { it.id in wanted }
-            )
-        }
-        val tree = json.encodeToJsonElement(CardExchange.serializer(), exchangeOf(contents, master)).jsonObject.toMutableMap()
-        tree["formatVersion"] = JsonPrimitive(CURRENT_EXCHANGE_VERSION)
-        tree["effectPresets"] = presetsToJson(json, lib.effectPresets)
-        return json.encodeToString(JsonObject.serializer(), JsonObject(tree))
+    /** ライブラリを丸ごと書き出す（機種変更などで、別の端末へ移すため）。保存した効果も入る（[buildExport]）。 */
+    fun exportAll(): String = buildExport(library.cards, library.decks)
+
+    /** デッキと、そのデッキが使っているカードだけを書き出す（保存した効果は入れない）。 */
+    fun exportDeck(deck: Deck): String {
+        val used = deck.cardIds.toSet()
+        return buildExport(library.cards.filter { it.id in used }, listOf(deck), effects = emptyList())
     }
 
     // -- 保存した効果の書き出しと取り込み（EffectExchange.kt）-------------------
@@ -728,12 +749,6 @@ class LibraryRepository internal constructor(
             persist()
         }
         return merged.result
-    }
-
-    /** デッキと、そのデッキが使っているカードだけを書き出す。 */
-    fun exportDeck(deck: Deck): String {
-        val used = deck.cardIds.toSet()
-        return buildExport(library.cards.filter { it.id in used }, listOf(deck))
     }
 
     /**
