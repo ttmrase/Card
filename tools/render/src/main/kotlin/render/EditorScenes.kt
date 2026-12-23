@@ -975,7 +975,10 @@ object EditorScenes {
                 pressNow("効果")
                 shot("0-effect-tab-empty")
                 press("効果を作る")
+                // 作ると、読みかたの案内が上に出る。できた効果①の箱まで送られて、画面に入っていること。
+                advance(900)
                 shot("1-effect-1-created")
+                check("the new effect box is in view right after it is created", inView("効果 ①"))
 
                 // ---- 【条件】このカードが召喚・特殊召喚された場合 ----
                 press("条件を追加")
@@ -1031,7 +1034,7 @@ object EditorScenes {
                 check("saved with exactly the effect that was composed", saves == 1 && stored?.effect == wanted)
                 check("the saved card has no problem and no note", stored != null && checkBeforeSave(stored, repo.library).issues.isEmpty())
             }
-            if (done != 5) failures += "$name: 確かめた数が $done / 5（途中で止まった）"
+            if (done != 6) failures += "$name: 確かめた数が $done / 6（途中で止まった）"
         }
         if (failures.isNotEmpty()) throw AssertionError("editor-compose FAILED (${failures.size}):\n" + failures.joinToString("\n"))
     }
@@ -1525,7 +1528,7 @@ object EditorScenes {
         var total = 0
         for (size in threeSizes) {
             val name = "effects-places-${size.tag}"
-            val c = Checks(name, failures, out, expected = 9)
+            val c = Checks(name, failures, out, expected = 11)
             val clip = FakeClipboard()
 
             // ---- アプリの土台から ----
@@ -1552,6 +1555,27 @@ object EditorScenes {
                 tapDesc("取り込み・書き出し"); advance(400)
                 tapNow("保存した効果の取り込み・書き出し"); advance(900)
                 c.check("the menu entry opens the same screen", exists("書き出す") && exists("闇竜破壊"))
+            }
+
+            // ---- 全部を書き出したファイルを、カード一覧から取り込む：保存した効果も来ると、下見が言う ----
+            val full = repo.exportAll()
+            val moved = emptyRepository()
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.nextOpen = full.toByteArray()
+            sceneAt(name, size.w, size.h, size.fontScale, content = { com.cardforge.ui.CardListScreen(moved, {}, {}, {}) }) {
+                advance(300)
+                tap("ファイルから取り込む"); advance(900)
+                var listed = false
+                repeat(40) {
+                    if (!listed) {
+                        listed = exists("保存した効果（3）")
+                        if (!listed) { swipe(wDp / 2f, hDp * 0.62f, wDp / 2f, hDp * 0.30f, ms = 300); advance(1100) }
+                    }
+                }
+                shot("3b-card-import-effects")
+                c.check("the card import preview lists the saved effects that come along", listed && dumpTexts().any { it.contains("「闇竜破壊」") })
+                tapLast("取り込む"); advance(1500)
+                c.check("they arrive with the cards", moved.library.effectPresets.size == 3 && moved.library.cards.size == 20)
             }
 
             // ---- 編集画面から ----

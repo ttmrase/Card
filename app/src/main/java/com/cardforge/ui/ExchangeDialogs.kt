@@ -227,6 +227,9 @@ fun ImportPreviewSheet(
         plan.master.filter { it.existing == null || it.existing.name != it.incoming.name }.map { it.text }
     }
 
+    // ファイルに入っている保存した効果のうち、取り込むと足されるもの（手元と同じものは除く）。
+    val effectNames = remember(plan) { plan.effects.filter { it.status != ImportStatus.SAME }.map { it.incoming.name } }
+
     // 選んだ内容。新しいものは「取り込む」、上書きになるものは「上書き」から始める（これまでの取り込みと同じ動き）。
     val skippedNewCards = remember(plan) { mutableStateListOf<String>() }
     val skippedNewDecks = remember(plan) { mutableStateListOf<String>() }
@@ -355,6 +358,20 @@ fun ImportPreviewSheet(
                         leading = null,
                         onToggle = { if (taken) skippedNewDecks.add(id) else skippedNewDecks.remove(id) }
                     )
+                }
+            }
+
+            if (effectNames.isNotEmpty()) {
+                // 全部を書き出したファイルには、保存した効果も入っている。ここでは1つずつは選ばせず、決まった扱いを言う
+                // （1つずつ選ぶなら、「保存した効果」の画面の取り込みに、同じファイルを渡せる）。
+                item(key = "#effects") {
+                    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        ImportGroupTitle(
+                            "保存した効果", effectNames.size,
+                            "新しい効果は足します。同じ名前で中身の違う効果は、手元を残して別の名前で足します。手元と同じ効果は、何もしません。"
+                        )
+                        Text(sameNames(effectNames), style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                    }
                 }
             }
 

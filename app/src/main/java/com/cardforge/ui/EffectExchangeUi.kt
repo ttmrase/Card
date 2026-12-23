@@ -210,7 +210,7 @@ fun rememberEffectSharer(repository: LibraryRepository, snack: SnackbarHostState
 
 /**
  * 書き出す効果を選ぶシート。最初は全部が選ばれている（そのまま「ファイルに保存」で、全部の書き出し）。
- * ボタンを押すと、シートを閉じてから [sharer] に渡す。
+ * ボタンを押すと、シートを下げて [sharer] に渡す（知らせは後ろの画面の下に出るので、シートを開いたままにしない）。
  */
 @Composable
 fun EffectExportSheet(
@@ -234,11 +234,11 @@ fun EffectExportSheet(
             OutlineButton("やめる") { close() }
             PrimaryButton("ファイルに保存", Modifier.weight(1f), enabled = selected.isNotEmpty()) {
                 val ids = chosen()
-                onDismiss()
+                close()
                 sharer.saveToFile(ids)
             }
         }
-    ) { _ ->
+    ) { close ->
         LazyColumn(
             Modifier
                 .weight(1f, fill = false)
@@ -286,12 +286,12 @@ fun EffectExportSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 SecondaryButton("コピー", Modifier.weight(1f), enabled = selected.isNotEmpty(), icon = Icons.Rounded.ContentCopy) {
                     val ids = chosen()
-                    onDismiss()
+                    close()
                     sharer.copy(ids)
                 }
                 SecondaryButton("共有", Modifier.weight(1f), enabled = selected.isNotEmpty(), icon = Icons.Rounded.Share) {
                     val ids = chosen()
-                    onDismiss()
+                    close()
                     sharer.share(ids)
                 }
             }
@@ -316,16 +316,13 @@ private const val READ_IN_BACKGROUND_FROM = 100_000
  * 「取り込む」を押すと、ここで取り込み（1回の変更。[LibraryRepository.undo] で戻せる）、[onClose] のあと [onImported] を呼ぶ。
  * 結果の知らせは、呼ぶ側が自分の知らせの置き場に出す（`scope.announceEffectImport(repository, snack, feedback, result)`）。
  * このフローは閉じると画面から外れるので、知らせをここから出すと、出たとたんに消えてしまう。
- *
- * [startWith] を渡すと、その文を読むところから始まる（ほかの入口で受け取った文を回すとき）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EffectImportFlow(
     repository: LibraryRepository,
     onClose: () -> Unit,
-    onImported: (EffectImportResult) -> Unit,
-    startWith: String? = null
+    onImported: (EffectImportResult) -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -372,13 +369,6 @@ fun EffectImportFlow(
                     refusal = it.message ?: EffectImportMessages.UNEXPECTED
                 }
             )
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (startWith != null) {
-            accept(startWith, "受け取った文")
-            read(startWith)
         }
     }
 

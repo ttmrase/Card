@@ -377,7 +377,15 @@ fun CardEditScreen(
                             issues = issues,
                             state = effectState,
                             lines = lines,
-                            onEdit = { next, undo -> edit(next, undo) },
+                            onEdit = { next, undo ->
+                                val created = card.effect == null && next.effect != null
+                                edit(next, undo)
+                                // 効果を作ったら、できた効果①の箱まで送る。作ったとたんに読みかたの案内が上に出るので、
+                                // 小さな画面・大きな文字では、できた箱が画面の下に隠れて、何も起きなかったように見える。
+                                if (created && EFFECT_LEGEND_HINT !in repository.settings.seenHints) {
+                                    jumpTo(IssueTarget.Clause(0))
+                                }
+                            },
                             // 効果の文の読みかたの案内は、閉じるまで出す（閉じたことは設定に覚える）。
                             showLegend = EFFECT_LEGEND_HINT !in repository.settings.seenHints,
                             onCloseLegend = {
