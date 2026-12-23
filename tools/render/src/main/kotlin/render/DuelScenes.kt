@@ -3466,7 +3466,25 @@ object DuelScenes {
             }
             film(name, "6-life", 1344, step = 96, crop = crop)
             advance(900)
-            shot("7-after")
+            // 7) 消滅（場を離れたトークンなど。墓地にも手札にも行かず、その場で消える）。
+            val token = ui {
+                val card = CardInstance(
+                    newId(), CardDef(id = newId(), name = "羊トークン", kind = CardKind.MONSTER, level = 1, atk = 0, def = 0, isToken = true)
+                ).also {
+                    it.ownerIndex = 0
+                    it.summonedOnTurn = 1
+                }
+                me.monsterZones[4] = card
+                card
+            }
+            advance(500)
+            ui {
+                me.monsterZones[4] = null
+                s.signal(com.cardforge.game.BoardSignalKind.VANISHED, "「${token.card.name}」", card = token, playerIndex = 0)
+            }
+            film(name, "7-vanish", 576, crop = crop)
+            advance(600)
+            shot("8-after")
             println("$name ok: special=${special.card.name}")
         }
     }
