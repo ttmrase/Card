@@ -312,10 +312,10 @@ internal fun CardPanel(
         onClose = onClose,
         buttons = if (possible.isEmpty()) null else {
             {
-                // 低い画面では、ボタンの文字だけ、拡大を盤面と同じ 1.15 倍までにする。端末の文字を 1.3 倍にしていると、
-                // 半分の幅のボタンで「守備表示にす／る」と1文字だけ折り返し、ボタンが2行ぶんの高さになって、
-                // 上の読む所がさらに狭くなる。
-                CappedFontScale(if (compact) 1.15f else Float.MAX_VALUE) {
+                // ボタンの文字だけ、拡大を抑える（低い画面では盤面と同じ 1.15 倍まで、ほかは 1.3 倍まで）。
+                // 端末の文字を大きくしていると、半分の幅のボタンで「守備表示にす／る」と1文字だけ折り返し、
+                // ボタンが2行ぶんの高さになって、上の読む所がさらに狭くなる。
+                CappedFontScale(if (compact) 1.15f else 1.3f) {
                     val best = possible.first()
                     val rest = possible.drop(1)
                     if (rest.size == 1 && best.label.length <= SHORT_LABEL && rest[0].label.length <= SHORT_LABEL) {

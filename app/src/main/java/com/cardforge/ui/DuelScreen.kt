@@ -71,9 +71,11 @@ import com.cardforge.model.Phase
 import com.cardforge.model.ZoneType
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.*
+import androidx.compose.ui.MotionDurationScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 
 @Composable
 fun DuelScreen(
@@ -166,10 +168,15 @@ fun DuelTable(
     SideEffect { controller.markShown(revision) }
 
     val fx = remember(controller) { DuelFx(state) }
+    // 端末の「アニメーションを無効にする」が入っているか（演出を回し始めるときに分かる）。
+    var systemMotionOff by remember { mutableStateOf(false) }
     // 設定の「演出の速さ」。次に始まる演出から効く。AI が1手ごとに置く間も同じ割合で縮める。
+    // 端末がアニメーションを無効にしているときは、演出が最速で流れる（[DuelFx.pace]）ので、AI の間もそれに揃える
+    // （演出だけ速く、間は標準のまま、というちぐはぐを避ける）。
     SideEffect {
         fx.speed = settings.fxSpeed.factor
-        controller.aiPauseScale = settings.fxSpeed.factor
+        controller.aiPauseScale =
+            if (systemMotionOff) maxOf(settings.fxSpeed.factor, DuelFx.REDUCED_MOTION_SPEED) else settings.fxSpeed.factor
     }
     // 演出の処理は画面にいる間ずっと回り続けるので、いつも最新の窓口を使うようにする。
     val feedback by rememberUpdatedState(LocalFeedback.current)
@@ -179,6 +186,7 @@ fun DuelTable(
 
     // 盤面の出来事を演出にする。音と振動は、演出の始まりと山場（当たる瞬間）に合わせる。
     LaunchedEffect(fx) {
+        systemMotionOff = coroutineContext[MotionDurationScale]?.scaleFactor == 0f
         fx.run(
             onStart = { signal ->
                 feedback.signalStarted(signal, soundViewer)
@@ -450,7 +458,7 @@ fun DuelTable(
                                 .fillMaxSize()
                                 .drawBehind { drawDuelMat() }
                                 .graphicsLayer {
-                                    val shake = fx.boardShake()
+                                    val shake = fx.boardShake() * density * 0.5f
                                     translationX = shake
                                     translationY = shake * 0.4f
                                 }
