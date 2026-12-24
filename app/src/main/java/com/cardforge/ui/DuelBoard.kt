@@ -14,9 +14,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,9 +37,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,17 +54,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -75,6 +82,7 @@ import com.cardforge.model.DeckRules
 import com.cardforge.model.Phase
 import com.cardforge.model.ZoneType
 import com.cardforge.ui.theme.*
+import kotlinx.coroutines.flow.first
 
 // ===========================================================================
 // デュエルの盤面の部品：プレイヤーの欄・手札・中央の帯
@@ -99,7 +107,7 @@ enum class SlotKind { MONSTER, SPELL_TRAP }
 /**
  * プレイヤー1人の欄：名前・ライフ・デッキ／墓地／除外の枚数。
  *
- * - 名前は入りきらなければ「…」で切る（黙って途中で消えると、2人対戦でどちらの欄か分からなくなる）。
+ * - 名前は、1行に入らなければ小さい字で2行に分けて、最後まで出す（[PlayerName]）。
  * - 墓地と除外は押すと中身が開く（[onOpenZone]）。押せる範囲は 44dp 以上を取る。
  * - [summonsLeft] は通常召喚の残り回数。その人の番のときだけ渡す（null なら出さない）。
  * - [statusCount] は、その人にいま掛かっている効果（「〜できない」など）の数。1つ以上あれば印を出し、
@@ -124,7 +132,7 @@ fun PlayerPanel(
 ) {
     val index = player.index
     // 数え下げの長さも、設定の「演出の速さ」に合わせる（ダメージの数字が消えたあとまで数え続けないように）。
-    // 数えている間の値は、数字（[LifeNumber]）と残量の棒（描画の中）だけが読む。欄の全体を、毎コマ組み立て直さない。
+    // 数えている間の値は、数字（[LifeNumber]）と残量の棒が、描画の段階でだけ読む（数えている間、何も組み立て直さない）。
     val life = animateIntAsState(fx.shownLife(index), tween((700 / fx.pace).toInt()), label = "life")
     val shape = MaterialTheme.shapes.small
 
@@ -132,7 +140,8 @@ fun PlayerPanel(
         modifier
             .fillMaxWidth()
             .onGloballyPositioned { fx.anchor(Anchor.panel(index), it.windowRect()) }
-            .graphicsLayer { translationX = fx.panelShake(index) }
+            // 揺れの量は密度 2 の画面での px。画面の細かさに合わせる（細かい画面で、揺れが小さくならないように）。
+            .graphicsLayer { translationX = fx.panelShake(index) * density * 0.5f }
             .clip(shape)
             .background(if (isTurnPlayer) Surface2 else Surface1)
             .border(
@@ -190,16 +199,13 @@ fun PlayerPanel(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
+                    PlayerName(
                         player.name,
-                        style = DuelType.BoardTitle,
                         color = if (isTurnPlayer) GoldBright else OnSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
-                    LifeNumber(life)
+                    LifeNumber(life, fx.shownLife(index))
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -263,21 +269,142 @@ fun PlayerPanel(
     }
 }
 
+/** 名前を小さく出すときの字。盤面でいちばん小さい段を、名前らしく太くしたもの。 */
+private val NameSmall = DuelType.BoardLabel.copy(fontWeight = FontWeight.Bold)
+
+/**
+ * プレイヤーの名前。欄の中の、ライフの数字の左に置く。
+ *
+ * 1行に入ればふつうの大きさで出す。入らなければ字を小さくし、それでも入らなければ2行に分ける（[fitName]）。
+ * 幅 360dp の画面では、ライフと3つの札の左に残る名前の場所は4文字ぶんほどしか無い。名前は8文字まで付けられる
+ * ので、「…」で切ると「もう…」「なが…」になり、頭の文字が同じ2人では欄の見分けが付かなかった（レビュー RY-5）。
+ * ライフが5桁になって場所がさらに狭いときは3行まで使い、それでも入らないときだけ「…」で切る。
+ * 読み上げと画面の文字として見える名前は、分ける前のまま。
+ */
+@Composable
+private fun PlayerName(name: String, color: Color, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier) {
+        val width = constraints.maxWidth
+        val fit = remember(name, width, density) {
+            fitName(name, width) { text, small ->
+                measurer.measure(
+                    text, if (small) NameSmall else DuelType.BoardTitle, maxLines = 1, softWrap = false, density = density
+                ).size.width
+            }
+        }
+        Text(
+            fit.text,
+            style = if (fit.small) NameSmall else DuelType.BoardTitle,
+            color = color,
+            maxLines = fit.lines,
+            overflow = TextOverflow.Ellipsis,
+            // 外側に付けた値が残るので、画面の文字（読み上げ・検索）は、行を分ける前の名前になる。
+            modifier = Modifier.semantics { text = AnnotatedString(name) }
+        )
+    }
+}
+
+/** [fitName] が決めた、名前の出し方：出す文字（2行に分けたなら改行入り）、小さい字か、行数の上限。 */
+internal data class NameFit(val text: String, val small: Boolean, val lines: Int)
+
+/**
+ * 名前 [name] を、幅 [maxWidth] の場所に収める出し方を決める。[widthOf] は、文字列を1行で置いたときの幅
+ * （2つ目の引数が真なら、小さい字で）。幅の単位は [maxWidth] と同じ。
+ *
+ * 1. ふつうの字で1行に入れば、そのまま。
+ * 2. 小さい字で1行に入れば、小さい字で1行。
+ * 3. 入らなければ、小さい字で2行に分ける。分ける所は、2行のうち長い方がいちばん短くなる所
+ *    （「ながいなまえの人」→「ながいな／まえの人」）。同じなら、1行目を長くする。
+ * 4. 2行でも入らなければ、分けずに3行まで使う（幅で折り返す。入らない分は、呼ぶ側が「…」で切る）。
+ */
+internal fun fitName(name: String, maxWidth: Int, widthOf: (String, Boolean) -> Int): NameFit {
+    if (widthOf(name, false) <= maxWidth) return NameFit(name, small = false, lines = 1)
+    if (widthOf(name, true) <= maxWidth) return NameFit(name, small = true, lines = 1)
+    // 分けられる所。文字の途中（サロゲートペアの間）では分けない。
+    val cuts = ArrayList<Int>()
+    var at = 0
+    while (at < name.length) {
+        at = name.offsetByCodePoints(at, 1)
+        if (at < name.length) cuts += at
+    }
+    var best = -1
+    var bestWidth = Int.MAX_VALUE
+    for (cut in cuts) {
+        val first = name.substring(0, cut).trimEnd()
+        val second = name.substring(cut).trimStart()
+        if (first.isEmpty() || second.isEmpty()) continue
+        val widest = maxOf(widthOf(first, true), widthOf(second, true))
+        // 同じ幅なら、あとの方（1行目が長くなる方）を取る。
+        if (widest <= bestWidth) {
+            bestWidth = widest
+            best = cut
+        }
+    }
+    if (best < 0) return NameFit(name, small = true, lines = 1)
+    if (bestWidth > maxWidth) return NameFit(name, small = true, lines = 3)
+    return NameFit(name.substring(0, best).trimEnd() + "\n" + name.substring(best).trimStart(), small = true, lines = 2)
+}
+
 /** ライフの残量の棒の塗り（多い・半分以下・4分の1以下）と、その右端の色。 */
 private val LifeColors = listOf(LpHigh, LpMid, LpLow)
 private val LifeBrushes = LifeColors.map { Brush.horizontalGradient(listOf(it.darken(0.2f), it.lighten(0.2f))) }
 private val LifeEnds = LifeColors.map { it.lighten(0.2f) }
 
-/** ライフの数字。数え上げ・数え下げの間は、この数字だけが組み立て直される。 */
+/**
+ * ライフの数字。数え上げ・数え下げの間の値（[life]）は、描画の段階でだけ読む。
+ *
+ * 文字として置く（Text）と、数字が変わるたびに、つまり数えている間は毎コマ、この数字を組み立て直すことになる
+ * （ダメージの演出のいちばん忙しい 0.7 秒）。0〜9 の字の形を始めに1度だけ測っておき、いまの値の桁を、その字で
+ * 右から並べて描く。描くときには物を作らない（桁は割り算で取り出す）。
+ *
+ * [target] は数え終わりの値。置き場の幅と、読み上げ・画面の文字として見える値は、こちらで決める
+ * （数えている途中の値を読み上げても意味が無い）。
+ */
 @Composable
-private fun LifeNumber(life: State<Int>) {
-    Text(
-        life.value.toString(),
-        style = DuelType.Lp,
-        color = OnSurface,
-        maxLines = 1,
-        softWrap = false
+private fun LifeNumber(life: State<Int>, target: Int) {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    val style = remember { DuelType.Lp.copy(color = OnSurface) }
+    val glyphs = remember(measurer, density) {
+        Array(10) { digit -> measurer.measure(digit.toString(), style, maxLines = 1, softWrap = false, density = density) }
+    }
+    val digitWidth = remember(glyphs) { glyphs.maxOf { it.size.width } }
+    val height = glyphs[0].size.height
+    // 数えている間は、前の値と数え終わりの値の、桁の多い方の幅にしておく（10000 → 9200 で、途中の5桁が欠けない）。
+    var settled by remember { mutableIntStateOf(target) }
+    LaunchedEffect(target) {
+        snapshotFlow { life.value == target }.first { it }
+        settled = target
+    }
+    val digits = maxOf(digitCount(settled), digitCount(target))
+    Box(
+        Modifier
+            .size(with(density) { (digitWidth * digits).toDp() }, with(density) { height.toDp() })
+            .semantics { text = AnnotatedString(target.toString()) }
+            .drawBehind {
+                var value = life.value.coerceAtLeast(0)
+                var x = size.width - digitWidth
+                do {
+                    val glyph = glyphs[value % 10]
+                    drawText(glyph, topLeft = Offset(x + (digitWidth - glyph.size.width) / 2f, 0f))
+                    value /= 10
+                    x -= digitWidth
+                } while (value > 0)
+            }
     )
+}
+
+/** 10進での桁の数（0 以下は 1 桁として数える）。 */
+private fun digitCount(value: Int): Int {
+    var n = 1
+    var v = value
+    while (v >= 10) {
+        v /= 10
+        n++
+    }
+    return n
 }
 
 /** 欄の中の小さな注記（「考え中…」「召喚 あと1」）。 */
@@ -338,6 +465,10 @@ private fun ZonePill(
 /**
  * 相手の手札。裏向きに重ねて並べ、公開されたカードだけ表にする。枚数は数字でも出す。
  * [concealAll] を立てると、公開中のカードも裏で描く（端末を渡している途中に使う）。
+ *
+ * [trailing] を渡すと、手札を行の左に寄せ、右側をその中身（直前の出来事の字幕）の場所にする。
+ * 字幕を手札の上に重ねると、手札から伏せる・手札に加える・手札から捨てる、といった、ちょうど字幕が出る出来事の
+ * 起きている場所が隠れてしまう。行を分け合えば、どちらも隠れない。
  */
 @Composable
 fun OpponentHand(
@@ -346,57 +477,89 @@ fun OpponentHand(
     fx: DuelFx,
     onInspect: (CardInstance) -> Unit,
     modifier: Modifier = Modifier,
-    concealAll: Boolean = false
+    concealAll: Boolean = false,
+    trailing: (@Composable BoxScope.() -> Unit)? = null
 ) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { fx.anchor(Anchor.hand(player.index), it.windowRect()) },
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
-            val shown = player.hand.take(12)
-            val cardW = 26.dp
-            val cardH = cardW / CARD_ASPECT
-            // 重ねる幅は、枚数が増えたら詰める（行からはみ出さないように）。
-            val step = if (shown.size <= 1) 0.dp else min(17.dp, (maxWidth - cardW) / (shown.size - 1))
-            // 重ねたあとの幅を自分の幅にする。こうしないと、行の中央に来ない（枚数が多いほど左へ寄っていた）。
-            Box(Modifier.size(width = cardW + step * (shown.size - 1).coerceAtLeast(0), height = cardH)) {
-                shown.forEachIndexed { i, card ->
-                    val revealed = !concealAll && card.isRevealed(turn)
-                    key(card.uid) {
-                        Box(
-                            Modifier
-                                .offset(x = step * i)
-                                .size(cardW, cardH)
-                                .onGloballyPositioned { fx.place(card, it.windowRect(), revealed, false) }
-                                .graphicsLayer {
-                                    rotationZ = (i - (shown.size - 1) / 2f) * 3f
-                                    // 引いた・加えたカードは、演出が着くまで隠す（自分の手札と同じ）。
-                                    alpha = if (fx.isHidden(card)) 0f else 1f
-                                }
-                                .then(
-                                    if (revealed) Modifier.clickable(onClickLabel = "詳細を表示") { onInspect(card) }
-                                    else Modifier
-                                )
-                        ) {
-                            if (revealed) CardFace(card.card, Modifier.fillMaxSize())
-                            else CardBack(Modifier.fillMaxSize())
-                        }
+    if (trailing == null) {
+        Row(
+            modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) { OpponentHandCards(player, turn, fx, onInspect, concealAll) }
+    } else {
+        Row(
+            modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) { OpponentHandCards(player, turn, fx, onInspect, concealAll) }
+            // 字幕の場所。手札（1）より広く取る（「破壊　「カードの名前」」が、たいてい切れずに入る幅。
+            // いちばん長い決まり文句「手札に加える　カード（デッキから）」が、幅 400dp で切れずに入る割合）。
+            Box(Modifier.weight(1.9f), contentAlignment = Alignment.CenterEnd, content = trailing)
+        }
+    }
+}
+
+/** 相手の手札の、重ねた裏面と枚数。 */
+@Composable
+private fun RowScope.OpponentHandCards(
+    player: PlayerState,
+    turn: Int,
+    fx: DuelFx,
+    onInspect: (CardInstance) -> Unit,
+    concealAll: Boolean
+) {
+    BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+        val shown = player.hand.take(12)
+        val cardW = 26.dp
+        val cardH = cardW / CARD_ASPECT
+        // 重ねる幅は、枚数が増えたら詰める（行からはみ出さないように）。
+        val step = if (shown.size <= 1) 0.dp else min(17.dp, (maxWidth - cardW) / (shown.size - 1))
+        // 重ねたあとの幅を自分の幅にする。こうしないと、行の中央に来ない（枚数が多いほど左へ寄っていた）。
+        Box(
+            Modifier
+                .size(width = cardW + step * (shown.size - 1).coerceAtLeast(0), height = cardH)
+                // 演出の目印は、カードの並んでいる所（行の全体ではなく）。手札へ飛ぶカードが、行の真ん中の
+                // 何も無い所へ着かないようにする。
+                .onGloballyPositioned { fx.anchor(Anchor.hand(player.index), it.windowRect()) }
+        ) {
+            shown.forEachIndexed { i, card ->
+                val revealed = !concealAll && card.isRevealed(turn)
+                key(card.uid) {
+                    Box(
+                        Modifier
+                            .offset(x = step * i)
+                            .size(cardW, cardH)
+                            .onGloballyPositioned { fx.place(card, it.windowRect(), revealed, false) }
+                            .graphicsLayer {
+                                rotationZ = (i - (shown.size - 1) / 2f) * 3f
+                                // 引いた・加えたカードは、演出が着くまで隠す（自分の手札と同じ）。
+                                alpha = if (fx.isHidden(card)) 0f else 1f
+                            }
+                            .then(
+                                if (revealed) Modifier.clickable(onClickLabel = "詳細を表示") { onInspect(card) }
+                                else Modifier
+                            )
+                    ) {
+                        if (revealed) CardFace(card.card, Modifier.fillMaxSize())
+                        else CardBack(Modifier.fillMaxSize())
                     }
                 }
             }
         }
-        // 重なった裏面は数えにくいので、枚数を数字でも出す。
-        Text(
-            "手札 ${player.hand.size}",
-            style = DuelType.BoardLabel,
-            color = OnSurfaceVariant,
-            maxLines = 1,
-            softWrap = false
-        )
     }
+    // 重なった裏面は数えにくいので、枚数を数字でも出す。
+    Text(
+        "手札 ${player.hand.size}",
+        style = DuelType.BoardLabel,
+        color = OnSurfaceVariant,
+        maxLines = 1,
+        softWrap = false
+    )
 }
 
 /**
@@ -475,12 +638,13 @@ fun OwnHand(
                                 .matchParentSize()
                                 .graphicsLayer { alpha = if (lifted) 1f else pulse?.value ?: 1f }
                                 .drawBehind {
+                                    val out = at2x(3f)
                                     drawRoundRect(
                                         ring.color,
-                                        topLeft = Offset(-3f, -3f),
-                                        size = Size(size.width + 6f, size.height + 6f),
-                                        cornerRadius = CornerRadius(12f, 12f),
-                                        style = Stroke(width = ring.width)
+                                        topLeft = Offset(-out, -out),
+                                        size = Size(size.width + out * 2f, size.height + out * 2f),
+                                        cornerRadius = CornerRadius(at2x(12f)),
+                                        style = strokeOf(at2x(ring.width))
                                     )
                                 }
                         )

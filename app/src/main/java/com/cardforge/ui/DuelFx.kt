@@ -104,7 +104,9 @@ class FxPlay(
     val byRect: Rect? = null,
     /** 攻撃が当たったとき、当てられたカードを押し戻す向きと量（px）。 */
     val pushX: Float = 0f,
-    val pushY: Float = 0f
+    val pushY: Float = 0f,
+    /** 戦闘で当てられて、ひびの入った見た目のまま、この演出（破壊など）を迎えたか（[DuelFx.woundOf]）。 */
+    val wounded: Boolean = false
 ) {
     val progress = Animatable(0f)
 }
@@ -289,6 +291,13 @@ class DuelFx(private val state: GameState) {
     var stance: Stance? by mutableStateOf(null)
         private set
     private var stanceJob: Job? = null
+
+    /**
+     * 戦闘で破壊されると決まったカード。攻撃が当たった瞬間（STRIKE）から、そのカードが場を離れる演出が始まるまで。
+     * 盤面の枠・残像・構えが、ひびの入った見た目で描く（[woundOf]）。
+     */
+    private val doomed = mutableStateListOf<CardInstance>()
+    private var doomJob: Job? = null
 
     /**
      * 画面を見ている人（決定14）。この人が知ってはいけないカードは、演出でも裏だけを描く。
@@ -609,7 +618,7 @@ class DuelFx(private val state: GameState) {
                 it.playerIndex == playerIndex
         }?.lifeBefore ?: state.players[playerIndex].life
 
-    /** ダメージを受けた側の欄を揺らす量（px）。描画の段階で読む。 */
+    /** ダメージを受けた側の欄を揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。描画の段階で読む。 */
     fun panelShake(playerIndex: Int): Float {
         if (reducedMotion) return 0f
         for (i in playing.indices) {
@@ -623,7 +632,7 @@ class DuelFx(private val state: GameState) {
         return 0f
     }
 
-    /** 大きなダメージのときに盤面ごと揺らす量（px）。 */
+    /** 大きなダメージのときに盤面ごと揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。 */
     fun boardShake(): Float {
         if (reducedMotion) return 0f
         for (i in playing.indices) {
@@ -638,15 +647,35 @@ class DuelFx(private val state: GameState) {
     }
 
     /**
-     * 発動の帯 [play] を、あとから始まった発動の帯に場所を譲るために畳む割合（0〜1）。描画の段階で読む。
+     * 盤面を横切る帯 [play]（発動の帯・ターンの帯）を、あとから始まった発動の帯に場所を譲るために畳む割合（0〜1）。
+     * 描画の段階で読む。
      * 発動が続くと（魔法に罠で応答した、など）、2つの帯の文字が同じ場所で重なって読めなくなるので、
-     * 新しい帯が入ってくる最初の [BAND_FOLD_MS] で、前の帯を消す。
+     * 新しい帯が入ってくる最初の [BAND_FOLD_MS] で、前の帯を消す。ターンの帯も、去りきる前に発動の帯が来たら同じ。
      */
     fun bandFold(play: FxPlay): Float {
         var fold = 0f
         for (i in playing.indices) {
             val p = playing[i]
             if (p.signal.kind == BoardSignalKind.ACTIVATED && p.signal.id > play.signal.id) {
+                fold = max(fold, (p.progress.value * p.durationMs / BAND_FOLD_MS).coerceIn(0f, 1f))
+            }
+        }
+        return fold
+    }
+
+    /**
+     * 浮かんでいるライフの数字 [play] を、同じプレイヤーの次の数字に場所を譲るために薄くする割合（0〜1）。
+     * 描画の段階で読む。続けてダメージを受けると、数字は横にずらして出すが、幅の狭い画面では前の数字の端に
+     * 重なる。新しい数字が出たら、前の数字はすぐに薄くして、新しい方を読めるようにする。
+     */
+    fun numberFold(play: FxPlay): Float {
+        var fold = 0f
+        for (i in playing.indices) {
+            val p = playing[i]
+            val kind = p.signal.kind
+            if ((kind == BoardSignalKind.DAMAGE || kind == BoardSignalKind.RECOVER) &&
+                p.signal.playerIndex == play.signal.playerIndex && p.signal.id > play.signal.id
+            ) {
                 fold = max(fold, (p.progress.value * p.durationMs / BAND_FOLD_MS).coerceIn(0f, 1f))
             }
         }
@@ -669,6 +698,51 @@ class DuelFx(private val state: GameState) {
             }
         }
         return Offset.Zero
+    }
+
+    /**
+     * 攻撃が当たって破壊されると決まったカードの、「傷」の濃さ（0〜1）。描画の段階で読む。
+     *
+     * 戦闘の破壊は、ふつう当たった直後に始まる。けれど、戦闘ダメージで誘発した効果などが先に割り込むと、
+     * 破壊の演出は1秒以上あとになる。その間、当てられたカードが無傷のまま立っていると、当たったのか、
+     * 耐えたのかが分からない。当たった瞬間からひびを入れておき、「このカードは破壊される」と見せる。
+     * 結果はエンジンが当たった瞬間に決めたもの（[com.cardforge.game.BattleResult.destroyed]）で、両方のプレイヤーが見てよい。
+     */
+    fun woundOf(card: CardInstance): Float {
+        var found = false
+        for (i in doomed.indices) if (doomed[i] === card) found = true
+        if (!found) return 0f
+        // 当たった光が引くのに合わせて、ひびが広がる。
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (p.signal.kind == BoardSignalKind.STRIKE && (p.signal.target === card || p.signal.card === card)) {
+                return seg(p.progress.value, 0.02f, 0.24f)
+            }
+        }
+        return 1f
+    }
+
+    private fun isDoomed(card: CardInstance): Boolean {
+        for (i in doomed.indices) if (doomed[i] === card) return true
+        return false
+    }
+
+    /**
+     * 当たったカードに傷を付け、破壊の演出が来ないまま処理が終わったら（ダメージで決着した、割り込んだ効果で
+     * 破壊されなくなった）、傷を消す。
+     */
+    private fun CoroutineScope.doom(cards: List<CardInstance>) {
+        if (cards.isEmpty()) return
+        for (card in cards) if (!isDoomed(card)) doomed.add(card)
+        doomJob?.cancel()
+        doomJob = launch {
+            while (doomed.isNotEmpty()) {
+                snapshotFlow { doomed.isEmpty() || (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) }
+                    .first { it }
+                awaitGap(STANCE_GRACE_MS)
+                if (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) doomed.clear()
+            }
+        }
     }
 
     /**
@@ -724,7 +798,8 @@ class DuelFx(private val state: GameState) {
             s.reach.animateTo(1f, tween(lungeMs, easing = LinearEasing))
             while (true) {
                 snapshotFlow { state.signals.isEmpty() && playing.isEmpty() && !engineHolds() }.first { it }
-                awaitMillis(STANCE_GRACE_MS)
+                // この待ちも、設定の「演出の速さ」で縮める（プレイヤーが待つ時間は、どれも同じ割合で短くなる）。
+                awaitGap(STANCE_GRACE_MS)
                 if (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) break
             }
             endStance(s, StanceEnd.RELEASE, (RELEASE_MS / pace).roundToInt())
@@ -782,16 +857,26 @@ class DuelFx(private val state: GameState) {
                 playing.add(play)
                 when (next.kind) {
                     BoardSignalKind.ATTACK -> beginStance(play)
-                    BoardSignalKind.STRIKE -> strike(play)
+                    BoardSignalKind.STRIKE -> {
+                        strike(play)
+                        markDoomed(play)
+                    }
+
                     BoardSignalKind.NEGATED -> if (next.negated == NegatedAction.ATTACK) {
                         stance?.takeIf { it.card === next.card && it.mode == StanceEnd.NONE }?.let {
                             finishStance(it, StanceEnd.REPEL, play.durationMs)
                         }
                     }
-                    // 次のターンまで構えが残ることは無い。
-                    BoardSignalKind.TURN_START -> dropStance()
+                    // 次のターンまで構えが残ることは無い。傷も残さない。
+                    BoardSignalKind.TURN_START -> {
+                        dropStance()
+                        doomed.clear()
+                    }
+
                     else -> Unit
                 }
+                // 場を離れる演出が始まったら、傷の見た目はその演出が引き継ぐ。
+                if (next.kind.isLeaving) next.card?.let { gone -> doomed.removeAll { it === gone } }
             }
             onStart(next)
             launch {
@@ -849,6 +934,11 @@ class DuelFx(private val state: GameState) {
         if (following.kind == signal.kind && isStaggered(signal.kind) && following.card !== signal.card) {
             return STAGGER_GAP_MS
         }
+        // 無効にされたカードが、そのまま破壊される・墓地へ行くときは、「無効」の印を読める間を置いてから。
+        // すぐに砕くと、印が光と破片に埋もれて、なぜ砕けたのかが分からない。
+        if (signal.kind == BoardSignalKind.NEGATED && following.kind.isLeaving && following.card === signal.card) {
+            return max(base, NEGATED_READ_MS)
+        }
         return base
     }
 
@@ -888,6 +978,12 @@ class DuelFx(private val state: GameState) {
             else -> false
         }
         finishStance(s, if (bounced) StanceEnd.BOUNCE else StanceEnd.HIT, play.durationMs)
+    }
+
+    /** 当たった瞬間に、この戦闘で破壊されると決まったカードに傷を付ける。 */
+    private fun CoroutineScope.markDoomed(play: FxPlay) {
+        val destroyed = play.signal.battle?.destroyed ?: return
+        doom(destroyed)
     }
 
     private fun knows(card: CardInstance): Boolean =
@@ -1059,7 +1155,8 @@ class DuelFx(private val state: GameState) {
             lane = lane,
             byRect = signal.by?.let(::seenSpot)?.rect,
             pushX = pushX,
-            pushY = pushY
+            pushY = pushY,
+            wounded = card != null && kind.isLeaving && isDoomed(card)
         )
     }
 
@@ -1138,11 +1235,14 @@ class DuelFx(private val state: GameState) {
         /** 戦闘のダメージと破壊のあいだ。 */
         private const val CLUSTER_GAP_MS = 50f
 
+        /** 無効の印が出てから、そのカードが場を離れる演出を始めるまでの間。 */
+        private const val NEGATED_READ_MS = 460f
+
         /** 同じ出来事が別々のカードに続くときの、ずらす間。 */
         private const val STAGGER_GAP_MS = 90f
 
         /** 構えたまま、決着の合図も問い合わせも無いときに、構えを解くまで待つ長さ。 */
-        private const val STANCE_GRACE_MS = 160L
+        private const val STANCE_GRACE_MS = 160f
 
         /** 構えを解いて戻る長さ。 */
         private const val RELEASE_MS = 260f

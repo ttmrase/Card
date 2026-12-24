@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -43,7 +44,10 @@ import com.cardforge.game.GameEngine
 import com.cardforge.game.GameState
 import com.cardforge.game.StatusKind
 import com.cardforge.game.StatusLine
+import com.cardforge.game.hiddenLabel
+import com.cardforge.game.locationOf
 import com.cardforge.model.CardKind
+import com.cardforge.model.ZoneType
 import com.cardforge.ui.theme.*
 import kotlin.math.abs
 import kotlin.math.min
@@ -234,12 +238,13 @@ internal fun BoardCard(
                         alpha = ringAlpha?.invoke() ?: 1f
                     }
                     .drawBehind {
+                        val out = at2x(3f)
                         drawRoundRect(
                             ring.color,
-                            topLeft = Offset(-3f, -3f),
-                            size = Size(size.width + 6f, size.height + 6f),
-                            cornerRadius = CornerRadius(10f, 10f),
-                            style = strokeOf(ring.width)
+                            topLeft = Offset(-out, -out),
+                            size = Size(size.width + out * 2f, size.height + out * 2f),
+                            cornerRadius = CornerRadius(at2x(10f)),
+                            style = strokeOf(at2x(ring.width))
                         )
                     }
             )
@@ -522,6 +527,7 @@ private fun DrawScope.drawMarkGlyph(glyph: MarkGlyph, tint: Color) {
 /**
  * 枠の強調。攻撃できる相手、使えるカード、選んでいるカード。
  * 使えるカードは数が多くなりがちなので、細く控えめに光らせる。
+ * [width] は線の太さ（密度 2 の画面での px。描くときに [at2x] で画面の細かさに合わせる）。
  */
 enum class SlotMark(val color: Color, val pulse: Boolean, val width: Float, val low: Float) {
     TARGET(Danger, true, 5f, 0.35f),
@@ -529,6 +535,32 @@ enum class SlotMark(val color: Color, val pulse: Boolean, val width: Float, val 
     CHOSEN(Gold, false, 5f, 1f)
 }
 
+/**
+ * 場のカードが、どの枠にあるか（「モンスター 4列目」「魔法・罠 2列目」。画面の左から数える）。場に無ければ null。
+ * 枠は盤面を見れば分かることで、カードの中身は読まない。
+ */
+internal fun GameState.slotPlace(card: CardInstance): String? {
+    val loc = locationOf(card) ?: return null
+    return when (loc.zone) {
+        ZoneType.MONSTER_ZONE -> "モンスター ${loc.index + 1}列目"
+        ZoneType.SPELL_TRAP_ZONE -> "魔法・罠 ${loc.index + 1}列目"
+        else -> null
+    }
+}
+
+/**
+ * 裏面で描くカードの、読み上げ用の呼び名：「CPUの裏側のカード　モンスター 4列目」。
+ * だれの、どの枠のカードか、という、2人とも知っていることだけで作る（決定14。名前も種類も入れない）。
+ * 候補のカードの一覧（問い合わせの欄）が、見えない候補に出している言い方と同じ。
+ */
+internal fun GameState.hiddenSlotName(card: CardInstance): String =
+    listOfNotNull(hiddenLabel(card), slotPlace(card)).joinToString("　")
+
+/**
+ * 盤面の1枠。[hiddenName] は、カードを裏面で描いているときの読み上げ用の呼び名（[GameState.hiddenSlotName]）。
+ * 裏面の絵には文字が無いので、これを渡さないと、画面の読み上げでは「名前の無い、押せる何か」になる
+ * （レビュー RY-7。表のカードは、カードの絵が名前を読み上げる）。
+ */
 @Composable
 fun FieldSlot(
     inst: CardInstance?,
@@ -541,7 +573,8 @@ fun FieldSlot(
     mark: SlotMark? = null,
     onClick: (CardInstance) -> Unit = {},
     onLongClick: (CardInstance) -> Unit = onClick,
-    status: SlotStatus? = null
+    status: SlotStatus? = null,
+    hiddenName: ((CardInstance) -> String)? = null
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
         EmptySlotFrame(kind)
@@ -614,7 +647,19 @@ fun FieldSlot(
                         else -> 1f
                     }
                 }
-                .tapOrHold(onClick = { onClick(inst) }, onLongClick = { onLongClick(inst) })
+                // 攻撃が当たって破壊されると決まったカードは、砕ける演出が始まるまで、ひびの入った見た目にする。
+                .wounded(fx, inst) { shownRotated }
+                // 裏面で描いている間は、だれの・どの枠のカードかを読み上げる（呼び名は、読み上げるときに作る）。
+                .then(
+                    if (!shownFaceUp && hiddenName != null) Modifier.semantics { contentDescription = hiddenName(inst) }
+                    else Modifier
+                )
+                .tapOrHold(
+                    onClick = { onClick(inst) },
+                    onLongClick = { onLongClick(inst) },
+                    // 裏面のカードは、長押ししても中身は開かない（「詳細を表示」とは読み上げない）。
+                    onLongClickLabel = if (shownFaceUp) "詳細を表示" else null
+                )
         ) {
             BoardCard(
                 inst = inst,
@@ -682,7 +727,7 @@ private fun EmptySlotFrame(kind: SlotKind) {
             Color.White,
             topLeft = topLeft,
             size = Size(cardW, cardH),
-            cornerRadius = CornerRadius(10f, 10f),
+            cornerRadius = CornerRadius(at2x(10f)),
             alpha = 0.03f
         )
         // 序盤は空き枠ばかりが目に入るので、線と紋章は控えめにする。
@@ -690,8 +735,8 @@ private fun EmptySlotFrame(kind: SlotKind) {
             frame,
             topLeft = topLeft,
             size = Size(cardW, cardH),
-            cornerRadius = CornerRadius(10f, 10f),
-            style = strokeOf(1.5f),
+            cornerRadius = CornerRadius(at2x(10f)),
+            style = strokeOf(at2x(1.5f)),
             alpha = 0.2f
         )
         drawEmblem(
@@ -716,7 +761,9 @@ fun ZoneRow(
     onClick: (CardInstance) -> Unit,
     onLongClick: (CardInstance) -> Unit = onClick,
     /** そのカードにいま効いているものの印。[boardStatus] の結果から引いて渡す。 */
-    statusOf: (CardInstance) -> SlotStatus? = { null }
+    statusOf: (CardInstance) -> SlotStatus? = { null },
+    /** 裏面で描くカードの、読み上げ用の呼び名（[GameState.hiddenSlotName]）。 */
+    hiddenName: ((CardInstance) -> String)? = null
 ) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         zones.forEach { card ->
@@ -733,7 +780,8 @@ fun ZoneRow(
                 mark = card?.let(markOf),
                 onClick = onClick,
                 onLongClick = onLongClick,
-                status = card?.let(statusOf)
+                status = card?.let(statusOf),
+                hiddenName = hiddenName
             )
         }
     }
@@ -755,8 +803,8 @@ private val MatLine = Brush.horizontalGradient(listOf(Color.Transparent, Gold.co
 fun DrawScope.drawDuelMat() {
     drawRect(MatBrush)
     val mid = size.height / 2
-    drawRect(MatLine, topLeft = Offset(0f, mid - 1f), size = Size(size.width, 2f))
+    drawRect(MatLine, topLeft = Offset(0f, mid - at2x(1f)), size = Size(size.width, at2x(2f)))
     // うっすらした円の紋様。
-    drawCircle(Accent, size.minDimension * 0.42f, Offset(size.width / 2, mid), style = strokeOf(2f), alpha = 0.07f)
-    drawCircle(Accent, size.minDimension * 0.3f, Offset(size.width / 2, mid), style = strokeOf(1.5f), alpha = 0.045f)
+    drawCircle(Accent, size.minDimension * 0.42f, Offset(size.width / 2, mid), style = strokeOf(at2x(2f)), alpha = 0.07f)
+    drawCircle(Accent, size.minDimension * 0.3f, Offset(size.width / 2, mid), style = strokeOf(at2x(1.5f)), alpha = 0.045f)
 }

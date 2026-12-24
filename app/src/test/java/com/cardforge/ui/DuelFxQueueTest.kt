@@ -368,6 +368,92 @@ class DuelFxQueueTest {
         assertNull(b.fx.stance)
     }
 
+    // -- 当たったカードの傷・無効の印 ------------------------------------------
+
+    private fun lost(b: Battle) = com.cardforge.game.BattleResult(
+        outcome = com.cardforge.game.BattleOutcome.ATTACKER_WINS,
+        attacker = b.attacker, defender = b.target, attackerPlayer = 0, defenderPlayer = 1,
+        attack = 1000, defense = 500, destroyed = listOf(b.target), damage = 500, damagedPlayer = 1
+    )
+
+    @Test
+    fun `a monster doomed by a strike looks wounded until its destruction plays`() {
+        val b = declared()
+        b.fx.engineHolds = { true }
+        val trigger = card("trigger")
+        b.state.signal(BoardSignalKind.STRIKE, "x", card = b.attacker, playerIndex = 0, target = b.target, battle = lost(b))
+        b.state.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 500, lifeBefore = 8000)
+        // 戦闘ダメージで誘発した効果が、破壊より先に割り込む（回復）。その間も、当てられたカードは傷を負ったまま。
+        b.state.signal(BoardSignalKind.ACTIVATED, "「trigger」", card = trigger, playerIndex = 1)
+        b.state.signal(BoardSignalKind.RECOVER, "B", playerIndex = 1, amount = 1000, lifeBefore = 7500)
+        b.state.signal(BoardSignalKind.DESTROYED, "「target」", card = b.target, playerIndex = 1)
+        var unhurtAfterHit = 0
+        var woundedAfterShatter = false
+        var shards: FxPlay? = null
+        var fullAt = -1L
+        val run = play(b.state, b.fx, frames = 260) { r ->
+            val wound = b.fx.woundOf(b.target)
+            val struck = r.starts.any { it.first == BoardSignalKind.STRIKE }
+            val shattering = r.starts.any { it.first == BoardSignalKind.DESTROYED }
+            // 当たった最初の数コマは、ひびが伸びる前（光に隠れている）。
+            if (struck && !shattering && r.now - r.startOf(BoardSignalKind.STRIKE) > 160 && wound <= 0f) unhurtAfterHit++
+            if (shattering && wound > 0f) woundedAfterShatter = true
+            if (fullAt < 0 && wound >= 1f) fullAt = r.now
+            if (shards == null) shards = b.fx.playing.firstOrNull { it.signal.kind == BoardSignalKind.DESTROYED }
+            assertEquals("the attacker is not wounded", 0f, b.fx.woundOf(b.attacker), 0f)
+        }
+        val wait = run.startOf(BoardSignalKind.DESTROYED) - run.startOf(BoardSignalKind.STRIKE)
+        assertTrue("the destruction came $wait ms after the hit", wait > 900)
+        assertEquals("frames in which the hit monster looked unhurt", 0, unhurtAfterHit)
+        assertTrue("the cracks were complete ${fullAt - run.startOf(BoardSignalKind.STRIKE)} ms after the hit",
+            fullAt - run.startOf(BoardSignalKind.STRIKE) in 48..200)
+        assertFalse("the shards take over the wound", woundedAfterShatter)
+        assertTrue("the shards are cut from the wounded card", shards?.wounded == true)
+    }
+
+    @Test
+    fun `a wound goes away when the destruction never comes`() {
+        val b = declared()
+        b.fx.engineHolds = { false }
+        b.state.signal(BoardSignalKind.STRIKE, "x", card = b.attacker, playerIndex = 0, target = b.target, battle = lost(b))
+        var seen = false
+        play(b.state, b.fx, frames = 120) { if (b.fx.woundOf(b.target) > 0f) seen = true }
+        assertTrue("wounded at the hit", seen)
+        // ダメージで決着した、割り込んだ効果で破壊されなくなった、など：処理が終わったら無傷に戻す。
+        assertEquals(0f, b.fx.woundOf(b.target), 0f)
+
+        // 次のターンまで傷が残ることも無い。
+        val c = declared()
+        c.fx.engineHolds = { true }
+        c.state.signal(BoardSignalKind.STRIKE, "x", card = c.attacker, playerIndex = 0, target = c.target, battle = lost(c))
+        c.state.signal(BoardSignalKind.TURN_START, "B", playerIndex = 1, amount = 2)
+        play(c.state, c.fx, frames = 120)
+        assertEquals(0f, c.fx.woundOf(c.target), 0f)
+    }
+
+    @Test
+    fun `a card whose activation was negated shows the mark before it is destroyed`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val spell = card("spell", CardKind.SPELL)
+        val trap = card("trap", CardKind.TRAP)
+        fx.place(spell, rect(100f, 600f), faceUp = true, rotated = false)
+        s.signal(BoardSignalKind.NEGATED, "「spell」の発動", card = spell, playerIndex = 0, negated = NegatedAction.ACTIVATION, by = trap)
+        s.signal(BoardSignalKind.DESTROYED, "「spell」", card = spell, playerIndex = 0)
+        val run = play(s, fx)
+        val gap = run.startOf(BoardSignalKind.DESTROYED) - run.startOf(BoardSignalKind.NEGATED)
+        // 印（「発動 無効」）が出そろうのは、無効の演出の 3 割（約 190ms）。それを読める間を置いてから砕く。
+        assertTrue("destroyed $gap ms after the negation", gap in 440..560)
+
+        // 別のカードの出来事は、これまでどおりの間で続く。
+        val s2 = state()
+        s2.signal(BoardSignalKind.NEGATED, "「spell」の発動", card = spell, playerIndex = 0, negated = NegatedAction.ACTIVATION)
+        s2.signal(BoardSignalKind.DESTROYED, "「other」", card = card("other"), playerIndex = 1)
+        val other = play(s2)
+        val plain = other.startOf(BoardSignalKind.DESTROYED) - other.startOf(BoardSignalKind.NEGATED)
+        assertTrue("was $plain ms", plain in DuelFx.gapOf(BoardSignalKind.NEGATED)..DuelFx.gapOf(BoardSignalKind.NEGATED) + 64)
+    }
+
     // -- 区切り・早送り・印 ----------------------------------------------------
 
     @Test
@@ -382,6 +468,45 @@ class DuelFxQueueTest {
         assertFalse("the banner still covers the board", fx.settled)
         banner.progress.snapTo(DuelFx.BANNER_SETTLE_AT)
         assertTrue(fx.settled)
+    }
+
+    @Test
+    fun `the turn banner yields to an activation band that enters before it has left`() = runBlocking {
+        val s = state()
+        val fx = DuelFx(s)
+        s.signal(BoardSignalKind.TURN_START, "A", playerIndex = 0, amount = 1)
+        s.signal(BoardSignalKind.ACTIVATED, "「x」", card = card("x", CardKind.SPELL), playerIndex = 0)
+        val banner = FxPlay(s.signals.removeAt(0), 1000, null, null, null)
+        val band = FxPlay(s.signals.removeAt(0), 1000, null, null, null)
+        fx.playing += banner
+        assertEquals("alone, the banner is fully shown", 0f, fx.bandFold(banner), 0f)
+        fx.playing += band
+        // 帯が入って 50ms：ターンの帯は、もう半分近く引いている。130ms で消えきる。
+        band.progress.snapTo(0.05f)
+        assertTrue("was ${fx.bandFold(banner)}", fx.bandFold(banner) in 0.3f..0.5f)
+        band.progress.snapTo(0.2f)
+        assertEquals(1f, fx.bandFold(banner), 0f)
+        assertEquals("the newer band does not fold for the older one", 0f, fx.bandFold(band), 0f)
+    }
+
+    @Test
+    fun `a life number fades when the next number for the same player appears`() = runBlocking {
+        val s = state()
+        val fx = DuelFx(s)
+        s.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 800, lifeBefore = 8000)
+        s.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 1200, lifeBefore = 7200)
+        s.signal(BoardSignalKind.DAMAGE, "A", playerIndex = 0, amount = 500, lifeBefore = 8000)
+        val first = FxPlay(s.signals.removeAt(0), 900, null, null, null)
+        val second = FxPlay(s.signals.removeAt(0), 900, null, null, null)
+        val other = FxPlay(s.signals.removeAt(0), 900, null, null, null)
+        fx.playing += first
+        fx.playing += other
+        other.progress.snapTo(0.5f)
+        assertEquals("a number of the other player does not push it away", 0f, fx.numberFold(first), 0f)
+        fx.playing += second
+        second.progress.snapTo(0.2f)
+        assertEquals(1f, fx.numberFold(first), 0f)
+        assertEquals(0f, fx.numberFold(second), 0f)
     }
 
     @Test

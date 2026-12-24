@@ -71,9 +71,11 @@ import com.cardforge.model.Phase
 import com.cardforge.model.ZoneType
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.theme.*
+import androidx.compose.ui.MotionDurationScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 
 @Composable
 fun DuelScreen(
@@ -166,10 +168,15 @@ fun DuelTable(
     SideEffect { controller.markShown(revision) }
 
     val fx = remember(controller) { DuelFx(state) }
+    // 端末の「アニメーションを無効にする」が入っているか（演出を回し始めるときに分かる）。
+    var systemMotionOff by remember { mutableStateOf(false) }
     // 設定の「演出の速さ」。次に始まる演出から効く。AI が1手ごとに置く間も同じ割合で縮める。
+    // 端末がアニメーションを無効にしているときは、演出が最速で流れる（[DuelFx.pace]）ので、AI の間もそれに揃える
+    // （演出だけ速く、間は標準のまま、というちぐはぐを避ける）。
     SideEffect {
         fx.speed = settings.fxSpeed.factor
-        controller.aiPauseScale = settings.fxSpeed.factor
+        controller.aiPauseScale =
+            if (systemMotionOff) maxOf(settings.fxSpeed.factor, DuelFx.REDUCED_MOTION_SPEED) else settings.fxSpeed.factor
     }
     // 演出の処理は画面にいる間ずっと回り続けるので、いつも最新の窓口を使うようにする。
     val feedback by rememberUpdatedState(LocalFeedback.current)
@@ -179,6 +186,7 @@ fun DuelTable(
 
     // 盤面の出来事を演出にする。音と振動は、演出の始まりと山場（当たる瞬間）に合わせる。
     LaunchedEffect(fx) {
+        systemMotionOff = coroutineContext[MotionDurationScale]?.scaleFactor == 0f
         fx.run(
             onStart = { signal ->
                 feedback.signalStarted(signal, soundViewer)
@@ -263,6 +271,9 @@ fun DuelTable(
     var endTurnWarning by remember { mutableStateOf<String?>(null) }
     // 決着のあと、結果の画面をどけて盤面を見ているか。
     var peekBoard by remember { mutableStateOf(false) }
+    // 決着の画面の出かた（音・振動を出したか、出てくる動きの進み）。デュエルごとに1つ。盤面を見て戻るたびに
+    // 決着の画面は作り直されるので、ここで持っておかないと、戻るたびに決着の音が鳴る（レビュー RY-2）。
+    val resultEntrance = remember(controller) { ResultEntrance() }
     // 画面からの短いお知らせ（「裏側のカードは確認できません」など）。
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -272,6 +283,27 @@ fun DuelTable(
     val pending = controller.pendingPrompt
     val picks = remember(pending) { mutableStateListOf<CardInstance>() }
     var promptCollapsed by remember(pending) { mutableStateOf(false) }
+
+    // ---- エンジンからのお知らせの出し先 ----------------------------------------
+    // ふだんは盤面の上端に浮かせて、少しすると消える（[ToastStack]）。問い合わせの欄が出ている間は、欄の中
+    // （見出しのすぐ下）に移し、その問い合わせに答えるまで出しておく。欄は手札の上から盤面の上端まで伸びることが
+    // あり、浮かせたお知らせはその下敷きになる：コストを選び直させるとき、エンジンは「その組み合わせでは、残りの
+    // コストを払えない。選び直してください。」と知らせて同じ問い合わせを出し直すが、低い画面では、選んだものが
+    // 黙って消えたようにしか見えなかった（レビュー RY-1）。相手が見せたカードのお知らせと応答の問い合わせ、
+    // 受け渡しのあとにまとめて届くお知らせと問い合わせも、同じ組み合わせ。
+    val promptNotices = remember(pending) { mutableStateListOf<String>() }
+    val arriving: List<DuelToast> = if (prompt != null) controller.shownToasts else emptyList()
+    // 欄に移した分は、コントローラの並びからは抜く（欄と盤面の上端の両方に出さない。あとで蒸し返さない）。
+    // 組み立ての最中には書き換えず、組み立てが済んでから移す。移すまでの1コマも、欄には出しておく。
+    if (arriving.isNotEmpty()) {
+        SideEffect {
+            promptNotices.addAll(arriving.map { it.text })
+            controller.toasts.removeAll(arriving)
+        }
+    }
+    val noticesInPrompt: List<String> = if (arriving.isEmpty()) promptNotices else promptNotices + arriving.map { it.text }
+    // 盤面の上端に、もう出したことのあるお知らせ（番号）。端末を渡すときに片付ける。
+    val shownToastIds = remember(controller) { mutableSetOf<Long>() }
     // 問い合わせが出たら、開いていたカードの欄や攻撃の相手選びは片付ける（欄は1度に1つ）。
     LaunchedEffect(prompt) {
         if (prompt != null) {
@@ -292,6 +324,11 @@ fun DuelTable(
             zoneViewer = null
             endTurnWarning = null
             concedeAsk = null
+            // もう見せたお知らせも片付ける。消すための時計は盤面と一緒に止まるので、残しておくと、その人が次に
+            // 端末を受け取ったとき（1ターン後や2ターン後）に、済んだ操作の話がもう一度出る（レビュー RY-3）。
+            // まだ出していないお知らせ（相手あてで、相手が受け取るのを待っているもの）は残す。
+            controller.toasts.removeAll { it.id in shownToastIds }
+            shownToastIds.clear()
         }
     }
 
@@ -354,10 +391,10 @@ fun DuelTable(
             }
         }
     }
-    // 長押しは、いつでもカードを大きく見る。指を離す前に開くので、振動で「開いた」と伝える。
+    // 長押しは、いつでもカードを大きく見る。「開いた」の振動は、長押しを受ける共通の部品（tapOrHold）が返す
+    // （ここでも返すと、1回の長押しで2度求めることになる）。
     val onCardHold: (CardInstance) -> Unit = { card ->
         if (controller.mayInspect(card, bottomIndex)) {
-            feedback.haptic(Haptic.HEAVY)
             detail = card
         } else {
             notice = hiddenNotice(card, state.locationOf(card)?.zone)
@@ -450,7 +487,7 @@ fun DuelTable(
                                 .fillMaxSize()
                                 .drawBehind { drawDuelMat() }
                                 .graphicsLayer {
-                                    val shake = fx.boardShake()
+                                    val shake = fx.boardShake() * density * 0.5f
                                     translationX = shake
                                     translationY = shake * 0.4f
                                 }
@@ -484,6 +521,8 @@ fun DuelTable(
                                 boardStatus(engine, state, viewerIndex)
                             }
                             val statusOf: (CardInstance) -> SlotStatus? = { slotStatus[it.uid] }
+                            // 裏面で描くカードの、読み上げ用の呼び名（だれの、どの枠のカードか）。
+                            val hiddenName: (CardInstance) -> String = { state.hiddenSlotName(it) }
                             PlayerPanel(
                                 player = top,
                                 isTurnPlayer = state.turnPlayerIndex == top.index,
@@ -499,7 +538,16 @@ fun DuelTable(
                                 turn = state.turn,
                                 fx = fx,
                                 onInspect = onCardTap,
-                                modifier = Modifier.height(38.dp)
+                                modifier = Modifier.height(38.dp),
+                                // 直前の出来事の字幕は、相手の手札の行の右側に出す（手札には重ねない）。
+                                trailing = {
+                                    // 上の欄のライフが動いている間は、浮かぶ数字と重なるので字幕を隠す。
+                                    val lifeMoving = fx.playing.any {
+                                        (it.signal.kind == BoardSignalKind.DAMAGE || it.signal.kind == BoardSignalKind.RECOVER) &&
+                                            it.signal.playerIndex == top.index
+                                    }
+                                    SignalCaption(caption, hidden = lifeMoving) { caption = null }
+                                }
                             )
                             ZoneRow(
                                 zones = top.spellTrapZones,
@@ -510,7 +558,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
                             ZoneRow(
                                 zones = top.monsterZones,
@@ -522,7 +571,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
 
                             PhaseStrip(
@@ -553,7 +603,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
                             ZoneRow(
                                 zones = bottom.spellTrapZones,
@@ -564,7 +615,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
                             PlayerPanel(
                                 player = bottom,
@@ -593,7 +645,8 @@ fun DuelTable(
                             )
                         }
 
-                        // 字幕とお知らせ。演出の層より先に置く（ダメージの数字が字幕の下敷きにならないように）。
+                        // お知らせ。演出の層より先に置く（ダメージの数字がお知らせの下敷きにならないように）。
+                        // 直前の出来事の字幕は、盤面の中（相手の手札の行の右側）に置いてある。
                         Column(
                             Modifier
                                 .align(Alignment.TopCenter)
@@ -601,13 +654,14 @@ fun DuelTable(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            ToastStack(controller, notice) { notice = null }
-                            // 上の欄のライフが動いている間は、数字と重なるので字幕を隠す。
-                            val lifeMoving = fx.playing.any {
-                                (it.signal.kind == BoardSignalKind.DAMAGE || it.signal.kind == BoardSignalKind.RECOVER) &&
-                                    it.signal.playerIndex == top.index
-                            }
-                            SignalCaption(caption, hidden = lifeMoving) { caption = null }
+                            ToastStack(
+                                controller = controller,
+                                notice = notice,
+                                // 問い合わせの欄が出ている間は、エンジンのお知らせは欄の中に出す（上の説明）。
+                                engineToasts = prompt == null,
+                                onShown = { shownToastIds += it.id },
+                                onNoticeDone = { notice = null }
+                            )
                         }
 
                         DuelFxLayer(
@@ -639,6 +693,7 @@ fun DuelTable(
                                         collapsed = promptCollapsed,
                                         onToggleCollapsed = { promptCollapsed = !promptCollapsed },
                                         maxHeight = aboveHand,
+                                        notices = noticesInPrompt,
                                         // 欄が呼ぶのは、答える人が見てよいカードだけ。
                                         onPreview = { detail = it }
                                     )
@@ -672,7 +727,15 @@ fun DuelTable(
                                         bottomIndex = bottomIndex,
                                         canOperate = interactive,
                                         // 相手の場が見えたままになる高さまで。入りきらない分は欄の中で送る。
-                                        maxHeight = aboveHand * (if (aboveHand < 520.dp) 0.66f else 0.55f),
+                                        // 低い画面で文字を大きくしていると、カードの絵と攻守だけで欄が埋まり、できない理由・
+                                        // 攻守の内訳・効果の文を読む所が3行ほどしか残らない。そのときは、相手の欄と手札の行
+                                        // （字幕の出る所）だけを残して上まで使う。欄は中身の分しか伸びないので、短いカードでは
+                                        // 低いまま。
+                                        maxHeight = when {
+                                            aboveHand >= 520.dp -> aboveHand * 0.55f
+                                            fullDensity.fontScale > 1.15f -> aboveHand - 100.dp
+                                            else -> aboveHand * 0.66f
+                                        },
                                         onClose = { selected = null },
                                         onShowFull = { detail = picked },
                                         onStartAttack = {
@@ -700,7 +763,8 @@ fun DuelTable(
                     onRematch = onRematch,
                     onExit = onExit,
                     onPeek = { peekBoard = true },
-                    onShowLog = { showLog = true }
+                    onShowLog = { showLog = true },
+                    entrance = resultEntrance
                 )
             }
         }
@@ -942,9 +1006,18 @@ private fun SignalCaption(signal: BoardSignal?, hidden: Boolean, onDone: () -> U
 /**
  * お知らせ。エンジンからのもの（順に出して、少しすると消える。押しても消せる）と、画面からの短いもの（[notice]）。
  * 2人で1台を使うときは、宛先のあるお知らせは、その人が端末を持っている間だけ出す（[DuelController.shownToasts]）。
+ *
+ * [engineToasts] が偽の間は、エンジンからのお知らせをここには出さない（問い合わせの欄の中に出している間）。
+ * [onShown] は、エンジンからのお知らせを画面に出したときに呼ぶ（端末を渡すときに、見せ終えた分を片付けるため）。
  */
 @Composable
-private fun ToastStack(controller: DuelController, notice: String?, onNoticeDone: () -> Unit) {
+private fun ToastStack(
+    controller: DuelController,
+    notice: String?,
+    engineToasts: Boolean,
+    onShown: (DuelToast) -> Unit,
+    onNoticeDone: () -> Unit
+) {
     if (notice != null) {
         LaunchedEffect(notice) {
             delay(1800)
@@ -952,8 +1025,9 @@ private fun ToastStack(controller: DuelController, notice: String?, onNoticeDone
         }
         ToastText(notice, onClick = onNoticeDone)
     }
-    val toast = controller.shownToasts.firstOrNull() ?: return
+    val toast = (if (engineToasts) controller.shownToasts.firstOrNull() else null) ?: return
     LaunchedEffect(toast.id) {
+        onShown(toast)
         delay(2800)
         controller.toasts.remove(toast)
     }
