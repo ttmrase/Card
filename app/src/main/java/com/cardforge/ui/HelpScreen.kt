@@ -45,13 +45,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -147,8 +150,9 @@ fun HelpScreen(topic: HelpTopic, onBack: () -> Unit) {
                 scroll = chipScrolls[tab.ordinal],
                 onJump = { index ->
                     val scroll = scrolls[tab.ordinal]
-                    val y = tops[tab.ordinal][index] ?: 0
-                    scope.launch { scroll.animateScrollTo((y - gap).coerceAtLeast(0)) }
+                    tops[tab.ordinal][index]?.let { y ->
+                        scope.launch { scroll.animateScrollTo((y - gap).coerceAtLeast(0)) }
+                    }
                 }
             )
             AnimatedContent(
@@ -317,6 +321,16 @@ private fun HelpPage(
     onPlaced: (index: Int, y: Int) -> Unit,
     go: (HelpTopic) -> Unit
 ) {
+    // 章の全部を1コマで組むと、開いた瞬間に画面が止まる（絵と文が多い）。上から読み始めるときは、初めの項目だけを先に組み、
+    // 残りは1コマに1つずつ下へ足す（章は少し遅れて浮かび上がるので、足されるところは見えない）。
+    // 途中から読むときは、読んでいた位置まで中身が要るので、初めから全部を組む。
+    var ready by remember { mutableIntStateOf(if (scroll.value == 0) HelpFirstBlocks else blocks.size) }
+    LaunchedEffect(blocks) {
+        while (ready < blocks.size) {
+            withFrameNanos { }
+            ready++
+        }
+    }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
@@ -328,7 +342,7 @@ private fun HelpPage(
                 .padding(top = 4.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            blocks.forEachIndexed { index, block ->
+            blocks.take(ready).forEachIndexed { index, block ->
                 SectionCard(
                     title = block.title,
                     modifier = Modifier.onGloballyPositioned {
@@ -341,6 +355,9 @@ private fun HelpPage(
         }
     }
 }
+
+/** 章を開いた最初のコマで組む項目の数（[HelpPage]）。 */
+private const val HelpFirstBlocks = 2
 
 // ---------------------------------------------------------------------------
 // 文の部品
@@ -996,10 +1013,10 @@ private val HelpDuelBlocks = listOf(
     },
 
     HelpBlock("カードの見た目", chip = "カード") {
-        HelpPictureRow("攻撃表示", "たて向き。攻撃できる。下の数字は、**攻撃力**のほうが大きい。") {
+        HelpPictureRow("攻撃表示", "たて向き。攻撃できる。**攻撃力**が下に大きく出る。") {
             HelpBoardPicture("たて向きの表のカード")
         }
-        HelpPictureRow("守備表示", "よこ向き。攻撃はできない。下の数字は、**守備力**のほうが大きい。") {
+        HelpPictureRow("守備表示", "よこ向き。攻撃はできない。**守備力**が下に大きく出る。") {
             HelpBoardPicture("よこ向きの表のカード", sideways = true)
         }
         HelpPictureRow("裏側（相手のカード）", "中身は見えない。モンスターは、攻撃されると表になる。") {
@@ -1015,8 +1032,8 @@ private val HelpDuelBlocks = listOf(
 
     // 印の意味は DuelSlots の StatusMarks（SlotStatus）と同じ。印を足したり変えたりしたら、ここも直す。
     HelpBlock("カードのふちの印", chip = "印") {
-        HelpPictureRow("赤い剣に斜線", "**攻撃できない**。") {
-            HelpBoardPicture("左のふちに、斜線の入った赤い剣の印が付いたカード", status = HelpLocked)
+        HelpPictureRow("剣に赤い斜線", "**攻撃できない**。") {
+            HelpBoardPicture("左のふちに、赤い斜線の入った剣の印が付いたカード", status = HelpLocked)
         }
         HelpPictureRow("紫の盾", "破壊や対象などから**守られている**。") {
             HelpBoardPicture("左のふちに、紫の盾の印が付いたカード", status = HelpProtected)
@@ -1048,7 +1065,8 @@ private val HelpDuelBlocks = listOf(
     HelpBlock("操作") {
         HelpTerm("タップ", "そのカードでできることが出る（召喚・セット・発動・攻撃・表示形式の変更）。**できないこと**は、理由と一緒に出る。", color = Gold, chars = 3)
         HelpTerm("長押し", "カードを大きく見る。相手の表のカードも見られる。", color = Gold, chars = 3)
-        HelpPoint("出てきた欄は、同じカードをもう一度タップすると閉じる。欄の中の絵をタップしても、カードを大きく見られる。")
+        // 自分の場のカードの欄は、その場の上に重なるので、「もう一度タップ」では閉じられない。
+        HelpPoint("出てきた欄は、右上の「×」で閉じる。手札のカードなら、もう一度タップしても閉じる。欄の中の絵をタップすると、カードを大きく見られる。")
         HelpPoint("**墓地・除外**の数字をタップすると、中のカードを見られる。")
         HelpPoint("**「〜へ」**（次のフェイズ）と**「ターン終了」**は中央の帯にある。")
     },
