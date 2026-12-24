@@ -4,9 +4,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -20,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,8 +39,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -349,7 +358,7 @@ fun CardEditScreen(
                     SaveFailedBanner(repository, Modifier.padding(start = Space.lg, end = Space.lg, top = Space.sm))
                 }
                 when (tab) {
-                    EditorTab.BASIC -> TabBody(basicScroll) {
+                    EditorTab.BASIC -> TabBody(basicScroll, snack) {
                         BasicTab(
                             card = card,
                             master = master,
@@ -370,7 +379,7 @@ fun CardEditScreen(
                         )
                     }
 
-                    EditorTab.EFFECT -> TabBody(effectScroll) {
+                    EditorTab.EFFECT -> TabBody(effectScroll, snack) {
                         EffectTab(
                             card = card,
                             master = master,
@@ -405,7 +414,7 @@ fun CardEditScreen(
                         )
                     }
 
-                    EditorTab.TEXT -> TabBody(textScroll) {
+                    EditorTab.TEXT -> TabBody(textScroll, snack) {
                         TextTab(
                             card = card,
                             master = master,
@@ -794,7 +803,10 @@ private fun CheckButton(issues: EditorIssues, onClick: () -> Unit) {
                 worst, count,
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 2.dp),
+                    .padding(top = 3.dp)
+                    // 上のバーの色の細い輪で、下のアイコンの線と切り離す（重なったまま描くと、1つの形につぶれて見える）。
+                    .background(Surface1, Pill)
+                    .padding(2.dp),
                 compact = true
             )
         }
@@ -860,15 +872,22 @@ private fun EditorTabs(selected: EditorTab, issues: EditorIssues, onSelect: (Edi
 
 /** タブ1つぶんの、送れる中身。 */
 @Composable
-private fun TabBody(scroll: androidx.compose.foundation.ScrollState, content: @Composable ColumnScope.() -> Unit) {
+private fun TabBody(
+    scroll: androidx.compose.foundation.ScrollState,
+    snack: SnackbarHostState,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(Space.lg),
-        verticalArrangement = Arrangement.spacedBy(Space.md),
-        content = content
-    )
+            .padding(start = Space.lg, end = Space.lg, top = Space.lg, bottom = Space.lg - Space.md),
+        verticalArrangement = Arrangement.spacedBy(Space.md)
+    ) {
+        content()
+        // 「元に戻す」が出ている間も、いちばん下のボタンをその上まで送れるように。
+        ListEnd(snack, base = 0.dp)
+    }
 }
 
 /**
@@ -885,8 +904,11 @@ private fun RowScope.EditorBottomBar(
     Row(
         Modifier
             .weight(1f)
+            // 押した跡は、絵と文の外まで広げる（絵の縁にぴったり重なると、角の丸みで絵の金の縁が欠ける）。
+            .pressMargin()
             .clip(MaterialTheme.shapes.small)
-            .clickable(role = Role.Button, onClickLabel = "カードの全体を見る", onClick = onPreview),
+            .clickable(role = Role.Button, onClickLabel = "カードの全体を見る", onClick = onPreview)
+            .padding(horizontal = PressMargin),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CardThumb(card, ThumbSize.S)
@@ -899,13 +921,8 @@ private fun RowScope.EditorBottomBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                EffectTextRenderer.summary(card, master),
-                style = MaterialTheme.typography.bodySmall,
-                color = OnSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            // 攻守まで全部見せる（1行に入らなければ、攻守をひとかたまりで次の行へ送る）。
+            CardSummaryText(EffectTextRenderer.summary(card, master))
         }
     }
     PrimaryButton("保存", onClick = onSave)
@@ -995,37 +1012,33 @@ private fun ColumnScope.BasicTab(
         )
         // 名前の注意（ほかのカードと同じ名前、など）。
         IssueNotes(nameIssues.filterNot { it.blocksSaving })
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
-            // 編集中のカードの絵。イラストが無ければ、属性の色と種族の紋章で描く（変えるとすぐ変わる）。
-            CardArt(card, Modifier.size(width = 96.dp, height = 128.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                Column(
-                    Modifier.editorAnchor(anchorOf(CardField.KIND)),
-                    verticalArrangement = Arrangement.spacedBy(Space.xs)
-                ) {
-                    FieldCaption("カードの種類")
-                    FlowRowSimple(Modifier.selectableGroup()) {
-                        CardKind.all.forEach { kind ->
-                            ChoiceChip(kind.label, selected = card.kind == kind, color = kindColor(kind)) {
-                                onEdit(card.copy(kind = kind))
-                            }
-                        }
-                    }
-                }
-                FlowRowSimple {
-                    TextAction(
-                        if (card.imagePath == null) "イラストを選ぶ" else "イラストを替える",
-                        icon = Icons.Rounded.Image,
-                        onClick = onPickImage
-                    )
-                    card.imagePath?.let { path ->
-                        TextAction("切り抜き") { onCrop(path) }
-                        DangerTextAction("イラストを外す") { onEdit(card.copy(imagePath = null)) }
+        // 種類の3つのチップは、絵の横に置くと「罠」だけが次の段に落ちるので、幅いっぱいの行に並べる。
+        CaptionedField("カードの種類", Modifier.editorAnchor(anchorOf(CardField.KIND))) {
+            FlowRowSimple(Modifier.selectableGroup()) {
+                CardKind.all.forEach { kind ->
+                    ChoiceChip(kind.label, selected = card.kind == kind, color = kindColor(kind)) {
+                        onEdit(card.copy(kind = kind))
                     }
                 }
             }
         }
         IssueNotes(issues.field(CardField.KIND))
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.md), verticalAlignment = Alignment.CenterVertically) {
+            // 編集中のカードの絵。イラストが無ければ、属性の色と種族の紋章で描く（変えるとすぐ変わる）。
+            CardArt(card, Modifier.size(width = 96.dp, height = 128.dp))
+            Column(Modifier.weight(1f)) {
+                OutlineButton(
+                    if (card.imagePath == null) "イラストを選ぶ" else "イラストを替える",
+                    Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.Image,
+                    onClick = onPickImage
+                )
+                card.imagePath?.let { path ->
+                    TextAction("切り抜き", Modifier.fillMaxWidth()) { onCrop(path) }
+                    DangerTextAction("イラストを外す", Modifier.fillMaxWidth()) { onEdit(card.copy(imagePath = null)) }
+                }
+            }
+        }
         // 魔法・罠にしたあとに残った、モンスター用の設定（この種類では欄が出ないので、ここでまとめて外せるようにする）。
         if (card.kind != CardKind.MONSTER) {
             val leftovers = issues.field(CardField.TOKEN) + issues.field(CardField.SUMMON_RULES)
@@ -1053,7 +1066,7 @@ private fun ColumnScope.BasicTab(
                     label = "レベル",
                     valueText = { "★$it" }
                 ) { onEdit(card.copy(level = it)) }
-                Text(tributeHint(card.level), style = MaterialTheme.typography.bodySmall, color = GoldBright)
+                EvenText(tributeHint(card.level), style = MaterialTheme.typography.bodySmall, color = GoldBright)
                 IssueNotes(issues.field(CardField.LEVEL))
             }
 
@@ -1100,7 +1113,7 @@ private fun ColumnScope.BasicTab(
     // ---- カテゴリ ---------------------------------------------
     SectionCard(
         title = "カテゴリ",
-        modifier = Modifier.editorAnchor(anchorOf(CardField.CATEGORIES)),
+        modifier = Modifier.editorAnchor(anchorOf(CardField.CATEGORIES), ring = 0.dp),
         trailing = { TextAction("追加・編集") { onManage(MasterKind.CATEGORY) } }
     ) {
         HelpLine("カテゴリを付けると、効果の文から「このカテゴリのモンスター」としてまとめて指せます。")
@@ -1126,7 +1139,7 @@ private fun ColumnScope.BasicTab(
         val found = issues.field(CardField.TOKEN) + issues.field(CardField.SUMMON_RULES)
         SectionCard(
             title = "召喚のしかた",
-            modifier = Modifier.editorAnchor(anchorOf(CardField.SUMMON_RULES)),
+            modifier = Modifier.editorAnchor(anchorOf(CardField.SUMMON_RULES), ring = 0.dp),
             subtitle = if (open) null else card.summonRulesSummary(),
             trailing = { if (!open) EditorIssues.worst(found)?.let { IssueMark(it, found.size) } },
             collapsible = true,
@@ -1227,7 +1240,10 @@ private fun EntrySelect(
                 modifier = Modifier.weight(1f),
                 onSelect = onSelect
             )
-            IconButton(onClick = onManage) {
+            // 欄の高さは文字の大きさで伸びる。伸びた分の半分だけ上げて、アイコンを欄の真ん中にそろえる。
+            val grown = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() } +
+                FieldPaddingVertical * 2 - Dimens.touchMin
+            IconButton(onClick = onManage, modifier = Modifier.padding(bottom = grown.coerceAtLeast(0.dp) / 2)) {
                 Icon(Icons.Rounded.Tune, contentDescription = "${label}を追加・編集", tint = OnSurfaceVariant)
             }
         }
@@ -1297,7 +1313,14 @@ private fun ColumnScope.EffectTab(
 
     // 文の読みかたの案内は、効果を作ってから出す（まだ効果が無いうちは、「効果を作る」のボタンを画面の上に置く。
     // 小さな画面では、案内が先にあるとボタンが画面の下に隠れる）。
-    if (showLegend && effect != null) EffectLegend(onClose = onCloseLegend, onOpenGuide = onOpenGuide)
+    // 閉じるときは、下の箱が滑らかに上がるように縮めて消す（急に消えると、画面が跳ねて、読んでいた所を見失う）。
+    AnimatedVisibility(
+        visible = showLegend && effect != null,
+        enter = fadeIn(tween(Motion.Base)) + expandVertically(tween(Motion.Base, easing = Motion.Enter)),
+        exit = fadeOut(tween(Motion.Fast)) + shrinkVertically(tween(Motion.Base, easing = Motion.Enter))
+    ) {
+        EffectLegend(onClose = onCloseLegend, onOpenGuide = onOpenGuide)
+    }
 
     // 効果そのものが無い・足りないことの知らせ（「魔法カードには効果が必要です」など）。
     val found = issues.field(CardField.EFFECT)
@@ -1354,35 +1377,52 @@ private fun ColumnScope.EffectTab(
 /**
  * 効果の文の読みかたの案内。最初から入っているカード（アララギの守護竜）の文を、欄の色のまま見せる。
  * 「分かった」で閉じると、もう出ない。文そのものは遊び方の「効果の書き方」と同じ見本（HelpExamples）。
+ *
+ * 目立たせるのは、下に並ぶ効果の箱のほう。案内は地の色を控えめにし、見本は箱に入れずに左の線で示す
+ * （箱を重ねると、小さな画面・大きな文字では、案内だけで画面が埋まる）。
  */
 @Composable
 private fun EffectLegend(onClose: () -> Unit, onOpenGuide: () -> Unit) {
+    val shape = MaterialTheme.shapes.medium
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
-            .background(AccentContainer)
-            .padding(start = Space.lg, end = Space.sm, top = Space.md, bottom = Space.xs),
-        verticalArrangement = Arrangement.spacedBy(Space.xs)
+            .clip(shape)
+            .background(Surface2)
+            .border(Dimens.hairline, OutlineVariant, shape)
+            .padding(start = Space.lg, end = Space.lg, top = Space.md)
     ) {
-        Column(Modifier.padding(end = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            Text("効果の文の読みかた", style = MaterialTheme.typography.titleSmall, color = OnAccentContainer)
-            EffectTextView(
-                HelpExamples.GUARDIAN.text,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.small)
-                    .background(Surface2)
-                    .padding(Space.md)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Rounded.Lightbulb,
+                contentDescription = null,
+                tint = GoldBright,
+                modifier = Modifier.size(Dimens.iconSmall)
             )
-            Text(
-                "【条件】はどんなときか、【コスト】は払うもの、⇒ のあとが【効果】（すること）、最後の文が回数の【制限】。" +
-                    "下の箱にも、同じ順に欄が並んでいます。",
-                style = MaterialTheme.typography.bodySmall,
-                color = OnAccentContainer
-            )
+            Spacer(Modifier.width(Space.sm))
+            Text("効果の文の読みかた", style = MaterialTheme.typography.titleSmall, color = OnSurface)
         }
-        Row(Modifier.align(Alignment.End)) {
+        Spacer(Modifier.height(Space.sm))
+        EffectTextView(
+            HelpExamples.GUARDIAN.text,
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind { drawRect(Outline, size = Size(2.dp.toPx(), size.height)) }
+                .padding(start = Space.md)
+        )
+        Spacer(Modifier.height(Space.sm))
+        // 見本と同じ幅で組む（EvenText だと、行の数が同じまま幅だけが狭くなる）。
+        Text(
+            "【条件】はどんなときか、【コスト】は払うもの、⇒ のあとが【効果】（すること）、最後の文が回数の【制限】。" +
+                "下の箱にも、同じ順に欄が並んでいます。",
+            style = MaterialTheme.typography.bodySmall,
+            color = OnSurfaceVariant
+        )
+        Row(
+            Modifier
+                .align(Alignment.End)
+                .flushEnd()
+        ) {
             TextAction("遊び方で見る", onClick = onOpenGuide)
             TextAction("分かった", onClick = onClose)
         }
@@ -1423,7 +1463,7 @@ private fun ColumnScope.TextTab(
     // ---- テキストの手直し -------------------------------------
     SectionCard(
         title = "効果テキストの手直し（任意）",
-        modifier = Modifier.editorAnchor(anchorKeys(IssueTarget.Field(CardField.TEXT_OVERRIDE)).first())
+        modifier = Modifier.editorAnchor(anchorKeys(IssueTarget.Field(CardField.TEXT_OVERRIDE)).first(), ring = 0.dp)
     ) {
         HelpLine(
             "自動で組み立てた文の助詞などが不自然なときに、表示だけを書き換えられます。" +
@@ -1462,7 +1502,7 @@ private fun ColumnScope.TextTab(
                     }
                 }
             }
-            FlowRowSimple {
+            FlowRowSimple(Modifier.flushStart()) {
                 TextAction("自動生成し直す", onClick = onRegenerate)
                 TextAction("手直しをやめる", onClick = onDropOverride)
             }
