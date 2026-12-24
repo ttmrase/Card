@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -78,8 +79,8 @@ fun HomeScreen(
         }
     ) { padding ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-            // 扇の高さは、画面の高さに合わせる。背の低い画面では小さくして、下の入口が最初の画面に多く入るようにする。
-            val heroHeight = (maxHeight * HeroShare).coerceIn(HeroMinHeight, HeroFullHeight)
+            // 扇には、下の入口が全部入ったあとに残る高さを使う。背の低い画面や大きな文字では、いちばん小さくする。
+            val heroHeight = (maxHeight - HomeEntriesHeight * LocalDensity.current.fontScale).coerceIn(HeroMinHeight, HeroFullHeight)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -92,7 +93,7 @@ fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
                     EvenText("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
                     EvenText(
-                        "属性・種族・カテゴリから効果の文まで、すべて自分で決められます。",
+                        "名前も絵も効果も、すべて自分で決められます。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = OnSurfaceVariant
                     )
@@ -110,7 +111,8 @@ fun HomeScreen(
                 )
 
                 val cards = library.cards.count { !it.isToken }
-                // 入口の並びは、ほかの一覧の行と同じ間隔で詰める。
+                // 入口の並びは、ほかの一覧の行と同じ間隔で詰める。説明は、ふつうの文字の大きさなら1行に収まる長さにする
+                // （2行になる行が増えると、いちばん下の2つの箱が、上下のバーのある端末で最初の画面から切れる）。
                 Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
                     HomeRow(
                         icon = Icons.Rounded.Style,
@@ -132,7 +134,7 @@ fun HomeScreen(
                     HomeRow(
                         icon = Icons.Rounded.Tune,
                         title = "属性・種族・カテゴリ",
-                        subtitle = "カードに付ける属性・種族・カテゴリを作る、直す。",
+                        subtitle = "カードに付ける分類を作る、直す。",
                         count = null,
                         onClick = onOpenMaster
                     )
@@ -141,7 +143,7 @@ fun HomeScreen(
                     HomeRow(
                         icon = Icons.Rounded.Bookmarks,
                         title = "保存した効果",
-                        subtitle = "とっておいた効果を見る、人に渡す、人からもらう。",
+                        subtitle = "効果を見る、人に渡す、もらう。",
                         count = "${library.effectPresets.size}個",
                         onClick = onOpenEffects
                     )
@@ -152,7 +154,7 @@ fun HomeScreen(
                         HomeTile(Icons.AutoMirrored.Rounded.MenuBook, "遊び方", "ルールと画面の見方", tile) {
                             nav.openHelp()
                         }
-                        HomeTile(Icons.Rounded.Settings, "設定", "音・振動・演出の速さ", tile) {
+                        HomeTile(Icons.Rounded.Settings, "設定", "音・振動・演出", tile) {
                             nav.openSettings()
                         }
                     }
@@ -163,8 +165,13 @@ fun HomeScreen(
     }
 }
 
-/** 扇の高さ: 画面の高さに対する割合と、その上下の限り（いちばん高いとき、カードの上下に 8dp ほど空く）。 */
-private const val HeroShare = 0.17f
+/**
+ * 扇のほかの全部（題・「デュエルを始める」・入口の4行・いちばん下の2つの箱と、その間の余白）の高さ。前回のデュエルの
+ * 説明が2行になる分も含む。400×860dp の端末なら、上下のバーを引いた 788dp でも、2つの箱まで最初の画面に入る。
+ */
+private val HomeEntriesHeight = 594.dp
+
+/** 扇の高さの上下の限り（いちばん高いとき、カードの上下に 8dp ほど空く）。 */
 private val HeroMinHeight = 120.dp
 private val HeroFullHeight = 168.dp
 
