@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.cardforge.model.CardField
@@ -260,6 +261,7 @@ internal class EditorAnchors {
     /** 印を付けた要素の大きさ（px）と、送るときに見せる上の部分の高さ（px）。 */
     private val sizes = HashMap<String, IntSize>()
     private var headPx = 0f
+    private var ringPx = 0f
 
     /** いま光らせている印。 */
     var flash by mutableStateOf<String?>(null)
@@ -276,9 +278,10 @@ internal class EditorAnchors {
         sizes -= key
     }
 
-    fun measured(key: String, size: IntSize, headPx: Float) {
+    fun measured(key: String, size: IntSize, headPx: Float, ringPx: Float) {
         sizes[key] = size
         this.headPx = headPx
+        this.ringPx = ringPx
     }
 
     /** [keys] のうち、画面に出ている最初の印まで送って光らせる。どれも出ていなければ false。 */
@@ -286,7 +289,8 @@ internal class EditorAnchors {
         val key = keys.firstOrNull { it in attached } ?: return false
         // 画面より背の高い箱（効果の箱など）は、上の部分が見えるように送る（全体を頼むと、見出しが画面の上に出てしまう）。
         val size = sizes[key]
-        val head = size?.let { Rect(0f, 0f, it.width.toFloat(), minOf(it.height.toFloat(), headPx)) }
+        // 縁は印の外側にも描くので、その分だけ上に余裕を持たせて送る。
+        val head = size?.let { Rect(0f, -ringPx, it.width.toFloat(), minOf(it.height.toFloat(), headPx)) }
         requesters[key]?.bringIntoView(head)
         flash = key
         delay(FLASH_MILLIS)
@@ -302,16 +306,25 @@ internal class EditorAnchors {
 /** 「その欄へ」で送ったときに、必ず見えるようにする上の部分の高さ（箱の見出しと、最初の数行）。 */
 private val ANCHOR_HEAD = 200.dp
 
+/** 送ったとき、印の上にあける幅（外側に描く縁と、タブとの間）。 */
+private val ANCHOR_ROOM = 12.dp
+
 /** カード編集画面が配る、印の置き場。画面の外（ダイアログの見本など）では null。 */
 internal val LocalEditorAnchors = staticCompositionLocalOf<EditorAnchors?> { null }
+
+/** 自分の箱を持たない欄（ラベルと入力欄など）の縁を、中身からどれだけ離すか。 */
+internal val AnchorRing = 6.dp
 
 /**
  * この要素に、確かめの「その欄へ」の送り先の印を付ける。[key] は [anchorKeys] の並びのどれか。null なら何もしない。
  * 送られて来たときは、金の縁がしばらく出る（縁の濃さは描くときにだけ読む）。
+ *
+ * 縁は、中身の外側に [ring] だけ離して描く（欄のラベルや枠の線に重ねると、文字が縁で切れて見える）。
+ * 自分の箱（地の色）を持つ要素は、[ring] に 0dp、[corner] にその箱の角の丸みを渡す（既定の 14dp は SectionCard の角）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun Modifier.editorAnchor(key: String?): Modifier {
+internal fun Modifier.editorAnchor(key: String?, ring: Dp = AnchorRing, corner: Dp = 14.dp): Modifier {
     val anchors = LocalEditorAnchors.current
     if (key == null || anchors == null) return this
     DisposableEffect(anchors, key) {
@@ -325,19 +338,22 @@ internal fun Modifier.editorAnchor(key: String?): Modifier {
     )
     val requester = remember(anchors, key) { anchors.requester(key) }
     val headPx = with(LocalDensity.current) { ANCHOR_HEAD.toPx() }
+    val ringPx = with(LocalDensity.current) { ANCHOR_ROOM.toPx() }
     return this
         .bringIntoViewRequester(requester)
-        .onSizeChanged { anchors.measured(key, it, headPx) }
+        .onSizeChanged { anchors.measured(key, it, headPx, ringPx) }
         .drawWithContent {
             drawContent()
             val alpha = glow.value
             if (alpha > 0.01f) {
                 val stroke = 2.dp.toPx()
+                // 線の真ん中を、要素の端から内側へどれだけ入れるか（外へ離すときはマイナス）。
+                val inset = stroke / 2 - ring.toPx()
                 drawRoundRect(
                     color = GoldBright.copy(alpha = alpha),
-                    topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
-                    size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius(6.dp.toPx()),
+                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                    size = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2),
+                    cornerRadius = CornerRadius(corner.toPx() - stroke / 2),
                     style = Stroke(stroke)
                 )
             }

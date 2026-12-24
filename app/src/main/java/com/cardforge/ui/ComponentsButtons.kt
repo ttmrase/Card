@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -121,7 +122,22 @@ fun OutlineButton(
     minHeight = Dimens.button, minWidth = 64.dp
 )
 
-/** 文字だけのボタン。ダイアログの「キャンセル」や、文中の「追加・編集」など。 */
+/** 文字だけのボタンの、左右の余白（押した跡が文字にくっつかないように）。 */
+private val TextActionPadding = 12.dp
+
+/**
+ * 文字だけのボタン（[TextAction]・[DangerTextAction]）の、文字の左の端を、まわりの文の左の端とそろえる。
+ * ボタンは自分の中に余白を持つので、そのまま文の下に置くと 12dp だけ右へずれて見える。
+ */
+fun Modifier.flushStart(): Modifier = offset(x = -TextActionPadding)
+
+/** [flushStart] の右側版。文字の右の端を、まわりの中身の右の端とそろえる。 */
+fun Modifier.flushEnd(): Modifier = offset(x = TextActionPadding)
+
+/**
+ * 文字だけのボタン。ダイアログの「キャンセル」や、文中の「追加・編集」など。
+ * 文の下や、行の端に1つだけ置くときは、[flushStart]・[flushEnd] で文字の端をまわりとそろえられる。
+ */
 @Composable
 fun TextAction(
     text: String,
@@ -132,7 +148,7 @@ fun TextAction(
 ) = ButtonBody(
     text, onClick, modifier, enabled, false, icon,
     fill = null, content = AccentBright, border = null,
-    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = 12.dp
+    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = TextActionPadding
 )
 
 /** 取り返しのつかない操作のボタン（48dp、赤の塗り）。ふつうのボタンのすぐ隣には並べない。 */
@@ -155,11 +171,12 @@ fun DangerTextAction(
     text: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
     onClick: () -> Unit
 ) = ButtonBody(
-    text, onClick, modifier, enabled, false, null,
+    text, onClick, modifier, enabled, false, icon,
     fill = null, content = DangerText, border = null,
-    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = 12.dp
+    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = TextActionPadding
 )
 
 /**
@@ -275,17 +292,22 @@ private fun ButtonBody(
                 Icon(icon, contentDescription = null, modifier = Modifier.size(Dimens.iconSmall))
                 Spacer(Modifier.width(Space.sm))
             }
-            Text(
-                text = text,
-                style = textStyle,
-                color = color,
-                textAlign = TextAlign.Center,
-                maxLines = maxLines,
-                softWrap = maxLines > 1,
-                // ラベルは行の最後の子で、weight は付けない。幅に上限があれば残りの幅で折り返し・省略され、
-                // 上限の無い行（横に送れる行）では文字の幅になる（weight を付けるとそこで幅が 0 になる）。
-                overflow = TextOverflow.Ellipsis
-            )
+            // ラベルは行の最後の子で、weight は付けない。幅に上限があれば残りの幅で折り返し・省略され、
+            // 上限の無い行（横に送れる行）では文字の幅になる（weight を付けるとそこで幅が 0 になる）。
+            if (maxLines > 1) {
+                // 2行に折り返すラベルは、言葉の切れ目で折る（「変更を捨てて前の画/面に戻る」にしない）。
+                EvenText(text, style = textStyle, color = color, textAlign = TextAlign.Center, maxLines = maxLines)
+            } else {
+                Text(
+                    text = text,
+                    style = textStyle,
+                    color = color,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

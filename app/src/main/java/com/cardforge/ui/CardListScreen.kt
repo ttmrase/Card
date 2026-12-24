@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.GridView
@@ -129,7 +130,9 @@ fun CardListScreen(
     // いま縁を光らせている行。
     var flashId by remember { mutableStateOf<String?>(null) }
     val currentVisible by rememberUpdatedState(visible)
-    val headerRows by rememberUpdatedState(if (showTokens) 3 else 2)
+    // トークンが1つも無いときは、空の画面の文がトークンの説明も兼ねる（小さな画面では、2つ並べると「カードを作る」が下に隠れる）。
+    val withTokenNote = showTokens && pool.isNotEmpty()
+    val headerRows by rememberUpdatedState(if (withTokenNote) 3 else 2)
 
     /** [cardId] の行まで送り、少しのあいだ縁を光らせる。絞り込みで隠れているカードなら何もしない。 */
     suspend fun reveal(cardId: String) {
@@ -291,9 +294,12 @@ fun CardListScreen(
                 }
             }
         },
-        floatingAction = {
-            FloatingActionButton(onClick = ::create) {
-                Icon(Icons.Rounded.Add, contentDescription = "カードを作成")
+        // 空の画面に「カードを作る」が出ている間は、丸いボタンを出さない（行き先が同じうえ、小さな画面では案内の文に重なる）。
+        floatingAction = if (visible.isEmpty() && !filtered) null else {
+            {
+                FloatingActionButton(onClick = ::create) {
+                    Icon(Icons.Rounded.Add, contentDescription = "カードを作成")
+                }
             }
         },
         snackbarHost = { AppSnackbarHost(snack) }
@@ -366,7 +372,8 @@ fun CardListScreen(
                     showTokens -> EmptyState(
                         kind = CardKind.MONSTER,
                         title = "トークンがまだありません",
-                        body = "カードを作る画面の「召喚のしかた」で「トークンにする」を選ぶと、トークンになります。",
+                        body = "デッキに入れず、効果で場に出すカードです。" +
+                            "カードを作る画面の「召喚のしかた」で「トークンにする」を選ぶと作れます。",
                         actionLabel = "カードを作る",
                         onAction = ::create
                     )
@@ -396,7 +403,7 @@ fun CardListScreen(
                     val wide = Modifier.layoutOutside(Space.lg)
                     item(key = "#filters", span = { GridItemSpan(maxLineSpan) }, contentType = "filters") { Box(wide) { filters() } }
                     item(key = "#result", span = { GridItemSpan(maxLineSpan) }, contentType = "result") { Box(wide) { result() } }
-                    if (showTokens) {
+                    if (withTokenNote) {
                         item(key = "#tokens", span = { GridItemSpan(maxLineSpan) }, contentType = "note") { Box(wide) { tokenNote() } }
                     }
                     if (visible.isEmpty()) {
@@ -412,7 +419,7 @@ fun CardListScreen(
                         )
                     }
                     item(key = "#end", span = { GridItemSpan(maxLineSpan) }, contentType = "end") {
-                        Spacer(Modifier.height(ListEndSpace))
+                        ListEnd(snack)
                     }
                 }
             } else {
@@ -423,7 +430,7 @@ fun CardListScreen(
                 ) {
                     item(key = "#filters", contentType = "filters") { filters() }
                     item(key = "#result", contentType = "result") { result() }
-                    if (showTokens) item(key = "#tokens", contentType = "note") { tokenNote() }
+                    if (withTokenNote) item(key = "#tokens", contentType = "note") { tokenNote() }
                     if (visible.isEmpty()) item(key = "#empty", contentType = "empty") { empty() }
                     items(visible, key = { rowKey("card", it.id) }, contentType = { "card" }) { card ->
                         CardRow(
@@ -440,7 +447,7 @@ fun CardListScreen(
                                 .animateItem()
                         )
                     }
-                    item(key = "#end", contentType = "end") { Spacer(Modifier.height(ListEndSpace)) }
+                    item(key = "#end", contentType = "end") { ListEnd(snack) }
                 }
             }
         }
@@ -528,12 +535,12 @@ fun CardListScreen(
                 CardDetail(current, master)
                 // 絵で並べているときは行のメニューが無いので、複製と削除はここから。
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    TextAction("複製する", icon = Icons.Rounded.ContentCopy) {
+                    TextAction("複製する", Modifier.flushStart(), icon = Icons.Rounded.ContentCopy) {
                         close()
                         duplicate(current)
                     }
                     Spacer(Modifier.weight(1f))
-                    DangerTextAction("削除する") {
+                    DangerTextAction("削除する", Modifier.flushEnd(), icon = Icons.Rounded.Delete) {
                         close()
                         requestDelete(current)
                     }
@@ -588,7 +595,7 @@ private fun CardRow(
     ListRow(
         title = card.name.ifBlank { "名前なし" },
         modifier = modifier,
-        supporting = summary,
+        supportingContent = { CardSummaryText(summary) },
         leading = { CardThumbButton(card, onClick = onPreview) },
         tags = if (!hasTags) null else {
             {
@@ -620,6 +627,9 @@ private fun CardRow(
 /** 絵で並べるときの、カード1枚の最小の幅。幅 360dp の画面に3枚並ぶ。 */
 private val GridCardMinWidth = 100.dp
 
+/** 絵で並べたカードを光らせる縁の角。カードの角（5dp）＋カードとの間（3dp）。 */
+private val CellFlashShape = RoundedCornerShape(8.dp)
+
 /**
  * 絵で並べるときの1枚。カードの表（名前・レベル・攻守が読める大きさ）。押すと編集、長押しで内容。
  * 保存して戻ったカードは、少しのあいだ縁を光らせる。
@@ -634,7 +644,8 @@ private fun CardCell(
     modifier: Modifier = Modifier
 ) {
     val feedback = LocalFeedback.current
-    val shape = MaterialTheme.shapes.small
+    // カードと同じ角で切り抜く（これより丸いと、カードの縁が四隅だけ欠ける）。光らせる縁は、カードの外側を同じ間隔で囲む。
+    val shape = if (highlighted) CellFlashShape else FaceShape
     Box(
         modifier
             .clip(shape)

@@ -30,7 +30,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import com.cardforge.data.DefaultData
 import com.cardforge.data.LibraryRepository
+import com.cardforge.model.Library
 import com.cardforge.ui.theme.CardForgeTheme
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
@@ -47,7 +49,21 @@ val outDir: File = File(System.getProperty("render.out", "shots")).apply { mkdir
 fun freshRepository(): LibraryRepository {
     val dir = File("files-${System.nanoTime()}").apply { mkdirs() }
     System.setProperty("cardforge.files", dir.absolutePath)
+    // 初期データの ID は、アプリでは起動のたびに乱数で決まる。イラストの無いカードの絵は ID から決まるので、そのままだと
+    // 同じコミットを2回撮っても、カードの絵がどれも変わる（前後を見比べるときに、直した所がその違いに埋もれる）。
+    // ここでは、ID を「出てくる順の番号」から作った決まった値に置き換えてから読ませる。
+    File(dir, "library.json").writeText(
+        stableIds(kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(Library.serializer(), DefaultData.seed()))
+    )
     return LibraryRepository(Context()).also { it.load(); lastRepository = it }
+}
+
+/** [text] の中の UUID を、出てくる順に「いつも同じ値」へ置き換える（同じ UUID は同じ値になるので、指し先は変わらない）。 */
+private fun stableIds(text: String): String {
+    val seen = HashMap<String, String>()
+    return Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}").replace(text) { match ->
+        seen.getOrPut(match.value) { java.util.UUID.nameUUIDFromBytes("card-forge-${seen.size}".toByteArray()).toString() }
+    }
 }
 
 /** いちばん最後に作ったライブラリ。場面の画面に属性・種族の名前を渡すのに使う。 */

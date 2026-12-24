@@ -331,7 +331,9 @@ private fun ChoiceChipBody(
         else -> Modifier.minimumInteractiveComponentSize()
     }
     // 従来の Chip は以前と同じく文字を折り返す（狭い行に押し込まれても文字が欠けない）。
-    val wraps = role == ChipRole.Plain
+    // 何段にも並ぶ群のチップも、1段の幅いっぱいでも入らない長い言い方（文字を大きくした狭い画面での
+    // 「相手モンスターがいても直接攻撃できる」）は折り返す。「…」で切ると、どの選択肢なのかが分からない。
+    val wraps = role == ChipRole.Plain || inGroup
     Row(
         modifier = modifier
             .then(reserve)
@@ -356,18 +358,13 @@ private fun ChoiceChipBody(
             leading()
             Spacer(Modifier.width(Space.xs))
         }
-        Text(
-            text,
-            style = if (legacyRow) {
-                MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp)
-            } else {
-                MaterialTheme.typography.labelMedium
-            },
-            color = content,
-            maxLines = if (wraps) Int.MAX_VALUE else 1,
-            softWrap = wraps,
-            overflow = TextOverflow.Ellipsis
-        )
+        val style = if (legacyRow) {
+            MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp)
+        } else {
+            MaterialTheme.typography.labelMedium
+        }
+        if (wraps) EvenText(text, style = style, color = content, maxLines = if (role == ChipRole.Plain) Int.MAX_VALUE else 3)
+        else Text(text, style = style, color = content, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 

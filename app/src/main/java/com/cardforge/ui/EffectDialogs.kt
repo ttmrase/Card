@@ -384,8 +384,7 @@ fun ActionDialog(
         )
 
         if (type.usesScope) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
-                GroupTitle("対象")
+            TitledGroup("対象") {
                 CardScopeEditor(scope = scope, master = master) { scope = it }
             }
         }
@@ -458,19 +457,20 @@ fun ActionDialog(
                 ) { granted = granted.copy(mode = it) }
                 LabeledCheckbox("与える効果を誘発即時にする", granted.quick) { granted = granted.copy(quick = it) }
 
-                FieldCaption("与える効果の中身")
-                granted.actions.forEachIndexed { position, given ->
-                    InnerRow(
-                        text = EffectTextRenderer.actionToText(given, master) + "。",
-                        onEdit = { showGrantedAction = position },
-                        onRemove = {
-                            granted = granted.copy(
-                                actions = granted.actions.toMutableList().also { it.removeAt(position) }
-                            )
-                        }
-                    )
+                CaptionedField("与える効果の中身") {
+                    granted.actions.forEachIndexed { position, given ->
+                        InnerRow(
+                            text = EffectTextRenderer.actionToText(given, master) + "。",
+                            onEdit = { showGrantedAction = position },
+                            onRemove = {
+                                granted = granted.copy(
+                                    actions = granted.actions.toMutableList().also { it.removeAt(position) }
+                                )
+                            }
+                        )
+                    }
+                    ActionChip("与える効果の文を追加") { addingGrantedAction = true }
                 }
-                ActionChip("与える効果の文を追加") { addingGrantedAction = true }
             }
 
             ActionType.MATERIAL_SUMMON -> {
@@ -553,8 +553,9 @@ fun ActionDialog(
                     "続く長さ（発動する効果のとき）", RestrictionDuration.all, restrict.duration, { it.label }
                 ) { restrict = restrict.copy(duration = it) }
                 LabeledCheckbox(EXCEPT_LABEL, restrict.except) { restrict = restrict.copy(except = it) }
-                FieldCaption("対象のカードの絞り込み（空なら${restrict.kind.defaultNoun}全体）")
-                FilterChips(restrict.filters, master) { restrict = restrict.copy(filters = it) }
+                CaptionedField("対象のカードの絞り込み（空なら${restrict.kind.defaultNoun}全体）") {
+                    FilterChips(restrict.filters, master) { restrict = restrict.copy(filters = it) }
+                }
                 HelpLine(
                     "【発動タイプ】を「永続」にすると、このカードが【場所】にある間ずっと掛かります。" +
                         "発動する効果に書くと、上で選んだ長さだけ掛かります。\n" +
@@ -574,8 +575,9 @@ fun ActionDialog(
                     "続く長さ（発動する効果のとき）", RestrictionDuration.all, permit.duration, { it.label }
                 ) { permit = permit.copy(duration = it) }
                 LabeledCheckbox(EXCEPT_LABEL, permit.except) { permit = permit.copy(except = it) }
-                FieldCaption("対象のカードの絞り込み（空なら${permit.kind.defaultNoun}全体）")
-                FilterChips(permit.filters, master) { permit = permit.copy(filters = it) }
+                CaptionedField("対象のカードの絞り込み（空なら${permit.kind.defaultNoun}全体）") {
+                    FilterChips(permit.filters, master) { permit = permit.copy(filters = it) }
+                }
             }
 
             ActionType.EXTRA_SUMMON -> {
@@ -922,8 +924,9 @@ fun ConditionDialog(
             }
 
             ConditionType.COUNTER -> {
-                GroupTitle("カウンターが乗っているカード")
-                CardScopeEditor(counterScope, master, showCount = false) { counterScope = it }
+                TitledGroup("カウンターが乗っているカード") {
+                    CardScopeEditor(counterScope, master, showCount = false) { counterScope = it }
+                }
                 CounterPicker(master, counterId) { counterId = it }
                 BoundedNumberField("個数", counterValue) { counterValue = it.coerceAtLeast(0) }
                 ChoiceField("比較", Cmp.all, counterCmp, { it.label }) { counterCmp = it }
@@ -993,8 +996,7 @@ fun ConditionDialog(
             }
 
             ConditionType.EXISTS -> {
-                GroupTitle("存在するカード")
-                CardScopeEditor(scope, master) { scope = it }
+                TitledGroup("存在するカード") { CardScopeEditor(scope, master) { scope = it } }
                 BoundedNumberField("必要な数", atLeast) { atLeast = it }
                 LabeledCheckbox("逆に「存在しない」ことを条件にする", negate) { negate = it }
             }
@@ -1168,8 +1170,7 @@ fun CostDialog(
                     "効果と同じ対象指定が使えます。" +
                         "「自分の墓地のカード1枚をデッキの一番上に戻す」のようなコストも書けます。"
                 )
-                GroupTitle("動かすカード")
-                CardScopeEditor(scope, master) { scope = it }
+                TitledGroup("動かすカード") { CardScopeEditor(scope, master) { scope = it } }
                 ChoiceField("動かす先", MoveDestination.all, destination, { it.label }) { destination = it }
             }
 
@@ -1185,14 +1186,14 @@ fun CostDialog(
             }
 
             CostType.REVEAL -> {
-                GroupTitle("見せるカード")
-                CardScopeEditor(revealScope, master) { revealScope = it }
+                TitledGroup("見せるカード") { CardScopeEditor(revealScope, master) { revealScope = it } }
                 ChoiceField("見せ方", RevealDuration.all, revealDuration, { it.label }) { revealDuration = it }
             }
 
             CostType.COUNTER -> {
-                GroupTitle("カウンターを取り除くカード")
-                CardScopeEditor(counterScope, master, showCount = false) { counterScope = it }
+                TitledGroup("カウンターを取り除くカード") {
+                    CardScopeEditor(counterScope, master, showCount = false) { counterScope = it }
+                }
                 CounterPicker(master, counterId) { counterId = it }
                 ValueSpecEditor("取り除く個数", counterAmount, master, meaning = ValueMeaning.COUNT) {
                     counterAmount = it

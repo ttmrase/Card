@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import com.cardforge.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
@@ -134,6 +136,7 @@ fun LabeledCheckbox(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = Dimens.touchMin)
+            .pressMargin()
             .clip(MaterialTheme.shapes.small)
             .toggleable(
                 value = checked,
@@ -142,7 +145,7 @@ fun LabeledCheckbox(
                 // 切り替えには軽い振動だけを返す（音は付けない）。
                 onValueChange = { tick(); onCheckedChange(it) }
             )
-            .padding(vertical = 6.dp),
+            .padding(horizontal = PressMargin, vertical = 6.dp),
         verticalAlignment = if (supporting == null) Alignment.CenterVertically else Alignment.Top
     ) {
         // 箱そのものは押せなくして、行全体を1つの押す先にする。
@@ -172,6 +175,7 @@ fun LabeledSwitch(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = Dimens.touchMin)
+            .pressMargin()
             .clip(MaterialTheme.shapes.small)
             .toggleable(
                 value = checked,
@@ -180,7 +184,7 @@ fun LabeledSwitch(
                 // 切り替えには軽い振動だけを返す（音は付けない）。先に返すので、「振動」の設定を切る操作にも手応えがある。
                 onValueChange = { tick(); onCheckedChange(it) }
             )
-            .padding(vertical = 6.dp),
+            .padding(horizontal = PressMargin, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ToggleTexts(text, supporting, enabled, Modifier.weight(1f))
@@ -189,16 +193,29 @@ fun LabeledSwitch(
     }
 }
 
+/** 行全体を押せる部品（チェック・スイッチ）の、押した跡が文字の左右にはみ出す幅。 */
+internal val PressMargin: Dp = 8.dp
+
+/**
+ * 置く場所の幅はそのままに、中身だけを左右へ [PressMargin] ずつ広げる。
+ * 押した跡の端が文字の端とぴったり重なると、切れているように見えるため。文字の位置は、中の余白で元へ戻す。
+ */
+internal fun Modifier.pressMargin(): Modifier = layout { measurable, constraints ->
+    val margin = PressMargin.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = margin * 2))
+    layout(placeable.width - margin * 2, placeable.height) { placeable.place(-margin, 0) }
+}
+
 @Composable
 private fun ToggleTexts(text: String, supporting: String?, enabled: Boolean, modifier: Modifier) {
     Column(modifier) {
-        Text(
+        EvenText(
             text,
             style = MaterialTheme.typography.bodyLarge,
             color = if (enabled) OnSurface else Disabled
         )
         if (supporting != null) {
-            Text(
+            EvenText(
                 supporting,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (enabled) OnSurfaceVariant else Disabled
@@ -231,7 +248,7 @@ private fun FieldLabel(label: String, error: Boolean = false, enabled: Boolean =
 @Composable
 private fun FieldSupport(supporting: String?, error: String?) {
     val text = error ?: supporting ?: return
-    Text(
+    EvenText(
         text,
         style = MaterialTheme.typography.bodySmall,
         color = if (error != null) DangerText else OnSurfaceMuted,
@@ -255,8 +272,12 @@ private fun Modifier.fieldBorder(focused: Boolean, error: Boolean, enabled: Bool
     )
 }
 
-private val FieldPaddingHorizontal: Dp = 14.dp
-private val FieldPaddingVertical: Dp = 10.dp
+/** 入力欄の中の左右の余白。選択欄（SelectField）と同じにして、縦に並んだ欄の値の頭をそろえる。 */
+private val FieldPaddingHorizontal: Dp = Space.md
+internal val FieldPaddingVertical: Dp = 10.dp
+
+/** 両端が半円の検索欄は、丸みの分だけ余白を広く取る。 */
+private val SearchPaddingHorizontal: Dp = 14.dp
 
 // ---------------------------------------------------------------------------
 // 文字の入力欄
@@ -454,7 +475,7 @@ fun SearchField(
                     .clip(Pill)
                     .background(Surface3)
                     .then(if (focused) Modifier.border(2.dp, Accent, Pill) else Modifier)
-                    .padding(start = FieldPaddingHorizontal),
+                    .padding(start = SearchPaddingHorizontal),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -498,7 +519,7 @@ fun SearchField(
                         )
                     }
                 } else {
-                    Spacer(Modifier.width(FieldPaddingHorizontal))
+                    Spacer(Modifier.width(SearchPaddingHorizontal))
                 }
             }
         }
@@ -574,7 +595,7 @@ private fun SelectFieldLayout(
                     .clip(MaterialTheme.shapes.small)
                     .fieldBorder(focused = expanded, error = error != null, enabled = enabled)
                     .indication(interaction, LocalIndication.current)
-                    // 横の余白は入力欄より少し詰める。属性と種族を1行に並べるような狭い欄で、
+                    // 右の余白は矢印の分だけ詰める。属性と種族を1行に並べるような狭い欄で、
                     // 値の文字に使える幅を少しでも残すため。
                     .padding(start = Space.md, end = Space.sm, top = FieldPaddingVertical, bottom = FieldPaddingVertical),
                 verticalAlignment = Alignment.CenterVertically

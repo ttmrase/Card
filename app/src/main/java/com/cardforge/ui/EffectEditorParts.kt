@@ -1,5 +1,6 @@
 package com.cardforge.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -37,13 +38,34 @@ import com.cardforge.ui.theme.*
 /** 欄の上の小さな見出し（チップの並びなど、部品が自分でラベルを持たない欄に付ける）。 */
 @Composable
 internal fun FieldCaption(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant, modifier = modifier)
+    EvenText(text, style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant, modifier = modifier)
+}
+
+/**
+ * [FieldCaption] と、その欄の中身のひとまとまり。見出しを中身のすぐ上（4dp）に置く
+ * （欄どうしと同じ間をあけると、見出しが上の欄のものか下の欄のものか、分からなくなる）。
+ */
+@Composable
+internal fun CaptionedField(text: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        FieldCaption(text)
+        content()
+    }
 }
 
 /** 欄のそばの短い説明。 */
 @Composable
 internal fun HelpLine(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant, modifier = modifier)
+    EvenText(text, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant, modifier = modifier)
+}
+
+/** [GroupTitle] と、その下に続く欄（「対象」と、誰の・どこの…）。どのダイアログでも、見出しと欄の間を同じにする。 */
+@Composable
+internal fun TitledGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
+        GroupTitle(title)
+        content()
+    }
 }
 
 /** 編集ダイアログの中の、ひとまとまりの見出し（「対象」「数」など）。 */
@@ -134,7 +156,9 @@ internal fun <T> SheetSelect(
 /**
  * 開け閉めできる「詳しい指定」。あまり使わない欄を畳んでおく。
  * [summary] には、畳んだままでも中身が分かる短い言い方（「誘発即時・場合分け2つ」「場所・発動後 など」）を書く。
+ * 題の下に出し（題の横に並べると、狭い画面で途中が切れる）、開いている間は出さない（中身がそのまま見えるので）。
  * [mark] を渡すと、中に確かめの問題があることを見出しの右の印で知らせる。
+ * 矢印は、畳める箱（SectionCard）と同じく右の端に置く。
  */
 @Composable
 internal fun Fold(
@@ -144,47 +168,57 @@ internal fun Fold(
     modifier: Modifier = Modifier,
     summary: String? = null,
     mark: CheckLevel? = null,
+    /** 高さの変化を自分でなめらかにするか。畳める箱（SectionCard）の中では、箱がするので要らない。 */
+    animated: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(modifier.fillMaxWidth()) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .then(
+                // 大きさの動きは枠で切り抜くので、左右に出す押した跡まで切れないよう、その分だけ枠を広げておく。
+                if (animated) Modifier
+                    .pressMargin()
+                    .animateContentSize(tween(Motion.Base, easing = Motion.Enter))
+                    .padding(horizontal = PressMargin)
+                else Modifier
+            )
+    ) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .pressMargin()
                 .clip(MaterialTheme.shapes.small)
                 .clickable(role = Role.Button, onClickLabel = if (open) "閉じる" else "開く", onClick = onToggle)
                 .semantics { stateDescription = if (open) "開いています" else "閉じています" }
                 .defaultMinSize(minHeight = Dimens.touchMin)
-                .padding(vertical = Space.xs),
+                // 右は、上の箱の見出しの矢印と縦にそろえる。
+                .padding(start = PressMargin, end = Space.xs, top = Space.xs, bottom = Space.xs),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val turn by animateFloatAsState(if (open) 180f else 0f, tween(Motion.Base), label = "fold")
-            Icon(
-                Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = AccentBright,
-                modifier = Modifier
-                    .size(Dimens.iconSmall)
-                    .graphicsLayer { rotationZ = turn }
-            )
-            Spacer(Modifier.width(Space.xs))
-            Text(title, style = MaterialTheme.typography.labelLarge, color = AccentBright)
-            if (summary != null) {
-                Spacer(Modifier.width(Space.sm))
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OnSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelLarge, color = AccentBright)
+                if (summary != null && !open) {
+                    EvenText(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OnSurfaceVariant,
+                        maxLines = 2
+                    )
+                }
             }
             if (mark != null) {
                 Spacer(Modifier.width(Space.sm))
                 IssueMark(mark, count = null)
             }
+            Spacer(Modifier.width(Space.xs))
+            val turn by animateFloatAsState(if (open) 180f else 0f, tween(Motion.Base), label = "fold")
+            Icon(
+                Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = AccentBright,
+                modifier = Modifier.graphicsLayer { rotationZ = turn }
+            )
         }
         if (open) {
             Column(
@@ -211,7 +245,7 @@ internal fun NestedBox(title: String, modifier: Modifier = Modifier, content: @C
             .padding(start = Space.md + 3.dp, end = Space.md, top = Space.md, bottom = Space.md),
         verticalArrangement = Arrangement.spacedBy(Space.md)
     ) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = AccentBright)
+        EvenText(title, style = MaterialTheme.typography.labelLarge, color = AccentBright)
         content()
     }
 }
@@ -221,7 +255,7 @@ internal fun NestedBox(title: String, modifier: Modifier = Modifier, content: @C
 internal fun SentencePreview(text: String, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
         Text("カードに出る文", style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = OnSurface)
+        EvenText(text, style = MaterialTheme.typography.bodyLarge, color = OnSurface)
     }
 }
 
@@ -265,7 +299,8 @@ internal fun IssueMark(level: CheckLevel, count: Int?, modifier: Modifier = Modi
             .defaultMinSize(minWidth = size, minHeight = size)
             .clip(Pill)
             .background(fill)
-            .padding(horizontal = if (compact) 3.dp else 5.dp)
+            // 印だけのときは、どの重さでも丸にする（全角の「！」は幅があり、余白を足すと1つだけ横長になる）。
+            .padding(horizontal = if (count == null || count <= 1) 0.dp else if (compact) 3.dp else 5.dp)
             .semantics(mergeDescendants = true) { stateDescription = spoken },
         contentAlignment = Alignment.Center
     ) {
@@ -620,36 +655,41 @@ fun CardScopeEditor(
             return@Column
         }
 
-        FieldCaption("誰の")
-        FlowRowSimple(Modifier.selectableGroup()) {
-            PlayerRef.all.forEach { who ->
-                ChoiceChip(who.label, selected = !scope.selfOnly && scope.who == who) {
-                    emit(scope.copy(who = who, selfOnly = false))
+        CaptionedField("誰の") {
+            FlowRowSimple(Modifier.selectableGroup()) {
+                PlayerRef.all.forEach { who ->
+                    ChoiceChip(who.label, selected = !scope.selfOnly && scope.who == who) {
+                        emit(scope.copy(who = who, selfOnly = false))
+                    }
                 }
+                ChoiceChip(SELF_ONLY_LABEL, selected = scope.selfOnly) { emit(scope.copy(selfOnly = true)) }
             }
-            ChoiceChip(SELF_ONLY_LABEL, selected = scope.selfOnly) { emit(scope.copy(selfOnly = true)) }
         }
 
         if (scope.selfOnly) {
             HelpLine("この効果を持つカード自身を対象にします。")
-            Fold("詳しい指定", detailOpen, { detailOpen = !detailOpen }, summary = "出来事や直前のカードを名指しする") {
+            Fold(
+                "詳しい指定", detailOpen, { detailOpen = !detailOpen },
+                summary = "出来事や直前のカードを名指しする", animated = true
+            ) {
                 TriggerCardChips(scope, emit)
             }
             return@Column
         }
 
-        FieldCaption("どこの（複数選べます）")
-        FlowRowSimple {
-            ZoneType.all.forEach { candidate ->
-                ChoiceChip(candidate.label, selected = candidate in scope.zoneList, multi = true) {
-                    // フィールドと2つのゾーンは重ねて選べない（[toggleZone]）。
-                    val updated = toggleZone(scope.zoneList, candidate)
-                    emit(scope.copy(zone = updated.first(), zones = updated))
+        CaptionedField("どこの（複数選べます）") {
+            FlowRowSimple {
+                ZoneType.all.forEach { candidate ->
+                    ChoiceChip(candidate.label, selected = candidate in scope.zoneList, multi = true) {
+                        // フィールドと2つのゾーンは重ねて選べない（[toggleZone]）。
+                        val updated = toggleZone(scope.zoneList, candidate)
+                        emit(scope.copy(zone = updated.first(), zones = updated))
+                    }
                 }
             }
-        }
-        if (scope.zoneList.size > 1) {
-            HelpLine("「" + scope.zoneList.joinToString("または") { it.label } + "」から選びます。")
+            if (scope.zoneList.size > 1) {
+                HelpLine("「" + scope.zoneList.joinToString("または") { it.label } + "」から選びます。")
+            }
         }
 
         if (showCount) {
@@ -663,12 +703,14 @@ fun CardScopeEditor(
             }
         }
 
-        FieldCaption("どんなカード（絞り込み）")
-        FilterChips(scope.filters, master) { emit(scope.copy(filters = it)) }
+        CaptionedField("どんなカード（絞り込み）") {
+            FilterChips(scope.filters, master) { emit(scope.copy(filters = it)) }
+        }
 
         Fold(
             "詳しい指定", detailOpen, { detailOpen = !detailOpen },
-            summary = detailSummary(scope, showCount)
+            summary = detailSummary(scope, showCount),
+            animated = true
         ) {
             TriggerCardChips(scope, emit)
             LabeledCheckbox(EXCLUDE_SELF_LABEL, scope.excludeSelf) { emit(scope.copy(excludeSelf = it)) }
@@ -707,8 +749,7 @@ private fun detailSummary(scope: CardScope, showCount: Boolean): String {
 /** 出来事のカード・直前のカードを名指しする指定。 */
 @Composable
 private fun TriggerCardChips(scope: CardScope, emit: (CardScope) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        FieldCaption("特定のカードを名指しで指す（任意）")
+    CaptionedField("特定のカードを名指しで指す（任意）") {
         FlowRowSimple(Modifier.selectableGroup()) {
             ChoiceChip("指定しない", selected = scope.triggerCard == null) {
                 emit(scope.copy(triggerCard = null))

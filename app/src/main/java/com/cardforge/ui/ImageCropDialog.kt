@@ -1,9 +1,9 @@
 package com.cardforge.ui
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -14,18 +14,18 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.cardforge.ui.theme.Gold
-import com.cardforge.ui.theme.GoldBright
-import com.cardforge.ui.theme.Ink
-import com.cardforge.ui.theme.Space
+import com.cardforge.ui.theme.*
 import kotlin.math.min
 
 /** 切り抜いた範囲。いずれも元画像に対する 0.0〜1.0 の割合。 */
@@ -40,6 +40,7 @@ const val CARD_ART_ASPECT = 3f / 4f
  * 画像全体を見せたうえで、中央のカード枠に収める。枠の外は暗く表示するだけで
  * 元画像は失われない。ドラッグで位置、つまむ操作で拡大縮小する。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImageCropDialog(
     imagePath: String,
@@ -63,23 +64,30 @@ fun ImageCropDialog(
         // 位置を合わせている途中で、画面の端に触っても閉じない（「戻る」と「切り抜かない」で閉じる）。
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
-        Surface(color = Ink, modifier = Modifier.fillMaxSize()) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    "イラストの切り抜き",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = GoldBright
-                )
-                Text(
+        Surface(color = Ink, contentColor = OnSurface, modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                // 題の帯と下のボタンの帯は、ほかの全画面の編集（FullScreenDialog）と同じ見た目にする。
+                Surface(color = Surface1) {
+                    Column {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = Dimens.topBar)
+                                .padding(horizontal = Space.lg),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                "イラストの切り抜き",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                        }
+                        HorizontalDivider(thickness = Dimens.hairline, color = OutlineVariant)
+                    }
+                }
+                HelpLine(
                     "ドラッグで位置を、つまむ操作で大きさを決めます。明るい枠の中がイラストになります。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Modifier.padding(horizontal = Space.lg, vertical = Space.md)
                 )
 
                 Box(
@@ -137,40 +145,54 @@ fun ImageCropDialog(
                                     Offset(left + frameWidth, top),
                                     Size(size.width - left - frameWidth, frameHeight)
                                 )
+                                // 枠は表示領域いっぱいまで広がるので、線は範囲の内側に引く（外へ半分はみ出すと、
+                                // 上下か左右の線だけ細く欠ける）。
+                                val line = 2.dp.toPx()
                                 drawRect(
-                                    color = Gold,
-                                    topLeft = Offset(left, top),
-                                    size = Size(frameWidth, frameHeight),
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
+                                    color = GoldBright,
+                                    topLeft = Offset(left + line / 2, top + line / 2),
+                                    size = Size(frameWidth - line, frameHeight - line),
+                                    style = Stroke(width = line)
                                 )
                             }
                     )
                 }
 
                 // 決定は幅いっぱいに1つ。以前は3つのボタンを横に並べていて、狭い画面では「この範囲で決定」が3行に折れていた。
-                PrimaryButton("この範囲で決定", Modifier.fillMaxWidth(), enabled = bitmap != null) {
-                    val image = bitmap ?: return@PrimaryButton
-                    onConfirm(
-                        computeCrop(
-                            imageWidth = image.width,
-                            imageHeight = image.height,
-                            containerWidth = containerWidth,
-                            containerHeight = containerHeight,
-                            frameWidth = frameWidth,
-                            frameHeight = frameHeight,
-                            zoom = zoom,
-                            offsetX = offsetX,
-                            offsetY = offsetY
-                        )
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
-                    TextAction("位置と大きさを戻す") {
-                        zoom = 1f
-                        offsetX = 0f
-                        offsetY = 0f
+                Surface(color = Surface1, modifier = Modifier.padding(top = Space.md)) {
+                    Column {
+                        HorizontalDivider(thickness = Dimens.hairline, color = OutlineVariant)
+                        Column(
+                            Modifier.padding(start = Space.lg, end = Space.lg, top = Space.md, bottom = Space.xs),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            PrimaryButton("この範囲で決定", Modifier.fillMaxWidth(), enabled = bitmap != null) {
+                                val image = bitmap ?: return@PrimaryButton
+                                onConfirm(
+                                    computeCrop(
+                                        imageWidth = image.width,
+                                        imageHeight = image.height,
+                                        containerWidth = containerWidth,
+                                        containerHeight = containerHeight,
+                                        frameWidth = frameWidth,
+                                        frameHeight = frameHeight,
+                                        zoom = zoom,
+                                        offsetX = offsetX,
+                                        offsetY = offsetY
+                                    )
+                                )
+                            }
+                            // 文字の大きい端末で入りきらなければ、ボタンごと次の行へ送る（1つのラベルの途中で折らない）。
+                            FlowRow(horizontalArrangement = Arrangement.Center) {
+                                TextAction("位置と大きさを戻す") {
+                                    zoom = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                                TextAction("切り抜かない", onClick = onDismiss)
+                            }
+                        }
                     }
-                    TextAction("切り抜かない", onClick = onDismiss)
                 }
             }
         }

@@ -32,9 +32,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.cardforge.data.LastSetup
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.data.resolveSetup
@@ -74,83 +78,102 @@ fun HomeScreen(
             }
         }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Space.lg, vertical = Space.md),
-            verticalArrangement = Arrangement.spacedBy(Space.md)
-        ) {
-            HomeHero(library)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            // 扇には、下の入口が全部入ったあとに残る高さを使う。背の低い画面や大きな文字では、いちばん小さくする。
+            val heroHeight = (maxHeight - HomeEntriesHeight * LocalDensity.current.fontScale).coerceIn(HeroMinHeight, HeroFullHeight)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Space.lg, vertical = Space.md),
+                verticalArrangement = Arrangement.spacedBy(Space.md)
+            ) {
+                HomeHero(library, heroHeight)
 
-            Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                Text("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "属性・種族・カテゴリから効果の文まで、すべて自分で決められます。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OnSurfaceVariant
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                    EvenText("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
+                    EvenText(
+                        "名前も絵も効果も、すべて自分で決められます。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OnSurfaceVariant
+                    )
+                }
+
+                val ready = remember(library.decks, library.cards) { library.duelReadyDecks() }
+                DuelButton(
+                    subtitle = when {
+                        // 使えるデッキが無ければ、押した先（デュエル準備）でデッキごとの理由が出る。ここでは次にすることを言う。
+                        ready.isEmpty() -> "デュエルに使えるデッキがまだありません。20枚以上のデッキを組みましょう。"
+                        lastSetup != null -> lastDuelLine(library, lastSetup)
+                        else -> "ライフ8000。作ったデッキで対戦します。"
+                    },
+                    onClick = onStartDuel
                 )
-            }
 
-            val ready = remember(library.decks, library.cards) { library.duelReadyDecks() }
-            DuelButton(
-                subtitle = when {
-                    // 使えるデッキが無ければ、押した先（デュエル準備）でデッキごとの理由が出る。ここでは次にすることを言う。
-                    ready.isEmpty() -> "デュエルに使えるデッキがまだありません。20枚以上のデッキを組みましょう。"
-                    lastSetup != null -> lastDuelLine(library, lastSetup)
-                    else -> "ライフ8000。作ったデッキで対戦します。"
-                },
-                onClick = onStartDuel
-            )
+                val cards = library.cards.count { !it.isToken }
+                // 入口の並びは、ほかの一覧の行と同じ間隔で詰める。説明は、ふつうの文字の大きさなら1行に収まる長さにする
+                // （2行になる行が増えると、いちばん下の2つの箱が、上下のバーのある端末で最初の画面から切れる）。
+                Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    HomeRow(
+                        icon = Icons.Rounded.Style,
+                        title = "カードを作る",
+                        subtitle = "モンスター・魔法・罠を作る、直す。",
+                        count = "${cards}枚",
+                        onClick = onOpenCards
+                    )
+                    HomeRow(
+                        icon = Icons.Rounded.Layers,
+                        title = "デッキを組む",
+                        // デュエルに使えないデッキがあれば、ここで言う（デュエル準備で選べずに戸惑う前に気付ける）。
+                        subtitle = if (ready.size < library.decks.size) {
+                            "${library.decks.size}個のうち、デュエルに使えるのは${ready.size}個です。"
+                        } else "作ったカードからデッキを組む。",
+                        count = "${library.decks.size}個",
+                        onClick = onOpenDecks
+                    )
+                    HomeRow(
+                        icon = Icons.Rounded.Tune,
+                        title = "属性・種族・カテゴリ",
+                        subtitle = "カードに付ける分類を作る、直す。",
+                        count = null,
+                        onClick = onOpenMaster
+                    )
+                    // 保存した効果は、カードやデッキと同じ「自分の持ち物」。人に渡す・人からもらう場所なので、
+                    // カードを開かなくても行けるよう、ここに入口を置く。
+                    HomeRow(
+                        icon = Icons.Rounded.Bookmarks,
+                        title = "保存した効果",
+                        subtitle = "効果を見る、人に渡す、もらう。",
+                        count = "${library.effectPresets.size}個",
+                        onClick = onOpenEffects
+                    )
 
-            val cards = library.cards.count { !it.isToken }
-            HomeRow(
-                icon = Icons.Rounded.Style,
-                title = "カードを作る",
-                subtitle = "モンスター・魔法・罠を作る、直す。",
-                count = "${cards}枚",
-                onClick = onOpenCards
-            )
-            HomeRow(
-                icon = Icons.Rounded.Layers,
-                title = "デッキを組む",
-                // デュエルに使えないデッキがあれば、ここで言う（デュエル準備で選べずに戸惑う前に気付ける）。
-                subtitle = if (ready.size < library.decks.size) {
-                    "${library.decks.size}個のうち、デュエルに使えるのは${ready.size}個です。"
-                } else "作ったカードからデッキを組む。",
-                count = "${library.decks.size}個",
-                onClick = onOpenDecks
-            )
-            HomeRow(
-                icon = Icons.Rounded.Tune,
-                title = "属性・種族・カテゴリ",
-                subtitle = "カードに付ける属性・種族・カテゴリを作る、直す。",
-                count = null,
-                onClick = onOpenMaster
-            )
-            // 保存した効果は、カードやデッキと同じ「自分の持ち物」。人に渡す・人からもらう場所なので、
-            // カードを開かなくても行けるよう、ここに入口を置く。
-            HomeRow(
-                icon = Icons.Rounded.Bookmarks,
-                title = "保存した効果",
-                subtitle = "とっておいた効果を見る、人に渡す、人からもらう。",
-                count = "${library.effectPresets.size}個",
-                onClick = onOpenEffects
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
-                HomeTile(Icons.AutoMirrored.Rounded.MenuBook, "遊び方", "ルールと画面の見方", Modifier.weight(1f)) {
-                    nav.openHelp()
+                    // 説明が1行と2行に分かれても、2つの箱の高さはそろえる。
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                        val tile = Modifier.weight(1f).fillMaxHeight()
+                        HomeTile(Icons.AutoMirrored.Rounded.MenuBook, "遊び方", "ルールと画面の見方", tile) {
+                            nav.openHelp()
+                        }
+                        HomeTile(Icons.Rounded.Settings, "設定", "音・振動・演出", tile) {
+                            nav.openSettings()
+                        }
+                    }
                 }
-                HomeTile(Icons.Rounded.Settings, "設定", "音・振動・演出の速さ", Modifier.weight(1f)) {
-                    nav.openSettings()
-                }
+                Spacer(Modifier.height(Space.sm))
             }
-            Spacer(Modifier.height(Space.sm))
         }
     }
 }
+
+/**
+ * 扇のほかの全部（題・「デュエルを始める」・入口の4行・いちばん下の2つの箱と、その間の余白）の高さ。前回のデュエルの
+ * 説明が2行になる分も含む。400×860dp の端末なら、上下のバーを引いた 788dp でも、2つの箱まで最初の画面に入る。
+ */
+private val HomeEntriesHeight = 594.dp
+
+/** 扇の高さの上下の限り（いちばん高いとき、カードの上下に 8dp ほど空く）。 */
+private val HeroMinHeight = 120.dp
+private val HeroFullHeight = 168.dp
 
 /** 「前回：スターターデッキ vs AI（スターターデッキ）」。前回のデッキが使えなくなっていれば、いま選ばれるデッキで言う。 */
 private fun lastDuelLine(library: Library, lastSetup: LastSetup): String {
@@ -161,9 +184,10 @@ private fun lastDuelLine(library: Library, lastSetup: LastSetup): String {
     else "前回：2人で交代（「$mine」と「$theirs」）"
 }
 
-/** 自分のカードを3枚、扇に広げて見せる。 */
+/** 自分のカードを3枚、扇に広げて見せる。[height] が [HeroFullHeight] より低ければ、カードも同じ割合で小さくする。 */
 @Composable
-private fun HomeHero(library: Library) {
+private fun HomeHero(library: Library, height: Dp) {
+    val k = height / HeroFullHeight
     val picks: List<CardDef> = remember(library.cards) {
         val cards = library.cards.filter { !it.isToken }
         listOfNotNull(
@@ -175,7 +199,7 @@ private fun HomeHero(library: Library) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(184.dp)
+            .height(height)
             .clip(MaterialTheme.shapes.large)
             .background(Brush.verticalGradient(listOf(Surface2, Ink))),
         contentAlignment = Alignment.Center
@@ -189,6 +213,8 @@ private fun HomeHero(library: Library) {
             )
             drawCircle(Gold.copy(alpha = 0.18f), size.height * 0.42f, center, style = Stroke(1.dp.toPx()))
             drawCircle(Accent.copy(alpha = 0.12f), size.height * 0.6f, center, style = Stroke(1.dp.toPx()))
+            // 光と輪が枠の下端で横一文字に切れないよう、下のほうを画面の地の色へ溶かす。
+            drawRect(Brush.verticalGradient(0.62f to Color.Transparent, 1f to Ink))
         }
         if (picks.isEmpty()) {
             Text("まだカードがありません", style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
@@ -199,11 +225,14 @@ private fun HomeHero(library: Library) {
             CardFace(
                 card,
                 Modifier
-                    .size(width = 86.dp, height = 120.dp)
+                    // 真ん中のカード（いちばん攻撃力の高いモンスター）をいちばん手前に置く。属性の印も攻守も隠れない。
+                    .zIndex(if (middle) 1f else 0f)
+                    .size(width = 86.dp * k, height = 120.dp * k)
                     .graphicsLayer {
                         rotationZ = side * 13f
-                        translationX = side * 66.dp.toPx()
-                        translationY = if (middle) -6.dp.toPx() else 10.dp.toPx()
+                        // 後ろの2枚は、名前がだいたい読めるところまで開く。
+                        translationX = side * 78.dp.toPx() * k
+                        translationY = (if (middle) -8.dp.toPx() else 8.dp.toPx()) * k
                         val s = if (middle) 1.12f else 1f
                         scaleX = s
                         scaleY = s
@@ -225,19 +254,24 @@ private fun DuelButton(subtitle: String, onClick: () -> Unit) {
             .background(BrushDuelCta)
             .border(1.dp, Gold.copy(alpha = 0.6f), shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = Space.lg, vertical = Space.lg),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.lg)
+            // 印・文字・矢印の縦の線は、下に並ぶ行（HomeRow）とそろえる。
+            .padding(start = Space.md, end = Space.sm, top = Space.lg, bottom = Space.lg),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = GoldBright, modifier = Modifier.size(30.dp))
+        // 場所は行のアイコンと同じ 24dp、絵だけ少し大きく見せる。
+        Box(Modifier.size(Dimens.icon), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = GoldBright, modifier = Modifier.requiredSize(32.dp))
+        }
+        Spacer(Modifier.width(Space.md))
         Column(Modifier.weight(1f)) {
-            Text("デュエルを始める", style = MaterialTheme.typography.titleLarge, color = Color.White)
-            Text(
+            EvenText("デュエルを始める", style = MaterialTheme.typography.titleLarge, color = Color.White)
+            EvenText(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.86f)
             )
         }
+        Spacer(Modifier.width(Space.md))
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = Color.White.copy(alpha = 0.86f))
     }
 }
@@ -262,7 +296,9 @@ private fun HomeRow(
                         count,
                         style = MaterialTheme.typography.labelMedium.tabular(),
                         color = GoldBright,
-                        maxLines = 1
+                        maxLines = 1,
+                        // 説明の文と、くっついて見えないようにする。
+                        modifier = Modifier.padding(start = Space.sm)
                     )
                 }
                 Icon(
@@ -294,12 +330,11 @@ private fun HomeTile(
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
+                EvenText(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2
                 )
             }
         }

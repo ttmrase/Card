@@ -168,50 +168,49 @@ private fun PresetRow(
             CardDef(id = preset.id, name = preset.name, kind = kind, effect = preset.effect), master
         )
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .background(Surface2)
-            .padding(start = Space.md, end = Space.xs, bottom = Space.md),
-        verticalArrangement = Arrangement.spacedBy(Space.xs)
+    // 箱は、保存した効果の画面・取り込みの下見の行と同じもの（角の丸み・名前の大きさと色もそろえる）。
+    ListCard(
+        onClick = null,
+        contentPadding = PaddingValues(start = Space.md, end = Space.xs, top = Space.xs, bottom = Space.md)
     ) {
-        Row(
-            Modifier.defaultMinSize(minHeight = Dimens.touchMin),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                preset.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = GoldBright,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (menu.isNotEmpty()) {
-                RowMenu(menu, description = "「${preset.name}」の操作")
-            }
-        }
-        Column(Modifier.padding(end = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            if (text.isBlank()) {
-                HelpLine("（効果が空です）")
-            } else {
-                var cut by remember { mutableStateOf(false) }
-                EffectTextView(
-                    text,
-                    maxLines = if (open) Int.MAX_VALUE else 2,
-                    onCut = { cut = it }
+        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Row(
+                Modifier.defaultMinSize(minHeight = Dimens.touchMin),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    preset.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = OnSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                if (cut || open) {
-                    TextAction(if (open) "たたむ" else "全文を見る", onClick = onToggleOpen)
+                if (menu.isNotEmpty()) {
+                    RowMenu(menu, description = "「${preset.name}」の操作")
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                SecondaryButton("置き換える", Modifier.weight(1f), onClick = onReplace)
-                SecondaryButton("効果を追加", Modifier.weight(1f), enabled = blocked == null, onClick = onAppend)
-            }
-            if (blocked != null) {
-                CheckNote(CheckLevel.Blocking, blocked)
+            Column(Modifier.padding(end = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                if (text.isBlank()) {
+                    HelpLine("（効果が空です）")
+                } else {
+                    var cut by remember { mutableStateOf(false) }
+                    EffectTextView(
+                        text,
+                        maxLines = if (open) Int.MAX_VALUE else 2,
+                        onCut = { cut = it }
+                    )
+                    if (cut || open) {
+                        TextAction(if (open) "たたむ" else "全文を見る", Modifier.flushStart(), onClick = onToggleOpen)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    SecondaryButton("置き換える", Modifier.weight(1f), onClick = onReplace)
+                    SecondaryButton("効果を追加", Modifier.weight(1f), enabled = blocked == null, onClick = onAppend)
+                }
+                if (blocked != null) {
+                    CheckNote(CheckLevel.Blocking, blocked)
+                }
             }
         }
     }

@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -137,7 +138,8 @@ fun SectionCard(
             // 右に操作（高さ 48dp）があるときは、その分だけ上の余白を詰めて、見出しの位置をそろえる。
             Modifier.padding(
                 start = Space.lg,
-                end = if (trailing != null) Space.sm else Space.lg,
+                // 文字のボタンもアイコンのボタンも、中に 12dp の余白を持つ。外は 4dp にして、右の端を中身とそろえる。
+                end = if (trailing != null) Space.xs else Space.lg,
                 top = if (trailing != null) Space.xs else Space.lg
             )
         }
@@ -155,12 +157,11 @@ fun SectionCard(
                     modifier = Modifier.semantics { heading() }
                 )
                 if (subtitle != null) {
-                    Text(
+                    EvenText(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = OnSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                 }
             }
@@ -272,7 +273,7 @@ fun InfoBanner(
                 modifier = Modifier.size(Dimens.iconSmall)
             )
             Spacer(Modifier.width(Space.sm))
-            Text(
+            EvenText(
                 text,
                 style = MaterialTheme.typography.bodySmall,
                 color = onFill,
@@ -356,7 +357,7 @@ fun EmptyState(
             if (kind != null) drawEmblem(kind, center, r, EmblemColor) else drawDeckEmblem(center, r, EmblemColor)
         }
         Spacer(Modifier.height(Space.md))
-        Text(
+        EvenText(
             title,
             style = MaterialTheme.typography.titleMedium,
             color = OnSurface,
@@ -365,7 +366,7 @@ fun EmptyState(
             modifier = Modifier.semantics { heading() }
         )
         Spacer(Modifier.height(Space.xs))
-        Text(
+        EvenText(
             body,
             style = MaterialTheme.typography.bodyMedium,
             color = OnSurfaceVariant,
@@ -438,12 +439,18 @@ fun EmptyHint(text: String) {
 // ---------------------------------------------------------------------------
 
 /**
- * 一覧の1行の入れ物。段1の色、角は 14dp。押した跡（波紋）は角の丸みの内側に収まる。
+ * [ListCard] の地の色。ふだんは段1。シート（地が段1）の中では、[AppSheet] が段2に替える
+ * （地と同じ色のままだと箱が見えず、中身が理由もなく字下げされた一覧に見える）。
+ */
+internal val LocalRowFill = staticCompositionLocalOf { Surface1 }
+
+/**
+ * 一覧の1行の入れ物。段1の色（シートの中では段2。[LocalRowFill]）、角は 14dp。押した跡（波紋）は角の丸みの内側に収まる。
  *
  * [onClick] が null なら押せない箱になる。[onLongClick] を付けると長押しも受ける
  * （カードの行では長押し＝詳細、が全画面共通。長押しが効いた瞬間に振動を1回返す）。[onClickLabel] [onLongClickLabel] は読み上げ用で、
  * 「編集」「1枚追加」「詳細を表示」のように「〜するにはダブルタップ」の「〜」に入る言い方にする。
- * [selected] の行は段2の色に紫の縁になる。
+ * [selected] の行は、1段明るい色に紫の縁になる。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -460,12 +467,13 @@ fun ListCard(
 ) {
     val shape = MaterialTheme.shapes.medium
     val feedback = LocalFeedback.current
+    val fill = LocalRowFill.current
     Box(
         modifier = modifier
             .fillMaxWidth()
             // 先に形で切り抜いてから押せるようにする（波紋が四角くはみ出さない）。
             .clip(shape)
-            .background(if (selected) Surface2 else Surface1)
+            .background(if (!selected) fill else if (fill == Surface1) Surface2 else Surface3)
             .then(if (selected) Modifier.border(1.5.dp, Accent, shape) else Modifier)
             // 選ばれている行は、色と縁だけでなく読み上げにも伝える（「選択中」）。
             .then(if (selected) Modifier.semantics { this.selected = true } else Modifier)
@@ -492,7 +500,8 @@ fun ListCard(
 /**
  * ふつうの一覧の行。左に絵（[leading]。カードなら CardThumb）、題と補足、右に操作を1つ（[trailing]）。
  *
- * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで。[tags] には [Tag] を並べる
+ * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで（文でなく部品を置くなら [supportingContent]。
+ *   カードの要約は [CardSummaryText]）。[tags] には [Tag] を並べる
  *   （幅に入りきらなければ次の段へ折り返す。1つで幅を超えるタグは「…」で省略される）。
  *   右の操作が幅を取る行（枚数の ± など）では [titleMaxLines] を 2 にして、名前が数文字で切れないようにする。
  * - [trailing] は1つだけ: 枚数の ± 、右向きの矢印、「その他」メニュー（[RowMenu]）のどれか。
@@ -517,6 +526,7 @@ fun ListRow(
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = if (onLongClick != null) "詳細を表示" else null,
     trailingInset: Dp = Space.xs,
+    supportingContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
     ListCard(
@@ -544,22 +554,21 @@ fun ListRow(
                 Spacer(Modifier.width(Space.md))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                Text(
+                EvenText(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     color = if (enabled) OnSurface else Disabled,
-                    maxLines = titleMaxLines,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = titleMaxLines
                 )
                 if (supporting != null) {
-                    Text(
+                    EvenText(
                         supporting,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (enabled) OnSurfaceVariant else Disabled,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                 }
+                supportingContent?.invoke()
                 if (tags != null) {
                     // 折り返す行に並べる。1行に並べると、幅が足りないときに後ろのタグが幅 0 になり、
                     // 「…」も出ないまま黙って消える（右に枚数の ± を置いた行で起きていた）。

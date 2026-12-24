@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -156,7 +157,7 @@ private fun CheckGroup(level: CheckLevel, title: String, items: List<CheckItem>)
         ) {
             Icon(look.icon, contentDescription = null, tint = look.text, modifier = Modifier.size(Dimens.iconSmall))
             Spacer(Modifier.width(Space.sm))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = look.text, modifier = Modifier.weight(1f))
+            EvenText(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = look.text)
             Spacer(Modifier.width(Space.sm))
             Text("${items.size}件", style = MaterialTheme.typography.labelMedium.tabular(), color = look.text)
         }
@@ -202,7 +203,7 @@ private fun CheckRow(item: CheckItem, look: CheckLook) {
     ) {
         if (item.place != null || action != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                EvenText(
                     item.place.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
                     color = look.text,
@@ -223,7 +224,7 @@ private fun CheckRow(item: CheckItem, look: CheckLook) {
                 }
             }
         }
-        Text(item.message, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
+        EvenText(item.message, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
     }
 }
 
@@ -253,16 +254,21 @@ fun CheckNote(level: CheckLevel, message: String, modifier: Modifier = Modifier)
                 .background(look.bar)
         )
         Row(Modifier.padding(horizontal = Space.sm, vertical = Space.xs + Space.xxs)) {
-            Icon(
-                look.icon,
-                contentDescription = spokenLevel(level),
-                tint = look.text,
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(Dimens.iconTag)
-            )
+            val style = MaterialTheme.typography.bodySmall
+            // 印は、1行目の高さの真ん中に置く（文字を大きくした端末でも、文の頭とそろう）。
+            Box(
+                Modifier.height(with(LocalDensity.current) { style.lineHeight.toDp() }),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    look.icon,
+                    contentDescription = spokenLevel(level),
+                    tint = look.text,
+                    modifier = Modifier.size(Dimens.iconTag)
+                )
+            }
             Spacer(Modifier.width(Space.sm))
-            Text(message, style = MaterialTheme.typography.bodySmall, color = OnSurface)
+            EvenText(message, style = style, color = OnSurface)
         }
     }
 }

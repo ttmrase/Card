@@ -3,6 +3,7 @@ package com.cardforge.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -97,10 +98,14 @@ fun ExchangeSelectionDialog(
             ) { onConfirm(ExchangeSelection(selectedCards.toSet(), selectedDecks.toSet())) }
         }
     ) { _ ->
+        val listState = rememberLazyListState()
         LazyColumn(
             Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                // 題の下・固定した行の上で、箱が横一文字に切れて見えないように。
+                .scrollEdgeFade(listState, Surface1),
+            state = listState,
             contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.md),
             verticalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
@@ -122,7 +127,7 @@ fun ExchangeSelectionDialog(
             }
             item(key = "#cards") {
                 ImportGroupTitle("カード", cards.size, "絵を押すと、カードの内容を見られます。") {
-                    TextAction(if (all) "すべて外す" else "すべて選ぶ") {
+                    TextAction(if (all) "すべて外す" else "すべて選ぶ", Modifier.flushEnd()) {
                         selectedCards.clear()
                         selectedDecks.clear()
                         if (!all) {
@@ -135,7 +140,8 @@ fun ExchangeSelectionDialog(
             items(cards, key = { rowKey("card", it.id) }) { card ->
                 ImportCheckRow(
                     title = card.name.ifBlank { "名前なし" },
-                    supporting = EffectTextRenderer.summary(card, master),
+                    supporting = null,
+                    supportingContent = { CardSummaryText(EffectTextRenderer.summary(card, master)) },
                     checked = card.id in selectedCards,
                     leading = { CardThumbButton(card, ThumbSize.S, master) { preview = card } },
                     onLabel = "書き出す",
@@ -161,7 +167,7 @@ fun ExchangeSelectionDialog(
             if (added.isNotEmpty()) {
                 // 理由は、書き出す中身を決める側の文（「「石ころ遊び」の効果で出すトークン」など）。
                 val first = added.first()
-                Text(
+                EvenText(
                     "ほかに${added.size}枚が自動で入ります（「${first.card.name}」：${first.reason}" +
                         (if (added.size > 1) " など" else "") + "）。",
                     style = MaterialTheme.typography.bodySmall,
@@ -169,7 +175,7 @@ fun ExchangeSelectionDialog(
                 )
             }
             if (carriedEffects > 0) {
-                Text(
+                EvenText(
                     "全部を選んでいるので、保存した効果${carriedEffects}個も入ります。",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant
@@ -257,16 +263,20 @@ fun ImportPreviewSheet(
             PrimaryButton("取り込む", Modifier.weight(1f), enabled = outcome.changesSomething) { onConfirm(choices) }
         }
     ) { _ ->
+        val listState = rememberLazyListState()
         LazyColumn(
             Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                // 題の下・固定した行の上で、箱が横一文字に切れて見えないように。
+                .scrollEdgeFade(listState, Surface1),
+            state = listState,
             contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.md),
             verticalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
             item(key = "#summary") {
                 // ファイルの中身のまとめ（下見の側が作った文）。
-                Text(
+                EvenText(
                     "このファイルには：${plan.summary}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = OnSurface
@@ -314,7 +324,7 @@ fun ImportPreviewSheet(
                 item(key = "#new-head") {
                     ImportGroupTitle("新しいカード", newCards.size, "手元に無いカードです。取り込まないものは、チェックを外します。") {
                         val allIn = skippedNewCards.isEmpty()
-                        TextAction(if (allIn) "すべて外す" else "すべて選ぶ") {
+                        TextAction(if (allIn) "すべて外す" else "すべて選ぶ", Modifier.flushEnd()) {
                             skippedNewCards.clear()
                             if (allIn) skippedNewCards.addAll(newCards.map { it.incoming.id })
                         }
@@ -326,8 +336,17 @@ fun ImportPreviewSheet(
                     ImportCheckRow(
                         title = item.incoming.name.ifBlank { "名前なし" },
                         // 同じ名前の別のカードが手元にあるときは、そう言う（同名カードは、デッキで合わせて3枚までと数える）。
-                        supporting = EffectTextRenderer.summary(item.incoming, names) +
-                            if (item.sameNameAs != null) "\n手元に、同じ名前の別のカードがあります。" else "",
+                        supporting = null,
+                        supportingContent = {
+                            CardSummaryText(EffectTextRenderer.summary(item.incoming, names))
+                            if (item.sameNameAs != null) {
+                                EvenText(
+                                    "手元に、同じ名前の別のカードがあります。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OnSurfaceVariant
+                                )
+                            }
+                        },
                         checked = taken,
                         leading = { CardThumbButton(item.incoming, ThumbSize.S, names) { preview = item.incoming } },
                         onToggle = { if (taken) skippedNewCards.add(id) else skippedNewCards.remove(id) }
@@ -382,7 +401,7 @@ fun ImportPreviewSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                         ImportGroupTitle("属性・種族など", masterLines.size, null)
                         masterLines.forEach { line ->
-                            Text("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                            EvenText("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                         }
                     }
                 }
@@ -410,13 +429,13 @@ fun ImportPreviewSheet(
                 .padding(horizontal = Space.lg, vertical = Space.sm),
             verticalArrangement = Arrangement.spacedBy(Space.xs)
         ) {
-            Text(
+            EvenText(
                 outcome.line,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (outcome.changesSomething) GoldBright else OnSurfaceVariant
             )
             outcome.deckNotes.forEach { note ->
-                Text(note, style = MaterialTheme.typography.bodySmall, color = DangerText)
+                EvenText(note, style = MaterialTheme.typography.bodySmall, color = DangerText)
             }
         }
     }
@@ -452,7 +471,7 @@ internal fun ImportGroupTitle(
             trailing?.invoke()
         }
         if (explanation != null) {
-            Text(explanation, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+            EvenText(explanation, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
         }
     }
 }
@@ -461,18 +480,21 @@ internal fun ImportGroupTitle(
 @Composable
 internal fun ImportCheckRow(
     title: String,
-    supporting: String,
+    supporting: String?,
     checked: Boolean,
     leading: (@Composable () -> Unit)?,
     /** チェックが入っているとき・いないときの言い方（読み上げ用）。 */
     onLabel: String = "取り込む",
     offLabel: String = "取り込まない",
+    /** 補足に、文ではなく部品を置くとき（カードの要約）。 */
+    supportingContent: (@Composable () -> Unit)? = null,
     onToggle: () -> Unit
 ) {
     val tick = rememberTick()
     ListRow(
         title = title,
         supporting = supporting,
+        supportingContent = supportingContent,
         leading = leading,
         trailing = {
             // チェックの箱は見た目だけ。押す先は行ひとつにする（箱と行で別々に読み上げられないように）。
@@ -508,11 +530,7 @@ private fun ConflictCardRow(
                         style = MaterialTheme.typography.titleMedium,
                         color = OnSurface
                     )
-                    Text(
-                        EffectTextRenderer.summary(item.incoming, names),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OnSurfaceVariant
-                    )
+                    CardSummaryText(EffectTextRenderer.summary(item.incoming, names))
                 }
             }
             ChangeLines("上書きすると：", item.differences)
@@ -558,7 +576,7 @@ private fun ChangeLines(lead: String, lines: List<String>) {
     Column {
         Text(lead, style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
         lines.forEach { line ->
-            Text("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurface)
+            EvenText("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurface)
         }
     }
 }
@@ -587,9 +605,9 @@ fun ImportResultDialog(
             }
         }
     ) {
-        Text(lines.firstOrNull().orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OnSurface)
+        EvenText(lines.firstOrNull().orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OnSurface)
         lines.drop(1).forEach { note ->
-            Text("・$note", style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
+            EvenText("・$note", style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
         }
     }
 }

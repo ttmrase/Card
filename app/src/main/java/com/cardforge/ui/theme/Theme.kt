@@ -1,5 +1,6 @@
 package com.cardforge.ui.theme
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTonalElevationEnabled
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -60,6 +61,12 @@ fun CardForgeTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = Scheme, typography = AppTypography, shapes = AppShapes) {
         // 高さによる色の上乗せ（tonal elevation）は使わない。段差は Surface1〜3 の色で付ける。
         // 上乗せを許すと、決めた色のどれでもない半端な色（以前の上のバー）が出てくる。
-        CompositionLocalProvider(LocalTonalElevationEnabled provides false, content = content)
+        CompositionLocalProvider(
+            LocalTonalElevationEnabled provides false,
+            // 色を指定していないアイコンと文字、押した跡の色。M3 の既定は黒で、Surface の外に直接置いたもの
+            // （デュエルの上のバーの「戻る」「設定」「デュエルログ」）が、暗い地に黒で描かれて見えなくなる。
+            LocalContentColor provides OnSurface,
+            content = content
+        )
     }
 }

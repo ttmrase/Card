@@ -72,15 +72,22 @@ import kotlin.math.sin
 private val HairLine = 0.5.dp
 private val EmblemLine = 0.6.dp
 
-/** カードの表と裏の角の丸み。 */
-private val FaceShape = RoundedCornerShape(5.dp)
+/**
+ * カードの表と裏の角の丸み。
+ *
+ * カードを押せる枠に入れるときも、枠はこの形で切り抜く。これより丸い形で切ると、カードの縁が四隅だけ欠ける。
+ */
+internal val FaceShape = RoundedCornerShape(5.dp)
 
-/** イラスト枠の角の丸み。 */
-private val ArtCorner = 6.dp
-private val ArtShape = RoundedCornerShape(ArtCorner)
+/** イラスト枠の角の丸み（[CardArt] をそのまま置いたとき）。 */
+private val ArtShape = RoundedCornerShape(6.dp)
 
-/** 小さな絵札（[CardThumb] の S・M）の角と、その中のイラスト枠の角。 */
-private val ThumbShape = RoundedCornerShape(4.dp)
+/** カードの表の中の、イラスト枠の角。外側の角から余白を引いた丸み（内側のほうが丸いと、四隅の余白だけが太く見える）。 */
+private val FaceArtCorner = 3.dp
+private val FaceArtShape = RoundedCornerShape(FaceArtCorner)
+
+/** 小さな絵札（[CardThumb] の S・M）の角と、その中のイラスト枠の角。押せる枠の形は [FaceShape] と同じ決まり。 */
+internal val ThumbShape = RoundedCornerShape(4.dp)
 private val ThumbArtShape = RoundedCornerShape(2.5.dp)
 
 /**
@@ -465,10 +472,15 @@ fun CardFace(
         val density = LocalDensity.current
         val base = LocalTextStyle.current
         val text = remember(unit, density, base) { FaceText(unit, density, base) }
+        // 金の縁は太いので、そのままの余白では絵と数字が縁にくっつく。縁の内側に、細いすき間をいつも残す。
+        val inset = if (premium) max(2.5f * unit, FacePremiumBorder.value + 0.75f) else 2.5f * unit
+        // 名前の行だけは、右をふつうの余白まで使う。小さな札では、ここで1文字減るだけで見分けにくくなる
+        // （「アララギの守…」と「アララギの巫女」）。
+        val endInset = Modifier.padding(end = (inset - 2.5f * unit).dp)
         Column(
             Modifier
                 .fillMaxSize()
-                .padding((2.5f * unit).dp),
+                .padding(start = inset.dp, top = inset.dp, end = (2.5f * unit).dp, bottom = inset.dp),
             verticalArrangement = Arrangement.spacedBy((1.5f * unit).dp)
         ) {
             Text(
@@ -483,7 +495,7 @@ fun CardFace(
                     .semantics { contentDescription = card.name }
             )
             Box(
-                Modifier
+                endInset
                     .fillMaxWidth()
                     .weight(1f)
             ) {
@@ -491,6 +503,7 @@ fun CardFace(
                     imagePath = card.imagePath,
                     kind = card.kind,
                     seed = card.id,
+                    shape = FaceArtShape,
                     maxImagePx = artPx,
                     attribute = names.attribute,
                     race = names.race,
@@ -500,7 +513,7 @@ fun CardFace(
                     if (card.isToken) {
                         TokenMark(
                             side = (15f * unit).dp,
-                            corner = ArtCorner,
+                            corner = FaceArtCorner,
                             modifier = Modifier.align(Alignment.TopStart)
                         )
                     }
@@ -529,12 +542,12 @@ fun CardFace(
                 )
 
                 !showStats -> Row(
-                    Modifier.fillMaxWidth(),
+                    endInset.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LevelText(card.level, text.stat)
-                    if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
+                    if (effectDot) EffectDot(unit, Modifier.padding(start = (1.1f * unit).dp))
                 }
 
                 else -> {
@@ -548,7 +561,7 @@ fun CardFace(
                             // レベルと「効果あり」の点はひと組。幅が足りなければ一緒に消える。
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 LevelText(card.level, text.stat)
-                                if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
+                                if (effectDot) EffectDot(unit, Modifier.padding(start = (1.1f * unit).dp))
                             }
                             Text(
                                 stats,
@@ -558,7 +571,7 @@ fun CardFace(
                                 modifier = Modifier.semantics { contentDescription = "攻撃力 $atkNow、守備力 $defNow" }
                             )
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = endInset.fillMaxWidth(),
                         measurePolicy = StatRowPolicy
                     )
                 }
@@ -620,8 +633,8 @@ private object StatRowPolicy : MeasurePolicy {
         val stats = measurables[1].measure(free)
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else level.width + stats.width
         val height = max(level.height, stats.height).coerceIn(constraints.minHeight, constraints.maxHeight)
-        // レベルと攻守の間に最低限あける幅（文字の高さの 1/4）。
-        val gap = stats.height / 4
+        // レベルと攻守の間に最低限あける幅（文字の高さの 1/5）。
+        val gap = stats.height / 5
         val showLevel = level.width + gap + stats.width <= width
         return layout(width, height) {
             if (showLevel) level.place(0, (height - level.height) / 2)

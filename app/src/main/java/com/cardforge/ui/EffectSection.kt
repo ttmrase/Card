@@ -20,11 +20,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.EffectNumbers
 import com.cardforge.model.*
@@ -476,7 +476,7 @@ private fun ClauseEditor(
 
     SectionCard(
         title = "効果 $number",
-        modifier = Modifier.editorAnchor(anchorOf(null)),
+        modifier = Modifier.editorAnchor(anchorOf(null), ring = 0.dp),
         // 畳んだ箱は、カードに出る文を2行まで見せる。
         subtitle = if (open) null else line ?: "（まだ【効果】がありません）",
         trailing = {
@@ -757,7 +757,7 @@ private fun BranchEditor(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .editorAnchor(anchorOf(EffectPart.BRANCH, branchIndex))
+                    .editorAnchor(anchorOf(EffectPart.BRANCH, branchIndex), ring = 0.dp, corner = ROW_CORNER)
                     .clip(MaterialTheme.shapes.small)
                     .background(Ink)
                     .padding(start = Space.md, end = Space.xs, bottom = Space.md),
@@ -887,7 +887,7 @@ private fun CommonEditor(
 
     SectionCard(
         title = "全ての効果に共通する指定",
-        modifier = Modifier.editorAnchor("common"),
+        modifier = Modifier.editorAnchor("common", ring = 0.dp),
         subtitle = if (open) null else effect.commonSummary(),
         trailing = { if (!open) EditorIssues.worst(all)?.let { IssueMark(it, all.size) } },
         collapsible = true,
@@ -1057,24 +1057,47 @@ private fun Slot(
     rows: @Composable ColumnScope.() -> Unit
 ) {
     Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 見出しが長いとき（「【制限】カード全体の発動回数」）や文字が大きいときは、見出しのほうを折り返す
-            // （追加のチップは、いつも全部見えて押せるように幅を譲らない）。
-            Column(Modifier.weight(1f)) {
-                Text(
-                    tag,
-                    style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = tagColor,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.semantics { heading() }
-                )
-                if (empty) Text("なし", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
-            }
-            Spacer(Modifier.width(Space.sm))
-            ActionChip(addLabel, onClick = onAdd)
-        }
+        SlotHeader(
+            heading = {
+                Column {
+                    Text(
+                        tag,
+                        style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                        color = tagColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    if (empty) Text("なし", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
+                }
+            },
+            action = { ActionChip(addLabel, onClick = onAdd) }
+        )
         rows()
         IssueNotes(notes)
+    }
+}
+
+/**
+ * 欄の見出しと、右の端の追加のチップ。
+ *
+ * 見出しが長くて（「【制限】カード全体の発動回数」）1段に並びきらないときは、チップを次の段の右の端へ送る。
+ * 見出しを狭い幅で折り返すと言葉の途中で3行に切れ、チップの幅を削ると「縛りを…」のように切れる。
+ */
+@Composable
+private fun SlotHeader(heading: @Composable () -> Unit, action: @Composable () -> Unit) {
+    Layout(content = {
+        heading()
+        action()
+    }) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val title = measurables[0].measure(loose)
+        val chip = measurables[1].measure(loose)
+        val oneRow = title.width + Space.sm.roundToPx() + chip.width <= constraints.maxWidth
+        val height = if (oneRow) maxOf(title.height, chip.height) else title.height + chip.height
+        layout(constraints.maxWidth, height) {
+            title.placeRelative(0, if (oneRow) (height - title.height) / 2 else 0)
+            chip.placeRelative(constraints.maxWidth - chip.width, if (oneRow) (height - chip.height) / 2 else title.height)
+        }
     }
 }
 
@@ -1087,6 +1110,9 @@ private fun Slot(
  */
 private const val EFFECT_LINE_MAX_LINES = 40
 private const val ROW_MAX_LINES = 12
+
+/** 欄の中の1行の箱の角（shapes.small と同じ）。「その欄へ」で光らせる縁を、箱の角に合わせる。 */
+private val ROW_CORNER = 10.dp
 
 /**
  * コストの行に添える、種類の一言。「カードを動かす」で「この効果を持つカード自身」を対象にしたコストにだけ付ける。
@@ -1114,7 +1140,7 @@ private fun ItemRow(
     onRemove: () -> Unit,
     caption: String? = null
 ) {
-    Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+    Column(Modifier.editorAnchor(anchor, ring = 0.dp, corner = ROW_CORNER), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1130,13 +1156,8 @@ private fun ItemRow(
                     .padding(vertical = Space.md),
                 verticalArrangement = Arrangement.spacedBy(Space.xxs)
             ) {
-                Text(
-                    text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OnSurface,
-                    maxLines = ROW_MAX_LINES,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // 行の文は短い。「…存在する場／合」のように1文字だけ次の行に残さない。
+                EvenText(text, style = MaterialTheme.typography.bodyMedium, color = OnSurface, maxLines = ROW_MAX_LINES)
                 if (caption != null) {
                     Text(caption, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 }
@@ -1211,7 +1232,7 @@ private fun StepSlot(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .editorAnchor(rowAnchor(index))
+                    .editorAnchor(rowAnchor(index), ring = 0.dp, corner = ROW_CORNER)
                     .clip(MaterialTheme.shapes.small)
                     .background(Surface2)
             ) {
@@ -1222,19 +1243,21 @@ private fun StepSlot(
                         .padding(start = Space.md),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 何番目の処理か。並べ替えたときに、どれが動いたか分かるように。
+                    // 何番目の処理か。並べ替えたときに、どれが動いたか分かるように。文が何行になっても、1行目の頭に置く。
                     Text(
                         "${index + 1}",
-                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                        fontWeight = FontWeight.Bold,
                         color = GoldBright,
-                        modifier = Modifier.padding(end = Space.sm)
+                        modifier = Modifier
+                            .align(Alignment.Top)
+                            .padding(top = Space.md, end = Space.sm)
                     )
-                    Text(
+                    EvenText(
                         texts[index],
                         style = MaterialTheme.typography.bodyMedium,
                         color = OnSurface,
                         maxLines = ROW_MAX_LINES,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
                             .padding(vertical = Space.md)
@@ -1270,7 +1293,7 @@ private fun StepSlot(
                 }
                 val found = rowNotes(index)
                 if (found.isNotEmpty()) {
-                    IssueNotes(found, Modifier.padding(start = Space.sm, end = Space.sm, bottom = Space.sm))
+                    IssueNotes(found, Modifier.padding(start = Space.md, end = Space.md, bottom = Space.md))
                 }
             }
         }

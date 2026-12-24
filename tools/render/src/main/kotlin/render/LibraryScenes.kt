@@ -93,7 +93,9 @@ object LibraryScenes {
         "lib-hostile-ids" to { hostileIds() },
         // レビュー RX-2: 取り込みの下見に、まったく同じ文の知らせが2つあっても開ける
         // （同じ名前のデッキが2つあり、どちらにも、どこにも無いカードが入っているファイル）。
-        "lib-import-same-notes" to { importSameNotes() }
+        "lib-import-same-notes" to { importSameNotes() },
+        // 「元に戻す」が出ている間も、一覧のいちばん下の行を、知らせの上まで送れる（行・絵・属性の一覧・保存した効果）。
+        "lib-undo-room" to { undoRoom() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -360,7 +362,7 @@ object LibraryScenes {
                 tapNow("ルールと画面の見方"); advance(700)
                 val helpFromTile = exists("効果の書き方") && !exists("デュエルを始める")
                 tapDesc("戻る"); advance(700)
-                tapNow("音・振動・演出の速さ"); advance(800)
+                tapNow("音・振動・演出"); advance(800)
                 val settingsFromTile = exists("効果音")
                 shot("4-settings-from-tile")
                 out.println("CHECK lib-home-$tag tiles: guide opens: $helpFromTile settings open: $settingsFromTile")
@@ -537,6 +539,78 @@ object LibraryScenes {
                 out.println("CHECK lib-cards-undo-$tag offered once: while shown=$offered, after it went away undo kept=${repo.undoMessage != null} button gone=${!exists("元に戻す")}")
             }
         }
+    }
+
+    /**
+     * 消した直後の知らせ（「元に戻す」）は一覧の上に重なる。その間に一覧をいちばん下まで送ると、最後の行が、知らせの
+     * 下に隠れずに全部見えること。以前は、下の余白が丸いボタンの分しか無く、最後の行が知らせの下に残っていた。
+     */
+    private fun undoRoom() {
+        val failures = mutableListOf<String>()
+        var done = 0
+        /** いちばん下まで送って、[last]（最後の行の「その他」）が、知らせ [message] より上にあるかを見る。 */
+        fun Scene.endClears(scene: String, last: String, message: String) {
+            repeat(4) { swipe(wDp / 2f, hDp * 0.6f, wDp / 2f, hDp * 0.2f, ms = 200) }
+            advance(800)
+            shot("end")
+            val row = ui().onAllNodes(androidx.compose.ui.test.hasContentDescription(last)).fetchSemanticsNodes().first()
+            val told = node(message).fetchSemanticsNode()
+            done++
+            verdict(scene, failures, "last row whole above the message", row.boundsInWindow.bottom <= told.boundsInWindow.top && row.boundsInWindow.height > 0f)
+        }
+        for ((tag, w, h, fs) in threeSizes) {
+            for (grid in listOf(false, true)) {
+                val repo = freshRepository()
+                repo.library.cards.drop(8).forEach { repo.deleteCard(it.id) }
+                repo.upsertCard(CardDef(id = newId(), name = "試しの剣士", kind = CardKind.MONSTER, level = 3, atk = 1000, def = 1000))
+                repo.forgetUndo()
+                val oldest = repo.library.cards.first().name
+                if (grid) repo.updateSettings { it.copy(cardGrid = true) }
+                val name = "lib-undo-room-$tag" + if (grid) "-grid" else ""
+                sceneAt(name, w, h, fs, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                    if (grid) {
+                        longPress("試しの剣士"); advance(600)
+                        bringAcross("削除する")
+                        tapNow("削除する"); advance(600)
+                        endClears(name, oldest, "カード「試しの剣士」を削除しました。")
+                    } else {
+                        tapDesc("「試しの剣士」の操作"); advance(300)
+                        tapNow("削除する"); advance(400)
+                        endClears(name, "「$oldest」の操作", "カード「試しの剣士」を削除しました。")
+                    }
+                }
+            }
+            val repo = freshRepository()
+            val name = "lib-undo-room-$tag-master"
+            sceneAt(name, w, h, fs, content = { com.cardforge.ui.MasterDataScreen(repo, {}) }) {
+                val last = repo.library.master.attributes.last().name
+                val unused = "炎"
+                tapDesc("「$unused」の操作"); advance(300)
+                tapNow("削除する"); advance(400)
+                endClears(name, "「$last」の操作", "「$unused」")
+            }
+            // 長い名前の効果を消すと、知らせは4〜6行になる。いちばん下の行の「共有」「コピー」まで、その上へ送れること。
+            val many = freshRepository()
+            val effect = many.library.cards.first { it.effect?.isEmpty == false }.effect!!
+            repeat(5) { many.saveEffectPreset("とこしえの園に咲く花の守り手たちの効果その$it（とても長い名前のもの）", effect) }
+            many.forgetUndo()
+            val long = "lib-undo-room-$tag-effects"
+            sceneAt(long, w, h, fs, content = { com.cardforge.ui.SavedEffectsScreen(many, {}) }) {
+                advance(300)
+                val gone = many.library.effectPresets.first { exists(it.name) }.name
+                tapDesc("「$gone」の操作"); advance(400)
+                tapNow("削除する"); advance(500)
+                repeat(4) { swipe(wDp / 2f, hDp * 0.5f, wDp / 2f, hDp * 0.2f, ms = 200) }
+                advance(800)
+                shot("end")
+                val copy = ui().onAllNodes(androidx.compose.ui.test.hasText("コピー")).fetchSemanticsNodes().maxBy { it.positionInWindow.y }
+                val told = node("を削除しました。").fetchSemanticsNode()
+                done++
+                verdict(long, failures, "last row whole above the message",
+                    copy.positionInWindow.y + copy.size.height <= told.boundsInWindow.top && copy.boundsInWindow.height > 0f)
+            }
+        }
+        conclude("lib-undo-room", failures, done, threeSizes.size * 4)
     }
 
     /**

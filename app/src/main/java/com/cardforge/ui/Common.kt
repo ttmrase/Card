@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -47,7 +48,8 @@ import kotlinx.coroutines.withContext
 //   ComponentsContainers.kt … ダイアログ・下から出るシート・全画面のダイアログ（使い分けはそのファイルの先頭）。
 //                             確認・名前の入力・保存していない変更の確認も、ここ
 //   ComponentsLists.kt      … セクション・案内の帯・空の状態・一覧の行と行のメニュー
-//   ComponentsCards.kt      … カードの詳細（CardDetail・CardPreviewDialog・CardDetailSheet）
+//   ComponentsCards.kt      … カードの詳細（CardDetail・CardPreviewDialog・CardDetailSheet）と要約の行（CardSummaryText）
+//   ComponentsText.kt       … 折り返す短い文（EvenText）
 //   CardVisuals.kt          … カードの絵（CardFace・CardThumb・CardBack・CardArt）
 
 // ---------------------------------------------------------------------------
@@ -164,6 +166,7 @@ fun ScreenScaffold(
     snackbarHost: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit
 ) {
+    val snackHeight = remember { mutableIntStateOf(0) }
     Scaffold(
         containerColor = Ink,
         topBar = {
@@ -202,7 +205,7 @@ fun ScreenScaffold(
             }
         },
         bottomBar = { if (bottomBar != null) BottomActionBar(content = bottomBar) },
-        snackbarHost = snackbarHost,
+        snackbarHost = { Box(Modifier.onSizeChanged { snackHeight.intValue = it.height }) { snackbarHost() } },
         floatingActionButton = { floatingAction?.invoke() }
     ) { padding ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -211,11 +214,14 @@ fun ScreenScaffold(
                     .widthIn(max = Dimens.contentMaxWidth)
                     .fillMaxSize()
             ) {
-                content(padding)
+                CompositionLocalProvider(LocalSnackbarHeight provides snackHeight) { content(padding) }
             }
         }
     }
 }
+
+/** いま出ているお知らせの高さ（px。まわりの余白を含む。出ていなければ 0）。[ScreenScaffold] が測って本文へ渡す。 */
+internal val LocalSnackbarHeight = staticCompositionLocalOf<IntState> { mutableIntStateOf(0) }
 
 /**
  * 画面やシートの下に固定する、主なボタンのバー。
@@ -317,7 +323,7 @@ fun AppSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
         containerColor = Surface2,
         contentColor = OnSurface
     ) {
-        Text(data.visuals.message, style = MaterialTheme.typography.bodyMedium)
+        EvenText(data.visuals.message, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
