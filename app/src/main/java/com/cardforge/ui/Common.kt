@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.*
@@ -367,6 +368,25 @@ fun Modifier.scrollEdgeFade(state: ScrollState, color: Color, height: Dp = 16.dp
             drawContent()
             if (state.value > 0) drawRect(top, size = Size(size.width, h))
             if (state.value < state.maxValue) {
+                drawRect(bottom, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
+            }
+        }
+    }
+
+/**
+ * [scrollEdgeFade] の、遅延リスト（LazyColumn）用。まだ続きがある側の端だけを、地の色 [color] へぼかす。
+ * LazyColumn の Modifier に付ける。続きがあるかどうかは描くときにだけ読む（送るたびに組み直さない）。
+ */
+fun Modifier.scrollEdgeFade(state: LazyListState, color: Color, height: Dp = 16.dp): Modifier =
+    drawWithCache {
+        val h = height.toPx()
+        val clear = color.copy(alpha = 0f)
+        val top = Brush.verticalGradient(listOf(color, clear), startY = 0f, endY = h)
+        val bottom = Brush.verticalGradient(listOf(clear, color), startY = size.height - h, endY = size.height)
+        onDrawWithContent {
+            drawContent()
+            if (state.canScrollBackward) drawRect(top, size = Size(size.width, h))
+            if (state.canScrollForward) {
                 drawRect(bottom, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
             }
         }

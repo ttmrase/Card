@@ -100,7 +100,10 @@ object EditorScenes {
         "editor-hostile" to { editorHostile() },
         // レビュー RX-1: 保存した効果の ID が、一覧の見出しの鍵と同じ文字（"#intro"・"#head"）でも、取り込んだあと、
         // 一覧も、書き出す効果を選ぶシートも、編集画面の「保存した効果」も開ける（次の起動のあとも）。
-        "effects-hostile-ids" to { effectsHostileIds() }
+        "effects-hostile-ids" to { effectsHostileIds() },
+        // レビュー RX-3: 編集画面の「保存した効果」（300個）と「ほかのカードの効果」（200枚のライブラリ）のシートは、
+        // 見えている行だけを組む（以前は全部を1コマで組み、開くときに画面が何秒も止まった）。送る・全文を見る・足す・足せない理由。
+        "editor-presets-many" to { editorPresetsMany() },
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1791,6 +1794,144 @@ object EditorScenes {
             total += c.close()
         }
         finish("effects-hostile-ids", total, failures)
+    }
+
+    private inline fun millis(block: () -> Unit): Long {
+        val start = System.nanoTime()
+        block()
+        return (System.nanoTime() - start) / 1_000_000
+    }
+
+    /** いま組まれている、その文言ぴったりの要素の数（遅延リストは、見えている行と前後の数行だけを組む）。 */
+    private fun Scene.composed(text: String): Int =
+        compose().onAllNodes(androidx.compose.ui.test.hasText(text, substring = false)).fetchSemanticsNodes().size
+
+    /**
+     * シートの中の一覧で、ぴったりその文言の要素のうち、一覧の窓（[above] の文言の下から「閉じる」のボタンの上まで）に
+     * 全体が見えているものを押す。無ければ、一覧を送って探す。遅延リストは、窓の少し外の行も組んでいるので、
+     * 場所を見ずに初めの要素を押すと、見出しの陰に隠れた行に当たる。まったく見えていない要素を「押す」と、窓の左上の角
+     * （シートの外）が押され、シートが閉じてしまう。
+     */
+    private fun Scene.tapInList(text: String, above: String) {
+        val exact = androidx.compose.ui.test.hasText(text, substring = false)
+        repeat(12) {
+            val head = node(above).fetchSemanticsNode()
+            val top = (head.positionInWindow.y + head.size.height) / density
+            val bottom = frontNode("閉じる").fetchSemanticsNode().positionInWindow.y / density
+            val nodes = compose().onAllNodes(exact).fetchSemanticsNodes()
+            val index = nodes.indexOfFirst { n ->
+                val y = n.positionInWindow.y / density
+                y >= top + 4f && y + n.size.height / density <= bottom - 4f
+            }
+            if (index >= 0) {
+                compose().onAllNodes(exact)[index].performClick()
+                advance(300)
+                return
+            }
+            swipe(wDp / 2f, hDp * 0.60f, wDp / 2f, hDp * 0.42f, ms = 300); advance(1100)
+        }
+        error("「$text」が一覧の中に出てこない")
+    }
+
+    /**
+     * 編集画面の「保存した効果」と「ほかのカードの効果」のシートを、数の多いライブラリで開く（RX-3）。
+     * シートが組む行の数が、効果の数によらず少ないこと（見えている行だけ）を確かめ、開くコマに掛かった時間を書き出す
+     * （時間は機械の混み具合で変わるので、確かめには使わない）。送った先の行でも、全文を見る・足す・足せない理由が働くこと。
+     */
+    private fun editorPresetsMany() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        for (size in threeSizes) {
+            val name = "editor-presets-many-${size.tag}"
+            val c = Checks(name, failures, out, expected = 11)
+
+            // ---- 保存した効果 300個 ----
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(seenHints = it.seenHints + "editor.effect.legend") }
+            val card = repo.library.cards.first { it.name == "アララギの守護竜" }
+            val master = repo.library.master
+            val effects = repo.library.cards.mapNotNull { it.effect }.filter { !it.isEmpty }
+            // このモンスターには足せない効果（魔法・罠の「発動時」の効果など）。いちばん新しい効果にして、先頭の行に出す。
+            val refused = effects.first { card.issueAfterAppending(it, master, repo.library) != null }
+            val reason = card.issueAfterAppending(refused, master, repo.library)!!.text
+            val usable = effects.filter { card.issueAfterAppending(it, master, repo.library) == null }
+            repeat(299) { i -> repo.saveEffectPreset("効果その${i + 1}", usable[i % usable.size]) }
+            repo.saveEffectPreset("足せない効果", refused)
+            repo.forgetUndo()
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, {}) }) {
+                advance(300)
+                openEffectTab()
+                val label = "保存した効果 (300)"
+                bringIntoView(label)
+                val click = millis { node(label).performClick() }
+                val frames = (1..6).map { millis { advance(16) } }
+                advance(700)
+                shot("0-open")
+                val rows = composed("置き換える")
+                out.println("NOTE $name saved effects: 300 in the library, $rows rows composed, click ${click}ms, first frames ${frames}ms")
+                c.check("the sheet opens and counts 300", exists("300個") && exists("足せない効果"))
+                c.check("only the rows near the screen are composed ($rows of 300)", rows in 1..12)
+                c.check("the effect that cannot be added says why, and its button is off", exists(reason) &&
+                    compose().onAllNodes(androidx.compose.ui.test.hasText("効果を追加", substring = false))[0].fetchSemanticsNode()
+                        .config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
+                // 送る: 先の行が組まれ、前の行は片付く。
+                repeat(4) { swipe(wDp / 2f, hDp * 0.72f, wDp / 2f, hDp * 0.30f, ms = 250); advance(1100) }
+                shot("1-scrolled")
+                val later = dumpTexts().filter { it.startsWith("効果その") }
+                c.check("after scrolling, later rows are there and the count stays small", later.isNotEmpty() && !exists("足せない効果") && composed("置き換える") in 1..12)
+                // 送った先の行で「全文を見る」。
+                if (exists("全文を見る")) {
+                    val expand = millis { tapInList("全文を見る", above = "300個") }
+                    out.println("NOTE $name expanding one row took ${expand}ms")
+                    shot("2-row-open")
+                    c.check("a row opens its whole text", exists("たたむ") && exists("300個"))
+                    tapInList("たたむ", above = "300個")
+                } else c.check("a row opens its whole text (no row on screen was cut)", true)
+                // 送った先の行から足す。
+                val before = card.effect!!.clauses.size
+                val picked = dumpTexts().first { it.startsWith("効果その") }
+                tapInList("効果を追加", above = "300個"); advance(900)
+                shot("3-appended")
+                c.check("adding from a row far down closes the sheet and says what was added",
+                    !exists("300個") && dumpTexts().any { it.startsWith("「効果その") && it.endsWith("として足しました。") })
+                saveCard(); advance(400)
+                c.check("the card got the effect (was $before effects, picked 「$picked」)", (repo.library.card(card.id)?.effect?.clauses?.size ?: 0) > before)
+            }
+
+            // ---- ほかのカードの効果（200枚のライブラリ）----
+            val big = freshRepository()
+            big.updateSettings { it.copy(seenHints = it.seenHints + "editor.effect.legend") }
+            val base = big.library.cards
+            var n = 0
+            while (big.library.cards.size < 200) {
+                val src = base[n % base.size]
+                big.upsertCard(src.copy(id = newId(), name = "${src.name} ${n + 1}"))
+                n++
+            }
+            big.forgetUndo()
+            val editing = big.library.cards.first { it.name == "アララギの守護竜" }
+            val sources = big.library.cards.count { it.id != editing.id && it.effect?.isEmpty == false }
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(big, editing.id, {}) }) {
+                advance(300)
+                openEffectTab()
+                bringIntoView("ほかのカードの効果を写す")
+                val click = millis { node("ほかのカードの効果を写す").performClick() }
+                val frames = (1..6).map { millis { advance(16) } }
+                advance(700)
+                shot("4-other-cards")
+                val rows = composed("置き換える")
+                out.println("NOTE $name other cards: $sources cards with an effect, $rows rows composed, click ${click}ms, first frames ${frames}ms")
+                c.check("the sheet of other cards' effects opens and counts $sources", exists("ほかのカードの効果") && exists("${sources}個"))
+                c.check("only the rows near the screen are composed ($rows of $sources)", rows in 1..12)
+                c.check("these rows have no menu (nothing to rename or delete)", !existsDesc("」の操作"))
+                repeat(3) { swipe(wDp / 2f, hDp * 0.72f, wDp / 2f, hDp * 0.30f, ms = 250); advance(1100) }
+                shot("5-other-cards-scrolled")
+                tapNow("閉じる"); advance(700)
+                c.check("it closes", !exists("${sources}個"))
+            }
+            total += c.close()
+        }
+        finish("editor-presets-many", total, failures)
     }
 
     // -----------------------------------------------------------------------

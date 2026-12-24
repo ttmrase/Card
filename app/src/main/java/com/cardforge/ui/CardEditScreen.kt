@@ -506,8 +506,12 @@ fun CardEditScreen(
             }
         }
         // 足すとこのカードで働かなくなる効果（魔法の「発動時」の効果をモンスターに、など）は、理由を出して足させない。
-        val appendBlocked: (EffectPreset) -> String? =
-            { preset -> card.issueAfterAppending(preset.effect, master, library)?.text }
+        // 足したカードの確かめをまるごと通す問い合わせなので、シートは行ごとに1回だけ呼び、同じ関数の間は答えを覚えている
+        // （EffectPresetDialog）。下書き・属性など・ライブラリが変わったら、関数を作り直して、聞き直させる。
+        val appendBlocked: (EffectPreset) -> String? = remember(card, master, library) {
+            val draft = card
+            { preset -> draft.issueAfterAppending(preset.effect, master, library)?.text }
+        }
 
         if (loadingPreset) {
             EffectPresetDialog(
