@@ -9,6 +9,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import com.cardforge.data.MasterKind
+import com.cardforge.data.entries
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
 import com.cardforge.ui.ActionDialog
@@ -78,7 +80,41 @@ object EditorScenes {
         "editor-look" to { editorLook() },
         // 新しいモンスターに、誘発効果（条件1つ・コスト1つ・処理2つ）を、指で押す操作だけで作って保存する。
         // 3つの大きさで、どの欄・どのボタンにも届くことと、保存したカードが狙いどおりであることを確かめる。押した回数も出す。
-        "editor-compose" to { editorCompose() }
+        "editor-compose" to { editorCompose() },
+        // 保存した効果の書き出しと取り込み（「保存した効果」の画面）。どれも3つの大きさで、本物の画面を押して確かめる。
+        // 全部をファイルに書き出し、何も無いライブラリに取り込み（足す属性などの下見も）、元に戻す。
+        "effects-export-import" to { effectsExportImport() },
+        // 1つを共有・コピーし、挨拶の文に挟んだまま貼り付けて取り込む。同じ文をもう一度読むと「手元にある効果」。
+        "effects-share-paste" to { effectsSharePaste() },
+        // 同じ名前で中身の違う効果を、上書き・両方残す・飛ばすの3通りで取り込み、手元の効果がどうなったかを確かめる。
+        "effects-clash" to { effectsClash() },
+        // 空のクリップボード・途中で切れた文・JSON の無い文・よその JSON・カードのファイル・読めない効果だけの文は断り、
+        // 読めない効果が混じった文は、残りを取り込める。断りの文は、読む側（EffectImportMessages）のものがそのまま出る。
+        "effects-broken" to { effectsBroken() },
+        // 保存した効果への入口（ホームの行・カード一覧のメニュー・編集画面の「保存した効果」と「もらった効果を取り込む」）と、
+        // カードを全部書き出すときの「保存した効果も入ります」の行。
+        "effects-places" to { effectsPlaces() },
+        // 10万文字を超える文（効果700個）を貼り付けて取り込む（欄に出さずに持つ・裏で読む・長い一覧）。
+        "effects-large" to { effectsLarge() },
+        // 人からもらった極端な効果（60個の効果・80重の否定・2万文字の名前）を取り込み、そのカードを編集画面で開く。
+        "editor-hostile" to { editorHostile() },
+        // レビュー RX-1: 保存した効果の ID が、一覧の見出しの鍵と同じ文字（"#intro"・"#head"）でも、取り込んだあと、
+        // 一覧も、書き出す効果を選ぶシートも、編集画面の「保存した効果」も開ける（次の起動のあとも）。
+        "effects-hostile-ids" to { effectsHostileIds() },
+        // レビュー RX-3: 編集画面の「保存した効果」（300個）と「ほかのカードの効果」（200枚のライブラリ）のシートは、
+        // 見えている行だけを組む（以前は全部を1コマで組み、開くときに画面が何秒も止まった）。送る・全文を見る・足す・足せない理由。
+        "editor-presets-many" to { editorPresetsMany() },
+        // レビュー RX-4: 保存した効果の文を2つまとめて貼り付けると、両方を読んで、そう知らせる（以前は初めの1つだけ）。
+        // 初めの文が途中で切れていれば、読めた方を取り込み、読めなかった文があったと知らせる。
+        "effects-two-pasted" to { effectsTwoPasted() },
+        // レビュー RX-5: 続けて2回取り込み、どちらの知らせも同じ文のとき、2回目の「元に戻す」が2回目の取り込みを戻す
+        // （以前は、1回目の知らせが閉じるときに2回目の控えを捨てていて、「元に戻せませんでした」と出た）。
+        "effects-undo-twice" to { effectsUndoTwice() },
+        // レビュー RX-7: 「自動生成し直す」は、書き直した文を消す前に確かめ、置き換えたあとに「元に戻す」を出す。
+        "editor-regenerate" to { editorRegenerate() },
+        // レビュー RX-8: 「カードを動かす」で自身を対象にしたコストの行は「このカードを墓地へ送る」と読める。確かめの注意は
+        // 「コストの種類を『このカードを墓地へ送る』に」と言うので、行に種類を出す。行を押して種類を替えると、注意が消える。
+        "editor-cost-kind" to { editorCostKind() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -958,7 +994,10 @@ object EditorScenes {
                 pressNow("効果")
                 shot("0-effect-tab-empty")
                 press("効果を作る")
+                // 作ると、読みかたの案内が上に出る。できた効果①の箱まで送られて、画面に入っていること。
+                advance(900)
                 shot("1-effect-1-created")
+                check("the new effect box is in view right after it is created", inView("効果 ①"))
 
                 // ---- 【条件】このカードが召喚・特殊召喚された場合 ----
                 press("条件を追加")
@@ -1014,7 +1053,7 @@ object EditorScenes {
                 check("saved with exactly the effect that was composed", saves == 1 && stored?.effect == wanted)
                 check("the saved card has no problem and no note", stored != null && checkBeforeSave(stored, repo.library).issues.isEmpty())
             }
-            if (done != 5) failures += "$name: 確かめた数が $done / 5（途中で止まった）"
+            if (done != 6) failures += "$name: 確かめた数が $done / 6（途中で止まった）"
         }
         if (failures.isNotEmpty()) throw AssertionError("editor-compose FAILED (${failures.size}):\n" + failures.joinToString("\n"))
     }
@@ -1083,6 +1122,1061 @@ object EditorScenes {
                 shot("two-effects-0"); down(); shot("two-effects-1"); down(); shot("two-effects-2")
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 保存した効果の書き出しと取り込み（画面は SavedEffectsScreen・EffectExchangeUi、中身は data/EffectExchange.kt）
+    // -----------------------------------------------------------------------
+
+    /** 場面のクリップボード。描画の環境には本物が無いので、画面に渡して、コピーした文・貼り付ける文を場面が読み書きする。 */
+    private class FakeClipboard : androidx.compose.ui.platform.ClipboardManager {
+        var value: String? = null
+        override fun getText(): androidx.compose.ui.text.AnnotatedString? = value?.let { androidx.compose.ui.text.AnnotatedString(it) }
+        override fun setText(annotatedString: androidx.compose.ui.text.AnnotatedString) {
+            value = annotatedString.text
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun WithClipboard(clip: FakeClipboard, content: @androidx.compose.runtime.Composable () -> Unit) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalClipboardManager provides clip,
+            content = content
+        )
+    }
+
+    /** カードもデッキも属性なども無いライブラリ（取り込む側。効果が使う属性などが「新しく足す」になる）。 */
+    private fun emptyRepository(): com.cardforge.data.LibraryRepository {
+        val repo = freshRepository()
+        repo.library.decks.forEach { repo.deleteDeck(it.id) }
+        repo.library.cards.forEach { repo.deleteCard(it.id) }
+        MasterKind.entries.forEach { kind ->
+            repo.library.master.entries(kind).forEach { repo.deleteMasterEntry(kind, it.id) }
+        }
+        repo.forgetUndo()
+        return repo
+    }
+
+    /**
+     * 下見のシートの中の、ぴったりその文言の要素（チップなど）を、見える所まで送ってから押す。
+     * 一覧は見えている行だけを組むので、下の行のチップは、送るまで無い（文言を「含む」説明の文に当たってしまう）。
+     */
+    private fun Scene.tapInSheet(text: String) {
+        val exact = androidx.compose.ui.test.hasText(text, substring = false)
+        repeat(12) {
+            val n = compose().onAllNodes(exact).fetchSemanticsNodes().firstOrNull()
+            if (n != null) {
+                val top = n.positionInWindow.y / density
+                val bottom = top + n.size.height / density
+                // シートの題の下・下に固定した行（これから起きること・ボタン）の上に、全体が出ているか。
+                if (top > 110f && bottom < hDp - 160f) {
+                    compose().onAllNodes(exact)[0].performClick()
+                    advance(300)
+                    return
+                }
+            }
+            swipe(wDp / 2f, hDp * 0.60f, wDp / 2f, hDp * 0.42f, ms = 300); advance(1100)
+        }
+        error("「$text」がシートの中に出てこない")
+    }
+
+    private fun oneStep(vararg actions: Action) = EffectText(clauses = listOf(EffectClause(actions = actions.toList())))
+
+    /** 書き出す側の保存した効果を3つ入れる（最後に入れる「闇竜破壊」は属性と種族を指す）。入れた順に返す。 */
+    private fun saveSampleEffects(repo: com.cardforge.data.LibraryRepository): List<EffectPreset> {
+        val m = repo.library.master
+        repo.saveEffectPreset("2枚ドロー", oneStep(DrawAction(PlayerRef.SELF, 2)))
+        repo.saveEffectPreset("500ダメージ", oneStep(DamageAction(PlayerRef.OPPONENT, 500)))
+        // 新しく保存したものが一覧のいちばん上に出る。
+        repo.saveEffectPreset(
+            "闇竜破壊",
+            oneStep(DestroyAction(CardScope(filters = listOf(AttributeFilter(m.attributes.first().id), RaceFilter(m.races.first().id)))))
+        )
+        repo.forgetUndo()
+        return repo.library.effectPresets
+    }
+
+    /** 効果の文（名前で比べる。取り込むと属性などの ID は替わるので、中身は文で比べる）。 */
+    private fun textsOf(repo: com.cardforge.data.LibraryRepository): Map<String, String> =
+        repo.library.effectPresets.associate { p ->
+            p.name to EffectTextRenderer.renderGenerated(
+                CardDef(id = p.id, name = p.name, kind = CardKind.SPELL, effect = p.effect), repo.library.master
+            )
+        }
+
+    /**
+     * 場面の確かめを数える。[expected] は、その場面が最後まで進んだときの数。場面が途中で止まると（押す先が無いなど）、
+     * 残りの確かめが黙って抜けるので、数が足りなければ失敗にする。
+     */
+    private class Checks(
+        private val name: String,
+        private val failures: MutableList<String>,
+        private val out: PrintStream,
+        private val expected: Int
+    ) {
+        private var done = 0
+        fun check(label: String, ok: Boolean) {
+            out.println("CHECK $name $label: $ok")
+            done++
+            if (!ok) failures += "$name $label"
+        }
+
+        /** 終わりに呼ぶ。確かめた数を返す。 */
+        fun close(): Int {
+            if (done != expected) failures += "$name ran $done of $expected checks (the scene stopped early)"
+            return maxOf(done, expected)
+        }
+    }
+
+    /** 全部をファイルに書き出し、空のライブラリに取り込み、元に戻す。 */
+    private fun effectsExportImport() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        for (size in threeSizes) {
+            val name = "effects-export-import-${size.tag}"
+            val c = Checks(name, failures, out, expected = 13)
+            val source = freshRepository()
+            saveSampleEffects(source)
+            val before = textsOf(source)
+            val clip = FakeClipboard()
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.acceptCreate = true
+
+            // ---- 書き出す側 ----
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(source, {}) }
+            }) {
+                advance(300)
+                shot("0-list")
+                c.check("the list starts with the newest effect", exists("闇竜破壊") && source.library.effectPresets.size == 3)
+                tapNow("書き出す"); advance(700)
+                shot("1-choose")
+                c.check("all three are chosen at first", exists("選んだ効果 3 / 3"))
+                tapNow("ファイルに保存"); advance(900)
+                shot("2-written")
+                val written = android.content.FakeFiles.written.singleOrNull()?.decodeToString().orEmpty()
+                c.check(
+                    "one file was written, one line, with the marker",
+                    written.contains("\"file\":\"cardforge-effects\"") && !written.contains('\n') && written.contains("闇竜破壊")
+                )
+                c.check("the screen says so", exists("保存した効果3個を、ファイルに書き出しました。"))
+            }
+            val file = android.content.FakeFiles.written.singleOrNull() ?: ByteArray(0)
+
+            // ---- 取り込む側（空のライブラリ）----
+            val target = emptyRepository()
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.nextOpen = file
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(target, {}) }
+            }) {
+                advance(300)
+                shot("3-empty")
+                c.check("the empty library says what to do", exists("保存した効果がまだありません"))
+                tapNow("取り込む"); advance(500)
+                shot("4-input")
+                c.check("the input window offers paste, file and a field", exists("コピーした文を貼り付け") && exists("ファイルから選ぶ") && exists("書き出した文"))
+                tapNow("ファイルから選ぶ"); advance(900)
+                shot("5-preview")
+                c.check("the preview counts three new effects", dumpTexts().any { it.contains("新しい効果3個") })
+                c.check(
+                    "the entries that will be added are listed",
+                    dumpTexts().any { it.contains("を新しく足します") } || run {
+                        // 一覧の下のほうにある（まとめて組まない一覧なので、送って出す）。
+                        swipe(wDp / 2f, hDp * 0.6f, wDp / 2f, hDp * 0.25f); advance(1100)
+                        swipe(wDp / 2f, hDp * 0.6f, wDp / 2f, hDp * 0.25f); advance(1100)
+                        swipe(wDp / 2f, hDp * 0.6f, wDp / 2f, hDp * 0.25f); advance(1100)
+                        dumpTexts().any { it.contains("を新しく足します") }
+                    }
+                )
+                shot("6-preview-end")
+                c.check("the line above the button says what will happen", dumpTexts().any { it.contains("新しい効果3個") && it.contains("を取り込みます。") })
+                tapLast("取り込む"); advance(1200)
+                shot("7-imported")
+                c.check("three effects arrived with the same texts", textsOf(target) == before)
+                c.check("the attribute and the race were added", target.library.master.attributes.size == 1 && target.library.master.races.size == 1)
+                c.check("the result is announced with an undo", dumpTexts().any { it.startsWith("保存した効果を取り込みました：新しい効果3個") } && exists("元に戻す"))
+                tapNow("元に戻す"); advance(900)
+                shot("8-undone")
+                c.check("undo empties the library again", target.library.effectPresets.isEmpty() && target.library.master.attributes.isEmpty() && exists("取り込みを元に戻しました。"))
+            }
+            total += c.close()
+        }
+        finish("effects-export-import", total, failures)
+    }
+
+    /** 1つを共有・コピーし、挨拶の文に挟んで貼り付けて取り込む。もう一度貼ると「手元にある効果」。 */
+    private fun effectsSharePaste() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        for (size in threeSizes) {
+            val name = "effects-share-paste-${size.tag}"
+            val c = Checks(name, failures, out, expected = 9)
+            val source = freshRepository()
+            saveSampleEffects(source)
+            val before = textsOf(source)
+            val clip = FakeClipboard()
+            android.content.FakeShare.reset()
+
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(source, {}) }
+            }) {
+                advance(300)
+                // 並びは新しい順。いちばん上の行が「闇竜破壊」。
+                tap("共有", 0); advance(400)
+                val shared = android.content.FakeShare.texts.singleOrNull().orEmpty()
+                c.check("share hands one line of text with only that effect to the share sheet", shared.contains("闇竜破壊") && !shared.contains("2枚ドロー") && !shared.contains('\n'))
+                tap("コピー", 0); advance(500)
+                shot("0-copied")
+                c.check("copy puts the same text on the clipboard and says so", clip.value == shared && exists("「闇竜破壊」をコピーしました。貼り付けて渡せます。"))
+                // 行のメニュー（名前を変える・ファイルに保存・削除する）。
+                tapDesc("「闇竜破壊」の操作"); advance(400)
+                shot("1-row-menu")
+                c.check("the row menu offers rename, file and delete", exists("名前を変える") && exists("ファイルに保存") && exists("削除する"))
+                tapNow("削除する"); advance(600)
+                shot("2-deleted")
+                c.check("delete is at once, with an undo", source.library.effectPresets.none { it.name == "闇竜破壊" } && exists("元に戻す"))
+                tapNow("元に戻す"); advance(700)
+                c.check("undo brings the effect back", textsOf(source) == before)
+            }
+
+            // ---- もらった側：挨拶に挟まれた文を、クリップボードから貼り付ける ----
+            val pasted = "こんにちは！この効果、強いので使ってみてください{笑}\r\n" + clip.value.orEmpty() + "\r\nでは、また。"
+            val target = emptyRepository()
+            clip.value = pasted
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(target, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(900)
+                shot("3-preview")
+                c.check("the text is found inside the greeting", dumpTexts().any { it.contains("新しい効果1個") } && exists("闇竜破壊") && exists("新しい効果です"))
+                tapLast("取り込む"); advance(1200)
+                shot("4-imported")
+                c.check("the effect arrived with the same text", textsOf(target)["闇竜破壊"] == before["闇竜破壊"] && target.library.effectPresets.size == 1)
+
+                // ---- 同じ文を、欄に貼り付けて「読み込む」：もう持っているので、何も変わらない ----
+                tapNow("取り込む"); advance(500)
+                replaceText("書き出した文", pasted); advance(300)
+                shot("5-pasted-in-field")
+                tapNow("読み込む"); advance(900)
+                shot("6-same")
+                c.check("the same text again is a known effect", exists("手元にまったく同じ効果があります") && exists("この内容では、何も変わりません。"))
+                // 押せないボタンは、本物の指で押す（意味づけの「押す」を直接呼ぶと、押せない印を素通りしてしまう）。
+                val button = frontNode("取り込む")
+                val off = button.fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
+                button.performClick(); advance(600)
+                c.check("with nothing to change, the import button is off", off && target.library.effectPresets.size == 1 && exists("取り込む効果を選ぶ"))
+                tapNow("やめる"); advance(700)
+            }
+            total += c.close()
+        }
+        finish("effects-share-paste", total, failures)
+    }
+
+    /** 同じ名前で中身の違う効果を、上書き・両方残す・飛ばすの3通りで取り込む。 */
+    private fun effectsClash() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        for (size in threeSizes) {
+            val name = "effects-clash-${size.tag}"
+            val c = Checks(name, failures, out, expected = 19)
+            val source = freshRepository()
+            saveSampleEffects(source)
+            val incoming = textsOf(source)
+            val text = source.exportEffects(null, java.time.LocalDate.of(2026, 12, 23)).text
+            val clip = FakeClipboard()
+
+            for ((label, tag, expectNames) in listOf(
+                Triple("上書き", "overwrite", listOf("闇竜破壊", "2枚ドロー", "500ダメージ")),
+                Triple("両方残す", "keep-both", listOf("闇竜破壊", "2枚ドロー", "500ダメージ", "闇竜破壊（2）")),
+                Triple("飛ばす", "skip", listOf("闇竜破壊", "2枚ドロー", "500ダメージ"))
+            )) {
+                // 手元：同じ名前で中身の違う「闇竜破壊」と、まったく同じ「2枚ドロー」。「500ダメージ」は持っていない。
+                val target = freshRepository()
+                target.saveEffectPreset("闇竜破壊", oneStep(DamageAction(PlayerRef.OPPONENT, 300)))
+                target.saveEffectPreset("2枚ドロー", oneStep(DrawAction(PlayerRef.SELF, 2)))
+                target.forgetUndo()
+                val mine = textsOf(target)
+                val keptId = target.library.effectPresets.first { it.name == "闇竜破壊" }.id
+                clip.value = text
+                sceneAt(name, size.w, size.h, size.fontScale, content = {
+                    WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(target, {}) }
+                }) {
+                    advance(300)
+                    tapNow("取り込む"); advance(500)
+                    tapNow("コピーした文を貼り付け"); advance(900)
+                    if (label == "上書き") {
+                        shot("0-preview")
+                        c.check(
+                            "the preview names the three kinds",
+                            dumpTexts().any { it.contains("新しい効果1個・同じ名前で中身の違う効果1個・同じなので飛ばす効果1個") }
+                        )
+                        c.check("the clash starts at keep both", dumpTexts().any { it.contains("別の名前で足す効果1個") })
+                        c.check("both texts are shown to compare", exists("手元の「闇竜破壊」") && exists("同じ名前の「闇竜破壊」は、中身が違います"))
+                    }
+                    // 「両方残す」は初めから選ばれているので、いちど別の扱いにしてから選び直す（チップが本当に効くことを見る）。
+                    if (label == "両方残す") tapInSheet("飛ばす")
+                    tapInSheet(label)
+                    shot("1-chosen-$tag")
+                    c.check("$label: the line above the button follows the choice", dumpTexts().any {
+                        when (label) {
+                            "上書き" -> it.contains("新しい効果1個・上書きする効果1個を取り込みます。")
+                            "両方残す" -> it.contains("新しい効果1個・別の名前で足す効果1個を取り込みます。")
+                            else -> it == "新しい効果1個を取り込みます。"
+                        }
+                    })
+                    tapLast("取り込む"); advance(1200)
+                    shot("2-result-$tag")
+                    val after = textsOf(target)
+                    val names = target.library.effectPresets.map { it.name }
+                    c.check("$label: the list is ${expectNames.joinToString("・")}", names == expectNames)
+                    when (label) {
+                        "上書き" -> {
+                            c.check("上書き: my effect now has the incoming content, in the same place and with the same id",
+                                after["闇竜破壊"] == incoming["闇竜破壊"] && target.library.effectPresets.first().id == keptId)
+                            c.check("上書き: the result says so", dumpTexts().any { it.contains("新しい効果1個・上書きした効果1個") })
+                            tapNow("元に戻す"); advance(900)
+                            shot("3-undone-$tag")
+                            c.check("上書き: undo brings my own content back", textsOf(target) == mine)
+                        }
+                        "両方残す" -> {
+                            c.check("両方残す: mine is untouched and the incoming one has a new name",
+                                after["闇竜破壊"] == mine["闇竜破壊"] && after["闇竜破壊（2）"] == incoming["闇竜破壊"])
+                            c.check("両方残す: the result says so", dumpTexts().any { it.contains("新しい効果1個・別の名前で足した効果1個") })
+                        }
+                        else -> {
+                            c.check("飛ばす: mine is untouched", after["闇竜破壊"] == mine["闇竜破壊"])
+                            c.check("飛ばす: only the new effect is announced", dumpTexts().any { it.startsWith("保存した効果を取り込みました：新しい効果1個。") })
+                        }
+                    }
+                    c.check("$label: the new effect arrived and the equal one was not doubled",
+                        after["500ダメージ"] == incoming["500ダメージ"] && names.count { it == "2枚ドロー" } == 1)
+                }
+            }
+            total += c.close()
+        }
+        finish("effects-clash", total, failures)
+    }
+
+    /** 壊れた文・違う文・読めない効果の混じった文。断りの文は、読む側が作ったものがそのまま出る。 */
+    private fun effectsBroken() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        for (size in threeSizes) {
+            val name = "effects-broken-${size.tag}"
+            val c = Checks(name, failures, out, expected = 12)
+            val source = freshRepository()
+            saveSampleEffects(source)
+            val text = source.exportEffects(null, java.time.LocalDate.of(2026, 12, 23)).text
+            val cardFile = freshRepository().exportAll()
+            val clip = FakeClipboard()
+            val target = emptyRepository()
+            android.content.FakeFiles.reset()
+
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(target, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(500)
+
+                // 1. クリップボードが空。
+                tapNow("コピーした文を貼り付け"); advance(400)
+                shot("0-empty-clipboard")
+                c.check("an empty clipboard is said plainly", exists("クリップボードに文がありません。書き出した文をコピーしてから、もう一度押してください。"))
+
+                // 2. 途中で切れた文（コピーしそこねた）。欄の文は残る。
+                val cut = text.take(text.length / 2)
+                replaceText("書き出した文", cut); advance(200)
+                tapNow("読み込む"); advance(600)
+                shot("1-cut-off")
+                c.check("a text cut in half is refused with the reader's sentence", exists(com.cardforge.data.EffectImportMessages.DAMAGED))
+                c.check("the text stays in the field", exists(cut))
+
+                // 2b. 後ろ半分だけ（頭をコピーしそこねた）。本物の文のかけらなので、「CardForge の文ではありません」とは言わない。
+                replaceText("書き出した文", text.drop(text.length / 2)); advance(200)
+                tapNow("読み込む"); advance(600)
+                shot("1b-tail-only")
+                c.check("the tail half of a real text is called damaged, not somebody else's",
+                    exists(com.cardforge.data.EffectImportMessages.DAMAGED) && !exists("CardForge の保存した効果の文ではありません"))
+
+                // 3. 保存した効果の文ではない文。
+                replaceText("書き出した文", "こんにちは。効果を送ります（あとで）"); advance(200)
+                tapNow("読み込む"); advance(600)
+                shot("2-no-json")
+                c.check("a text without any JSON is refused", exists(com.cardforge.data.EffectImportMessages.NO_JSON))
+
+                // 4. ほかのアプリの JSON。
+                replaceText("書き出した文", "{\"name\":\"something else\",\"items\":[1,2,3]}"); advance(200)
+                tapNow("読み込む"); advance(600)
+                shot("3-not-ours")
+                c.check("somebody else's JSON is refused", exists(com.cardforge.data.EffectImportMessages.NOT_OURS))
+
+                // 5. カードの書き出しファイル（保存した効果は入っていない）を選んだ。
+                android.content.FakeFiles.nextOpen = cardFile.toByteArray()
+                tapNow("ファイルから選ぶ"); advance(900)
+                shot("4-card-file")
+                c.check("a card file without saved effects is refused, and says where cards go", exists(com.cardforge.data.EffectImportMessages.CARD_FILE))
+
+                // 6. 読めない効果しか無い（この版の知らない種類の処理）。
+                val unknownOnly = text.replace("\"type\":\"draw\"", "\"type\":\"draw-twice\"")
+                    .replace("\"type\":\"destroy\"", "\"type\":\"vanish\"").replace("\"type\":\"damage\"", "\"type\":\"zap\"")
+                replaceText("書き出した文", unknownOnly); advance(200)
+                tapNow("読み込む"); advance(600)
+                shot("5-none-readable")
+                c.check("nothing readable: refused, with the names and the reason on the next lines",
+                    dumpTexts().any { it.startsWith(com.cardforge.data.EffectImportMessages.NONE_READABLE) && it.contains("読めない効果が3個") })
+                c.check("that refusal says what to do next, and does not say that the rest will be imported",
+                    dumpTexts().any { it.endsWith(com.cardforge.data.EffectImportMessages.NONE_READABLE_NEWER) } && !exists("それ以外を取り込みます"))
+                c.check("nothing was written by any refusal", target.library.effectPresets.isEmpty())
+
+                // 7. 読めない効果が1つ混じっている：残りを取り込める。知らせに、読めなかった効果の名前が出る。
+                val oneUnknown = text.replace("\"type\":\"draw\"", "\"type\":\"draw-twice\"")
+                replaceText("書き出した文", oneUnknown); advance(200)
+                tapNow("読み込む"); advance(900)
+                shot("6-one-dropped")
+                c.check("one unreadable effect is named in a note, the other two can be imported",
+                    dumpTexts().any { it.contains("この版では読めない効果が1個ありました（「2枚ドロー」）") } && dumpTexts().any { it.contains("新しい効果2個") })
+                tapLast("取り込む"); advance(1200)
+                shot("7-imported-rest")
+                c.check("the two readable effects arrived", target.library.effectPresets.map { it.name }.toSet() == setOf("闇竜破壊", "500ダメージ"))
+            }
+            total += c.close()
+        }
+        finish("effects-broken", total, failures)
+    }
+
+    /**
+     * 保存した効果への入口：ホームの行、カード一覧のメニュー（アプリの土台を通して、開く・戻る）、
+     * カードの書き出しに「保存した効果も入ります」の行、編集画面の「保存した効果」の行のメニュー（コピー）と「もらった効果を取り込む」。
+     */
+    private fun effectsPlaces() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        for (size in threeSizes) {
+            val name = "effects-places-${size.tag}"
+            val c = Checks(name, failures, out, expected = 11)
+            val clip = FakeClipboard()
+
+            // ---- アプリの土台から ----
+            val repo = freshRepository()
+            saveSampleEffects(repo)
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.AppRoot(repo) }
+            }) {
+                advance(400)
+                tap("保存した効果"); advance(900)
+                shot("0-home-row")
+                c.check("home leads to the saved effects", exists("書き出す") && exists("闇竜破壊"))
+                androidx.activity.compose.BackPresses.press(); advance(900)
+                shot("1-home")
+                c.check("back returns to home, which counts them", exists("カードフォージ") && exists("3個"))
+                tap("カードを作る"); advance(900)
+                tapDesc("取り込み・書き出し"); advance(400)
+                shot("2-card-menu")
+                c.check("the card list's menu names the saved effects", exists("保存した効果の取り込み・書き出し"))
+                tapNow("ファイルに書き出す"); advance(800)
+                shot("3-card-export")
+                c.check("exporting everything says that the saved effects go along", exists("全部を選んでいるので、保存した効果3個も入ります。"))
+                tapNow("やめる"); advance(700)
+                tapDesc("取り込み・書き出し"); advance(400)
+                tapNow("保存した効果の取り込み・書き出し"); advance(900)
+                c.check("the menu entry opens the same screen", exists("書き出す") && exists("闇竜破壊"))
+            }
+
+            // ---- 全部を書き出したファイルを、カード一覧から取り込む：保存した効果も来ると、下見が言う ----
+            val full = repo.exportAll()
+            val moved = emptyRepository()
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.nextOpen = full.toByteArray()
+            sceneAt(name, size.w, size.h, size.fontScale, content = { com.cardforge.ui.CardListScreen(moved, {}, {}, {}) }) {
+                advance(300)
+                tap("ファイルから取り込む"); advance(900)
+                var listed = false
+                repeat(40) {
+                    if (!listed) {
+                        listed = exists("保存した効果（3）")
+                        if (!listed) { swipe(wDp / 2f, hDp * 0.62f, wDp / 2f, hDp * 0.30f, ms = 300); advance(1100) }
+                    }
+                }
+                shot("3b-card-import-effects")
+                c.check("the card import preview lists the saved effects that come along", listed && dumpTexts().any { it.contains("「闇竜破壊」") })
+                tapLast("取り込む"); advance(1500)
+                c.check("they arrive with the cards", moved.library.effectPresets.size == 3 && moved.library.cards.size == 20)
+            }
+
+            // ---- 編集画面から ----
+            val editing = freshRepository()
+            saveSampleEffects(editing)
+            val card = editing.library.cards.first { it.name == "アララギの守護竜" }
+            val theirs = freshRepository()
+            theirs.saveEffectPreset("もらったドロー", oneStep(DrawAction(PlayerRef.SELF, 3)))
+            val gift = theirs.exportEffects(null, java.time.LocalDate.of(2026, 12, 23)).text
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { CardEditScreen(editing, card.id, {}) }
+            }) {
+                advance(300)
+                openEffectTab()
+                tap("保存した効果 (3)"); advance(800)
+                tapDesc("「闇竜破壊」の操作"); advance(400)
+                shot("4-editor-preset-menu")
+                c.check("a saved effect's menu in the editor offers share and copy", exists("共有する") && exists("コピーする"))
+                tapNow("コピーする"); advance(1000)
+                shot("5-editor-copied")
+                c.check("copy closes the sheet, fills the clipboard and says so",
+                    clip.value.orEmpty().contains("闇竜破壊") && exists("「闇竜破壊」をコピーしました。貼り付けて渡せます。") && !exists("置き換える"))
+                clip.value = gift
+                // 知らせが消えるのを待つ（小さな画面では、知らせがボタンに重なっている）。
+                advance(3500)
+                tap("もらった効果を取り込む"); advance(600)
+                shot("6-editor-import")
+                tapNow("コピーした文を貼り付け"); advance(900)
+                tapLast("取り込む"); advance(1200)
+                shot("7-editor-imported")
+                c.check("importing in the editor adds to the saved effects and offers an undo",
+                    editing.library.effectPresets.any { it.name == "もらったドロー" } && exists("元に戻す") && exists("保存した効果 (4)"))
+                c.check("the card being edited is not changed by the import", editing.library.card(card.id) == card)
+            }
+            total += c.close()
+        }
+        finish("effects-places", total, failures)
+    }
+
+    /**
+     * 大きな文（700個、10万文字を超える）を貼り付けて取り込む。長い文は欄に出さずに持ち、画面を止めないよう裏で読む。
+     * その道を、本物の画面で通す（裏で読むので、下見が出るまで、時計を少しずつ進めながら待つ）。
+     */
+    private fun effectsLarge() {
+        val failures = mutableListOf<String>()
+        val name = "effects-large-360fs13"
+        val c = Checks(name, failures, out, expected = 4)
+        val source = freshRepository()
+        repeat(700) { i -> source.saveEffectPreset("効果その${i + 1}", oneStep(DamageAction(PlayerRef.OPPONENT, 100 + i))) }
+        val text = source.exportEffects(null, java.time.LocalDate.of(2026, 12, 23)).text
+        val clip = FakeClipboard().apply { value = text }
+        val target = emptyRepository()
+        sceneAt(name, 360, 640, 1.3f, content = {
+            WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(target, {}) }
+        }) {
+            advance(300)
+            tapNow("取り込む"); advance(500)
+            tapNow("コピーした文を貼り付け")
+            var waited = 0
+            while (!exists("取り込む効果を選ぶ") && waited < 600) {
+                Thread.sleep(50); advance(100); waited++
+            }
+            // 下見のシートが上がりきるのを待つ。
+            advance(800)
+            shot("0-preview")
+            c.check("a text of ${text.length} characters (over 100,000) is read in the background and the preview opens",
+                text.length > 100_000 && exists("取り込む効果を選ぶ"))
+            c.check("the preview counts all 700", dumpTexts().any { it.contains("新しい効果700個") })
+            tapLast("取り込む"); advance(2500)
+            shot("1-imported")
+            c.check("all 700 arrive", target.library.effectPresets.size == 700)
+            c.check("the result is announced with an undo", dumpTexts().any { it.contains("新しい効果700個") } && exists("元に戻す"))
+        }
+        finish("effects-large", c.close(), failures)
+    }
+
+    /**
+     * 人からもらった、わざと極端にした効果（60個の効果・80重の「〜ではない」・2万文字の名前の絞り込み・Int の端の数）を
+     * 持つカードを、編集画面で開く。取り込みの下見にも通す。落ちずに開き、タブを替えられ、保存の確かめが動くことを見る。
+     */
+    private fun editorHostile() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val deepNot = (1..80).fold<Int, CardFilter>(KindFilter(CardKind.MONSTER)) { inner, _ -> NotFilter(inner) }
+        val hostile = EffectText(
+            limits = listOf(UsageLimit(times = Int.MAX_VALUE, clauseIndices = (0 until 60).toList())),
+            clauses = listOf(
+                EffectClause(actions = listOf(DestroyAction(CardScope(filters = listOf(deepNot))))),
+                EffectClause(actions = listOf(ToHandAction(CardScope(who = PlayerRef.SELF, zone = ZoneType.DECK, filters = listOf(NameFilter("竜".repeat(20_000))))))),
+                EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, Int.MAX_VALUE), DrawAction(PlayerRef.BOTH, 1_000_000_000)))
+            ) + List(57) { EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1))) }
+        )
+        for (size in listOf(threeSizes[0], threeSizes[2])) {
+            val name = "editor-hostile-${size.tag}"
+            val c = Checks(name, failures, out, expected = 5)
+            // よその人のライブラリから書き出した文を、手元で取り込む（画面を通す）。
+            val theirs = freshRepository()
+            theirs.saveEffectPreset("もらった効果", hostile)
+            val clip = FakeClipboard().apply { value = theirs.exportEffects(null, java.time.LocalDate.of(2026, 12, 23)).text }
+            val repo = freshRepository()
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(repo, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(1500)
+                shot("0-preview")
+                c.check("the preview opens on the hostile effect", exists("取り込む効果を選ぶ") && exists("もらった効果"))
+                tapLast("取り込む"); advance(1500)
+                shot("1-imported")
+                c.check("it was imported", repo.library.effectPresets.any { it.name == "もらった効果" })
+            }
+            val effect = repo.library.effectPresets.firstOrNull { it.name == "もらった効果" }?.effect ?: hostile
+            val card = CardDef(
+                id = "card-hostile", name = "もらった効果のカード", kind = CardKind.SPELL, effect = effect
+            )
+            repo.upsertCard(card)
+            var backs = 0
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, onBack = { backs++ }) }) {
+                advance(500)
+                shot("2-basic")
+                c.check("the editor opens on the card", exists("カードを編集") && exists("カード名"))
+                openEffectTab(); advance(800)
+                shot("3-effect")
+                swipe(wDp / 2f, hDp * 0.75f, wDp / 2f, hDp * 0.25f); advance(1100)
+                shot("4-effect-more")
+                c.check("the effect tab shows the first effect box", exists("効果 ①"))
+                tapNow("テキスト"); advance(800)
+                shot("5-text")
+                tapNow("保存"); advance(900)
+                shot("6-save")
+                c.check("save answers (saved, or the check list is shown)", backs == 1 || exists("まだ保存できません") || exists("保存の前に"))
+            }
+            total += c.close()
+        }
+        finish("editor-hostile", total, failures)
+    }
+
+    /**
+     * よその人の文の、保存した効果の ID は、手元の ID と重ならなければそのまま入る。一覧の見出しの鍵と同じ文字の ID
+     * （"#intro"・"#head"）を持つ効果を、本物の画面で取り込み、一覧・書き出すシート・編集画面のシートを開く（RX-1）。
+     * 以前は、行の鍵が ID そのままだったので、取り込んだとたんに一覧が例外を投げ、次の起動でも開くたびに落ちた。
+     */
+    private fun effectsHostileIds() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        // 書き出すシートはライブラリの順（初めが上）、一覧は新しい順（終わりが上）。見出しのすぐ隣に来るように並べる。
+        val ids = listOf("#head", "#summary", "effect:0", "#intro")
+        val source = freshRepository()
+        saveSampleEffects(source)
+        source.saveEffectPreset("3枚ドロー", oneStep(DrawAction(PlayerRef.SELF, 3)))
+        var text = source.exportEffects(null, java.time.LocalDate.of(2026, 12, 24)).text
+        source.library.effectPresets.forEachIndexed { i, preset -> text = text.replace("\"id\":\"${preset.id}\"", "\"id\":\"${ids[i]}\"") }
+        for (size in threeSizes) {
+            val name = "effects-hostile-ids-${size.tag}"
+            val c = Checks(name, failures, out, expected = 9)
+            val clip = FakeClipboard().apply { value = text }
+            val repo = freshRepository()
+            val dir = System.getProperty("cardforge.files")
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(repo, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(900)
+                shot("0-preview")
+                c.check("the preview opens on the four effects", exists("取り込む効果を選ぶ") && dumpTexts().any { it.contains("新しい効果4個") })
+                tapLast("取り込む"); advance(1200)
+                shot("1-imported")
+                c.check("the ids arrive as they are in the text", repo.library.effectPresets.map { it.id } == ids)
+                c.check("the list shows the newest effect under its first line", exists("3枚ドロー") && exists("1つずつ「共有」「コピー」で人に渡せます"))
+                tapNow("書き出す"); advance(800)
+                shot("2-export-sheet")
+                c.check("the export sheet opens with all four chosen", exists("書き出す効果を選ぶ") && exists("選んだ効果 4 / 4"))
+                tapNow("やめる"); advance(700)
+            }
+            // 書けたものが、次の起動で読むもの。
+            kotlinx.coroutines.runBlocking { repo.awaitSaved() }
+            c.check("library.json holds the ids", java.io.File(dir, "library.json").readText().let { it.contains("\"#intro\"") && it.contains("\"#head\"") })
+            System.setProperty("cardforge.files", dir)
+            val reopened = com.cardforge.data.LibraryRepository(android.content.Context()).also { it.load() }
+            var opened: Throwable? = null
+            // 行が全部いちどに組まれる背の高い窓で開く（鍵の重なりは、同じ回に組まれた項目の間でだけ例外になる）。
+            runCatching {
+                sceneAt("$name-again", 400, 2000, 1f, density = 1f, content = {
+                    WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(reopened, {}) }
+                }) {
+                    advance(400)
+                    shot("0-list")
+                    c.check("after a restart the list shows all four at once", listOf("2枚ドロー", "500ダメージ", "闇竜破壊", "3枚ドロー").all { exists(it) })
+                    tapNow("書き出す"); advance(800)
+                    shot("1-export-sheet")
+                    c.check("and the export sheet lists all four", exists("選んだ効果 4 / 4") && dumpTexts().count { it == "3枚ドロー" } == 2)
+                }
+            }.onFailure { opened = it }
+            val card = reopened.library.cards.first { it.name == "アララギの守護竜" }
+            runCatching {
+                sceneAt("$name-editor", size.w, size.h, size.fontScale, content = { CardEditScreen(reopened, card.id, {}) }) {
+                    advance(300)
+                    openEffectTab()
+                    tap("保存した効果 (4)"); advance(800)
+                    shot("0-sheet")
+                    c.check("the editor's sheet of saved effects opens", exists("3枚ドロー") && exists("置き換える"))
+                }
+            }.onFailure { opened = opened ?: it }
+            c.check("no screen threw while opening", opened == null)
+            opened?.let { out.println("NOTE $name: ${it::class.simpleName}: ${it.message?.take(120)}") }
+            total += c.close()
+        }
+        finish("effects-hostile-ids", total, failures)
+    }
+
+    private inline fun millis(block: () -> Unit): Long {
+        val start = System.nanoTime()
+        block()
+        return (System.nanoTime() - start) / 1_000_000
+    }
+
+    /** いま組まれている、その文言ぴったりの要素の数（遅延リストは、見えている行と前後の数行だけを組む）。 */
+    private fun Scene.composed(text: String): Int =
+        compose().onAllNodes(androidx.compose.ui.test.hasText(text, substring = false)).fetchSemanticsNodes().size
+
+    /**
+     * シートの中の一覧で、ぴったりその文言の要素のうち、一覧の窓（[above] の文言の下から「閉じる」のボタンの上まで）に
+     * 全体が見えているものを押す。無ければ、一覧を送って探す。遅延リストは、窓の少し外の行も組んでいるので、
+     * 場所を見ずに初めの要素を押すと、見出しの陰に隠れた行に当たる。まったく見えていない要素を「押す」と、窓の左上の角
+     * （シートの外）が押され、シートが閉じてしまう。
+     */
+    private fun Scene.tapInList(text: String, above: String) {
+        val exact = androidx.compose.ui.test.hasText(text, substring = false)
+        repeat(12) {
+            val head = node(above).fetchSemanticsNode()
+            val top = (head.positionInWindow.y + head.size.height) / density
+            val bottom = frontNode("閉じる").fetchSemanticsNode().positionInWindow.y / density
+            val nodes = compose().onAllNodes(exact).fetchSemanticsNodes()
+            val index = nodes.indexOfFirst { n ->
+                val y = n.positionInWindow.y / density
+                y >= top + 4f && y + n.size.height / density <= bottom - 4f
+            }
+            if (index >= 0) {
+                compose().onAllNodes(exact)[index].performClick()
+                advance(300)
+                return
+            }
+            swipe(wDp / 2f, hDp * 0.60f, wDp / 2f, hDp * 0.42f, ms = 300); advance(1100)
+        }
+        error("「$text」が一覧の中に出てこない")
+    }
+
+    /**
+     * 編集画面の「保存した効果」と「ほかのカードの効果」のシートを、数の多いライブラリで開く（RX-3）。
+     * シートが組む行の数が、効果の数によらず少ないこと（見えている行だけ）を確かめ、開くコマに掛かった時間を書き出す
+     * （時間は機械の混み具合で変わるので、確かめには使わない）。送った先の行でも、全文を見る・足す・足せない理由が働くこと。
+     */
+    private fun editorPresetsMany() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        for (size in threeSizes) {
+            val name = "editor-presets-many-${size.tag}"
+            val c = Checks(name, failures, out, expected = 11)
+
+            // ---- 保存した効果 300個 ----
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(seenHints = it.seenHints + "editor.effect.legend") }
+            val card = repo.library.cards.first { it.name == "アララギの守護竜" }
+            val master = repo.library.master
+            val effects = repo.library.cards.mapNotNull { it.effect }.filter { !it.isEmpty }
+            // このモンスターには足せない効果（魔法・罠の「発動時」の効果など）。いちばん新しい効果にして、先頭の行に出す。
+            val refused = effects.first { card.issueAfterAppending(it, master, repo.library) != null }
+            val reason = card.issueAfterAppending(refused, master, repo.library)!!.text
+            val usable = effects.filter { card.issueAfterAppending(it, master, repo.library) == null }
+            repeat(299) { i -> repo.saveEffectPreset("効果その${i + 1}", usable[i % usable.size]) }
+            repo.saveEffectPreset("足せない効果", refused)
+            repo.forgetUndo()
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, {}) }) {
+                advance(300)
+                openEffectTab()
+                val label = "保存した効果 (300)"
+                bringIntoView(label)
+                val click = millis { node(label).performClick() }
+                val frames = (1..6).map { millis { advance(16) } }
+                advance(700)
+                shot("0-open")
+                val rows = composed("置き換える")
+                out.println("NOTE $name saved effects: 300 in the library, $rows rows composed, click ${click}ms, first frames ${frames}ms")
+                c.check("the sheet opens and counts 300", exists("300個") && exists("足せない効果"))
+                c.check("only the rows near the screen are composed ($rows of 300)", rows in 1..12)
+                c.check("the effect that cannot be added says why, and its button is off", exists(reason) &&
+                    compose().onAllNodes(androidx.compose.ui.test.hasText("効果を追加", substring = false))[0].fetchSemanticsNode()
+                        .config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
+                // 送る: 先の行が組まれ、前の行は片付く。
+                repeat(4) { swipe(wDp / 2f, hDp * 0.72f, wDp / 2f, hDp * 0.30f, ms = 250); advance(1100) }
+                shot("1-scrolled")
+                val later = dumpTexts().filter { it.startsWith("効果その") }
+                c.check("after scrolling, later rows are there and the count stays small", later.isNotEmpty() && !exists("足せない効果") && composed("置き換える") in 1..12)
+                // 送った先の行で「全文を見る」。
+                if (exists("全文を見る")) {
+                    val expand = millis { tapInList("全文を見る", above = "300個") }
+                    out.println("NOTE $name expanding one row took ${expand}ms")
+                    shot("2-row-open")
+                    c.check("a row opens its whole text", exists("たたむ") && exists("300個"))
+                    tapInList("たたむ", above = "300個")
+                } else c.check("a row opens its whole text (no row on screen was cut)", true)
+                // 送った先の行から足す。
+                val before = card.effect!!.clauses.size
+                val picked = dumpTexts().first { it.startsWith("効果その") }
+                tapInList("効果を追加", above = "300個"); advance(900)
+                shot("3-appended")
+                c.check("adding from a row far down closes the sheet and says what was added",
+                    !exists("300個") && dumpTexts().any { it.startsWith("「効果その") && it.endsWith("として足しました。") })
+                saveCard(); advance(400)
+                c.check("the card got the effect (was $before effects, picked 「$picked」)", (repo.library.card(card.id)?.effect?.clauses?.size ?: 0) > before)
+            }
+
+            // ---- ほかのカードの効果（200枚のライブラリ）----
+            val big = freshRepository()
+            big.updateSettings { it.copy(seenHints = it.seenHints + "editor.effect.legend") }
+            val base = big.library.cards
+            var n = 0
+            while (big.library.cards.size < 200) {
+                val src = base[n % base.size]
+                big.upsertCard(src.copy(id = newId(), name = "${src.name} ${n + 1}"))
+                n++
+            }
+            big.forgetUndo()
+            val editing = big.library.cards.first { it.name == "アララギの守護竜" }
+            val sources = big.library.cards.count { it.id != editing.id && it.effect?.isEmpty == false }
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(big, editing.id, {}) }) {
+                advance(300)
+                openEffectTab()
+                bringIntoView("ほかのカードの効果を写す")
+                val click = millis { node("ほかのカードの効果を写す").performClick() }
+                val frames = (1..6).map { millis { advance(16) } }
+                advance(700)
+                shot("4-other-cards")
+                val rows = composed("置き換える")
+                out.println("NOTE $name other cards: $sources cards with an effect, $rows rows composed, click ${click}ms, first frames ${frames}ms")
+                c.check("the sheet of other cards' effects opens and counts $sources", exists("ほかのカードの効果") && exists("${sources}個"))
+                c.check("only the rows near the screen are composed ($rows of $sources)", rows in 1..12)
+                c.check("these rows have no menu (nothing to rename or delete)", !existsDesc("」の操作"))
+                repeat(3) { swipe(wDp / 2f, hDp * 0.72f, wDp / 2f, hDp * 0.30f, ms = 250); advance(1100) }
+                shot("5-other-cards-scrolled")
+                tapNow("閉じる"); advance(700)
+                c.check("it closes", !exists("${sources}個"))
+            }
+            total += c.close()
+        }
+        finish("editor-presets-many", total, failures)
+    }
+
+    /** [names] の効果（どれも中身が違う）を持つ、よその人の書き出した文。 */
+    private fun textOfEffects(vararg names: String, base: Int = 1): String {
+        val library = Library(effectPresets = names.mapIndexed { i, n -> EffectPreset(newId(), n, oneStep(DrawAction(PlayerRef.SELF, base + i))) })
+        return com.cardforge.data.exportEffectsText(library, library.effectPresets)
+    }
+
+    /**
+     * チャットの発言を2つまとめてコピーして貼り付ける（RX-4）。両方の効果が下見に出て、読んだ文の数の知らせが付く。
+     * 初めの文が途中で切れていると、読めた方だけを下見に出し、読めなかった文があったと知らせる。
+     */
+    private fun effectsTwoPasted() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val a = textOfEffects("Aさんの効果1", "Aさんの効果2")
+        val b = textOfEffects("Bさんの効果1", "Bさんの効果2", "Bさんの効果3", base = 5)
+        for (size in threeSizes) {
+            val name = "effects-two-pasted-${size.tag}"
+            val c = Checks(name, failures, out, expected = 6)
+            val repo = emptyRepository()
+            val clip = FakeClipboard().apply { value = "Aさん 12:01\n$a\nBさん 12:03\n$b" }
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(repo, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(900)
+                shot("0-preview")
+                c.check("the preview counts the effects of both texts", dumpTexts().any { it == "この文には：新しい効果5個" })
+                c.check("and says that two texts were read", exists("保存した効果の文が2つ入っていました。両方を読みました。"))
+                tapLast("取り込む"); advance(1200)
+                shot("1-imported")
+                c.check("all five arrive", repo.library.effectPresets.map { it.name } ==
+                    listOf("Aさんの効果1", "Aさんの効果2", "Bさんの効果1", "Bさんの効果2", "Bさんの効果3"))
+                advance(9000)
+
+                // 初めの文の終わりが切れている。
+                clip.value = a.dropLast(30) + "\n" + textOfEffects("Cさんの効果", base = 20)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(900)
+                shot("2-first-cut")
+                c.check("with the first text cut off, the second is offered", dumpTexts().any { it == "この文には：新しい効果1個" } && exists("Cさんの効果"))
+                c.check("and the preview says that one text could not be read", dumpTexts().any { it.startsWith("保存した効果の文が、ほかに1つ入っていましたが") })
+                tapLast("取り込む"); advance(1200)
+                c.check("the readable one arrives", repo.library.effectPresets.size == 6 && repo.library.effectPresets.last().name == "Cさんの効果")
+            }
+            total += c.close()
+        }
+        finish("effects-two-pasted", total, failures)
+    }
+
+    /**
+     * 効果を1つずつ、続けて2回取り込む（RX-5）。知らせはどちらも「…新しい効果1個。」で、2回目の知らせが1回目を押し出す。
+     * 2回目の「元に戻す」は、2回目の取り込みだけを戻す。消した直後の「元に戻す」と取り込みの知らせが続いても、取り違えない。
+     */
+    private fun effectsUndoTwice() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val a = textOfEffects("Aさんの効果")
+        val b = textOfEffects("Bさんの効果", base = 2)
+        val cText = textOfEffects("Cさんの効果", base = 3)
+        for (size in threeSizes) {
+            val name = "effects-undo-twice-${size.tag}"
+            val c = Checks(name, failures, out, expected = 8)
+            val repo = emptyRepository()
+            val clip = FakeClipboard().apply { value = a }
+            fun names() = repo.library.effectPresets.map { it.name }
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(repo, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(400)
+                tapNow("コピーした文を貼り付け"); advance(700)
+                tapLast("取り込む"); advance(900)
+                shot("0-first")
+                c.check("the first import is announced with an undo", names() == listOf("Aさんの効果") && exists("元に戻す"))
+                // 1回目の知らせが出ているうちに、2回目。
+                clip.value = b
+                tapNow("取り込む"); advance(400)
+                tapNow("コピーした文を貼り付け"); advance(700)
+                tapLast("取り込む"); advance(900)
+                shot("1-second")
+                c.check("the second import has the same sentence and still can be undone",
+                    names() == listOf("Aさんの効果", "Bさんの効果") && exists("元に戻す") &&
+                        repo.undoMessage == "保存した効果を取り込みました：新しい効果1個。")
+                tapNow("元に戻す"); advance(900)
+                shot("2-undone")
+                c.check("undo takes back the second import only", names() == listOf("Aさんの効果") && exists("取り込みを元に戻しました。"))
+                c.check("and does not say that it could not", !exists("元に戻せませんでした"))
+                advance(4000)
+
+                // 取り込んですぐ、その効果を消す: 消したことの「元に戻す」は、消した効果を戻す（取り込みは戻さない）。
+                clip.value = cText
+                tapNow("取り込む"); advance(400)
+                tapNow("コピーした文を貼り付け"); advance(700)
+                tapLast("取り込む"); advance(900)
+                tapDesc("「Cさんの効果」の操作"); advance(400)
+                tapNow("削除する"); advance(700)
+                shot("3-deleted")
+                c.check("deleting right after an import offers its own undo", names() == listOf("Aさんの効果") && exists("元に戻す"))
+                tapNow("元に戻す"); advance(900)
+                c.check("that undo brings back the deleted effect, the import stays", names() == listOf("Aさんの効果", "Cさんの効果"))
+                // 知らせが時間で消えたら、控えも捨てる（戻せるものは残らない）。
+                advance(4000)
+                tapDesc("「Cさんの効果」の操作"); advance(400)
+                tapNow("削除する"); advance(700)
+                c.check("a deletion can be undone while its note is shown", repo.undoMessage != null)
+                advance(10000)
+                c.check("after the note went away by itself nothing is left to undo", repo.undoMessage == null && !exists("元に戻す"))
+            }
+            total += c.close()
+        }
+        finish("effects-undo-twice", total, failures)
+    }
+
+    /**
+     * 手で書き直したカードの文があるときの「自動生成し直す」（RX-7）。押すと、消す前に確かめる。やめれば文は残る。
+     * 置き換えたあとは「元に戻す」で、書き直した文が戻る。書き直した文が組み立てた文と同じなら、聞かない。
+     */
+    private fun editorRegenerate() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val mine = "①：わたしが何行もかけて書き直した、この竜だけの特別な言い回しの文。\n②：もう1行、手で書いた文。"
+        for (size in threeSizes) {
+            val name = "editor-regenerate-${size.tag}"
+            val c = Checks(name, failures, out, expected = 8)
+            val repo = freshRepository()
+            val dragon = repo.library.cards.first { it.name == "アララギの守護竜" }
+            val master = repo.library.master
+            val card = dragon.withTextOverride(mine, master)
+            val generated = EffectTextRenderer.renderGenerated(dragon, master)
+            repo.upsertCard(card)
+            repo.forgetUndo()
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, {}) }) {
+                // 入力欄の中身（カードの見本にも同じ文が出るので、欄そのものを読む）。
+                fun field(): String = compose().onAllNodes(
+                    androidx.compose.ui.test.hasText("表示する効果テキスト", substring = false) and androidx.compose.ui.test.hasSetTextAction()
+                ).fetchSemanticsNodes().firstOrNull()
+                    ?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.EditableText)?.text.orEmpty()
+                fun shown() = field() == mine
+                advance(300)
+                tapNow("テキスト"); advance(400)
+                bringIntoView("自動生成し直す")
+                shot("0-before")
+                c.check("the field holds the hand-written text", shown())
+                tapNow("自動生成し直す"); advance(500)
+                shot("1-asked")
+                c.check("one tap asks before anything is lost",
+                    exists("書き直した文を消して、いまの効果から組み立てた文に置き換えます。") && exists("置き換える") && shown())
+                tapNow("キャンセル"); advance(500)
+                c.check("cancel keeps the hand-written text", shown() && !exists("置き換える"))
+                tapNow("自動生成し直す"); advance(500)
+                tapNow("置き換える"); advance(600)
+                shot("2-replaced")
+                c.check("after confirming, the field holds the generated text", field() == generated)
+                c.check("and an undo is offered", exists("手直しした文を、組み立てた文に置き換えました。") && exists("元に戻す"))
+                tapNow("元に戻す"); advance(600)
+                shot("3-undone")
+                c.check("undo brings the hand-written text back", shown())
+                advance(4000)
+                // 書き直した文が、組み立てた文と同じなら、聞かない（消えるものが無い）。
+                tapNow("自動生成し直す"); advance(500)
+                tapNow("置き換える"); advance(700)
+                advance(6000)
+                tapNow("自動生成し直す"); advance(500)
+                c.check("when the text already is the generated one, nothing is asked", !exists("置き換える") && !exists("元に戻す"))
+                saveCard(); advance(400)
+                c.check("the generated text is what gets saved", repo.library.card(card.id)?.textOverride == generated)
+            }
+            total += c.close()
+        }
+        finish("editor-regenerate", total, failures)
+    }
+
+    /**
+     * 「カードを動かす」で「この効果を持つカード自身」を対象にしたコスト（払えない）の行（RX-8）。行の文は、払える方の
+     * 種類「このカードを墓地へ送る」と同じなので、行に種類の一言を出す。注意の言うとおりに、行を押して種類を替えると直る。
+     */
+    private fun editorCostKind() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val caption = com.cardforge.ui.SELF_MOVE_COST_CAPTION
+        for (size in threeSizes) {
+            val name = "editor-cost-kind-${size.tag}"
+            val c = Checks(name, failures, out, expected = 6)
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(seenHints = it.seenHints + "editor.effect.legend") }
+            val base = repo.library.cards.first { it.kind == CardKind.MONSTER && it.effect == null }
+            val card = base.copy(
+                id = newId(), name = "身を捧げる番人",
+                effect = EffectText(clauses = listOf(EffectClause(
+                    costs = listOf(MoveCost(CardScope(selfOnly = true), MoveDestination.GRAVEYARD)),
+                    actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                )))
+            )
+            repo.upsertCard(card)
+            repo.forgetUndo()
+            val note = checkBeforeSave(card, repo.library).issues.first { it.code == IssueCode.SELF_MOVE_COST }.message
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, {}) }) {
+                advance(300)
+                openEffectTab()
+                bringIntoView(caption)
+                shot("0-row")
+                c.check("the row reads like the cost kind the note asks for", dumpTexts().contains("このカードを墓地へ送る") && exists(note))
+                c.check("and says which kind it really is, in view with the note", inView(caption))
+                // 行を押すと、コストのダイアログ。種類の欄に「カードを動かす」と出ている。
+                node(caption).performClick(); advance(800)
+                shot("1-dialog")
+                c.check("the dialog shows the kind 「カードを動かす」", exists("コストの種類") && exists("カードを動かす（対象を自由に指定）"))
+                tapNow("カードを動かす（対象を自由に指定）"); advance(800)
+                reachInSheet("このカードを墓地へ送る")
+                shot("2-kinds")
+                frontNode("このカードを墓地へ送る").performClick(); advance(900)
+                tapNow("決定"); advance(700)
+                shot("3-fixed")
+                c.check("after changing the kind, the row reads the same and the caption is gone", dumpTexts().contains("このカードを墓地へ送る") && !exists(caption))
+                c.check("and the note is gone", !exists(note))
+                saveCard(); advance(400)
+                c.check("the saved cost is the kind that can be paid",
+                    repo.library.card(card.id)?.effect?.clauses?.firstOrNull()?.costs == listOf(DiscardSelfCost(banish = false)))
+            }
+            total += c.close()
+        }
+        finish("editor-cost-kind", total, failures)
     }
 
     // -----------------------------------------------------------------------

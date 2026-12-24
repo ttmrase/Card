@@ -75,18 +75,20 @@ class UndoOffer internal constructor(
     /** 直前の操作を知らせ、「元に戻す」を出す。戻せるものが無ければ何もしない。 */
     fun offer() {
         val message = repository.undoMessage ?: return
+        // この知らせが戻す操作の控え。文ではなく、控えそのもので見分ける（同じ文になる操作が続いても取り違えない）。
+        val record = repository.undoToken
         val mine = ++latest
         scope.launch {
             if (snack.showMessage(message, "元に戻す", UndoMillis)) {
-                if (repository.undo()) {
+                if (repository.undo(record)) {
                     feedback.sound(Sfx.UI_CONFIRM)
                     snack.showMessage("元に戻しました。")
                 } else {
                     // 知らせが出ている間に、ほかの変更が入った（戻すと、その変更まで消えてしまう）。
                     snack.showMessage("ほかの変更をしたあとなので、元に戻せませんでした。")
                 }
-            } else if (mine == latest && repository.undoMessage == message) {
-                repository.forgetUndo()
+            } else if (mine == latest) {
+                repository.forgetUndo(record)
             }
         }
     }

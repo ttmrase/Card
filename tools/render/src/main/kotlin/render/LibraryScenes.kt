@@ -87,7 +87,13 @@ object LibraryScenes {
         // 一覧の画面の音と振動: 状態が変わる操作にだけ付くこと（デッキの ±・入れられない・保存・削除・元に戻す・デュエル開始）。
         "lib-sounds" to { librarySounds() },
         // カードが1枚も無いとき（作る・取り込む）、トークンだけがあるとき。
-        "lib-cards-empty" to { cardsEmpty() }
+        "lib-cards-empty" to { cardsEmpty() },
+        // レビュー RX-1: よその人のファイルの ID が、一覧の見出しの鍵と同じ文字（"#filters"・"#end" など）でも、
+        // 取り込んだあと、どの一覧も開ける（鍵が重なって一覧が例外を投げ、開くたびにアプリが落ちていた）。
+        "lib-hostile-ids" to { hostileIds() },
+        // レビュー RX-2: 取り込みの下見に、まったく同じ文の知らせが2つあっても開ける
+        // （同じ名前のデッキが2つあり、どちらにも、どこにも無いカードが入っているファイル）。
+        "lib-import-same-notes" to { importSameNotes() }
     )
 
     /** 日本語が「?」にならないよう、UTF-8 で書き出す。 */
@@ -1335,5 +1341,205 @@ object LibraryScenes {
             ) return
             swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.45f, ms = 400); advance(1200)
         }
+    }
+
+    /** 場面の確かめを1行で出し、外れたものを [failures] に集める。 */
+    private fun verdict(scene: String, failures: MutableList<String>, label: String, ok: Boolean) {
+        out.println("CHECK $scene $label: $ok")
+        if (!ok) failures += "$scene $label"
+    }
+
+    /** 場面の終わり。確かめの数が足りない（途中で止まった）・外れた確かめがあるなら、場面を失敗にする。 */
+    private fun conclude(scene: String, failures: List<String>, done: Int, expected: Int) {
+        val all = failures + listOfNotNull("$scene ran $done of $expected checks (a scene stopped early)".takeIf { done != expected })
+        out.println("$scene: ${done - failures.count { it.startsWith("$scene ") }} / $expected PASS")
+        if (all.isNotEmpty()) throw AssertionError("$scene FAILED (${all.size}):\n" + all.joinToString("\n"))
+    }
+
+    /** カードの書き出しファイルの形の文（[cards]・[decks]・[master] だけ）。 */
+    private fun cardFile(master: com.cardforge.model.MasterData, cards: List<CardDef>, decks: List<Deck>): String =
+        kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(
+            com.cardforge.data.CardExchange.serializer(),
+            com.cardforge.data.CardExchange(master = master, cards = cards, decks = decks, images = emptyMap())
+        )
+
+    /**
+     * 画面を、行が全部いちどに組まれる背の高い窓で開く。遅延リストが鍵の重なりで例外を投げるのは、同じ回に組まれた項目の
+     * 間でだけなので、ふつうの大きさの窓では、重なる行がたまたま画面の外にあると通ってしまう。
+     * 開くときに投げられた例外は、[failures] に書く（場面の外へ出すと、ほかの場面まで止まる）。
+     */
+    private fun tall(name: String, failures: MutableList<String>, content: @Composable () -> Unit, script: Scene.() -> Unit) {
+        runCatching { sceneAt(name, 400, 2600, 1f, density = 1f, content = content, script = script) }
+            .onFailure { failures += "$name could not be opened: ${it::class.simpleName}: ${it.message?.take(120)}" }
+    }
+
+    /**
+     * 一覧が見出しなどに付けている鍵と同じ文字の ID を持つカード・デッキ・属性などを、ファイルから取り込む（RX-1）。
+     * ID はファイルの値がそのまま手元に入る（同じファイルを何度取り込んでも増えないよう、ID で突き合わせるので、替えない）。
+     * そのあと、カード一覧（行・絵）・書き出す内容を選ぶシート・デッキの一覧・デッキ編集・属性などの画面を開く。
+     * 以前は、行の鍵が ID そのままだったので、見出しの鍵と重なって一覧が例外を投げた（アプリが落ち、library.json に
+     * 残るので、開くたびに落ちた）。
+     */
+    private fun hostileIds() {
+        val scene = "lib-hostile-ids"
+        val failures = mutableListOf<String>()
+        var done = 0
+        fun check(label: String, ok: Boolean) { done++; verdict(scene, failures, label, ok) }
+        // 一覧・シートの固定の項目の鍵（と、行の鍵の前置きを付けた形）。
+        val keys = listOf(
+            "#filters", "#result", "#tokens", "#empty", "#end", "#overview", "#bar", "#decks", "#cards",
+            "#summary", "#same", "#master", "card-#end", "deck-#end"
+        )
+        val source = freshRepository()
+        val base = source.library.cards
+        // "#tokens" のカードはトークンにする（一覧の「トークン」の絞り込みで、トークンの説明の行と並ぶ）。
+        val plain = base.first { it.kind == CardKind.MONSTER && it.effect == null }
+        val theirs = keys.mapIndexed { i, key ->
+            if (key == "#tokens") plain.copy(id = key, name = "よその人のトークン", isToken = true)
+            else base[i % base.size].copy(id = key, name = "よその人のカード${i + 1}", isToken = false)
+        }
+        val playable = theirs.filter { !it.isToken }
+        val decks = listOf(
+            Deck("#end", "よその人のデッキ", playable.take(7).flatMap { card -> List(3) { card.id } }),
+            Deck("deck-#end", "よその人のデッキその2", playable.takeLast(7).flatMap { card -> List(3) { card.id } })
+        )
+        val master = source.library.master.let { m ->
+            m.copy(
+                attributes = m.attributes + com.cardforge.model.NamedEntry("#failed", "虹"),
+                races = m.races + com.cardforge.model.NamedEntry("#about", "よその種族"),
+                categories = m.categories + com.cardforge.model.NamedEntry("#empty", "よその分類"),
+                counters = m.counters + com.cardforge.model.NamedEntry("#filters", "よそのカウンター")
+            )
+        }
+        val file = cardFile(master, theirs, decks)
+
+        // 手元は空にしておく（取り込んだカードが全部、見出しと同じ画面に並ぶように）。属性などは残す。
+        val repo = freshRepository()
+        repo.library.decks.forEach { repo.deleteDeck(it.id) }
+        repo.library.cards.forEach { repo.deleteCard(it.id) }
+        repo.forgetUndo()
+        val dir = System.getProperty("cardforge.files")
+        android.content.FakeFiles.reset()
+        android.content.FakeFiles.nextOpen = file.toByteArray()
+        // ---- 本物の画面で取り込む（ふつうの大きさ）----
+        sceneAt("$scene-import", 360, 640, 1.3f, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+            advance(300)
+            tap("ファイルから取り込む"); advance(900)
+            shot("0-preview")
+            check("the preview opens and counts the cards", exists("取り込む内容を選ぶ") && dumpTexts().any { it.contains("新しいカード${keys.size}枚") })
+            tapNow("取り込む"); advance(600)
+            Thread.sleep(400); advance(600)
+            shot("1-result")
+            check("the ids arrive as they are in the file", keys.all { repo.library.card(it) != null } && repo.library.decks.map { it.id } == decks.map { it.id })
+            tapNow("OK"); advance(600)
+            shot("2-list")
+            check("the card list is shown after the import", exists(HINT) && cardNames(repo).isNotEmpty())
+        }
+        // 書けたものが、次の起動で読むもの。
+        kotlinx.coroutines.runBlocking { repo.awaitSaved() }
+        val stored = java.io.File(dir, "library.json").readText()
+        check("library.json holds the ids", stored.contains("\"#filters\"") && stored.contains("\"#end\""))
+        System.setProperty("cardforge.files", dir)
+        val reopened = com.cardforge.data.LibraryRepository(android.content.Context()).also { it.load() }
+        check("the stored library loads again", reopened.loadProblem == null && reopened.library.card("#filters") != null)
+
+        // ---- 次の起動のあと、どの一覧も開ける（行が全部いちどに組まれる窓で）----
+        tall("$scene-cards", failures, { com.cardforge.ui.CardListScreen(reopened, {}, {}, {}) }) {
+            advance(400)
+            shot("0-rows")
+            check("the card list shows every card at once", cardNames(reopened).toSet().size == playable.size)
+            tapNow("トークン"); advance(500)
+            shot("1-tokens")
+            check("the token filter shows the token under its note", cardNames(reopened) == listOf("よその人のトークン") && exists("トークンはデッキに入れられません"))
+            type("どこにも無い名前", intoNodeWithText = HINT); advance(400)
+            check("a search without a match shows the empty state", exists("当てはまるトークンがありません"))
+            tapNow("絞り込みを解除"); advance(500)
+            // 絵で並べる（トークンの絞り込みは残っている: 説明の行とトークンが並ぶ）。
+            tapDesc("絵で並べる"); advance(600)
+            shot("2-grid-tokens")
+            check("the picture grid opens on the token under its note",
+                ui().onAllNodes(androidx.compose.ui.test.hasContentDescription("行で並べる")).fetchSemanticsNodes().isNotEmpty() &&
+                    exists("トークンはデッキに入れられません") && dumpTexts().contains("1枚"))
+            tapNow("すべて"); advance(500)
+            shot("3-grid")
+            check("the grid shows every card at once", dumpTexts().contains("${playable.size}枚") && !exists("トークンはデッキに入れられません"))
+            tapDesc("取り込み・書き出し"); advance(300)
+            tapNow("ファイルに書き出す"); advance(900)
+            shot("4-export")
+            check("the export sheet lists the decks and the cards", exists("書き出す内容を選ぶ") && exists("よその人のデッキその2") && exists("よその人のカード${keys.size}"))
+        }
+        tall("$scene-decks", failures, { com.cardforge.ui.DeckListScreen(reopened, {}, {}, {}) }) {
+            advance(400)
+            shot("0")
+            check("the deck list shows both decks", exists("よその人のデッキ") && exists("よその人のデッキその2"))
+        }
+        tall("$scene-deck-edit", failures, { DeckEditScreen(reopened, "#end", {}) }) {
+            advance(400)
+            shot("0")
+            check("the deck editor opens on the deck and shows every card at once", deckCount() == "21 / 60枚" && cardNames(reopened).toSet().size == playable.size)
+            tapNow("入れたカードだけ"); advance(500)
+            check("its filter chips work", cardNames(reopened).toSet().size == 7)
+        }
+        tall("$scene-master", failures, { MasterDataScreen(reopened, {}) }) {
+            advance(400)
+            shot("0-attributes")
+            check("attributes: the entry from the file is listed", exists("虹"))
+            tapNow("種族"); advance(500)
+            shot("1-races")
+            check("races: the entry from the file is listed", exists("よその種族"))
+            tapNow("カテゴリ"); advance(500)
+            shot("2-categories")
+            check("categories: the entry from the file is listed", exists("よその分類"))
+            tapNow("カウンター"); advance(500)
+            shot("3-counters")
+            check("counters: the entry from the file is listed", exists("よそのカウンター"))
+        }
+        // ふつうの大きさでの見た目（行の鍵を変えても、並びも絵も変わらない）。行の並べ方に戻して撮る。
+        reopened.updateSettings { it.copy(cardGrid = false) }
+        for ((tag, w, h, fs) in threeSizes) {
+            sceneAt("$scene-look-$tag", w, h, fs, content = { com.cardforge.ui.CardListScreen(reopened, {}, {}, {}) }) {
+                advance(400)
+                shot("0")
+            }
+        }
+        // 同じファイルをもう一度: ID で突き合わせるので、何も増えない。
+        check("the same file again adds nothing (cards and decks are matched by id)", reopened.planImport(file).getOrThrow().changesNothing)
+        conclude(scene, failures, done, expected = 19)
+    }
+
+    /**
+     * 同じ名前のデッキが2つあり、どちらにも「ファイルにも手元にも無いカード」が1枚入っているファイル（RX-2）。
+     * 下見の知らせは、デッキごとに1つ（デッキの名前と枚数の文）なので、まったく同じ文が2つ並ぶ。
+     * 以前は、知らせの文そのものを一覧の鍵にしていたので、下見が出たとたんに例外を投げた。
+     */
+    private fun importSameNotes() {
+        val scene = "lib-import-same-notes"
+        val failures = mutableListOf<String>()
+        var done = 0
+        fun check(label: String, ok: Boolean) { done++; verdict(scene, failures, label, ok) }
+        val note = "デッキ「大会用」の1枚は、ファイルにも手元にも無いカードなので入りません。"
+        for ((tag, w, h, fs) in threeSizes) {
+            val repo = freshRepository()
+            val ids = repo.library.decks.first().cardIds
+            val file = cardFile(
+                repo.library.master, emptyList(),
+                listOf(Deck(newId(), "大会用", ids + "gone-1"), Deck(newId(), "大会用", ids.reversed() + "gone-2"))
+            )
+            check("$tag the plan holds the same note twice", repo.planImport(file).getOrThrow().notes.count { it == note } == 2)
+            android.content.FakeFiles.reset()
+            android.content.FakeFiles.nextOpen = file.toByteArray()
+            sceneAt("$scene-$tag", w, h, fs, content = { com.cardforge.ui.CardListScreen(repo, {}, {}, {}) }) {
+                tapDesc("取り込み・書き出し"); advance(300)
+                tapNow("ファイルから取り込む"); advance(900)
+                shot("0-preview")
+                check("$tag the preview opens", exists("取り込む内容を選ぶ") && dumpTexts().any { it.contains("新しいデッキ2個") })
+                check("$tag both notes are shown", dumpTexts().count { it == note } == 2)
+                tapNow("取り込む"); advance(600)
+                Thread.sleep(400); advance(600)
+                shot("1-result")
+                check("$tag both decks arrive", repo.library.decks.count { it.name == "大会用" } == 2)
+            }
+        }
+        conclude(scene, failures, done, expected = 4 * threeSizes.size)
     }
 }

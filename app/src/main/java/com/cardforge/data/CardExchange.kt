@@ -54,7 +54,12 @@ const val IMPORT_TOO_LARGE =
  * （そのあと [readImportFile] が「読み込めませんでした」と答える）。
  * 例: `context.contentResolver.openInputStream(uri)?.use { readImportText(it) }`
  */
-fun readImportText(input: java.io.InputStream, maxBytes: Int = MAX_IMPORT_BYTES): Result<String> = runCatching {
+fun readImportText(
+    input: java.io.InputStream,
+    maxBytes: Int = MAX_IMPORT_BYTES,
+    /** 大きすぎたときの文。保存した効果のファイルは `EffectImportMessages.TOO_LARGE`。 */
+    tooLarge: String = IMPORT_TOO_LARGE
+): Result<String> = runCatching {
     val out = java.io.ByteArrayOutputStream()
     val buffer = ByteArray(64 * 1024)
     var total = 0L
@@ -62,7 +67,7 @@ fun readImportText(input: java.io.InputStream, maxBytes: Int = MAX_IMPORT_BYTES)
         val n = input.read(buffer)
         if (n < 0) break
         total += n
-        if (total > maxBytes) throw ImportReadError(IMPORT_TOO_LARGE)
+        if (total > maxBytes) throw ImportReadError(tooLarge)
         out.write(buffer, 0, n)
     }
     out.toByteArray().decodeToString()
@@ -104,7 +109,11 @@ data class ImportSummary(
      * 下見の知らせ（[ImportPlan.notes]）と違い、選んだ扱い（上書き・両方残す）で取り込んだ後のライブラリで調べてある。
      * [reportWithNotes] が下見の知らせの後ろに並べる。
      */
-    val notes: List<String> = emptyList()
+    val notes: List<String> = emptyList(),
+    /** 保存した効果（全部の書き出しを取り込んだとき）。新しく足したもの・上書きしたもの・別の名前で足したもの。 */
+    val addedEffects: Int = 0,
+    val overwrittenEffects: Int = 0,
+    val keptBothEffects: Int = 0
 ) {
     val total: Int get() = addedCards + updatedCards + addedDecks
 
@@ -119,13 +128,17 @@ data class ImportSummary(
             if (addedDecks > 0) parts += "新しいデッキ${addedDecks}個"
             if (overwrittenDecks > 0) parts += "上書きしたデッキ${overwrittenDecks}個"
             if (addedMasterEntries > 0) parts += "新しい属性・種族など${addedMasterEntries}個"
+            if (addedEffects > 0) parts += "新しい保存した効果${addedEffects}個"
+            if (overwrittenEffects > 0) parts += "上書きした保存した効果${overwrittenEffects}個"
+            if (keptBothEffects > 0) parts += "別の名前で足した保存した効果${keptBothEffects}個"
             return if (parts.isEmpty()) "手元とまったく同じだったので、何も変わりませんでした。"
             else "取り込みました：" + parts.joinToString("・") + "。"
         }
 
     /** 取り込みでライブラリが変わったか（変わらなければ、ファイルにも書かない）。 */
     val changedLibrary: Boolean
-        get() = addedCards + updatedCards + keptBothCards + addedDecks + overwrittenDecks + addedMasterEntries > 0
+        get() = addedCards + updatedCards + keptBothCards + addedDecks + overwrittenDecks + addedMasterEntries +
+            addedEffects + overwrittenEffects + keptBothEffects > 0
 
     /**
      * 取り込んだ後の知らせ。[saved] は `repository.awaitSaved()` の答え（端末のファイルに書けたか）。

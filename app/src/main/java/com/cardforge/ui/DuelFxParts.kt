@@ -13,10 +13,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
@@ -27,6 +31,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cardforge.game.CardInstance
+import com.cardforge.ui.theme.Danger
 import com.cardforge.ui.theme.Ink0
 import kotlin.math.PI
 import kotlin.math.abs
@@ -41,6 +47,14 @@ import kotlin.math.sqrt
 //
 // 描画のたびに呼ばれるものばかりなので、どれも物を作らない（数だけで計算する）。
 // ===========================================================================
+
+/**
+ * 画面の細かさ（密度）が 2 の画面で決めた長さ [px] を、いまの画面の細かさに合わせる。
+ *
+ * 線の太さ・角の丸み・粒の大きさを生の px で持つと、細かい画面（密度 3〜3.5 のスマホ）では、決めたときの
+ * 3分の2から半分ほどに細く・小さくなる（確かめに使っている描画の道具は密度 2）。描くときに、これで直す。
+ */
+internal fun DrawScope.at2x(px: Float): Float = px * density * 0.5f
 
 /** [t] の [a]〜[b] の区間を 0〜1 に引き伸ばす。 */
 internal fun seg(t: Float, a: Float, b: Float): Float = ((t - a) / (b - a)).coerceIn(0f, 1f)
@@ -100,7 +114,7 @@ internal fun DrawScope.sparks(center: Offset, reach: Float, t: Float, color: Col
         val angle = scatter(seed, i, 1) * 2f * PI.toFloat()
         val speed = 0.55f + scatter(seed, i, 2) * 0.6f
         val d = reach * speed * out
-        val r = (2.5f + scatter(seed, i, 3) * 3.5f) * (1f - t)
+        val r = at2x(2.5f + scatter(seed, i, 3) * 3.5f) * (1f - t)
         drawCircle(
             color,
             r,
@@ -118,7 +132,7 @@ internal fun DrawScope.rising(center: Offset, spread: Float, t: Float, color: Co
         if (local <= 0f || local >= 1f) continue
         val x = center.x + (scatter(seed, i, 5) - 0.5f) * spread * 2f
         val y = center.y + spread * 0.4f - spread * 1.4f * easeOut(local)
-        val r = (2f + scatter(seed, i, 6) * 3f) * (1f - local * 0.6f)
+        val r = at2x(2f + scatter(seed, i, 6) * 3f) * (1f - local * 0.6f)
         drawCircle(color, r, Offset(x, y), alpha = 1f - local)
     }
 }
@@ -168,6 +182,80 @@ internal fun reachWithin(rect: Rect, dx: Float, dy: Float): Float {
     val byX = if (ux > 0.0001f) rect.width / 2f / ux else Float.MAX_VALUE
     val byY = if (uy > 0.0001f) rect.height / 2f / uy else Float.MAX_VALUE
     return min(byX, byY)
+}
+
+// ---------------------------------------------------------------------------
+// 傷：戦闘で破壊されると決まったカードに入れるひび
+// ---------------------------------------------------------------------------
+
+/**
+ * ひびの線（カードの四角に対する割合で、始点 x, y・終点 x, y の順）。当たった所（中央の少し上）から縁へ走り、
+ * 途中で枝分かれする。並びは、中央に近い線から。
+ */
+private val CrackLines = floatArrayOf(
+    0.50f, 0.45f, 0.33f, 0.30f,
+    0.50f, 0.45f, 0.66f, 0.58f,
+    0.50f, 0.45f, 0.43f, 0.66f,
+    0.33f, 0.30f, 0.23f, 0.13f,
+    0.66f, 0.58f, 0.81f, 0.66f,
+    0.43f, 0.66f, 0.51f, 0.82f,
+    0.33f, 0.30f, 0.13f, 0.40f,
+    0.66f, 0.58f, 0.70f, 0.80f,
+    0.23f, 0.13f, 0.07f, 0.04f,
+    0.81f, 0.66f, 0.96f, 0.90f,
+    0.51f, 0.82f, 0.40f, 0.98f
+)
+
+/**
+ * カードの四角（左上 [left], [top]、大きさ [width]×[height]）に、傷を描く。[amount] は 0〜1 で、ひびは中央から縁へ
+ * 順に伸びる。カードは少し暗く、赤みを帯びる（まだ場にあるが、もう助からない、という見た目）。
+ */
+internal fun DrawScope.drawWound(left: Float, top: Float, width: Float, height: Float, amount: Float) {
+    if (amount <= 0f) return
+    val corner = CornerRadius(5.dp.toPx())
+    drawRoundRect(Ink0, Offset(left, top), Size(width, height), corner, alpha = 0.4f * amount)
+    drawRoundRect(Danger, Offset(left, top), Size(width, height), corner, alpha = 0.2f * amount)
+    val glow = 3.5.dp.toPx()
+    val core = 1.4.dp.toPx()
+    val count = CrackLines.size / 4
+    for (i in 0 until count) {
+        // 線は1本ずつ、少しずつ遅れて伸びる。
+        val grow = seg(amount, i * 0.06f, i * 0.06f + 0.4f)
+        if (grow <= 0f) continue
+        val ax = left + CrackLines[i * 4] * width
+        val ay = top + CrackLines[i * 4 + 1] * height
+        val bx = ax + (left + CrackLines[i * 4 + 2] * width - ax) * grow
+        val by = ay + (top + CrackLines[i * 4 + 3] * height - ay) * grow
+        drawLine(Ink0, Offset(ax, ay), Offset(bx, by), glow, StrokeCap.Round, alpha = 0.85f)
+        drawLine(WoundCore, Offset(ax, ay), Offset(bx, by), core, StrokeCap.Round)
+    }
+}
+
+/** ひびの芯の色（白に近い赤）。 */
+private val WoundCore = Color(0xFFFFD9D2)
+
+/**
+ * 枠いっぱいのカード（[SlotCard]）の上に、[DuelFx.woundOf] の傷を重ねる。濃さは描画の段階で読む。
+ * [rotated] は、カードが横向き（守備表示）で描かれているか。
+ */
+internal fun Modifier.wounded(fx: DuelFx, card: CardInstance, rotated: () -> Boolean): Modifier = drawWithContent {
+    drawContent()
+    val amount = fx.woundOf(card)
+    if (amount > 0f) drawWoundOnSlot(rotated(), amount)
+}
+
+/** 枠（この描画の大きさ）の中の、カードが実際に占める四角に傷を描く。[cardBounds] と同じ計算を、物を作らずに行う。 */
+internal fun DrawScope.drawWoundOnSlot(rotated: Boolean, amount: Float) {
+    val cardW = min(size.width, size.height * CARD_ASPECT)
+    val cardH = cardW / CARD_ASPECT
+    var w = cardW
+    var h = cardH
+    if (rotated) {
+        val fit = min(1f, min(size.width / cardH, size.height / cardW))
+        w = cardH * fit
+        h = cardW * fit
+    }
+    drawWound((size.width - w) / 2f, (size.height - h) / 2f, w, h, amount)
 }
 
 // ---------------------------------------------------------------------------

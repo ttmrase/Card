@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.*
@@ -371,6 +372,39 @@ fun Modifier.scrollEdgeFade(state: ScrollState, color: Color, height: Dp = 16.dp
             }
         }
     }
+
+/**
+ * [scrollEdgeFade] の、遅延リスト（LazyColumn）用。まだ続きがある側の端だけを、地の色 [color] へぼかす。
+ * LazyColumn の Modifier に付ける。続きがあるかどうかは描くときにだけ読む（送るたびに組み直さない）。
+ */
+fun Modifier.scrollEdgeFade(state: LazyListState, color: Color, height: Dp = 16.dp): Modifier =
+    drawWithCache {
+        val h = height.toPx()
+        val clear = color.copy(alpha = 0f)
+        val top = Brush.verticalGradient(listOf(color, clear), startY = 0f, endY = h)
+        val bottom = Brush.verticalGradient(listOf(clear, color), startY = size.height - h, endY = size.height)
+        onDrawWithContent {
+            drawContent()
+            if (state.canScrollBackward) drawRect(top, size = Size(size.width, h))
+            if (state.canScrollForward) {
+                drawRect(bottom, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
+            }
+        }
+    }
+
+/**
+ * 遅延リスト（LazyColumn・LazyVerticalGrid）の、データの行の鍵。「種類:ID」の形にする。
+ *
+ * 見出し・説明・終わりの余白のような固定の項目の鍵は「#名前」と書く。行の鍵を ID そのままにすると、ID が固定の項目の鍵と
+ * 同じ文字のときに、同じ鍵が2つになって一覧が例外を投げる（アプリが落ちる）。ID は UUID とは限らない: 取り込みは、
+ * ファイルの ID をそのまま手元に入れる（同じファイルを何度取り込んでも増えないよう、ID で突き合わせるので）。
+ * よその人が作ったファイルなら "#end" のような ID もありうるし、その ID は library.json に残るので、開くたびに落ちる
+ * （レビュー RX-1）。「種類:」を前に付けておけば、固定の項目の鍵（「#」で始まる）とも、同じ一覧に並ぶほかの種類の行
+ * （カードとデッキなど）とも重ならない。同じ種類の中では、ID が重ならない（ライブラリの決まり）。
+ *
+ * 例: `items(cards, key = { rowKey("card", it.id) }, contentType = { "card" }) { card -> … }`
+ */
+internal fun rowKey(kind: String, id: String): String = "$kind:$id"
 
 /**
  * 折り返しながらチップを並べるための薄いラッパー。

@@ -107,7 +107,7 @@ fun MasterDataScreen(
                         )
                     }
                 }
-                items(usage, key = { it.entry.id }) { item ->
+                items(usage, key = { rowKey("entry", it.entry.id) }) { item ->
                     ListRow(
                         title = item.entry.name,
                         // 「12枚で使用中」「使っているカードはありません」（数える側の文）。

@@ -120,7 +120,8 @@ class NavStackTest {
         val screens = listOf(
             Screen.Home, Screen.CardList, Screen.CardEdit("a:b|c"), Screen.CardEdit(null), Screen.MasterData,
             Screen.DeckList, Screen.DeckEdit("d-1"), Screen.DeckEdit(null), Screen.DuelSetup,
-            Screen.Help(HelpTopic.RULES), Screen.Help(HelpTopic.DUEL_SCREEN), Screen.Help(HelpTopic.EFFECT_TEXT)
+            Screen.Help(HelpTopic.RULES), Screen.Help(HelpTopic.DUEL_SCREEN), Screen.Help(HelpTopic.EFFECT_TEXT),
+            Screen.SavedEffects
         )
         screens.forEach { screen ->
             assertEquals(screen, decodeScreen(encodeScreen(screen)))
@@ -226,7 +227,7 @@ class NavStackTest {
         listOf(duel, Screen.CardEdit(null), Screen.CardEdit("c1"), Screen.DeckEdit(null), Screen.DeckEdit("d1"), Screen.DuelSetup)
             .forEach { assertTrue("$it", holdsWorkInProgress(it)) }
         // 何も抱えていない画面。遊び方はふつうの画面として開く。
-        listOf(Screen.Home, Screen.CardList, Screen.DeckList, Screen.MasterData, Screen.Help(HelpTopic.RULES))
+        listOf(Screen.Home, Screen.CardList, Screen.DeckList, Screen.MasterData, Screen.SavedEffects, Screen.Help(HelpTopic.RULES))
             .forEach { assertFalse("$it", holdsWorkInProgress(it)) }
     }
 

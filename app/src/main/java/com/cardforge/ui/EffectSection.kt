@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.EffectNumbers
 import com.cardforge.model.*
@@ -501,6 +502,7 @@ private fun ClauseEditor(
             EffectTextView(
                 line,
                 style = MaterialTheme.typography.bodyMedium,
+                maxLines = EFFECT_LINE_MAX_LINES,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(MaterialTheme.shapes.small)
@@ -560,6 +562,7 @@ private fun ClauseEditor(
             clause.costs.forEachIndexed { i, cost ->
                 ItemRow(
                     text = EffectTextRenderer.costToText(cost, master),
+                    caption = costKindCaption(cost),
                     anchor = anchorOf(EffectPart.COST, i),
                     notes = at(EffectPart.COST, i),
                     onEdit = { onCostSlot(slot(null, i)) },
@@ -936,6 +939,7 @@ private fun CommonEditor(
             effect.costs.forEachIndexed { i, cost ->
                 ItemRow(
                     text = EffectTextRenderer.costToText(cost, master),
+                    caption = costKindCaption(cost),
                     anchor = anchorOf(EffectPart.COST, i),
                     notes = at(EffectPart.COST, i),
                     onEdit = { onCostSlot(EditSlot(itemIndex = i)) },
@@ -1074,14 +1078,41 @@ private fun Slot(
     }
 }
 
-/** 欄の中の1行（条件・コスト・制限・縛り）。行を押すと編集、右の ✕ で消す。確かめの注意は行のすぐ下に出す。 */
+/**
+ * 効果の箱の「カードに出る文」と、欄の1行に見せる行数の上限。
+ *
+ * 画面で作る効果の文は、長くても十数行に収まる。人からもらった効果には、2万文字の名前の絞り込みのように、1行が画面
+ * 何十枚ぶんにもなるものがありうる（取り込みは、効果1つの大きさを5万までしか断らない）。そのまま並べると、その下の
+ * 欄やほかの効果まで、延々と送らないと届かない。上限で「…」に切り、全部は「テキスト」のタブと、行を押した先で見る。
+ */
+private const val EFFECT_LINE_MAX_LINES = 40
+private const val ROW_MAX_LINES = 12
+
+/**
+ * コストの行に添える、種類の一言。「カードを動かす」で「この効果を持つカード自身」を対象にしたコストにだけ付ける。
+ *
+ * このコストの文は「このカードを墓地へ送る」「このカードを除外する」になり、同じ名前のコストの種類の文と、一字も違わない。
+ * ところが「カードを動かす」の方は払えず（効果が発動できない）、確かめは「コストの種類を『このカードを墓地へ送る』か
+ * 『このカードを除外する』にしてください」と言う。行がすでにそう読めるので、種類を出さないと、何を直せばよいのかが
+ * 分からない（レビュー RX-8）。言い方は、確かめの文と、コストのダイアログの欄の名前（「コストの種類」）に合わせてある。
+ */
+internal fun costKindCaption(cost: Cost): String? =
+    if (cost is MoveCost && cost.scope.selfOnly) SELF_MOVE_COST_CAPTION else null
+
+internal const val SELF_MOVE_COST_CAPTION = "コストの種類：カードを動かす（対象は「この効果を持つカード自身」）"
+
+/**
+ * 欄の中の1行（条件・コスト・制限・縛り）。行を押すと編集、右の ✕ で消す。確かめの注意は行のすぐ下に出す。
+ * [caption] は、文の下に小さく添える一言（文だけでは見分けのつかないものに。[costKindCaption]）。
+ */
 @Composable
 private fun ItemRow(
     text: String,
     anchor: String?,
     notes: List<CardIssue>,
     onEdit: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    caption: String? = null
 ) {
     Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         Row(
@@ -1093,14 +1124,23 @@ private fun ItemRow(
                 .padding(start = Space.md),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = OnSurface,
-                modifier = Modifier
+            Column(
+                Modifier
                     .weight(1f)
-                    .padding(vertical = Space.md)
-            )
+                    .padding(vertical = Space.md),
+                verticalArrangement = Arrangement.spacedBy(Space.xxs)
+            ) {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OnSurface,
+                    maxLines = ROW_MAX_LINES,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (caption != null) {
+                    Text(caption, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                }
+            }
             IconButton(onClick = onRemove) {
                 Icon(Icons.Rounded.Close, contentDescription = "削除", tint = OnSurfaceVariant)
             }
@@ -1193,6 +1233,8 @@ private fun StepSlot(
                         texts[index],
                         style = MaterialTheme.typography.bodyMedium,
                         color = OnSurface,
+                        maxLines = ROW_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
                             .padding(vertical = Space.md)
