@@ -319,10 +319,20 @@ private fun tearCost(text: String, i: Int): Float = when {
  * 辞書は使わず、おもに文字の種類の変わり目で見分ける: 読点・句点・「：」のあと、「・」や閉じ括弧のあと、開き括弧の前、
  * かなから漢字・カタカナ・数字へ変わる所（助詞のあと）、漢字からカタカナへ変わる所。
  * 漢字・カタカナ・数字の並びの途中では折らない。
+ * 「」の中（カードやカテゴリの名前）は、ほかに折れる所が無いときだけ折る。探している名前が2行に割れると、目に入らない。
  */
-internal fun phraseBreaks(text: String): FloatArray = FloatArray(text.length) { i ->
-    if (i == 0) Float.NaN else breakStrength(text, i)
+internal fun phraseBreaks(text: String): FloatArray {
+    var depth = 0
+    return FloatArray(text.length) { i ->
+        if (i == 0) return@FloatArray Float.NaN
+        if (text[i - 1] == '「') depth++
+        if (text[i - 1] == '」' && depth > 0) depth--
+        breakStrength(text, i) + if (depth > 0) InsideName else 0f
+    }
 }
+
+/** 「」の中で折るときに足す「折りにくさ」。どの切れ目よりも折りにくく、言葉の途中（NaN の所）よりは折りやすい。 */
+private const val InsideName = 0.35f
 
 private fun breakStrength(text: String, i: Int): Float {
     val before = text[i - 1]

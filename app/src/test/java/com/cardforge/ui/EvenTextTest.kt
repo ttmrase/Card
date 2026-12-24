@@ -37,6 +37,16 @@ class EvenTextTest {
     }
 
     @Test
+    fun aNameInQuotesIsSplitOnlyWhenNothingElseFits() {
+        val text = "あなたの「アララギの守護竜」が攻撃宣言。"
+        val breaks = phraseBreaks(text)
+        val inside = breaks[text.indexOf("守護")]
+        val outside = breaks[text.indexOf("攻撃")]
+        assertTrue("still possible", !inside.isNaN())
+        assertTrue("but harder than any break outside", inside > outside && inside > 0.25f)
+    }
+
+    @Test
     fun wordsAndNumbersAreNeverSplit() {
         for (word in listOf("機械騎士", "カテゴリ", "デュエル", "1200", "ァイゼン", "ッキ")) {
             assertTrue(word, phraseBreaks(word).all { it.isNaN() })

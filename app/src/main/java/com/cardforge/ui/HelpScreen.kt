@@ -36,10 +36,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -1093,10 +1093,10 @@ private val HelpDuelBlocks = listOf(
     },
 
     HelpBlock("上のボタン", chip = "ボタン") {
-        HelpIconRow(Icons.AutoMirrored.Filled.ArrowBack, "メニュー", "降参する、デュエルを終了する、遊び方を見る。")
-        HelpIconRow(Icons.AutoMirrored.Filled.VolumeUp, "効果音", "音を出す・消すを切り替える。")
-        HelpIconRow(Icons.Filled.Settings, "設定", "音量、振動、演出の速さなど。")
-        HelpIconRow(Icons.Filled.History, "デュエルログ", "これまでに起きたことを順に読める。行の右の絵をタップすると、そのカードを見られる。")
+        HelpIconRow(Icons.AutoMirrored.Rounded.ArrowBack, "メニュー", "降参する、デュエルを終了する、遊び方を見る。")
+        HelpIconRow(Icons.AutoMirrored.Rounded.VolumeUp, "効果音", "音を出す・消すを切り替える。")
+        HelpIconRow(Icons.Rounded.Settings, "設定", "音量、振動、演出の速さなど。")
+        HelpIconRow(Icons.Rounded.History, "デュエルログ", "これまでに起きたことを順に読める。行の右の絵をタップすると、そのカードを見られる。")
     }
 )
 
