@@ -11,7 +11,7 @@ cd tools/render
 gradle render -Pshots=home,cards 2>&1 | grep -E "^e:|shot:|strip:|FAILED|BUILD"
 # → build/run/shots/<場面>-<ラベル>.png
 gradle render -Pshots=list            # 場面の名前の一覧
-gradle render                          # 全部（266 場面。この機械では2時間を超える。下の「全部を流す」）
+gradle render                          # 全部（291 場面。この機械では2時間を超える。下の「全部を流す」）
 ```
 
 - 既定ではこのリポジトリ自身（`tools/render` の2つ上）のソースを描く。別のチェックアウトを描くときは
@@ -26,6 +26,14 @@ gradle render                          # 全部（266 場面。この機械で�
   `ComponentScenes.kt`、`ShellScenes.kt`、`SoundScenes.kt`、`DuelScenes.kt`、`EditorScenes.kt`、`LibraryScenes.kt`。
 - 失敗した場面は `scene <名前> FAILED: …` と出して、その時点の画面を `<名前>-error.png` に撮り、次の場面へ進む。
   確かめの行（`CHECK … true/false`、`PASS`、`n / n PASS`）を出す場面もある。標準出力は UTF-8（日本語の理由が読める）。
+- **ただし、確かめを数えて最後にまとめて判定する場面（`editor-checks`・`editor-dialog-values`・`lib-*` の `conclude` など）は、
+  外れると `AssertionError` を投げ、そこで実行全体が止まる。** `scene(…) { }` の外で投げた例外（`check` など）も同じで、
+  `Main.kt` は受け止めない。一覧のそれより後ろの場面は、何も言わずに流れない。ログの終わり（最後に `out:` の行があるか、
+  例外で終わっていないか）を必ず見る。
+- 描画ハーネスでは、スターターのカードと最初のデッキの ID をいつも同じ値にする（`Harness.kt` の `freshRepository`）。イラストの無い
+  カードの絵は ID で決まるので、同じコードを2回撮ると同じ絵になり、前と後を画素で比べられる。
+- **ソースを変えたあと、1つの作業ツリーで2つの `gradle render` を同時に始めない。** あとの組み立てが、先の実行の読み込み中のクラスを
+  消して、`NoClassDefFoundError` で落ちる。同時に流すのは、組み立てが済んだあと（下の「全部を流す」）。
 
 ### 大きさ
 
@@ -46,14 +54,17 @@ gradle render                          # 全部（266 場面。この機械で�
 
 ### 全部を流す
 
-全部を1回で流すと、この機械では2時間を超える。`-Pshots=list` の一覧を3つに分けて、3つの `gradle render -Pshots=…` を同時に
-流している。分け方の例（266 場面のとき）：
+全部を1回で流すと、この機械では2時間を超える。`-Pshots=list` の一覧をいくつかに分けて、`gradle render -Pshots=…` を同時に
+流している（266 場面のときは3つ、291 場面のいまは7つ）。分け方の例（266 場面のときの3つ）：
 
-1. 基本の場面（`home`・`cards` など）、`ds-*`、`components-*`、`card-art-*`、`shell-*`、`snd-*`（119）
-2. デュエルの操作の場面 `duel-*`（`duel-fx-*` を除く。61）
-3. `edit-*`・`editor-*`・`effects-*`・`lib-*`・`fx-*`・`duel-fx-*`（86）
+1. 基本の場面（`home`・`cards` など）、`ds-*`、`components-*`、`card-art-*`、`shell-*`、`snd-*`
+2. デュエルの操作の場面 `duel-*`（`duel-fx-*` を除く）
+3. `edit-*`・`editor-*`・`effects-*`・`lib-*`・`fx-*`・`duel-fx-*`
 
-`-Pshots=list` の出力のうち場面の名前の行を、1行に1つずつ3つのファイルに分け、それぞれを次のように流す。
+上の `AssertionError` のため、外れたときに止まる場面が混ざる組では、1つが止まると、その組の残りが流れない。
+
+`-Pshots=list` の出力のうち場面の名前の行を、1行に1つずつ、組の数だけのファイルに分け、それぞれを次のように流す
+（組み立てを先に1度済ませてから）。
 
 ```bash
 gradle render -Pshots="$(paste -sd, part1.txt)" -q --console=plain > part1.log 2>&1
@@ -69,8 +80,22 @@ gradle render -Pshots="$(paste -sd, part1.txt)" -q --console=plain > part1.log 2
   自分の番になるまでの時間（場面の時計。50ms 刻み、問い合わせには 200ms 後に答える）を出す。3つとも同じターンなので、比べられる。
   前は速さごとにデッキを切り直していて、3つの数は別々のターンだった。
 - `duel-cpu-turn`：同じターンを 16ms 刻みで流し、演出の時刻表（`duel-cpu-turn-notes.txt`）と、演出が何も出ていない時間を出す。
+  16ms ごとに、中央の帯のフェイズの名前が、前のフェイズの演出がまだ流れているうちに変わっていないかも調べる（変わっていたら失敗）。
 - `duel-fx-heavy`：重い瞬間（4枚が同時に砕ける、大ダメージで盤面が揺れる など）の、1コマあたりの組み立て直しの回数と、確保したメモリ。
 - どれもパソコン上の数で、機械の混み具合で変わる。スマホの速さではない。
+
+### 見比べ用・見張り用の場面（仕上げの作業で増えたもの）
+
+- `duel-fx-close-moves`・`-leave`・`-battle`・`-life`・`-bands`（400×860）、`duel-fx-close-numbers-s13`：いつも同じ盤面での演出の
+  コマ送り。前と後を画素で比べるためのもの。`-moves`・`-leave`・`-life`・`-bands` には、最速で 16ms 刻みの `…-fastest` もある。
+- `duel-rest`・`-s10`・`-s13`・`-l13`：いつも同じ盤面（両方の手札 0〜13枚、お知らせ3つ、字幕3つ、5桁・6桁の LP、空の除外ゾーン）。
+- `duel-panel-enter`（欄が出てくるコマ送り）、`duel-panel-swap`（欄が別の欄に替わるどのコマでも盤面が透けないことを、画素で確かめる）、
+  `duel-prompt-tiles-s10`・`-s13`・`-l13`（長い名前のカードがあるときの候補の並び）、`duel-notice-panel-s13`（欄の上のお知らせ）。
+- `editor-states`（写真、25文字の名前、999999、すべての設定を埋めたカード、切り抜きの画面など。絵だけ）、`editor-motion`
+  （読みかたの案内を閉じる・「詳しい指定」を開くコマ送り）、`editor-typing`（キーボードを出して、打っている欄とバーの攻撃力・守備力が
+  見えること）。
+- `lib-undo-room`（「元に戻す」のお知らせの下で、一覧の最後の行を送って見られること。長い名前の保存した効果も）、`card-art-signs`
+  （魔法・罠の紋章、図形、種族の紋章を全部、大きくと小さく）。
 
 ## 場面の書き方（`src/main/kotlin/render/*Scenes.kt`）
 
@@ -128,6 +153,8 @@ gradle render -Pshots="$(paste -sd, part1.txt)" -q --console=plain > part1.log 2
 - 画面にまったく出ていない（切り詰められて見える部分が無い）要素に `performClick()` すると、窓の左上の角が押される。
   外側を押すと閉じるシートでは、シートが閉じてしまう。遅延リストは窓の少し外の行も組んでいるので、シートの中の一覧の行は、
   `EditorScenes.kt` の `tapInList`（一覧の窓の中に全体が見えている要素だけを押し、無ければ送って探す）を写して使う。
+- 画面の下に背の高いバーがある画面（カード編集）では、高さの 80〜85% からなぞると、バーの上から始まって何も送られない。
+  `ds-*-edit` は 70% からなぞり、まだ下があるのに送られなければ失敗にする。
 - 遅延リストは、同じ鍵が同じコマで組まれたときだけ例外を出す。全部の行で確かめたいときは、全部の行が1度に入る背の高い窓で開く
   （`LibraryScenes.kt` の `tall`）。
 
@@ -146,6 +173,10 @@ gradle render -Pshots="$(paste -sd, part1.txt)" -q --console=plain > part1.log 2
 - Compose 1.7 では、`drawWithContent` の中の `graphicsLayer.record { }` の中で、外側の描画の道具の `dp.toPx()` を呼ぶと、
   密度を尋ね続けて止まらなくなる（`StackOverflowError`。その演出を通るどの場面も落ちる）。録る中身に飾りを足すときは、
   子の `Modifier.drawWithContent` で描く（`ui/DuelFxEffects.kt` の `ShatterFx` の注）。
+- `DrawScope` の中では、`center` は描く場所の真ん中を指す。`with(scope) { … }` で描くクラスが自分の `center` を持っていると、
+  黙ってそちらが隠れる（カードの絵の輪が、図形の中心から少し下にずれていた）。
+- `Modifier.animateContentSize` は中身を切る。押したときの明るさを中身より外まで出すなら、先に枠を広げておく（`EffectEditorParts.kt` の `Fold`）。
+  `FlowRow` の中のチップに `Modifier.weight` を付けると、チップが押しつぶされる。
 - 演出の線の太さ・丸み・粒・揺れは、ハーネスの密度2で決めた px の値を、描くときに `DrawScope.at2x(px)` で今の画面に直す。
   密度2のハーネスだけで見ていると、密度3の端末で3分の1細くなっていても気付かない（`ds-density` で密度 2・3・3.5 を並べて見る）。
 
