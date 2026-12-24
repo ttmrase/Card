@@ -373,6 +373,20 @@ fun Modifier.scrollEdgeFade(state: ScrollState, color: Color, height: Dp = 16.dp
     }
 
 /**
+ * 遅延リスト（LazyColumn・LazyVerticalGrid）の、データの行の鍵。「種類:ID」の形にする。
+ *
+ * 見出し・説明・終わりの余白のような固定の項目の鍵は「#名前」と書く。行の鍵を ID そのままにすると、ID が固定の項目の鍵と
+ * 同じ文字のときに、同じ鍵が2つになって一覧が例外を投げる（アプリが落ちる）。ID は UUID とは限らない: 取り込みは、
+ * ファイルの ID をそのまま手元に入れる（同じファイルを何度取り込んでも増えないよう、ID で突き合わせるので）。
+ * よその人が作ったファイルなら "#end" のような ID もありうるし、その ID は library.json に残るので、開くたびに落ちる
+ * （レビュー RX-1）。「種類:」を前に付けておけば、固定の項目の鍵（「#」で始まる）とも、同じ一覧に並ぶほかの種類の行
+ * （カードとデッキなど）とも重ならない。同じ種類の中では、ID が重ならない（ライブラリの決まり）。
+ *
+ * 例: `items(cards, key = { rowKey("card", it.id) }, contentType = { "card" }) { card -> … }`
+ */
+internal fun rowKey(kind: String, id: String): String = "$kind:$id"
+
+/**
  * 折り返しながらチップを並べるための薄いラッパー。
  *
  * この中のチップは「何段にも並ぶ群」として、高さ 40dp・間隔 8dp で詰めて並ぶ

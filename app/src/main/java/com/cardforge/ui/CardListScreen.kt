@@ -402,7 +402,7 @@ fun CardListScreen(
                     if (visible.isEmpty()) {
                         item(key = "#empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") { empty() }
                     }
-                    items(visible, key = { it.id }, contentType = { "card" }) { card ->
+                    items(visible, key = { rowKey("card", it.id) }, contentType = { "card" }) { card ->
                         CardCell(
                             card = card,
                             highlighted = card.id == flashId,
@@ -425,7 +425,7 @@ fun CardListScreen(
                     item(key = "#result", contentType = "result") { result() }
                     if (showTokens) item(key = "#tokens", contentType = "note") { tokenNote() }
                     if (visible.isEmpty()) item(key = "#empty", contentType = "empty") { empty() }
-                    items(visible, key = { it.id }, contentType = { "card" }) { card ->
+                    items(visible, key = { rowKey("card", it.id) }, contentType = { "card" }) { card ->
                         CardRow(
                             card = card,
                             summary = EffectTextRenderer.summary(card, master),

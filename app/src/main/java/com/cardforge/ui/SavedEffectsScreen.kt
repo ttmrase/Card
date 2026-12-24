@@ -90,7 +90,7 @@ fun SavedEffectsScreen(repository: LibraryRepository, onBack: () -> Unit) {
                     HelpLine("1つずつ「共有」「コピー」で人に渡せます。まとめて渡すなら「書き出す」、もらった文は「取り込む」。")
                 }
                 // 新しく保存したものを上に（カードを作る画面の「保存した効果」と同じ並び）。
-                items(presets.asReversed(), key = { it.id }) { preset ->
+                items(presets.asReversed(), key = { rowKey("effect", it.id) }) { preset ->
                     SavedEffectRow(
                         preset = preset,
                         master = master,

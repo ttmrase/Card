@@ -108,7 +108,7 @@ fun ExchangeSelectionDialog(
                 item(key = "#decks") {
                     ImportGroupTitle("デッキ", decks.size, "デッキを選ぶと、入っているカードも選ばれます。")
                 }
-                items(decks, key = { "deck-" + it.id }) { deck ->
+                items(decks, key = { rowKey("deck", it.id) }) { deck ->
                     ImportCheckRow(
                         title = deck.name.ifBlank { "名前なし" },
                         supporting = "${deck.size}枚",
@@ -132,7 +132,7 @@ fun ExchangeSelectionDialog(
                     }
                 }
             }
-            items(cards, key = { "card-" + it.id }) { card ->
+            items(cards, key = { rowKey("card", it.id) }) { card ->
                 ImportCheckRow(
                     title = card.name.ifBlank { "名前なし" },
                     supporting = EffectTextRenderer.summary(card, master),
@@ -272,8 +272,10 @@ fun ImportPreviewSheet(
                     color = OnSurface
                 )
             }
-            items(plan.notes, key = { "#note-$it" }) { note ->
-                InfoBanner(note, tone = BannerTone.Notice)
+            // 鍵は番号にする。知らせの文は、同じものが2つあることがある（同じ名前のデッキが2つあり、どちらにも無いカードが
+            // 入っている、など。文そのものを鍵にすると、同じ鍵が2つになって一覧が例外を投げる。レビュー RX-2）。
+            items(plan.notes.size, key = { "#note-$it" }) { i ->
+                InfoBanner(plan.notes[i], tone = BannerTone.Notice)
             }
 
             if (conflictCards.isNotEmpty()) {
@@ -297,7 +299,7 @@ fun ImportPreviewSheet(
                         }
                     }
                 }
-                items(conflictCards, key = { "card-" + it.incoming.id }) { item ->
+                items(conflictCards, key = { rowKey("card", it.incoming.id) }) { item ->
                     ConflictCardRow(
                         item = item,
                         names = names,
@@ -318,7 +320,7 @@ fun ImportPreviewSheet(
                         }
                     }
                 }
-                items(newCards, key = { "card-" + it.incoming.id }) { item ->
+                items(newCards, key = { rowKey("card", it.incoming.id) }) { item ->
                     val id = item.incoming.id
                     val taken = id !in skippedNewCards
                     ImportCheckRow(
@@ -337,7 +339,7 @@ fun ImportPreviewSheet(
                 item(key = "#deck-conflict-head") {
                     ImportGroupTitle("上書きになるデッキ", conflictDecks.size, "手元に同じデッキがあり、中身が違います。")
                 }
-                items(conflictDecks, key = { "deck-" + it.incoming.id }) { item ->
+                items(conflictDecks, key = { rowKey("deck", it.incoming.id) }) { item ->
                     ConflictDeckRow(
                         item = item,
                         choice = deckChoices[item.incoming.id] ?: ConflictChoice.OVERWRITE,
@@ -348,7 +350,7 @@ fun ImportPreviewSheet(
 
             if (newDecks.isNotEmpty()) {
                 item(key = "#deck-new-head") { ImportGroupTitle("新しいデッキ", newDecks.size, null) }
-                items(newDecks, key = { "deck-" + it.incoming.id }) { item ->
+                items(newDecks, key = { rowKey("deck", it.incoming.id) }) { item ->
                     val id = item.incoming.id
                     val taken = id !in skippedNewDecks
                     ImportCheckRow(

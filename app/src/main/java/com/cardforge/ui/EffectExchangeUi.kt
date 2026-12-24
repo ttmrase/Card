@@ -257,7 +257,7 @@ fun EffectExportSheet(
                     }
                 }
             }
-            items(presets, key = { it.id }) { preset ->
+            items(presets, key = { rowKey("effect", it.id) }) { preset ->
                 ImportCheckRow(
                     title = preset.name,
                     supporting = remember(preset, master) { presetText(preset, master) },
@@ -593,7 +593,7 @@ fun EffectImportPreviewSheet(
                         }
                     }
                 }
-                items(conflicts, key = { "effect-" + it.index }) { item ->
+                items(conflicts, key = { rowKey("effect", it.index.toString()) }) { item ->
                     EffectImportCard(plan, item) {
                         ChoiceChipRow(
                             items = ConflictOrder,
@@ -616,7 +616,7 @@ fun EffectImportPreviewSheet(
                         }
                     }
                 }
-                items(fresh, key = { "effect-" + it.index }) { item ->
+                items(fresh, key = { rowKey("effect", it.index.toString()) }) { item ->
                     EffectImportCard(plan, item) {
                         LabeledCheckbox("この効果を取り込む", checked = isTaken(item)) { toggle(item) }
                     }
@@ -638,7 +638,7 @@ fun EffectImportPreviewSheet(
                 item(key = "#same-head") {
                     ImportGroupTitle("手元にある効果", same.size, "中身が手元と同じです。そのままなら、取り込みません（飛ばす）。")
                 }
-                items(same, key = { "effect-" + it.index }) { item ->
+                items(same, key = { rowKey("effect", it.index.toString()) }) { item ->
                     val renames = item.existing != null && item.existing.name != item.incoming.name
                     EffectImportCard(plan, item, showText = false) {
                         ChoiceChipRow(

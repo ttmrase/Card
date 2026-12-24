@@ -97,7 +97,10 @@ object EditorScenes {
         // 10万文字を超える文（効果700個）を貼り付けて取り込む（欄に出さずに持つ・裏で読む・長い一覧）。
         "effects-large" to { effectsLarge() },
         // 人からもらった極端な効果（60個の効果・80重の否定・2万文字の名前）を取り込み、そのカードを編集画面で開く。
-        "editor-hostile" to { editorHostile() }
+        "editor-hostile" to { editorHostile() },
+        // レビュー RX-1: 保存した効果の ID が、一覧の見出しの鍵と同じ文字（"#intro"・"#head"）でも、取り込んだあと、
+        // 一覧も、書き出す効果を選ぶシートも、編集画面の「保存した効果」も開ける（次の起動のあとも）。
+        "effects-hostile-ids" to { effectsHostileIds() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1714,6 +1717,80 @@ object EditorScenes {
             total += c.close()
         }
         finish("editor-hostile", total, failures)
+    }
+
+    /**
+     * よその人の文の、保存した効果の ID は、手元の ID と重ならなければそのまま入る。一覧の見出しの鍵と同じ文字の ID
+     * （"#intro"・"#head"）を持つ効果を、本物の画面で取り込み、一覧・書き出すシート・編集画面のシートを開く（RX-1）。
+     * 以前は、行の鍵が ID そのままだったので、取り込んだとたんに一覧が例外を投げ、次の起動でも開くたびに落ちた。
+     */
+    private fun effectsHostileIds() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        // 書き出すシートはライブラリの順（初めが上）、一覧は新しい順（終わりが上）。見出しのすぐ隣に来るように並べる。
+        val ids = listOf("#head", "#summary", "effect:0", "#intro")
+        val source = freshRepository()
+        saveSampleEffects(source)
+        source.saveEffectPreset("3枚ドロー", oneStep(DrawAction(PlayerRef.SELF, 3)))
+        var text = source.exportEffects(null, java.time.LocalDate.of(2026, 12, 24)).text
+        source.library.effectPresets.forEachIndexed { i, preset -> text = text.replace("\"id\":\"${preset.id}\"", "\"id\":\"${ids[i]}\"") }
+        for (size in threeSizes) {
+            val name = "effects-hostile-ids-${size.tag}"
+            val c = Checks(name, failures, out, expected = 9)
+            val clip = FakeClipboard().apply { value = text }
+            val repo = freshRepository()
+            val dir = System.getProperty("cardforge.files")
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(repo, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(900)
+                shot("0-preview")
+                c.check("the preview opens on the four effects", exists("取り込む効果を選ぶ") && dumpTexts().any { it.contains("新しい効果4個") })
+                tapLast("取り込む"); advance(1200)
+                shot("1-imported")
+                c.check("the ids arrive as they are in the text", repo.library.effectPresets.map { it.id } == ids)
+                c.check("the list shows the newest effect under its first line", exists("3枚ドロー") && exists("1つずつ「共有」「コピー」で人に渡せます"))
+                tapNow("書き出す"); advance(800)
+                shot("2-export-sheet")
+                c.check("the export sheet opens with all four chosen", exists("書き出す効果を選ぶ") && exists("選んだ効果 4 / 4"))
+                tapNow("やめる"); advance(700)
+            }
+            // 書けたものが、次の起動で読むもの。
+            kotlinx.coroutines.runBlocking { repo.awaitSaved() }
+            c.check("library.json holds the ids", java.io.File(dir, "library.json").readText().let { it.contains("\"#intro\"") && it.contains("\"#head\"") })
+            System.setProperty("cardforge.files", dir)
+            val reopened = com.cardforge.data.LibraryRepository(android.content.Context()).also { it.load() }
+            var opened: Throwable? = null
+            // 行が全部いちどに組まれる背の高い窓で開く（鍵の重なりは、同じ回に組まれた項目の間でだけ例外になる）。
+            runCatching {
+                sceneAt("$name-again", 400, 2000, 1f, density = 1f, content = {
+                    WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(reopened, {}) }
+                }) {
+                    advance(400)
+                    shot("0-list")
+                    c.check("after a restart the list shows all four at once", listOf("2枚ドロー", "500ダメージ", "闇竜破壊", "3枚ドロー").all { exists(it) })
+                    tapNow("書き出す"); advance(800)
+                    shot("1-export-sheet")
+                    c.check("and the export sheet lists all four", exists("選んだ効果 4 / 4") && dumpTexts().count { it == "3枚ドロー" } == 2)
+                }
+            }.onFailure { opened = it }
+            val card = reopened.library.cards.first { it.name == "アララギの守護竜" }
+            runCatching {
+                sceneAt("$name-editor", size.w, size.h, size.fontScale, content = { CardEditScreen(reopened, card.id, {}) }) {
+                    advance(300)
+                    openEffectTab()
+                    tap("保存した効果 (4)"); advance(800)
+                    shot("0-sheet")
+                    c.check("the editor's sheet of saved effects opens", exists("3枚ドロー") && exists("置き換える"))
+                }
+            }.onFailure { opened = opened ?: it }
+            c.check("no screen threw while opening", opened == null)
+            opened?.let { out.println("NOTE $name: ${it::class.simpleName}: ${it.message?.take(120)}") }
+            total += c.close()
+        }
+        finish("effects-hostile-ids", total, failures)
     }
 
     // -----------------------------------------------------------------------
