@@ -43,14 +43,41 @@ internal object LearnEval {
             return (c - h) to (c + h)
         }
 
+        /**
+         * 組（同じ種の 16 局、[mirrored]）ごとの [勝ち, 決着した局]。1つの組の局は同じ種で打つので独立ではない：席を入れ替えた
+         * 2局は、同じ引きの席が2回とも勝ちやすく、学んだ CPU から見ると勝ち負けが逆になりやすい（a2 のレビュー A2R-1）。
+         */
+        val byGroup = java.util.TreeMap<Int, IntArray>()
+
+        /** 1局ずつの結果。タブ区切りで、組・組の中の番号・学んだ CPU の席・先攻の席・デッキの組・W/L/D/U・ターン数。 */
+        val perGame = ArrayList<String>()
+
+        /**
+         * 組を単位にした勝率の 95 % の幅（[byGroup]）。勝率は組の勝ちの和 ÷ 組の決着した局の和（比の推定）なので、その分散を
+         * 組ごとの残り e = 勝ち − 勝率 × 決着した局 で見積もる：分散 = G/(G−1) · Σe² / (Σ決着した局)²（G は組の数）。幅は
+         * 自由度 G−1 の t 分布の 97.5 % 点を掛ける。1局ずつを独立とみる [interval] より、鏡の組では多くの場合に狭い。
+         */
+        fun groupInterval(): Pair<Double, Double> {
+            val g = byGroup.size
+            val n = byGroup.values.sumOf { it[1] }.toDouble()
+            if (g < 2 || n == 0.0) return 0.0 to 1.0
+            val p = byGroup.values.sumOf { it[0] } / n
+            val ss = byGroup.values.sumOf { val e = it[0] - p * it[1]; e * e }
+            val se = sqrt(g / (g - 1.0) * ss) / n
+            val h = tQuantile975(g - 1) * se
+            return maxOf(0.0, p - h) to minOf(1.0, p + h)
+        }
+
         /** 決着しなかった局を半分の勝ちに数えたときの勝率（数え方で結論が変わらないかの確かめ）。 */
         val rateCountingUndecided get() = if (games == 0) 0.5 else (wins + 0.5 * (games - decided)) / games
 
         fun line(): String {
             val (lo, hi) = interval()
+            val (glo, ghi) = groupInterval()
             fun r(a: IntArray) = if (a[1] == 0) "-" else "%.3f".format(a[0].toDouble() / a[1])
             return "$label games=$games wins=$wins losses=$losses draws=$draws unfinished=$unfinished " +
                 "rate=${"%.3f".format(rate)} ci=[${"%.3f".format(lo)},${"%.3f".format(hi)}] " +
+                "gci=[${"%.3f".format(glo)},${"%.3f".format(ghi)}] groups=${byGroup.size} " +
                 "rateHalfUndecided=${"%.3f".format(rateCountingUndecided)} avgTurns=${"%.1f".format(turns.toDouble() / maxOf(1, games))} " +
                 "seat0=${r(bySeat[0])} seat1=${r(bySeat[1])} first=${r(byFirst[1])} second=${r(byFirst[0])} " +
                 byDeck.entries.sortedBy { it.key }.joinToString(" ") { "deck:${it.key}=${r(it.value)}" }
@@ -97,6 +124,10 @@ internal object LearnEval {
                 won -> res.wins++
                 else -> res.losses++
             }
+            val gr = res.byGroup.getOrPut(group) { IntArray(2) }
+            if (r.winner != null) { gr[1]++; if (won) gr[0]++ }
+            val mark = when { r.winner == null && r.finished -> "D"; r.winner == null -> "U"; won -> "W"; else -> "L" }
+            res.perGame += "$group\t$j\t$trainedSeat\t$first\t$pairing\t$mark\t${r.turns}"
             if (r.winner != null) {
                 val w = if (won) 1 else 0
                 res.bySeat[trainedSeat][0] += w; res.bySeat[trainedSeat][1]++
@@ -107,5 +138,21 @@ internal object LearnEval {
             }
         }
         return res
+    }
+
+    /**
+     * 自由度 [df] の t 分布の 97.5 % 点（両側 95 %）。正規分布の点からの Cornish–Fisher の展開（4項）：自由度 10 以上なら
+     * 誤差は 1e-5 より小さい（鏡の確かめは 63 組で、自由度 62）。自由度が小さいほど大きめに外れる（自由度 3 で 0.004 小さい）。
+     */
+    fun tQuantile975(df: Int): Double {
+        val z = 1.959963984540054
+        if (df <= 0) return Double.POSITIVE_INFINITY
+        val n = df.toDouble()
+        val z2 = z * z
+        val g1 = (z2 * z + z) / 4
+        val g2 = ((5 * z2 + 16) * z2 + 3) * z / 96
+        val g3 = (((3 * z2 + 19) * z2 + 17) * z2 - 15) * z / 384
+        val g4 = ((((79 * z2 + 776) * z2 + 1482) * z2 - 1920) * z2 - 945) * z / 92160
+        return z + g1 / n + g2 / (n * n) + g3 / (n * n * n) + g4 / (n * n * n * n)
     }
 }

@@ -88,6 +88,8 @@ class KnowledgeExperimentTest {
         val t0 = System.nanoTime()
         val r = LearnEval.mirrored(label, lib.library, lib.trainDecks, t, b, games, seed)
         line(r.line() + " seed=$seed sec=${"%.0f".format((System.nanoTime() - t0) / 1e9)} load=${load()}")
+        // 1局ずつの結果（組を単位にした幅・2つの組の差の幅を、あとで計算し直せるように）：A2_OUT に .games を付けたファイル。
+        File(out.path + ".games").appendText(r.perGame.joinToString("") { "$label seed=$seed\t$it\n" })
         return r
     }
 
