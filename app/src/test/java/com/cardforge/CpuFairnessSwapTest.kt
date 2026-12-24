@@ -135,7 +135,9 @@ class CpuFairnessSwapTest {
 
     private fun play(
         lib: Library, lay: Layout, hidden: List<List<CardDef>>, seed: Long, oppTurn: Boolean = false, cheat: Cheat? = null,
-        tuning: CpuTuning = CpuTuning.NEUTRAL
+        tuning: CpuTuning = CpuTuning.NEUTRAL,
+        /** 深い読み（d1）の写しで、相手の見えないカードを代わりにしない（対照のずる：[AiController.peekInRollouts]）。 */
+        peek: Boolean = false
     ): Run {
         val state = GameState(listOf(PlayerState(0, "あなた"), PlayerState(1, "CPU")), lib.master)
         state.tokenDefs = lib.cards.filter { it.isToken }
@@ -191,6 +193,7 @@ class CpuFairnessSwapTest {
                     }
                     firstPause = false
                 })
+                ai.peekInRollouts = peek
                 // CPU が決めたこと（打つ手・攻撃・見送り）を、決めたときに記録する。
                 ai.onDecision = { what, cards ->
                     rec.add("cpu $what " + cards.joinToString(",") { c -> c?.let { if (it.card.isToken) "token:" + it.card.name else it.uid } ?: "direct" })
@@ -245,7 +248,8 @@ class CpuFairnessSwapTest {
     private fun runSwap(
         n: Int, firstSeed: Long, oppTurn: Boolean = false, cheat: Cheat? = null,
         /** 学んだ CPU で確かめるときの調整値（a1）。ライブラリごとに作る。 */
-        tuningFor: (Library) -> CpuTuning = { CpuTuning.NEUTRAL }
+        tuningFor: (Library) -> CpuTuning = { CpuTuning.NEUTRAL },
+        peek: Boolean = false
     ): Tally {
         val base = RgCardGen.base()
         var same = 0; var engineDiff = 0; var aiDiff = 0; var mixed = 0; var truncated = 0; var compared = 0
@@ -282,8 +286,8 @@ class CpuFairnessSwapTest {
                 List(lay.hiddenCounts[3]) { all[r.nextInt(all.size)] }
             )
             val tuning = tuningFor(lib)
-            val a = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 1)), seed, oppTurn, cheat, tuning)
-            val b = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 2)), seed, oppTurn, cheat, tuning)
+            val a = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 1)), seed, oppTurn, cheat, tuning, peek)
+            val b = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 2)), seed, oppTurn, cheat, tuning, peek)
             if (System.getenv("CPU_SWAP_DEBUG")?.toLongOrNull() == seed) {
                 println("A:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
             }
@@ -378,6 +382,38 @@ class CpuFairnessSwapTest {
     }
 
     /**
+     * 深く読む CPU（d1）。ターンの残りと人の次のターンを「もしも」の盤面で打って比べるが、その盤面では人の見えないカードは中身の
+     * 無い代わりのカードで、人の手も、人の見えているカードと決まった見込みでしか打たない。見えないカードを入れ替えても、CPU の
+     * 判断は変わらない。深く読む CPU はいまの CPU より重いので、既定の局面の数は少ない（CPU_SWAP_DEEP_N で増やす）。
+     * 人のターンの CPU は問い合わせに答えるだけで、答え方は深さで変わらない（[AiInteraction] は深く読まない）ので、ここでは見ない。
+     */
+    @org.junit.Test
+    fun `the deep cpu's own decisions do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_DEEP_N")?.toIntOrNull() ?: 60
+        for (depth in listOf(CpuDepth(plies = 1), CpuDepth(plies = 2))) {
+            val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = { CpuTuning(depth = depth) })
+            val text = "deep plies=${depth.plies}: positions=${t.compared} same=${t.same} differences: engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
+                "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.deep${depth.plies}").writeText(text) }
+            assertEquals(text, 0, t.aiDiff)
+        }
+    }
+
+    /**
+     * 対照（d1）：深い読みの写しで人の見えないカードを代わりにしない（人の本当の手札・伏せカードで読む）、ずるい深い CPU。
+     * 読みの中の人は本当の手札を出し、伏せカードで答えるので、見えないカードを入れ替えると判断が変わることがある。それを CPU の
+     * 違いとして見つける（深い読みの中のずるも、この確かめで見つかる）。
+     */
+    @org.junit.Test
+    fun `control - a deep cpu that reads the hidden cards in its look-ahead is counted as the cpu's difference`() {
+        val t = runSwap(CONTROL_N, 300001L, tuningFor = { CpuTuning(depth = CpuDepth(plies = 2)) }, peek = true)
+        val text = "control deep peek: positions=${t.compared} same=${t.same} engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed})\n" +
+            t.reports.joinToString("\n")
+        println(text)
+        assertTrue(text, t.aiDiff >= DEEP_CONTROL_CAUGHT)
+    }
+
+    /**
      * 対照（レビュー b7 の RF-2 の control 2）：人の手札に罠があると攻撃せずにバトルフェイズを終える、ずるい CPU。違いの多くは
      * 「攻撃した世界」と「見送った世界」の食い違いで、CPU の違いと数えなければならない（前の数え方では、見送った世界の
      * 「legal MAIN2」でエンジンの違いと数え、ずるを1つも見つけなかった）。
@@ -416,5 +452,8 @@ class CpuFairnessSwapTest {
 
         /** 対照で、CPU の違いとして見つからなければならない数。 */
         const val CONTROL_CAUGHT = 10
+
+        /** 深い読みのずるの対照（d1）で、CPU の違いとして見つからなければならない数（[CONTROL_N] 局面のうち）。 */
+        const val DEEP_CONTROL_CAUGHT = 10
     }
 }
