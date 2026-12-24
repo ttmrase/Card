@@ -1,0 +1,307 @@
+package com.cardforge
+
+import com.cardforge.game.AiController
+import com.cardforge.game.AiInteraction
+import com.cardforge.game.CpuDepth
+import com.cardforge.game.CpuTuning
+import com.cardforge.game.GameState
+import com.cardforge.learn.CpuSelfPlay
+import com.cardforge.learn.SeatFactory
+import com.cardforge.learn.SelfPlayDuel
+import com.cardforge.learn.SelfPlayObserver
+import com.cardforge.learn.SelfPlaySeat
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.sqrt
+
+/**
+ * 深く読む CPU（d1）の大きな実験。ふだんの組では動かない（環境変数 DEEP_EXP で動かす）。
+ *
+ *   DEEP_EXP=eval   DEEP_LIBS=starter,traps DEEP_GAMES=1008 DEEP_SEED=6200001 DEEP_SETTING=plies=2,width=3
+ *       … 深く読む CPU と、いまの CPU の鏡の対戦（[LearnEval.mirrored] と同じ 16 局の組）。強さと、1つの判断・1ターンの時間。
+ *   DEEP_EXP=digest DEEP_LIBS=… DEEP_GAMES=40 DEEP_SEED=800001 [DEEP_SETTING=…]
+ *       … CPU どうしの対戦のログの要約（既定の CPU が基のコミットと同じに打つことの確かめに使う）。
+ *   DEEP_EXP=timing … いまの CPU どうしの、1つの判断・1ターンの時間。
+ *
+ * 結果は DEEP_OUT（既定 build/deep-<exp>.txt）に書く。
+ */
+class DeepExperimentTest {
+
+    private fun env(name: String) = System.getenv(name)
+
+    @Test
+    fun experiment() {
+        val exp = env("DEEP_EXP")
+        assumeTrue("DEEP_EXP not set", exp != null)
+        val libs = (env("DEEP_LIBS") ?: DeepLibraries.NAMES.joinToString(",")).split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val games = env("DEEP_GAMES")?.toInt() ?: 160
+        val seed = env("DEEP_SEED")?.toLong() ?: 5_100_001L
+        val out = File(env("DEEP_OUT") ?: "build/deep-$exp.txt")
+        out.parentFile?.mkdirs()
+        val report = StringBuilder()
+        fun line(s: String) {
+            report.appendLine(s); println(s)
+            out.writeText(report.toString())
+        }
+        line("# exp=$exp libs=$libs games=$games seed=$seed setting=${env("DEEP_SETTING")} start=${java.time.Instant.now()}")
+        when (exp) {
+            "eval" -> {
+                val depth = parse(env("DEEP_SETTING") ?: "plies=1")
+                for (name in libs) {
+                    val lib = DeepLibraries.byName(name)
+                    val t0 = System.nanoTime()
+                    val r = mirrored(lib, depth, games, seed)
+                    line(r.line("$name ${describe(depth)}") + " sec=${"%.0f".format((System.nanoTime() - t0) / 1e9)}")
+                }
+            }
+            "digest" -> {
+                val setting = env("DEEP_SETTING")
+                val seat = if (setting == null) CpuSelfPlay.PLAIN else seatOf(CpuTuning(depth = parse(setting)), Probe())
+                for (name in libs) {
+                    val lib = DeepLibraries.byName(name)
+                    for (g in 0 until games) {
+                        val d = duel(lib, seed + g, g)
+                        val r = CpuSelfPlay.play(d, seat, seat)
+                        line("$name ${d.seed} ${r.digest} ${r.winner} ${r.turns}")
+                    }
+                }
+            }
+            "timing" -> for (name in libs) {
+                val lib = DeepLibraries.byName(name)
+                val probe = Probe()
+                val seat = seatOf(CpuTuning.NEUTRAL, probe)
+                val t0 = System.nanoTime()
+                for (g in 0 until games) {
+                    val d = duel(lib, seed + g, g)
+                    probe.beginGame()
+                    CpuSelfPlay.play(d, seat, seat, probe.observer(setOf(0, 1)))
+                    probe.endGame()
+                }
+                line("$name plain-vs-plain games=$games sec=${"%.0f".format((System.nanoTime() - t0) / 1e9)} " + probe.summary())
+            }
+            else -> error("unknown DEEP_EXP=$exp")
+        }
+    }
+
+    /** "plies=2,width=3,margin=50,dsims=240,tsims=1500,policy=8,battle=1" を読む。 */
+    private fun parse(spec: String): CpuDepth {
+        var d = CpuDepth()
+        for (part in spec.split(",").map { it.trim() }.filter { it.isNotEmpty() }) {
+            val (k, v) = part.split("=").let { it[0] to it[1] }
+            d = when (k) {
+                "plies" -> d.copy(plies = v.toInt())
+                "width" -> d.copy(width = v.toInt())
+                "margin" -> d.copy(margin = v.toDouble())
+                "dsims" -> d.copy(decisionSims = v.toInt())
+                "tsims" -> d.copy(turnSims = v.toInt())
+                "policy" -> d.copy(policySims = v.toInt())
+                "battle" -> d.copy(battle = v == "1")
+                else -> error("unknown key $k")
+            }
+        }
+        return d
+    }
+
+    private fun describe(d: CpuDepth) =
+        "plies=${d.plies},width=${d.width},margin=${d.margin.toInt()},dsims=${d.decisionSims},tsims=${d.turnSims},policy=${d.policySims},battle=${if (d.battle) 1 else 0}"
+
+    /** 1つの席の CPU の手間と時間を集める（判断ごと・ターンごと・深い読み）。 */
+    private class Probe {
+        val decisionMicros = ArrayList<Long>()
+        val turnMicros = ArrayList<Long>()
+        val thinkMicros = ArrayList<Long>()
+        var rollouts = 0L
+        var deepDecisions = 0L
+        var switched = 0L
+        var exhausted = 0L
+        var failed = 0L
+        var sims = 0L
+        var slowestRollout = 0L
+        private val controllers = ArrayList<Pair<AiController, AiInteraction>>()
+        private var turnStart = 0L
+        private var seats: Set<Int> = emptySet()
+
+        fun add(c: AiController, a: AiInteraction) { controllers += c to a }
+        fun beginGame() { controllers.clear() }
+
+        fun observer(watch: Set<Int>): SelfPlayObserver {
+            seats = watch
+            return object : SelfPlayObserver {
+                override fun started(state: GameState) {
+                    turnStart = System.nanoTime()
+                }
+                override fun turnEnded(state: GameState, turn: Int, player: Int) {
+                    val now = System.nanoTime()
+                    // 席 [player] のターン：そのターンの時間と、そのターンの CPU の判断の時間の合計（その席の分だけ）。
+                    if (player in seats) {
+                        turnMicros += (now - turnStart) / 1000
+                        val think = thinkOf(player)
+                        thinkMicros += think - thinkAt[player]
+                    }
+                    for (p in 0..1) thinkAt[p] = thinkOf(p)
+                    turnStart = System.nanoTime()
+                }
+            }
+        }
+
+        private val thinkAt = LongArray(2)
+        private val seatOfController = HashMap<AiController, Int>()
+        fun seatOf(c: AiController, seat: Int) { seatOfController[c] = seat }
+        private fun thinkOf(seat: Int): Long = controllers.filter { seatOfController[it.first] == seat }
+            .sumOf { (c, a) -> c.work.perDecision.sumOf { it.micros } + a.work.perDecision.sumOf { it.micros } }
+
+        fun endGame() {
+            for ((c, a) in controllers) {
+                if (seatOfController[c] !in seats) continue
+                decisionMicros += c.work.perDecision.map { it.micros }
+                decisionMicros += a.work.perDecision.map { it.micros }
+                val s = c.deepStats
+                rollouts += s.rollouts; deepDecisions += s.decisions; switched += s.switched
+                exhausted += s.exhausted; failed += s.failed; sims += s.sims
+                slowestRollout = maxOf(slowestRollout, s.slowestRolloutNanos / 1000)
+            }
+            thinkAt.fill(0)
+            seatOfController.keys.retainAll(controllers.map { it.first }.toSet())
+        }
+
+        fun summary(): String {
+            fun pct(l: List<Long>, p: Int): String {
+                if (l.isEmpty()) return "-"
+                val s = l.sorted()
+                return "%.1f".format(s[minOf(s.size - 1, s.size * p / 100)] / 1000.0)
+            }
+            fun mx(l: List<Long>) = if (l.isEmpty()) "-" else "%.0f".format(l.max() / 1000.0)
+            return "decisions=${decisionMicros.size} decisionMs[med=${pct(decisionMicros, 50)} p99=${pct(decisionMicros, 99)} max=${mx(decisionMicros)}] " +
+                "turns=${turnMicros.size} turnMs[med=${pct(turnMicros, 50)} p90=${pct(turnMicros, 90)} p99=${pct(turnMicros, 99)} max=${mx(turnMicros)}] " +
+                "thinkMs[med=${pct(thinkMicros, 50)} p90=${pct(thinkMicros, 90)} p99=${pct(thinkMicros, 99)} max=${mx(thinkMicros)}] " +
+                "deep[decisions=$deepDecisions rollouts=$rollouts switched=$switched exhausted=$exhausted failed=$failed sims=$sims " +
+                "slowestRolloutMs=${"%.0f".format(slowestRollout / 1000.0)}]"
+        }
+    }
+
+    /** DEEP_TRACE=n：深い CPU が1手先読みと違う手にした判断を、最初の n 個まで書き出す（調べもの用）。 */
+    private var traced = 0
+    private val traceMax = System.getenv("DEEP_TRACE")?.toInt() ?: 0
+
+    private fun seatOf(tuning: CpuTuning, probe: Probe): SeatFactory = SeatFactory { engine, state, seat, _ ->
+        val c = AiController(engine, seat, tuning = tuning)
+        if (traceMax > 0 && tuning.depth.plies > 0) {
+            val pending = ArrayList<String>()
+            c.onDeep = { line ->
+                if (line.startsWith("main") || line.startsWith("strike")) {
+                    val switched = Regex("one=(\\S+).* best=(\\S+)").find(line)?.let { it.groupValues[1] != it.groupValues[2] } ?: false
+                    if (switched && traced < traceMax) {
+                        traced++
+                        println("TRACE T${state.turn} P$seat lifes=${state.players[0].life}/${state.players[1].life} $line")
+                        println("TRACE   board: " + state.players.joinToString(" || ") { p ->
+                            "P${p.index} hand=${p.hand.size} mon=" + p.monsters.joinToString(",") { m -> "${m.card.name}(${m.card.atk}/${m.card.def}${if (m.faceDown) " fd" else ""} ${m.position})" } +
+                                " st=" + p.spellsAndTraps.joinToString(",") { x -> if (x.faceDown) "set" else x.card.name }
+                        })
+                        println("TRACE   hand: " + state.players[seat].hand.joinToString(",") { it.card.name })
+                        pending.forEach { println("TRACE   $it") }
+                    }
+                    pending.clear()
+                } else pending += line
+            }
+        }
+        val a = AiInteraction(state, seat, tuning)
+        probe.add(c, a)
+        probe.seatOf(c, seat)
+        SelfPlaySeat(c, a)
+    }
+
+    private class Result {
+        var games = 0; var wins = 0; var losses = 0; var draws = 0; var unfinished = 0; var turns = 0L
+        val byDeck = HashMap<String, IntArray>()
+        val decided get() = wins + losses
+        val rate get() = if (decided == 0) 0.5 else wins.toDouble() / decided
+        fun interval(): Pair<Double, Double> {
+            val n = decided.toDouble()
+            if (n == 0.0) return 0.0 to 1.0
+            val z = 1.96
+            val p = rate
+            val c = (p + z * z / (2 * n)) / (1 + z * z / n)
+            val h = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+            return (c - h) to (c + h)
+        }
+        /** 同じ種・同じ組み合わせの2局（席を入れ替えたもの）の組で、深い CPU が両方勝った・両方負けた・分けた。 */
+        var pairsBoth = 0; var pairsNone = 0; var pairsSplit = 0
+        val deep = Probe()
+        val plain = Probe()
+        fun line(label: String): String {
+            val (lo, hi) = interval()
+            fun r(a: IntArray) = if (a[1] == 0) "-" else "%.3f".format(a[0].toDouble() / a[1])
+            return "$label games=$games wins=$wins losses=$losses draws=$draws unfinished=$unfinished rate=${"%.3f".format(rate)} " +
+                "ci=[${"%.3f".format(lo)},${"%.3f".format(hi)}] pairs[both=$pairsBoth split=$pairsSplit none=$pairsNone] " +
+                "avgTurns=${"%.1f".format(turns.toDouble() / maxOf(1, games))} " +
+                byDeck.entries.sortedBy { it.key }.joinToString(" ") { "deck:${it.key}=${r(it.value)}" } +
+                "\n   deep: ${deep.summary()}\n   plain: ${plain.summary()}"
+        }
+    }
+
+    /**
+     * 鏡の対戦（[LearnEval.mirrored] と同じ組み方）：16 局で1組。同じ種で、深い CPU の席（0/1）× 先攻の席 × デッキの組
+     * （A–B、B–A、A–A、B–B）を全部打つ。種は [seedBase] + 組の番号。
+     */
+    private fun mirrored(lib: LearnLibraries.Lib, depth: CpuDepth, games: Int, seedBase: Long): Result {
+        val res = Result()
+        val (dA, dB) = lib.trainDecks[0] to lib.trainDecks[1]
+        var pending: Int? = null
+        for (g in 0 until games) {
+            val group = g / 16
+            val j = g % 16
+            val deepSeat = j % 2
+            val first = (j / 2) % 2
+            val pairing = (j / 4) % 4
+            val mine = if (pairing == 0 || pairing == 2) dA else dB
+            val theirs = when (pairing) { 0 -> dB; 1 -> dA; 2 -> dA; else -> dB }
+            val seed = seedBase + group
+            val duel = if (deepSeat == 0) SelfPlayDuel(lib.library, mine, theirs, seed, first)
+            else SelfPlayDuel(lib.library, theirs, mine, seed, first)
+            val deepProbe = res.deep
+            val plainProbe = res.plain
+            deepProbe.beginGame(); plainProbe.beginGame()
+            val deepSeatF = seatOf(CpuTuning(depth = depth), deepProbe)
+            val plainSeatF = seatOf(CpuTuning.NEUTRAL, plainProbe)
+            // 2つの記録の口を1つにまとめる（席ごとに、その席の記録へ）。
+            val obsDeep = deepProbe.observer(setOf(deepSeat))
+            val obsPlain = plainProbe.observer(setOf(1 - deepSeat))
+            val both = object : SelfPlayObserver {
+                override fun started(state: GameState) { obsDeep.started(state); obsPlain.started(state) }
+                override fun turnEnded(state: GameState, turn: Int, player: Int) { obsDeep.turnEnded(state, turn, player); obsPlain.turnEnded(state, turn, player) }
+            }
+            val r = if (deepSeat == 0) CpuSelfPlay.play(duel, deepSeatF, plainSeatF, both) else CpuSelfPlay.play(duel, plainSeatF, deepSeatF, both)
+            deepProbe.endGame(); plainProbe.endGame()
+            res.games++
+            res.turns += r.turns
+            if (!r.finished) res.unfinished++
+            val won = r.winner == deepSeat
+            when {
+                r.winner == null && r.finished -> res.draws++
+                r.winner == null -> {}
+                won -> res.wins++
+                else -> res.losses++
+            }
+            if (r.winner != null) {
+                val d = res.byDeck.getOrPut(mine.name) { IntArray(2) }
+                d[0] += if (won) 1 else 0; d[1]++
+            }
+            // 席を入れ替えた2局（j が偶数・奇数）の組。
+            val score = when { r.winner == null -> -1; won -> 1; else -> 0 }
+            if (deepSeat == 0) pending = score else {
+                val a = pending
+                if (a != null && a >= 0 && score >= 0) when (a + score) { 2 -> res.pairsBoth++; 1 -> res.pairsSplit++; else -> res.pairsNone++ }
+                pending = null
+            }
+        }
+        return res
+    }
+
+    /** 種 [seed] の1局（[LearnExperimentTest] の digest と同じ組み方）：デッキ A と B を [g] で席を入れ替えて、先攻も [g] で入れ替える。 */
+    private fun duel(lib: LearnLibraries.Lib, seed: Long, g: Int): SelfPlayDuel {
+        val (a, b) = lib.trainDecks
+        val swap = g % 2 == 1
+        return SelfPlayDuel(lib.library, if (swap) b else a, if (swap) a else b, seed, first = (g / 2) % 2)
+    }
+}
