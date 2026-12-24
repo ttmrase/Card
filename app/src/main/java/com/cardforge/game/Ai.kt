@@ -144,20 +144,29 @@ internal class CpuWork {
  * 深い読み（d1）の1つの判断で使ってよい「もしも」の数（[limit]）と、使った数（[used]）。読みの1本ごと・読みの中の CPU の
  * 「もしも」ごとに1つ使う（[take]）。使い切ったら [exhausted]：読みの中の CPU は残りの手を打たず、その判断の深い読みは使われない。
  */
-internal class DeepBudget(val limit: Int) {
+internal class DeepBudget(val limit: Int, val workLimit: Long = Long.MAX_VALUE) {
     var used = 0
         private set
     var exhausted = false
         private set
 
-    /** 1つ使う。もう無ければ false（[exhausted] になる）。 */
+    /** 読みの中でエンジンが使った手間（[CpuSandbox.work] と同じ数え方：スナップショットの番号の数）。 */
+    var work = 0L
+        private set
+
+    /** 1つ使う。もう無ければ（数か手間が上限に届いていれば）false（[exhausted] になる）。 */
     fun take(): Boolean {
-        if (used >= limit) {
+        if (used >= limit || work >= workLimit) {
             exhausted = true
             return false
         }
         used++
         return true
+    }
+
+    /** 読みの中でエンジンが使った手間を足す。 */
+    fun spend(n: Long) {
+        if (n > 0) work += n
     }
 }
 
@@ -169,8 +178,24 @@ internal class CpuDeepStats {
     var exhausted = 0L
     var failed = 0L
     var sims = 0L
+    var work = 0L
     var nanos = 0L
     var slowestRolloutNanos = 0L
+    /** 深く読んだ判断ごとの「もしも」の数と手間（古いものから捨てる）。 */
+    val simsPerDecision = ArrayDeque<Int>()
+    val workPerDecision = ArrayDeque<Long>()
+
+    /** 調べもの用（判断には使わない）：深く読んだ判断ごとの [時間 ns, もしも, 手間, 盤面の重さ, 読みの本数]。null なら残さない。 */
+    var samples: MutableList<LongArray>? = null
+
+    fun record(budget: DeepBudget) {
+        sims += budget.used
+        work += budget.work
+        simsPerDecision.addLast(budget.used)
+        workPerDecision.addLast(budget.work)
+        while (simsPerDecision.size > 10_000) simsPerDecision.removeFirst()
+        while (workPerDecision.size > 10_000) workPerDecision.removeFirst()
+    }
 }
 
 /** 写しの中で、「発動する内容を選択」にこの答えを返す（そのカードのその選択肢を試すため）。 */
@@ -691,8 +716,9 @@ class AiController(
     /** このターンに同じ効果を打った回数（[playTurn] の数え。深い読みの写しに渡す）。 */
     private var turnPlayed: MutableMap<Any, Int> = HashMap()
 
-    /** このターンに深い読みに使った「もしも」の数（[CpuDepth.turnSims] まで）。 */
+    /** このターンに深い読みに使った「もしも」の数と手間（[CpuDepth.turnSims]・[CpuDepth.turnWork] まで）。 */
     private var deepUsedThisTurn = 0
+    private var deepWorkThisTurn = 0L
 
     /**
      * 対照のためだけのずる（テスト用。既定 false）：true なら、深い読みの写しの盤面で、相手の見えないカードを代わりのカードに
@@ -757,6 +783,7 @@ class AiController(
         val played = HashMap<Any, Int>()
         turnPlayed = played
         deepUsedThisTurn = 0
+        deepWorkThisTurn = 0L
 
         // メインフェイズ1。ターンの帯とドローは、この手番が回ってきたときに出ている。まずそれを見届ける。
         if (state.phase == Phase.DRAW) engine.advancePhase()
@@ -994,6 +1021,8 @@ class AiController(
                 if (!stillMine()) return MainDecision(null, aborted = true)
             }
             val unitsAtStart = meter.units
+            // 深い読みの中では、「もしも」の手間を読みの上限に数える（d1）。
+            var reported = sandbox.work
             if (budget?.take() == false) return MainDecision(null)
             val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning) to opponentLife() } ?: return MainDecision(null)
             val (baseScore, baseLife) = baseline
@@ -1010,7 +1039,12 @@ class AiController(
                 if (tried.size >= tuning.lookAhead || sandbox.work - workAtStart >= whatIfWorkPerDecision * tuning.workScale ||
                     meter.units - unitsAtStart >= scoreWorkPerDecision * tuning.workScale
                 ) break
-                if (budget?.take() == false) break
+                val b = budget
+                if (b != null) {
+                    b.spend(sandbox.work - reported)
+                    reported = sandbox.work
+                    if (!b.take()) break
+                }
                 val move = queue.removeFirst()
                 if (pauseMillis > 0) {
                     yield()
@@ -1053,6 +1087,7 @@ class AiController(
                     bestGain = gain
                 }
             }
+            budget?.spend(sandbox.work - reported)
             val oneMove = MainDecision(best, bestLabel, tried, discovered)
             return if (scored != null) deepMain(oneMove, scored) else oneMove
         } finally {
@@ -1077,7 +1112,8 @@ class AiController(
     private suspend fun deepMain(oneMove: MainDecision, scored: List<Scored>): MainDecision {
         val d = tuning.depth
         val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
-        if (left <= 0) return oneMove
+        val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
+        if (left <= 0 || workLeft <= 0) return oneMove
         val eligible = scored.filter { s ->
             s.gain >= s.need || (s.need == s.move.minGain && s.move.minGain == tuning.weights.minGain)
         }
@@ -1086,7 +1122,7 @@ class AiController(
         // 1手先読みに打つ手が無く、読む手も無い：読まない。
         if (pool.isEmpty()) return oneMove
         deepStats.decisions++
-        val budget = DeepBudget(left)
+        val budget = DeepBudget(left, workLeft)
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
@@ -1128,8 +1164,10 @@ class AiController(
             return MainDecision(pick.move, pick.label, oneMove.tried, oneMove.discovered)
         } finally {
             deepUsedThisTurn += budget.used
-            deepStats.sims += budget.used
+            deepWorkThisTurn += budget.work
+            deepStats.record(budget)
             deepStats.nanos += System.nanoTime() - startedAt
+            deepStats.samples?.add(longArrayOf(System.nanoTime() - startedAt, budget.used.toLong(), budget.work, CpuJudge.boardWeight(state).toLong(), deepStats.rollouts))
         }
     }
 
@@ -1161,10 +1199,12 @@ class AiController(
     ): Double? {
         val d = tuning.depth
         val shallow = tuning.shallow()
-        val reply = CpuTuning(lookAhead = d.policySims)
+        val reply = CpuTuning(lookAhead = d.replySims)
         val replies = d.plies >= 2
         if (!budget.take()) return null
         val startedAt = System.nanoTime()
+        val workBefore = sandbox.work
+        val reportedBefore = budget.work
         val value = sandbox.look(
             { st -> AiInteraction(st, aiIndex, false, forced, null, shallow) },
             {
@@ -1173,8 +1213,8 @@ class AiController(
                 if (replies && !state.finished && state.turnPlayerIndex != aiIndex && !budget.exhausted) {
                     val opp = state.players[1 - aiIndex]
                     val guess = CpuStandIns.guessSummon(opp)
-                    // メインフェイズの手を試さない相手（[CpuDepth.policySims] が 0）は、見込みのモンスターをそのまま出す。
-                    if (d.policySims <= 0 && guess != null) {
+                    // メインフェイズの手を試さない相手（[CpuDepth.replySims] が 0）は、見込みのモンスターをそのまま出す。
+                    if (d.replySims <= 0 && guess != null) {
                         if (state.phase == Phase.DRAW) advancePhase()
                         if (state.phase == Phase.MAIN1 && state.turnPlayerIndex == opp.index && canNormalSummon(guess, opp, false)) {
                             normalSummon(guess, opp, false)
@@ -1189,6 +1229,8 @@ class AiController(
             onDeep?.let { it("    leaf: " + state.log.takeLast(14).joinToString(" | ")) }
             CpuJudge.score(this, aiIndex, tuning = tuning)
         }
+        // 読み1本の手間の全部（読みの中の CPU が数えた分を除いて足す）。
+        budget.spend((sandbox.work - workBefore) - (budget.work - reportedBefore))
         deepStats.rollouts++
         deepStats.slowestRolloutNanos = max(deepStats.slowestRolloutNanos, System.nanoTime() - startedAt)
         return value
@@ -1403,13 +1445,14 @@ class AiController(
         if (oneMove != null && oneMove.value >= CpuJudge.WIN) return StrikePick(oneMove)
         val d = tuning.depth
         val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
-        if (left <= 0) return StrikePick(oneMove)
+        val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
+        if (left <= 0 || workLeft <= 0) return StrikePick(oneMove)
         val all = allStrikes(heldBack)
         val pool = all.sortedByDescending { it.value }.take(d.width).toMutableList()
         if (oneMove != null && pool.none { it.attacker === oneMove.attacker && it.target === oneMove.target }) pool += oneMove
         if (pool.isEmpty()) return StrikePick(oneMove)
         deepStats.decisions++
-        val budget = DeepBudget(left)
+        val budget = DeepBudget(left, workLeft)
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return null
@@ -1446,8 +1489,10 @@ class AiController(
             return StrikePick(bestPick)
         } finally {
             deepUsedThisTurn += budget.used
-            deepStats.sims += budget.used
+            deepWorkThisTurn += budget.work
+            deepStats.record(budget)
             deepStats.nanos += System.nanoTime() - startedAt
+            deepStats.samples?.add(longArrayOf(System.nanoTime() - startedAt, budget.used.toLong(), budget.work, CpuJudge.boardWeight(state).toLong(), deepStats.rollouts))
         }
     }
 

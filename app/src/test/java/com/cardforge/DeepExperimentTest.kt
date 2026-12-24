@@ -53,6 +53,7 @@ class DeepExperimentTest {
                     val t0 = System.nanoTime()
                     val r = mirrored(lib, depth, games, seed)
                     line(r.line("$name ${describe(depth)}") + " sec=${"%.0f".format((System.nanoTime() - t0) / 1e9)}")
+                    samplesOut?.let { f -> File(f).appendText(samples.joinToString("") { "$name " + it.joinToString(" ") + "\n" }); samples.clear() }
                 }
             }
             "digest" -> {
@@ -82,6 +83,7 @@ class DeepExperimentTest {
             }
             else -> error("unknown DEEP_EXP=$exp")
         }
+
     }
 
     /** "plies=2,width=3,margin=50,dsims=240,tsims=1500,policy=8,battle=1" を読む。 */
@@ -97,6 +99,9 @@ class DeepExperimentTest {
                 "tsims" -> d.copy(turnSims = v.toInt())
                 "policy" -> d.copy(policySims = v.toInt())
                 "battle" -> d.copy(battle = v == "1")
+                "reply" -> d.copy(replySims = v.toInt())
+                "dwork" -> d.copy(decisionWork = v.toLong())
+                "twork" -> d.copy(turnWork = v.toLong())
                 else -> error("unknown key $k")
             }
         }
@@ -104,7 +109,7 @@ class DeepExperimentTest {
     }
 
     private fun describe(d: CpuDepth) =
-        "plies=${d.plies},width=${d.width},margin=${d.margin.toInt()},dsims=${d.decisionSims},tsims=${d.turnSims},policy=${d.policySims},battle=${if (d.battle) 1 else 0}"
+        "plies=${d.plies},width=${d.width},margin=${d.margin.toInt()},dsims=${d.decisionSims},tsims=${d.turnSims},policy=${d.policySims},battle=${if (d.battle) 1 else 0},reply=${d.replySims},dwork=${d.decisionWork},twork=${d.turnWork}"
 
     /** 1つの席の CPU の手間と時間を集める（判断ごと・ターンごと・深い読み）。 */
     private class Probe {
@@ -118,6 +123,8 @@ class DeepExperimentTest {
         var failed = 0L
         var sims = 0L
         var slowestRollout = 0L
+        val deepSims = ArrayList<Long>()
+        val deepWork = ArrayList<Long>()
         private val controllers = ArrayList<Pair<AiController, AiInteraction>>()
         private var turnStart = 0L
         private var seats: Set<Int> = emptySet()
@@ -160,10 +167,14 @@ class DeepExperimentTest {
                 rollouts += s.rollouts; deepDecisions += s.decisions; switched += s.switched
                 exhausted += s.exhausted; failed += s.failed; sims += s.sims
                 slowestRollout = maxOf(slowestRollout, s.slowestRolloutNanos / 1000)
+                deepSims += s.simsPerDecision.map { it.toLong() }
+                deepWork += s.workPerDecision
             }
             thinkAt.fill(0)
             seatOfController.keys.retainAll(controllers.map { it.first }.toSet())
         }
+
+        private fun q(l: List<Long>, p: Int): Long = if (l.isEmpty()) 0 else l.sorted()[minOf(l.size - 1, l.size * p / 100)]
 
         fun summary(): String {
             fun pct(l: List<Long>, p: Int): String {
@@ -176,9 +187,15 @@ class DeepExperimentTest {
                 "turns=${turnMicros.size} turnMs[med=${pct(turnMicros, 50)} p90=${pct(turnMicros, 90)} p99=${pct(turnMicros, 99)} max=${mx(turnMicros)}] " +
                 "thinkMs[med=${pct(thinkMicros, 50)} p90=${pct(thinkMicros, 90)} p99=${pct(thinkMicros, 99)} max=${mx(thinkMicros)}] " +
                 "deep[decisions=$deepDecisions rollouts=$rollouts switched=$switched exhausted=$exhausted failed=$failed sims=$sims " +
-                "slowestRolloutMs=${"%.0f".format(slowestRollout / 1000.0)}]"
+                "slowestRolloutMs=${"%.0f".format(slowestRollout / 1000.0)} " +
+                "simsPerDecision[med=${q(deepSims, 50)} p99=${q(deepSims, 99)} max=${deepSims.maxOrNull() ?: 0}] " +
+                "workPerDecision[med=${q(deepWork, 50)} p99=${q(deepWork, 99)} max=${deepWork.maxOrNull() ?: 0}]]"
         }
     }
+
+    /** DEEP_SAMPLES=<file>：深く読んだ判断ごとの時間・もしも・手間・盤面の重さを書き出す（手間の上限を決める調べもの用）。 */
+    private val samplesOut = System.getenv("DEEP_SAMPLES")
+    private val samples = ArrayList<LongArray>()
 
     /** DEEP_TRACE=n：深い CPU が1手先読みと違う手にした判断を、最初の n 個まで書き出す（調べもの用）。 */
     private var traced = 0
@@ -186,6 +203,7 @@ class DeepExperimentTest {
 
     private fun seatOf(tuning: CpuTuning, probe: Probe): SeatFactory = SeatFactory { engine, state, seat, _ ->
         val c = AiController(engine, seat, tuning = tuning)
+        samplesOut?.let { c.deepStats.samples = samples }
         if (traceMax > 0 && tuning.depth.plies > 0) {
             val pending = ArrayList<String>()
             c.onDeep = { line ->

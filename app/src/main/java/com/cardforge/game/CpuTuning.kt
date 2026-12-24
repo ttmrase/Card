@@ -141,16 +141,39 @@ data class CpuDepth(
     val decisionSims: Int = 240,
     /** 1ターンで、深い読みに使ってよい「もしも」の数。使い切ったら、そのターンの残りはいまの CPU の打ち方。 */
     val turnSims: Int = 1500,
+    /**
+     * 1つの判断・1ターンで、深い読みの中でエンジンが使ってよい手間（[CpuSandbox.work] と同じ数え方：スナップショットの番号の数。
+     * 効果の多い盤面では、「もしも」1つが重くなるので、数だけでなく手間でも止める）。
+     */
+    val decisionWork: Long = Long.MAX_VALUE,
+    val turnWork: Long = Long.MAX_VALUE,
     /** 深い読みの点数が、いまの CPU の選ぶ手の点数をこれだけ上回らなければ、手を替えない（ライフのポイントと同じ単位）。 */
     val margin: Double = 50.0,
     /** 深い読みの中で、残りの手を打つ CPU が1つの判断で試す手の数（いまの CPU は [MAX_SIMS_PER_DECISION]）。 */
     val policySims: Int = MAX_SIMS_PER_DECISION,
     /** バトルフェイズの攻撃も深く読むか。 */
-    val battle: Boolean = true
+    val battle: Boolean = true,
+    /**
+     * [plies] が 2 のとき、相手の次のターンを打つ CPU が1つの判断で試す手の数。0 なら相手はメインフェイズの手を試さず、
+     * 出しそうなモンスター（[CpuStandIns.guessedMonster]）を出して、攻撃できるもので攻撃する。
+     */
+    val replySims: Int = 0
 ) {
     companion object {
         /** 深く読まない（いまの CPU）。 */
         val OFF = CpuDepth()
+
+        /**
+         * 軽い読み：自分のターンの終わりまで。最初の手のあとは、メインフェイズの手を試さず、攻撃と伏せだけを打って読む
+         * （「もしも」の中の「もしも」が無いので軽い）。
+         */
+        val LIGHT = CpuDepth(plies = 1, policySims = 0)
+
+        /**
+         * 重い読み：自分のターンの終わりまで、最初の手のあともいまの CPU のやり方（1つの判断で2手まで試す）で打って読む。
+         * 1つの判断で「もしも」40、1ターンで 160 まで。
+         */
+        val STRONG = CpuDepth(plies = 1, policySims = 2, decisionSims = 40, turnSims = 160)
     }
 }
 
