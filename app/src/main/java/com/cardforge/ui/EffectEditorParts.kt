@@ -255,7 +255,7 @@ internal fun NestedBox(title: String, modifier: Modifier = Modifier, content: @C
 internal fun SentencePreview(text: String, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
         Text("カードに出る文", style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = OnSurface)
+        EvenText(text, style = MaterialTheme.typography.bodyLarge, color = OnSurface)
     }
 }
 

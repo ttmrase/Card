@@ -20,11 +20,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.EffectNumbers
 import com.cardforge.model.*
@@ -1044,7 +1044,6 @@ private fun CommonEditor(
  * 【条件】【コスト】…の欄。見出しの右に追加のボタン、下に項目の行が並ぶ。空なら「なし」と出す。
  * [small] は「詳しい設定」や場合分けの中の欄（見出しを少し控えめにする）。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Slot(
     tag: String,
@@ -1058,27 +1057,47 @@ private fun Slot(
     rows: @Composable ColumnScope.() -> Unit
 ) {
     Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        // 見出しが長いとき（「【制限】カード全体の発動回数」）や文字が大きいときは、追加のチップごと次の段へ送る
-        // （見出しを狭い幅で折り返すと、言葉の途中で3行に切れる）。
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(
-                Modifier
-                    .align(Alignment.CenterVertically)
-                    .padding(end = Space.sm)
-            ) {
-                Text(
-                    tag,
-                    style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = tagColor,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.semantics { heading() }
-                )
-                if (empty) Text("なし", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
-            }
-            ActionChip(addLabel, onClick = onAdd)
-        }
+        SlotHeader(
+            heading = {
+                Column {
+                    Text(
+                        tag,
+                        style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                        color = tagColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    if (empty) Text("なし", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
+                }
+            },
+            action = { ActionChip(addLabel, onClick = onAdd) }
+        )
         rows()
         IssueNotes(notes)
+    }
+}
+
+/**
+ * 欄の見出しと、右の端の追加のチップ。
+ *
+ * 見出しが長くて（「【制限】カード全体の発動回数」）1段に並びきらないときは、チップを次の段の右の端へ送る。
+ * 見出しを狭い幅で折り返すと言葉の途中で3行に切れ、チップの幅を削ると「縛りを…」のように切れる。
+ */
+@Composable
+private fun SlotHeader(heading: @Composable () -> Unit, action: @Composable () -> Unit) {
+    Layout(content = {
+        heading()
+        action()
+    }) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val title = measurables[0].measure(loose)
+        val chip = measurables[1].measure(loose)
+        val oneRow = title.width + Space.sm.roundToPx() + chip.width <= constraints.maxWidth
+        val height = if (oneRow) maxOf(title.height, chip.height) else title.height + chip.height
+        layout(constraints.maxWidth, height) {
+            title.placeRelative(0, if (oneRow) (height - title.height) / 2 else 0)
+            chip.placeRelative(constraints.maxWidth - chip.width, if (oneRow) (height - chip.height) / 2 else title.height)
+        }
     }
 }
 
@@ -1137,13 +1156,8 @@ private fun ItemRow(
                     .padding(vertical = Space.md),
                 verticalArrangement = Arrangement.spacedBy(Space.xxs)
             ) {
-                Text(
-                    text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OnSurface,
-                    maxLines = ROW_MAX_LINES,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // 行の文は短い。「…存在する場／合」のように1文字だけ次の行に残さない。
+                EvenText(text, style = MaterialTheme.typography.bodyMedium, color = OnSurface, maxLines = ROW_MAX_LINES)
                 if (caption != null) {
                     Text(caption, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 }
@@ -1239,12 +1253,11 @@ private fun StepSlot(
                             .align(Alignment.Top)
                             .padding(top = Space.md, end = Space.sm)
                     )
-                    Text(
+                    EvenText(
                         texts[index],
                         style = MaterialTheme.typography.bodyMedium,
                         color = OnSurface,
                         maxLines = ROW_MAX_LINES,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
                             .padding(vertical = Space.md)
