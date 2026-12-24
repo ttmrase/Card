@@ -45,10 +45,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -913,23 +918,59 @@ private fun RowScope.EditorBottomBar(
     ) {
         CardThumb(card, ThumbSize.S)
         Spacer(Modifier.width(Space.md))
-        Column(Modifier.weight(1f)) {
-            // タブと同じく、画面に貼り付いた枠なので、文字の拡大はここまで（2倍の設定で5行になり、編集する所を狭める）。
-            CappedFontScale(1.3f) {
-                Text(
-                    card.name.ifBlank { NO_NAME },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (card.name.isBlank()) OnSurfaceMuted else OnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                // 攻守まで全部見せる（1行に入らなければ、攻守をひとかたまりで次の行へ送る）。
-                CardSummaryText(EffectTextRenderer.summary(card, master))
+        // タブと同じく、画面に貼り付いた枠なので、文字の拡大はここまで（2倍の設定では、編集する所を狭める）。
+        CappedFontScale(1.3f) {
+            BoxWithConstraints(Modifier.weight(1f)) {
+                // キーボードが出ている間などで背が低いときは、要約を1行にして、打っている欄に高さを譲る。
+                // このバーに渡される高さの上限は、キーボードの上に残った画面の高さと、ほぼ同じ。
+                val low = maxHeight < BarLowHeight
+                Column {
+                    Text(
+                        card.name.ifBlank { NO_NAME },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (card.name.isBlank()) OnSurfaceMuted else OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    BarSummary(EffectTextRenderer.summary(card, master), this@BoxWithConstraints.maxWidth, oneLine = low)
+                }
             }
         }
     }
     PrimaryButton("保存", onClick = onSave)
 }
+
+/** 画面（キーボードの上に残った所）がこれより低ければ、下のバーの要約は1行だけにする。 */
+private val BarLowHeight = 440.dp
+
+/**
+ * 下のバーの、カードの要約。攻守はいつも1行に全部見せ、行の数は多くても2行（名前と合わせて3行）で止める。
+ * バーが伸びると、その分だけ編集する所が狭くなる（長い種族や6桁の攻守で5行になっていた。レビュー RX-1）。
+ *
+ * - 全部が1行に入れば、1行。
+ * - 入らなければ、★・属性・種族（長ければ「…」）と、攻守の2行。[oneLine] なら攻守だけ。
+ * - 攻守だけでも幅 [width] に入らないときは、入るまで文字を少し小さくする（6桁どうしでも「…」にならない）。
+ */
+@Composable
+private fun BarSummary(summary: String, width: Dp, oneLine: Boolean) {
+    val style = MaterialTheme.typography.bodySmall
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val (head, stats) = remember(summary) { splitSummary(summary) }
+    val room = with(density) { width.toPx() }
+    val whole = remember(summary, style, density) { measurer.measure(summary, style, softWrap = false).size.width }
+    if (stats == null || whole <= room) {
+        BarSummaryLine(summary, style)
+        return
+    }
+    if (!oneLine) BarSummaryLine(head, style)
+    val wide = remember(stats, style, density) { measurer.measure(stats, style, softWrap = false).size.width }
+    BarSummaryLine(stats, if (wide <= room) style else style.copy(fontSize = style.fontSize * (room / wide * 0.99f).coerceAtLeast(0.75f)))
+}
+
+@Composable
+private fun BarSummaryLine(text: String, style: TextStyle) =
+    Text(text, style = style, color = OnSurfaceVariant, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
 
 /** 確かめの一覧のシート。保存できない問題・働かない設定・確かめておきたいことを、重さごとに並べる。 */
 @Composable
@@ -977,6 +1018,78 @@ private fun CheckSheetView(
 // 「基本」のタブ
 // ---------------------------------------------------------------------------
 
+/**
+ * 「カードの種類」のチップ [kinds]・カードの絵 [picture]・絵を選ぶボタン [pick] の並び。[more] は、写真があるときの2つのボタン。
+ *
+ * ふだんは、絵の右に種類とボタンを置く（短くまとまり、下のレベルや攻守が最初の画面に入る）。種類の3つが絵の右の1段に
+ * 入りきらない狭い画面では、絵を [PictureMinWidth] まで小さくする。それでも入らないとき（大きな文字）だけ、種類を上の段へ出す
+ * （折り返すと「罠」だけが次の段に落ちる）。
+ */
+@Composable
+private fun KindAndPicture(
+    kinds: @Composable () -> Unit,
+    picture: @Composable () -> Unit,
+    pick: @Composable () -> Unit,
+    more: (@Composable () -> Unit)?
+) {
+    Layout(content = {
+        kinds()
+        picture()
+        pick()
+        more?.invoke()
+    }) { measurables, constraints ->
+        val (kindField, art, pickButton) = measurables
+        val others = measurables.drop(3)
+        val width = constraints.maxWidth
+        val gap = Space.md.roundToPx()
+        val buttonNeeds = pickButton.maxIntrinsicWidth(Constraints.Infinity)
+        val needs = maxOf(kindField.maxIntrinsicWidth(Constraints.Infinity), buttonNeeds)
+        val beside = width - gap - PictureMinWidth.roundToPx() >= needs
+        // 絵は、右に置くものが1段に入るところまで小さくする。
+        val artWidth = (width - gap - if (beside) needs else buttonNeeds)
+            .coerceIn(PictureMinWidth.roundToPx(), PictureWidth.roundToPx())
+        val artHeight = artWidth * 4 / 3
+        val picturePlaced = art.measure(Constraints.fixed(artWidth, artHeight))
+        val side = Constraints.fixedWidth(width - gap - artWidth)
+        val kindPlaced = kindField.measure(if (beside) side else Constraints.fixedWidth(width))
+        // 写真があって、「イラストを替える」が絵の右の1行に入らない（大きな文字）なら、そのボタンだけ下の段へ幅いっぱいに。
+        val pickBelow = !beside && others.isNotEmpty() && buttonNeeds > side.maxWidth
+        val pickPlaced = pickButton.measure(if (pickBelow) Constraints.fixedWidth(width) else side)
+        if (beside) {
+            val upper = maxOf(artHeight, kindPlaced.height + Space.sm.roundToPx() + pickPlaced.height)
+            // 写真があるときの残りの2つは、絵とボタンの下の段に、半分ずつ。
+            val half = others.map { it.measure(Constraints.fixedWidth(width / others.size)) }
+            layout(width, upper + (half.maxOfOrNull { it.height } ?: 0)) {
+                picturePlaced.placeRelative(0, 0)
+                kindPlaced.placeRelative(artWidth + gap, 0)
+                pickPlaced.placeRelative(artWidth + gap, upper - pickPlaced.height)
+                half.forEachIndexed { i, it -> it.placeRelative(i * width / others.size, upper) }
+            }
+        } else {
+            val rest = others.map { it.measure(side) }
+            val buttons = if (pickBelow) rest else listOf(pickPlaced) + rest
+            val stack = buttons.sumOf { it.height }
+            val lower = maxOf(artHeight, stack)
+            val top = kindPlaced.height + gap
+            val below = top + lower + Space.sm.roundToPx()
+            layout(width, if (pickBelow) below + pickPlaced.height else top + lower) {
+                kindPlaced.placeRelative(0, 0)
+                if (pickBelow) pickPlaced.placeRelative(0, below)
+                picturePlaced.placeRelative(0, top + (lower - artHeight) / 2)
+                var y = top + (lower - stack) / 2
+                buttons.forEach {
+                    it.placeRelative(artWidth + gap, y)
+                    y += it.height
+                }
+            }
+        }
+    }
+}
+
+/** 編集画面のカードの絵の幅（高さはその 4/3）。狭い画面では [PictureMinWidth] まで小さくする。 */
+private val PictureWidth = 96.dp
+private val PictureMinWidth = 76.dp
+
 @Composable
 private fun ColumnScope.BasicTab(
     card: CardDef,
@@ -1015,33 +1128,35 @@ private fun ColumnScope.BasicTab(
         )
         // 名前の注意（ほかのカードと同じ名前、など）。
         IssueNotes(nameIssues.filterNot { it.blocksSaving })
-        // 種類の3つのチップは、絵の横に置くと「罠」だけが次の段に落ちるので、幅いっぱいの行に並べる。
-        CaptionedField("カードの種類", Modifier.editorAnchor(anchorOf(CardField.KIND))) {
-            FlowRowSimple(Modifier.selectableGroup()) {
-                CardKind.all.forEach { kind ->
-                    ChoiceChip(kind.label, selected = card.kind == kind, color = kindColor(kind)) {
-                        onEdit(card.copy(kind = kind))
+        KindAndPicture(
+            kinds = {
+                CaptionedField("カードの種類", Modifier.editorAnchor(anchorOf(CardField.KIND))) {
+                    FlowRowSimple(Modifier.selectableGroup()) {
+                        CardKind.all.forEach { kind ->
+                            ChoiceChip(kind.label, selected = card.kind == kind, color = kindColor(kind)) {
+                                onEdit(card.copy(kind = kind))
+                            }
+                        }
                     }
                 }
-            }
-        }
-        IssueNotes(issues.field(CardField.KIND))
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.md), verticalAlignment = Alignment.CenterVertically) {
+            },
             // 編集中のカードの絵。イラストが無ければ、属性の色と種族の紋章で描く（変えるとすぐ変わる）。
-            CardArt(card, Modifier.size(width = 96.dp, height = 128.dp))
-            Column(Modifier.weight(1f)) {
+            picture = { CardArt(card, Modifier.fillMaxSize()) },
+            pick = {
                 OutlineButton(
                     if (card.imagePath == null) "イラストを選ぶ" else "イラストを替える",
-                    Modifier.fillMaxWidth(),
                     icon = Icons.Rounded.Image,
                     onClick = onPickImage
                 )
-                card.imagePath?.let { path ->
-                    TextAction("切り抜き", Modifier.fillMaxWidth()) { onCrop(path) }
-                    DangerTextAction("イラストを外す", Modifier.fillMaxWidth()) { onEdit(card.copy(imagePath = null)) }
+            },
+            more = card.imagePath?.let { path ->
+                {
+                    TextAction("切り抜き") { onCrop(path) }
+                    DangerTextAction("イラストを外す") { onEdit(card.copy(imagePath = null)) }
                 }
             }
-        }
+        )
+        IssueNotes(issues.field(CardField.KIND))
         // 魔法・罠にしたあとに残った、モンスター用の設定（この種類では欄が出ないので、ここでまとめて外せるようにする）。
         if (card.kind != CardKind.MONSTER) {
             val leftovers = issues.field(CardField.TOKEN) + issues.field(CardField.SUMMON_RULES)
