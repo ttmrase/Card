@@ -94,6 +94,8 @@ object EditorScenes {
         // 保存した効果への入口（ホームの行・カード一覧のメニュー・編集画面の「保存した効果」と「もらった効果を取り込む」）と、
         // カードを全部書き出すときの「保存した効果も入ります」の行。
         "effects-places" to { effectsPlaces() },
+        // 10万文字を超える文（効果700個）を貼り付けて取り込む（欄に出さずに持つ・裏で読む・長い一覧）。
+        "effects-large" to { effectsLarge() },
         // 人からもらった極端な効果（60個の効果・80重の否定・2万文字の名前）を取り込み、そのカードを編集画面で開く。
         "editor-hostile" to { editorHostile() }
     )
@@ -1613,6 +1615,43 @@ object EditorScenes {
             total += c.close()
         }
         finish("effects-places", total, failures)
+    }
+
+    /**
+     * 大きな文（700個、10万文字を超える）を貼り付けて取り込む。長い文は欄に出さずに持ち、画面を止めないよう裏で読む。
+     * その道を、本物の画面で通す（裏で読むので、下見が出るまで、時計を少しずつ進めながら待つ）。
+     */
+    private fun effectsLarge() {
+        val failures = mutableListOf<String>()
+        val name = "effects-large-360fs13"
+        val c = Checks(name, failures, out, expected = 4)
+        val source = freshRepository()
+        repeat(700) { i -> source.saveEffectPreset("効果その${i + 1}", oneStep(DamageAction(PlayerRef.OPPONENT, 100 + i))) }
+        val text = source.exportEffects(null, java.time.LocalDate.of(2026, 12, 23)).text
+        val clip = FakeClipboard().apply { value = text }
+        val target = emptyRepository()
+        sceneAt(name, 360, 640, 1.3f, content = {
+            WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(target, {}) }
+        }) {
+            advance(300)
+            tapNow("取り込む"); advance(500)
+            tapNow("コピーした文を貼り付け")
+            var waited = 0
+            while (!exists("取り込む効果を選ぶ") && waited < 600) {
+                Thread.sleep(50); advance(100); waited++
+            }
+            // 下見のシートが上がりきるのを待つ。
+            advance(800)
+            shot("0-preview")
+            c.check("a text of ${text.length} characters (over 100,000) is read in the background and the preview opens",
+                text.length > 100_000 && exists("取り込む効果を選ぶ"))
+            c.check("the preview counts all 700", dumpTexts().any { it.contains("新しい効果700個") })
+            tapLast("取り込む"); advance(2500)
+            shot("1-imported")
+            c.check("all 700 arrive", target.library.effectPresets.size == 700)
+            c.check("the result is announced with an undo", dumpTexts().any { it.contains("新しい効果700個") } && exists("元に戻す"))
+        }
+        finish("effects-large", c.close(), failures)
     }
 
     /**

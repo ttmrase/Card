@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.EffectNumbers
 import com.cardforge.model.*
@@ -501,6 +502,7 @@ private fun ClauseEditor(
             EffectTextView(
                 line,
                 style = MaterialTheme.typography.bodyMedium,
+                maxLines = EFFECT_LINE_MAX_LINES,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(MaterialTheme.shapes.small)
@@ -1074,6 +1076,16 @@ private fun Slot(
     }
 }
 
+/**
+ * 効果の箱の「カードに出る文」と、欄の1行に見せる行数の上限。
+ *
+ * 画面で作る効果の文は、長くても十数行に収まる。人からもらった効果には、2万文字の名前の絞り込みのように、1行が画面
+ * 何十枚ぶんにもなるものがありうる（取り込みは、効果1つの大きさを5万までしか断らない）。そのまま並べると、その下の
+ * 欄やほかの効果まで、延々と送らないと届かない。上限で「…」に切り、全部は「テキスト」のタブと、行を押した先で見る。
+ */
+private const val EFFECT_LINE_MAX_LINES = 40
+private const val ROW_MAX_LINES = 12
+
 /** 欄の中の1行（条件・コスト・制限・縛り）。行を押すと編集、右の ✕ で消す。確かめの注意は行のすぐ下に出す。 */
 @Composable
 private fun ItemRow(
@@ -1097,6 +1109,8 @@ private fun ItemRow(
                 text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = OnSurface,
+                maxLines = ROW_MAX_LINES,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
                     .padding(vertical = Space.md)
@@ -1193,6 +1207,8 @@ private fun StepSlot(
                         texts[index],
                         style = MaterialTheme.typography.bodyMedium,
                         color = OnSurface,
+                        maxLines = ROW_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
                             .padding(vertical = Space.md)
