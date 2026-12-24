@@ -191,9 +191,12 @@ fun DeckListScreen(
     ScreenScaffold(
         title = "デッキ",
         onBack = onBack,
-        floatingAction = {
-            FloatingActionButton(onClick = ::create) {
-                Icon(Icons.Rounded.Add, contentDescription = "デッキを作成")
+        // 空の画面には「デッキを作る」があるので、丸いボタンは出さない（カードの一覧と同じ）。
+        floatingAction = if (library.decks.isEmpty()) null else {
+            {
+                FloatingActionButton(onClick = ::create) {
+                    Icon(Icons.Rounded.Add, contentDescription = "デッキを作成")
+                }
             }
         },
         snackbarHost = { AppSnackbarHost(snack) }

@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -165,6 +166,7 @@ fun ScreenScaffold(
     snackbarHost: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit
 ) {
+    val snackHeight = remember { mutableIntStateOf(0) }
     Scaffold(
         containerColor = Ink,
         topBar = {
@@ -203,7 +205,7 @@ fun ScreenScaffold(
             }
         },
         bottomBar = { if (bottomBar != null) BottomActionBar(content = bottomBar) },
-        snackbarHost = snackbarHost,
+        snackbarHost = { Box(Modifier.onSizeChanged { snackHeight.intValue = it.height }) { snackbarHost() } },
         floatingActionButton = { floatingAction?.invoke() }
     ) { padding ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -212,11 +214,14 @@ fun ScreenScaffold(
                     .widthIn(max = Dimens.contentMaxWidth)
                     .fillMaxSize()
             ) {
-                content(padding)
+                CompositionLocalProvider(LocalSnackbarHeight provides snackHeight) { content(padding) }
             }
         }
     }
 }
+
+/** いま出ているお知らせの高さ（px。まわりの余白を含む。出ていなければ 0）。[ScreenScaffold] が測って本文へ渡す。 */
+internal val LocalSnackbarHeight = staticCompositionLocalOf<IntState> { mutableIntStateOf(0) }
 
 /**
  * 画面やシートの下に固定する、主なボタンのバー。

@@ -34,7 +34,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.cardforge.audio.Sfx
 import com.cardforge.data.CardSearchIndex
 import com.cardforge.data.CardSort
@@ -284,8 +283,8 @@ internal val ListEndSpace = 88.dp
  */
 @Composable
 internal fun ListEnd(snack: SnackbarHostState, base: Dp = ListEndSpace) {
-    // お知らせの高さ: 上下の余白と、文の2行分（端末の文字の大きさに合わせて伸びる）。
-    val room = with(LocalDensity.current) { 44.sp.toDp() } + 36.dp
+    // お知らせの高さは、文の長さ（消したものの名前）と文字の大きさで、1行から6行分まで変わる。測った高さをそのまま使う。
+    val room = with(LocalDensity.current) { LocalSnackbarHeight.current.intValue.toDp() }
     val extra by animateDpAsState(
         targetValue = if (snack.currentSnackbarData != null) room else 0.dp,
         animationSpec = tween(Motion.Base, easing = Motion.Enter),
