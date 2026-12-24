@@ -916,6 +916,21 @@ private fun DrawFx(play: FxPlay) {
     }
 }
 
+/**
+ * 盤面を横切る帯の塗り。端から端まで、下の盤面が透けない濃さで塗る（両端を大きく透かすと、フェイズの名前や
+ * 「ターン終了」のボタンが帯の中にのぞき、帯の上の文字と混ざって見える）。[fadeStart]・[fadeEnd] の端だけ、わずかにぼかす。
+ */
+private fun bandBrush(edge: Color, middle: Color, fadeStart: Boolean, fadeEnd: Boolean): Brush {
+    val clear = edge.copy(alpha = 0f)
+    return Brush.horizontalGradient(
+        0f to if (fadeStart) clear else edge,
+        0.05f to edge,
+        0.5f to middle,
+        0.95f to edge,
+        1f to if (fadeEnd) clear else edge
+    )
+}
+
 // ---------------------------------------------------------------------------
 // 発動：カードが光り、盤面の中央をカードの帯が横切る。自分の発動は右から、相手の発動は左から入る。
 // ---------------------------------------------------------------------------
@@ -938,7 +953,7 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
             for (wave in 0..1) {
                 val w = seg(t, wave * 0.22f, 0.45f + wave * 0.22f)
                 if (w <= 0f || w >= 1f) continue
-                val pad = bounds.width * 0.35f * w
+                val pad = bounds.width * 0.3f * easeOut(w)
                 drawRoundRect(
                     glow,
                     topLeft = Offset(bounds.left - pad, bounds.top - pad),
@@ -958,16 +973,9 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
         val bandHeight = with(LocalDensity.current) { 104.dp.toPx() }
         // 盤面の中央（フェイズの帯）に重ねる。
         val centerY = play.to?.center?.y ?: (height * 0.5f)
+        // 持ち主の色の線がある側（帯の入ってくる側）は、端まで塗る。先に入ってくる側だけ、少しぼかす。
         val band = remember(play) {
-            Brush.horizontalGradient(
-                listOf(
-                    Color.Transparent,
-                    tint.darken(0.55f).copy(alpha = 0.94f),
-                    tint.darken(0.35f).copy(alpha = 0.96f),
-                    tint.darken(0.55f).copy(alpha = 0.94f),
-                    Color.Transparent
-                )
-            )
+            bandBrush(tint.darken(0.62f), tint.darken(0.35f), fadeStart = mine, fadeEnd = !mine)
         }
         val edge = remember(play) {
             Brush.horizontalGradient(listOf(Color.Transparent, tint.lighten(0.45f), Color.Transparent))
@@ -1002,14 +1010,14 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
                 val line = at2x(3f)
                 drawRect(edge, size = Size(size.width, line))
                 drawRect(edge, topLeft = Offset(0f, size.height - line), size = Size(size.width, line))
-                // 誰の発動か：帯の入ってくる側の端に、持ち主の色の線（自分は金、相手は赤）。
-                val bar = 5.dp.toPx()
+                // 誰の発動か：帯の入ってくる側の端に、持ち主の色の線（自分は金、相手は赤）。帯の端にぴったり付ける。
+                val bar = 6.dp.toPx()
                 drawRect(
                     side,
-                    topLeft = Offset(if (mine) size.width - bar - 10.dp.toPx() else 10.dp.toPx(), 12.dp.toPx()),
-                    size = Size(bar, size.height - 24.dp.toPx())
+                    topLeft = Offset(if (mine) size.width - bar else 0f, 0f),
+                    size = Size(bar, size.height)
                 )
-                val sweep = seg(play.progress.value, 0.12f, 0.7f)
+                val sweep = easeInOut(seg(play.progress.value, 0.1f, 0.75f))
                 translate(left = size.width * (sweep * 1.4f - 0.2f)) {
                     drawRect(sheen, topLeft = Offset(-sheenHalf, 0f), size = Size(sheenHalf * 2f, size.height))
                 }
@@ -1506,17 +1514,7 @@ private fun TurnBanner(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
     val name = state.players.getOrNull(playerIndex)?.name.orEmpty()
     val color = if (mine) Gold else Danger
     val turn = play.signal.amount
-    val band = remember(color) {
-        Brush.horizontalGradient(
-            listOf(
-                Color.Transparent,
-                color.darken(0.6f).copy(alpha = 0.95f),
-                color.darken(0.45f).copy(alpha = 0.95f),
-                color.darken(0.6f).copy(alpha = 0.95f),
-                Color.Transparent
-            )
-        )
-    }
+    val band = remember(color) { bandBrush(color.darken(0.66f), color.darken(0.45f), fadeStart = true, fadeEnd = true) }
     val edge = remember(color) {
         Brush.horizontalGradient(listOf(Color.Transparent, color.lighten(0.3f), Color.Transparent))
     }
@@ -1527,8 +1525,11 @@ private fun TurnBanner(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
         val t = play.progress.value
         drawRect(Color.Black, alpha = 0.45f * envelope(t, 0.12f, 0.8f) * (1f - fx.bandFold(play)))
     }
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = constraints.maxWidth.toFloat()
+        // 発動の帯と同じく、盤面の中央（フェイズの帯）に重ねる。層の真ん中に出すと、フェイズの帯から半分ずれて、
+        // 「メイン1」や「〇〇のターン」の文字が、上の縁からのぞく。
+        val centerY = play.to?.center?.y ?: (constraints.maxHeight * 0.5f)
         // 「〇〇のターン」は、画面の幅に入る大きさで出す。名前は8文字まで付けられ、いつもの大きさ（30sp）のままだと、
         // 幅 360dp の画面では「もうひとりの名前の…」と、肝心の「ターン」が切れた（レビュー RY-5）。
         // 大きさは帯が出るときに1度だけ決める（流れている間は測り直さない）。
@@ -1555,6 +1556,7 @@ private fun TurnBanner(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
                 .height(92.dp)
                 .graphicsLayer {
                     val t = play.progress.value
+                    translationY = centerY - size.height / 2f
                     val enter = easeOut(seg(t, 0f, 0.18f))
                     val leave = easeIn(seg(t, 0.78f, 1f))
                     translationX = -(1f - enter) * width + leave * width
