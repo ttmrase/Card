@@ -51,7 +51,7 @@ class DeepNeutralReplayTest {
     @Test
     fun `with plies 0 the depth settings change no game`() {
         val odd = CpuTuning(depth = CpuDepth(plies = 0, width = 7, decisionSims = 3, turnSims = 9, decisionWork = 1, turnWork = 1,
-            margin = -500.0, policySims = 1, battle = false, replySims = 5))
+            margin = -500.0, policySims = 1, battle = false, main = false, replySims = 5))
         assertEquals(golden(3), replay(seat(odd), 3))
     }
 

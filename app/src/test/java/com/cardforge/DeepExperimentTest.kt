@@ -117,6 +117,7 @@ class DeepExperimentTest {
                 "policy" -> d.copy(policySims = v.toInt())
                 "battle" -> d.copy(battle = v == "1")
                 "reply" -> d.copy(replySims = v.toInt())
+                "main" -> d.copy(main = v == "1")
                 "dwork" -> d.copy(decisionWork = v.toLong())
                 "twork" -> d.copy(turnWork = v.toLong())
                 else -> error("unknown key $k")
@@ -126,7 +127,7 @@ class DeepExperimentTest {
     }
 
     private fun describe(d: CpuDepth) =
-        "plies=${d.plies},width=${d.width},margin=${d.margin.toInt()},dsims=${d.decisionSims},tsims=${d.turnSims},policy=${d.policySims},battle=${if (d.battle) 1 else 0},reply=${d.replySims},dwork=${d.decisionWork},twork=${d.turnWork}"
+        "plies=${d.plies},width=${d.width},margin=${d.margin.toInt()},dsims=${d.decisionSims},tsims=${d.turnSims},policy=${d.policySims},battle=${if (d.battle) 1 else 0},reply=${d.replySims},main=${if (d.main) 1 else 0},dwork=${d.decisionWork},twork=${d.turnWork}"
 
     /** 1つの席の CPU の手間と時間を集める（判断ごと・ターンごと・深い読み）。 */
     private class Probe {

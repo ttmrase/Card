@@ -153,6 +153,8 @@ data class CpuDepth(
     val policySims: Int = MAX_SIMS_PER_DECISION,
     /** バトルフェイズの攻撃も深く読むか。 */
     val battle: Boolean = true,
+    /** メインフェイズの手も深く読むか（false なら、深く読むのは攻撃だけ）。 */
+    val main: Boolean = true,
     /**
      * [plies] が 2 のとき、相手の次のターンを打つ CPU が1つの判断で試す手の数。0 なら相手はメインフェイズの手を試さず、
      * 出しそうなモンスター（[CpuStandIns.guessedMonster]）を出して、攻撃できるもので攻撃する。

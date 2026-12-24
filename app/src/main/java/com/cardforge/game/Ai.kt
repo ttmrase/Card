@@ -1033,7 +1033,7 @@ class AiController(
             var bestLabel: String? = null
             var bestGain = 0.0
             // 深く読むときだけ、試した手を全部覚える（d1）。
-            val scored = if (deepOn) ArrayList<Scored>() else null
+            val scored = if (deepOn && tuning.depth.main) ArrayList<Scored>() else null
             val workAtStart = sandbox.work
             while (queue.isNotEmpty()) {
                 if (tried.size >= tuning.lookAhead || sandbox.work - workAtStart >= whatIfWorkPerDecision * tuning.workScale ||
