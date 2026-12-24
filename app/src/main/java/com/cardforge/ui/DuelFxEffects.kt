@@ -157,8 +157,8 @@ private fun FxView(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int,
         BoardSignalKind.SENT_TO_GRAVEYARD -> SinkFx(play)
         BoardSignalKind.BANISHED -> BanishFx(play)
         BoardSignalKind.RETURNED, BoardSignalKind.VANISHED -> DepartFx(play)
-        BoardSignalKind.DAMAGE -> LifeFx(play, damage = true)
-        BoardSignalKind.RECOVER -> LifeFx(play, damage = false)
+        BoardSignalKind.DAMAGE -> LifeFx(fx, play, damage = true)
+        BoardSignalKind.RECOVER -> LifeFx(fx, play, damage = false)
         BoardSignalKind.DRAW -> DrawFx(play)
         BoardSignalKind.SET -> if (play.after != null) FlipFx(play, Accent) else SetFx(play)
         BoardSignalKind.FLIPPED -> FlipFx(play, Gold)
@@ -1313,7 +1313,7 @@ private fun edgeVignette(size: Size): Brush = Brush.radialGradient(
 )
 
 @Composable
-private fun LifeFx(play: FxPlay, damage: Boolean) {
+private fun LifeFx(fx: DuelFx, play: FxPlay, damage: Boolean) {
     val area = play.to ?: return
     val color = if (damage) Danger else Boost
     val big = damage && play.signal.amount >= DuelFx.BIG_HIT
@@ -1357,12 +1357,14 @@ private fun LifeFx(play: FxPlay, damage: Boolean) {
             Modifier.graphicsLayer {
                 val t = play.progress.value
                 val pop = easeOut(seg(t, 0f, 0.18f))
-                val s = if (t < 0.18f) 0.4f + 0.9f * pop else 1.3f - 0.3f * seg(t, 0.18f, 0.4f)
+                // 同じ欄に次の数字が出たら、こちらは小さく薄くして、新しい数字を読めるようにする。
+                val fold = fx.numberFold(play)
+                val s = (if (t < 0.18f) 0.4f + 0.9f * pop else 1.3f - 0.3f * seg(t, 0.18f, 0.4f)) * (1f - 0.2f * fold)
                 scaleX = s
                 scaleY = s
                 val drift = 22.dp.toPx() * easeOut(seg(t, 0.1f, 1f))
                 translationY = if (downward) drift else -drift
-                alpha = 1f - seg(t, 0.74f, 1f)
+                alpha = (1f - seg(t, 0.74f, 1f)) * (1f - 0.8f * fold)
                 transformOrigin = TransformOrigin(0.5f, 0.5f)
             }
         ) {

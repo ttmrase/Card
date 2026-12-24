@@ -664,6 +664,25 @@ class DuelFx(private val state: GameState) {
     }
 
     /**
+     * 浮かんでいるライフの数字 [play] を、同じプレイヤーの次の数字に場所を譲るために薄くする割合（0〜1）。
+     * 描画の段階で読む。続けてダメージを受けると、数字は横にずらして出すが、幅の狭い画面では前の数字の端に
+     * 重なる。新しい数字が出たら、前の数字はすぐに薄くして、新しい方を読めるようにする。
+     */
+    fun numberFold(play: FxPlay): Float {
+        var fold = 0f
+        for (i in playing.indices) {
+            val p = playing[i]
+            val kind = p.signal.kind
+            if ((kind == BoardSignalKind.DAMAGE || kind == BoardSignalKind.RECOVER) &&
+                p.signal.playerIndex == play.signal.playerIndex && p.signal.id > play.signal.id
+            ) {
+                fold = max(fold, (p.progress.value * p.durationMs / BAND_FOLD_MS).coerceIn(0f, 1f))
+            }
+        }
+        return fold
+    }
+
+    /**
      * 攻撃が当たった瞬間に、当てられたカードを押し戻す量（px）。描画の段階で読む。
      * 盤面の枠も、演出の残像も、これで同じように押される。
      */

@@ -490,6 +490,26 @@ class DuelFxQueueTest {
     }
 
     @Test
+    fun `a life number fades when the next number for the same player appears`() = runBlocking {
+        val s = state()
+        val fx = DuelFx(s)
+        s.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 800, lifeBefore = 8000)
+        s.signal(BoardSignalKind.DAMAGE, "B", playerIndex = 1, amount = 1200, lifeBefore = 7200)
+        s.signal(BoardSignalKind.DAMAGE, "A", playerIndex = 0, amount = 500, lifeBefore = 8000)
+        val first = FxPlay(s.signals.removeAt(0), 900, null, null, null)
+        val second = FxPlay(s.signals.removeAt(0), 900, null, null, null)
+        val other = FxPlay(s.signals.removeAt(0), 900, null, null, null)
+        fx.playing += first
+        fx.playing += other
+        other.progress.snapTo(0.5f)
+        assertEquals("a number of the other player does not push it away", 0f, fx.numberFold(first), 0f)
+        fx.playing += second
+        second.progress.snapTo(0.2f)
+        assertEquals(1f, fx.numberFold(first), 0f)
+        assertEquals(0f, fx.numberFold(second), 0f)
+    }
+
+    @Test
     fun `hurrying shortens what is still queued and ends by itself`() {
         fun total(hurry: Boolean): Long {
             val s = state()
