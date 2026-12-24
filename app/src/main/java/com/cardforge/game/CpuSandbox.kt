@@ -113,8 +113,13 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
          * 入れ替えの確かめが見つけることを確かめる対照のためだけのもの）。
          */
         blind: Boolean = true,
+        /**
+         * 写しの中の状態の読み1回ごとに呼ぶ（深い読み：d1。読み1本の手間を、読んだ回数で数える）。写しの中の写しの読みも入る
+         * （入れ子のスナップショットは、外の読みの見張りを受け継ぐ）。null なら見張らない（いまの CPU）。
+         */
+        reads: ((Any) -> Unit)? = null,
         read: GameEngine.() -> R
-    ): R? = sandboxed(blind) {
+    ): R? = sandboxed(blind, reads) {
         val engine = GameEngine(state, Seats(cpu(state), me, opponent?.invoke(state) ?: CpuSandboxOpponent), kotlin.random.Random(SEED))
         fun deckOf(p: PlayerState) =
             java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>()).also { it.addAll(p.deck) }
@@ -174,14 +179,14 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         GameEngine(state, Passive, kotlin.random.Random(SEED)).read()
     }
 
-    private fun <R> sandboxed(blind: Boolean = true, block: () -> R?): R? {
-        if (Snapshot.current.readOnly) return Snapshot.global { sandboxed(blind, block) }
+    private fun <R> sandboxed(blind: Boolean = true, reads: ((Any) -> Unit)? = null, block: () -> R?): R? {
+        if (Snapshot.current.readOnly) return Snapshot.global { sandboxed(blind, reads, block) }
         runs++
         val listener = state.listener
         val activating = state.activating.toList()
         val revealing = state.revealing.toList()
         val events = state.eventsThisTurn.toList()
-        val sandbox = Snapshot.takeMutableSnapshot()
+        val sandbox = Snapshot.takeMutableSnapshot(readObserver = reads)
         val firstId = sandbox.id
         state.listener = null
         try {
