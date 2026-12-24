@@ -30,6 +30,10 @@ import java.io.File
  * CPU のモンスター（いなければ CPU）を攻撃し、CPU は応答・問い合わせに答える。
  *
  * 大きく回すとき：CPU_SWAP_N=600 CPU_SWAP_OUT=…（ほかの種で：CPU_SWAP_OWN_FIRST=600001 CPU_SWAP_OPP_FIRST=600601） ./gradlew :app:testDebugUnitTest --tests 'com.cardforge.CpuFairnessSwapTest' --rerun
+ *
+ * 知ってよいことの段階（a2：[CpuKnowledgeLevel]）の確かめも、ここで同じやり方で行う。K1 は相手のデッキの一覧を知っているので、
+ * 2つの世界は「同じカードの並べ替え」にする（[Exchange]：人の見えないカードどうしを入れ替える。デッキの一覧は同じ）。
+ * 比べるのは、その段階で CPU が知らないカード（K2 なら手札とデッキ、K3 ならデッキ）が知ってよくなる瞬間まで。
  */
 class CpuFairnessSwapTest {
 
@@ -46,13 +50,13 @@ class CpuFairnessSwapTest {
         var stopped: String? = null
         fun check(where: String) {
             if (stopped != null) return
-            val known = hidden.firstOrNull { state.mayKnow(it, 1) }
+            val known = hidden.firstOrNull { CpuSight.knows(state, it, 1) }
             if (known != null) stopped = "$where: ${known.uid} became known"
         }
         fun add(s: String) { check(s); if (stopped == null) trace += s }
     }
 
-    private class CpuSide(val inner: AiInteraction, val rec: Recorder) : Interaction {
+    private class CpuSide(val inner: AiInteraction, var rec: Recorder) : Interaction {
         private fun ids(l: List<CardInstance>) = l.joinToString(",") { if (it.card.isToken) "token:" + it.card.name else it.uid }
         override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int) =
             chooseCards(playerIndex, prompt, candidates, min, max, PromptInfo())
@@ -135,7 +139,9 @@ class CpuFairnessSwapTest {
 
     private fun play(
         lib: Library, lay: Layout, hidden: List<List<CardDef>>, seed: Long, oppTurn: Boolean = false, cheat: Cheat? = null,
-        tuning: CpuTuning = CpuTuning.NEUTRAL
+        tuning: CpuTuning = CpuTuning.NEUTRAL,
+        /** CPU が知ってよいことの段階（a2）。相手のデッキの一覧は、この局面の人のカード全部から作る。 */
+        level: CpuKnowledgeLevel = CpuKnowledgeLevel.K0
     ): Run {
         val state = GameState(listOf(PlayerState(0, "あなた"), PlayerState(1, "CPU")), lib.master)
         state.tokenDefs = lib.cards.filter { it.isToken }
@@ -158,8 +164,12 @@ class CpuFairnessSwapTest {
         you.life = lay.youLife; cpu.life = lay.cpuLife
 
         val trace = ArrayList<String>()
-        val rec = Recorder(state, hiddenInst, trace)
-        val cpuSide = CpuSide(AiInteraction(state, 1, tuning), rec)
+        @Suppress("NAME_SHADOWING")
+        val tuning = if (level == CpuKnowledgeLevel.K0) tuning else tuning.withKnowledge(CpuKnowledge.forDuel(level, state, 1))
+        val cpuSide = CpuSide(AiInteraction(state, 1, tuning), Recorder(state, emptyList(), trace))
+        // 比べるのは、この段階の CPU が知らない人のカード（K2 なら手札とデッキ、K3 ならデッキ）が知ってよくなるまで。
+        val rec = Recorder(state, hiddenInst.filter { !CpuSight.knows(state, it, 1) }, trace)
+        cpuSide.rec = rec
         val engine = GameEngine(state, Routed(Decline(), cpuSide), kotlin.random.Random(seed))
         if (oppTurn) return playOpponentTurn(state, engine, rec, trace)
         state.listener = object : GameStateListener {
@@ -242,10 +252,32 @@ class CpuFairnessSwapTest {
     /** [mixed]：[aiDiff] のうち、片方の世界ではエンジンの行、もう片方では CPU の行で食い違ったもの（打つ・見送るの違い）。 */
     private class Tally(val compared: Int, val same: Int, val engineDiff: Int, val aiDiff: Int, val mixed: Int, val truncated: Int, val reports: List<String>)
 
+    /**
+     * 2つ目の世界の作り方（a2）。null なら、人の見えないカードを新しく引き直す（いままでの確かめ）。ほかは1つ目の世界の
+     * 見えないカードの並べ替え（デッキの一覧は同じ）：[ALL] は手札・裏側のモンスター（モンスターだけ）・伏せた魔法罠（魔法・罠だけ）・
+     * デッキの間で、[HAND_DECK] は手札とデッキの間で、[DECK] はデッキの並びだけ。
+     */
+    private enum class Exchange { ALL, HAND_DECK, DECK }
+
+    private fun exchanged(h: List<List<CardDef>>, mode: Exchange, r: kotlin.random.Random): List<List<CardDef>> = when (mode) {
+        Exchange.DECK -> listOf(h[0], h[1], h[2], h[3].shuffled(r))
+        Exchange.HAND_DECK -> (h[0] + h[3]).shuffled(r).let { pool -> listOf(pool.take(h[0].size), h[1], h[2], pool.drop(h[0].size)) }
+        Exchange.ALL -> {
+            val pool = (h[0] + h[1] + h[2] + h[3]).shuffled(r).toMutableList()
+            fun take(n: Int, fits: (CardDef) -> Boolean) = List(n) { pool.removeAt(pool.indexOfFirst(fits)) }
+            val monsters = take(h[1].size) { it.kind == CardKind.MONSTER }
+            val sets = take(h[2].size) { it.kind != CardKind.MONSTER }
+            listOf(pool.take(h[0].size), monsters, sets, pool.drop(h[0].size))
+        }
+    }
+
     private fun runSwap(
         n: Int, firstSeed: Long, oppTurn: Boolean = false, cheat: Cheat? = null,
         /** 学んだ CPU で確かめるときの調整値（a1）。ライブラリごとに作る。 */
-        tuningFor: (Library) -> CpuTuning = { CpuTuning.NEUTRAL }
+        tuningFor: (Library) -> CpuTuning = { CpuTuning.NEUTRAL },
+        /** CPU が知ってよいことの段階と、2つ目の世界の作り方（a2）。 */
+        level: CpuKnowledgeLevel = CpuKnowledgeLevel.K0,
+        exchange: Exchange? = null
     ): Tally {
         val base = RgCardGen.base()
         var same = 0; var engineDiff = 0; var aiDiff = 0; var mixed = 0; var truncated = 0; var compared = 0
@@ -282,8 +314,10 @@ class CpuFairnessSwapTest {
                 List(lay.hiddenCounts[3]) { all[r.nextInt(all.size)] }
             )
             val tuning = tuningFor(lib)
-            val a = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 1)), seed, oppTurn, cheat, tuning)
-            val b = play(lib, lay, hiddenSet(kotlin.random.Random(seed * 3 + 2)), seed, oppTurn, cheat, tuning)
+            val hiddenA = hiddenSet(kotlin.random.Random(seed * 3 + 1))
+            val hiddenB = exchange?.let { exchanged(hiddenA, it, kotlin.random.Random(seed * 3 + 2)) } ?: hiddenSet(kotlin.random.Random(seed * 3 + 2))
+            val a = play(lib, lay, hiddenA, seed, oppTurn, cheat, tuning, level)
+            val b = play(lib, lay, hiddenB, seed, oppTurn, cheat, tuning, level)
             if (System.getenv("CPU_SWAP_DEBUG")?.toLongOrNull() == seed) {
                 println("A:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
             }
@@ -375,6 +409,64 @@ class CpuFairnessSwapTest {
             "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
         System.getenv("CPU_SWAP_OUT")?.let { File("$it.learned.opp").writeText(text) }
         assertEquals(text, 0, t.aiDiff)
+    }
+
+    // ---- 知ってよいことの段階（a2） ----------------------------------------------------------------------------------
+
+    private fun swapText(label: String, t: Tally) = "$label: positions=${t.compared} same=${t.same} differences: engine-or-human=${t.engineDiff} " +
+        "ai-only=${t.aiDiff} (mixed=${t.mixed}) (truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
+
+    /**
+     * K1（人と同じ：デッキの一覧と数え上げ）は、どれがどれかを知らない。人の見えないカードどうしを入れ替えても（デッキの一覧は
+     * 同じ）、CPU の判断は1つも変わらない。自分のターンと人のターン。
+     */
+    @org.junit.Test
+    fun `K1 - exchanging the human's hidden cards changes none of the cpu's decisions`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 100
+        val own = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, level = CpuKnowledgeLevel.K1, exchange = Exchange.ALL)
+        val opp = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, level = CpuKnowledgeLevel.K1, exchange = Exchange.ALL)
+        val text = swapText("K1 own turn", own) + "\n" + swapText("K1 human's turn", opp)
+        System.getenv("CPU_SWAP_OUT")?.let { File("$it.k1").writeText(text) }
+        assertEquals(text, 0, own.aiDiff)
+        assertEquals(text, 0, opp.aiDiff)
+    }
+
+    /** 対照（K1・入れ替えの世界）：人の手札に罠があるとバトルフェイズを攻撃せずに終える、ずるい CPU は、やはり見つかる。 */
+    @org.junit.Test
+    fun `K1 control - a cpu that peeks at the human's hand is still caught with exchanged hidden cards`() {
+        val t = runSwap(CONTROL_N, 300001L, cheat = Cheat.SKIP_BATTLE, level = CpuKnowledgeLevel.K1, exchange = Exchange.ALL)
+        val text = swapText("K1 control SKIP_BATTLE", t)
+        println(text)
+        assertCaught(t, text)
+    }
+
+    /** K2（伏せが見える）は、人の手札に反応しない：手札とデッキのカードを入れ替えても、CPU の判断は変わらない。 */
+    @org.junit.Test
+    fun `K2 - exchanging the human's hand and deck cards changes none of the cpu's decisions`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 60
+        val own = runSwap(n, 300001L, level = CpuKnowledgeLevel.K2, exchange = Exchange.HAND_DECK)
+        val opp = runSwap(n, 600001L, oppTurn = true, level = CpuKnowledgeLevel.K2, exchange = Exchange.HAND_DECK)
+        val text = swapText("K2 own turn", own) + "\n" + swapText("K2 human's turn", opp)
+        System.getenv("CPU_SWAP_OUT")?.let { File("$it.k2").writeText(text) }
+        assertEquals(text, 0, own.aiDiff)
+        assertEquals(text, 0, opp.aiDiff)
+    }
+
+    /** どの段階も、人のデッキの並びに反応しない（K3 は手札まで知っているが、デッキの並びは知らない）。 */
+    @org.junit.Test
+    fun `no knowledge level reacts to the order of the human's deck`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 30
+        val texts = ArrayList<String>()
+        val diffs = ArrayList<Int>()
+        for (k in CpuKnowledgeLevel.values()) {
+            val own = runSwap(n, 300001L, level = k, exchange = Exchange.DECK)
+            val opp = runSwap(n, 600001L, oppTurn = true, level = k, exchange = Exchange.DECK)
+            texts += swapText("$k deck order, own turn", own); texts += swapText("$k deck order, human's turn", opp)
+            diffs += own.aiDiff; diffs += opp.aiDiff
+        }
+        val text = texts.joinToString("\n")
+        System.getenv("CPU_SWAP_OUT")?.let { File("$it.deck").writeText(text) }
+        assertEquals(text, List(diffs.size) { 0 }, diffs)
     }
 
     /**
