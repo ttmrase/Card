@@ -44,6 +44,8 @@ class EvenTextTest {
         assertEquals("機械騎士|ヴェル", marked("機械騎士ヴェル"))
         // 前の言葉に付く記号は、行の頭に来ない。
         assertEquals("両方残す＝|手元は|残し、|足す／|飛ばす", marked("両方残す＝手元は残し、足す／飛ばす"))
+        // 「〜」は行の頭に来られない（端末も折らない）。折れると見なすと、幅だけが狭くなって言葉の途中で切れる。
+        assertEquals("名指し・|自身を|除く・〜の|数だけ・〜まで", marked("名指し・自身を除く・〜の数だけ・〜まで"))
         // 読点のあとは、助詞のあとより折りやすい。
         val breaks = phraseBreaks("見る、人に渡す")
         assertTrue(breaks[3] < breaks[5])

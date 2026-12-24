@@ -237,7 +237,7 @@ internal fun phraseBreaks(text: String): FloatArray = FloatArray(text.length) { 
 
 private fun breakStrength(before: Char, after: Char): Float = when {
     // 行の頭に来られない文字の前と、行の終わりに来られない文字の後ろ。
-    after in "、。，．・：；？！」』）】〉》〕々…％＝=／/)] 　" || after in SmallKana -> Float.NaN
+    after in "、。，．・：；？！」』）】〉》〕々…％＝=／/)] 　〜～" || after in SmallKana -> Float.NaN
     before in "（「『【〈《〔([" -> Float.NaN
     before in "、。？！" -> 0f
     before == ' ' || before == '　' -> 0.04f
