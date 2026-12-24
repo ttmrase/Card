@@ -104,6 +104,9 @@ object EditorScenes {
         // レビュー RX-3: 編集画面の「保存した効果」（300個）と「ほかのカードの効果」（200枚のライブラリ）のシートは、
         // 見えている行だけを組む（以前は全部を1コマで組み、開くときに画面が何秒も止まった）。送る・全文を見る・足す・足せない理由。
         "editor-presets-many" to { editorPresetsMany() },
+        // レビュー RX-4: 保存した効果の文を2つまとめて貼り付けると、両方を読んで、そう知らせる（以前は初めの1つだけ）。
+        // 初めの文が途中で切れていれば、読めた方を取り込み、読めなかった文があったと知らせる。
+        "effects-two-pasted" to { effectsTwoPasted() },
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1455,7 +1458,7 @@ object EditorScenes {
         var total = 0
         for (size in threeSizes) {
             val name = "effects-broken-${size.tag}"
-            val c = Checks(name, failures, out, expected = 10)
+            val c = Checks(name, failures, out, expected = 12)
             val source = freshRepository()
             saveSampleEffects(source)
             val text = source.exportEffects(null, java.time.LocalDate.of(2026, 12, 23)).text
@@ -1483,6 +1486,13 @@ object EditorScenes {
                 c.check("a text cut in half is refused with the reader's sentence", exists(com.cardforge.data.EffectImportMessages.DAMAGED))
                 c.check("the text stays in the field", exists(cut))
 
+                // 2b. 後ろ半分だけ（頭をコピーしそこねた）。本物の文のかけらなので、「CardForge の文ではありません」とは言わない。
+                replaceText("書き出した文", text.drop(text.length / 2)); advance(200)
+                tapNow("読み込む"); advance(600)
+                shot("1b-tail-only")
+                c.check("the tail half of a real text is called damaged, not somebody else's",
+                    exists(com.cardforge.data.EffectImportMessages.DAMAGED) && !exists("CardForge の保存した効果の文ではありません"))
+
                 // 3. 保存した効果の文ではない文。
                 replaceText("書き出した文", "こんにちは。効果を送ります（あとで）"); advance(200)
                 tapNow("読み込む"); advance(600)
@@ -1509,6 +1519,8 @@ object EditorScenes {
                 shot("5-none-readable")
                 c.check("nothing readable: refused, with the names and the reason on the next lines",
                     dumpTexts().any { it.startsWith(com.cardforge.data.EffectImportMessages.NONE_READABLE) && it.contains("読めない効果が3個") })
+                c.check("that refusal says what to do next, and does not say that the rest will be imported",
+                    dumpTexts().any { it.endsWith(com.cardforge.data.EffectImportMessages.NONE_READABLE_NEWER) } && !exists("それ以外を取り込みます"))
                 c.check("nothing was written by any refusal", target.library.effectPresets.isEmpty())
 
                 // 7. 読めない効果が1つ混じっている：残りを取り込める。知らせに、読めなかった効果の名前が出る。
@@ -1932,6 +1944,56 @@ object EditorScenes {
             total += c.close()
         }
         finish("editor-presets-many", total, failures)
+    }
+
+    /** [names] の効果（どれも中身が違う）を持つ、よその人の書き出した文。 */
+    private fun textOfEffects(vararg names: String, base: Int = 1): String {
+        val library = Library(effectPresets = names.mapIndexed { i, n -> EffectPreset(newId(), n, oneStep(DrawAction(PlayerRef.SELF, base + i))) })
+        return com.cardforge.data.exportEffectsText(library, library.effectPresets)
+    }
+
+    /**
+     * チャットの発言を2つまとめてコピーして貼り付ける（RX-4）。両方の効果が下見に出て、読んだ文の数の知らせが付く。
+     * 初めの文が途中で切れていると、読めた方だけを下見に出し、読めなかった文があったと知らせる。
+     */
+    private fun effectsTwoPasted() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val a = textOfEffects("Aさんの効果1", "Aさんの効果2")
+        val b = textOfEffects("Bさんの効果1", "Bさんの効果2", "Bさんの効果3", base = 5)
+        for (size in threeSizes) {
+            val name = "effects-two-pasted-${size.tag}"
+            val c = Checks(name, failures, out, expected = 6)
+            val repo = emptyRepository()
+            val clip = FakeClipboard().apply { value = "Aさん 12:01\n$a\nBさん 12:03\n$b" }
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(repo, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(900)
+                shot("0-preview")
+                c.check("the preview counts the effects of both texts", dumpTexts().any { it == "この文には：新しい効果5個" })
+                c.check("and says that two texts were read", exists("保存した効果の文が2つ入っていました。両方を読みました。"))
+                tapLast("取り込む"); advance(1200)
+                shot("1-imported")
+                c.check("all five arrive", repo.library.effectPresets.map { it.name } ==
+                    listOf("Aさんの効果1", "Aさんの効果2", "Bさんの効果1", "Bさんの効果2", "Bさんの効果3"))
+                advance(9000)
+
+                // 初めの文の終わりが切れている。
+                clip.value = a.dropLast(30) + "\n" + textOfEffects("Cさんの効果", base = 20)
+                tapNow("取り込む"); advance(500)
+                tapNow("コピーした文を貼り付け"); advance(900)
+                shot("2-first-cut")
+                c.check("with the first text cut off, the second is offered", dumpTexts().any { it == "この文には：新しい効果1個" } && exists("Cさんの効果"))
+                c.check("and the preview says that one text could not be read", dumpTexts().any { it.startsWith("保存した効果の文が、ほかに1つ入っていましたが") })
+                tapLast("取り込む"); advance(1200)
+                c.check("the readable one arrives", repo.library.effectPresets.size == 6 && repo.library.effectPresets.last().name == "Cさんの効果")
+            }
+            total += c.close()
+        }
+        finish("effects-two-pasted", total, failures)
     }
 
     // -----------------------------------------------------------------------

@@ -99,26 +99,55 @@ private const val MAX_TEXT_DEPTH = 512
 // 画面にそのまま出す文
 // ---------------------------------------------------------------------------
 
-/** 保存した効果の取り込みで、断るときの文。 */
+/**
+ * 保存した効果の取り込みで、断るときの文。どの文も、何がいけないかと、次に何をすればよいかを言う
+ * （断られた人は、この文だけを頼りに次の手を決める。レビュー RX-6）。
+ */
 object EffectImportMessages {
     const val EMPTY = "読み込む文が空です。書き出した保存した効果の文を貼り付けるか、ファイルを選んでください。"
     const val TOO_LARGE = "大きすぎるので読み込めません（800万文字まで）。保存した効果を、何回かに分けて書き出してください。"
     const val NO_JSON = "保存した効果の文が見つかりません。書き出した文を、初めの「{」から終わりの「}」まで、そのまま貼り付けてください。"
     const val DAMAGED = "文が途中で切れているか、書き換わっているので読み込めません。" +
         "書き出した文を、初めの「{」から終わりの「}」まで、もう一度そのままコピーしてください。"
-    const val TOO_DEEP = "入れ子が深すぎるので読み込めません。壊れているか、CardForge で書き出した文ではありません。"
-    const val NOT_OURS = "これは CardForge の保存した効果の文ではありません。"
+    const val TOO_DEEP = "入れ子が深すぎるので読み込めません。壊れているか、CardForge で書き出した文ではありません。" +
+        "書き出した人に、もう一度そのまま送ってもらってください。"
+    const val NOT_OURS = "これは CardForge の保存した効果の文ではありません。" +
+        "「保存した効果」の画面の「共有」「コピー」「書き出す」で作った文かファイルを、そのまま使ってください。"
     const val CARD_FILE = "これはカードの書き出しファイルで、保存した効果は入っていません。" +
         "カードとデッキは、カード一覧の「取り込み」から取り込んでください。"
-    const val NO_EFFECTS = "保存した効果が1つも入っていません。"
+    const val NO_EFFECTS = "保存した効果が1つも入っていません。書き出した人に、効果を選んでから、もう一度書き出してもらってください。"
     const val NONE_READABLE = "取り込める効果がありませんでした。"
     const val UNEXPECTED = "読み込めませんでした。文が壊れているかもしれません。書き出した文を、もう一度そのままコピーしてください。"
+
+    /** [NONE_READABLE] のあと、読めなかった理由の行に続けて出す、次にすること（この版の知らない効果があったとき）。 */
+    const val NONE_READABLE_NEWER = "アプリを新しい版にしてから取り込むか、書き出した人に、もう一度そのまま送ってもらってください。"
+
+    /** [NONE_READABLE] のあと、理由の行に続けて出す、次にすること（大きすぎる・処理の無い効果だけだったとき）。 */
+    const val NONE_READABLE_ASK = "書き出した人に、効果の中身を確かめてもらってください。"
 
     /** カードの書き出しファイル（全部の書き出し）から、保存した効果だけを読んだときの知らせ。 */
     const val FROM_CARD_FILE = "カードの書き出しファイルです。この中の保存した効果だけを取り込みます" +
         "（カードとデッキは、カード一覧の「取り込み」から取り込めます）。"
     const val NEWER = "新しい版のアプリで書き出した効果です。この版で読める効果だけを取り込みます。"
     const val REPAIRED = "引用符や空白が途中で書き換わっていたので、直して読みました。取り込む前に、効果の中身を確かめてください。"
+
+    /** 保存した効果の文と一緒に、カードの書き出しファイルが入っていたときの知らせ。 */
+    const val CARD_FILE_NOT_READ = "カードの書き出しファイルも一緒に入っていましたが、そちらは読んでいません" +
+        "（カードとデッキは、カード一覧の「取り込み」から取り込めます）。"
+
+    /** 文が多すぎて、途中までしか探せなかったときの知らせ。 */
+    const val TOO_MANY_TEXTS = "保存した効果の文が多すぎるので、途中までしか読んでいません。残りは、分けて貼り付けてください。"
+
+    /** 保存した効果の文が [count] 個入っていて、全部を読んだときの知らせ（2個以上）。 */
+    fun severalTexts(count: Int): String =
+        "保存した効果の文が${howMany(count)}入っていました。${if (count == 2) "両方" else "全部"}を読みました。"
+
+    /** 保存した効果の文らしいものが、ほかに [count] 個あったが、読めなかったときの知らせ。 */
+    fun damagedTexts(count: Int): String =
+        "保存した効果の文が、ほかに${howMany(count)}入っていましたが、途中で切れているか書き換わっていて読めませんでした。" +
+            "その文は、もう一度そのままコピーして取り込んでください。"
+
+    private fun howMany(count: Int): String = if (count <= 9) "${count}つ" else "${count}個"
 }
 
 /** カードの取り込み（repository.planImport）に、保存した効果の文を渡したときの文。 */
@@ -245,20 +274,35 @@ data class EffectFile(
     val repaired: Boolean = false
 )
 
-/** 文の中から見つけたもの。 */
-private sealed interface Found {
-    class Effects(val root: JsonObject) : Found
-    class Cards(val root: JsonObject) : Found
-    data object NotOurs : Found
-    data object Damaged : Found
-    data object TooDeep : Found
-    data object NoJson : Found
+/** 文の中に、保存した効果の文もカードの書き出しファイルも無かったときの答え（断る文を決める）。 */
+private enum class Verdict { NOT_OURS, TOO_DEEP, DAMAGED, NO_JSON }
+
+/** 文の中から見つけたもの（[scan]）。 */
+private class Scan(
+    /** 保存した効果の文（印のある JSON）。文の中の順。1回のコピーに、いくつも入っていることがある。 */
+    val effects: List<JsonObject>,
+    /** カードの書き出しファイル（初めの1つ）。 */
+    val cards: JsonObject?,
+    /** [effects] も [cards] も無いときの答え。 */
+    val verdict: Verdict,
+    /** 保存した効果の文の始まりに見えるのに、読めなかったものの数（途中で切れた・書き換わった）。 */
+    val damagedTexts: Int,
+    /** JSON として読めなかった「{」があった（引用符・空白を直せば、読める文が増えるかもしれない）。 */
+    val anyDamaged: Boolean,
+    /** JSON の外に、閉じる括弧だけが残っている（文の頭が切れていて、後ろ半分だけがある）。 */
+    val strayClosers: Boolean,
+    /** 探す回数の上限まで探しても、まだ保存した効果の文らしいものが残っている。 */
+    val unread: Boolean
+) {
+    val found: Boolean get() = effects.isNotEmpty() || cards != null
 }
 
 /**
  * 保存した効果の文（またはファイルの中身）を読む。決して例外を投げない。
  *
  * - 前後にほかの文（挨拶・署名）があってもよい。文の中の「{」から対になる「}」までを、順に JSON として試す。
+ * - 保存した効果の文がいくつも入っていれば（チャットの発言を2つまとめてコピーした、など）、全部を読んで1つにまとめ、
+ *   そう知らせる。読めなかったもの（途中で切れている）があれば、それも知らせる（黙って初めの1つだけを読まない。レビュー RX-4）。
  * - 改行（CRLF も）・BOM・目に見えない文字は読み飛ばす（書き出す文には改行が無いので、途中の改行は後から入ったもの）。
  * - そのままで読めなければ、引用符に似た文字を「"」に、空白に似た文字を空白に戻してもう一度試す（[EffectFile.repaired]）。
  * - カードの書き出しファイルなら、その中の保存した効果（全部の書き出しに入っている）だけを読む。無ければ断る。
@@ -286,67 +330,151 @@ private fun readEffectFileOrThrow(text: String): Result<EffectFile> {
     val plain = text.filterNot { it == '\r' || it == '\n' || it in INVISIBLE }
     if (plain.isBlank()) refuse(EffectImportMessages.EMPTY)
 
-    var found = find(plain)
+    var scan = scan(plain)
     var repaired = false
-    if (found !is Found.Effects && found !is Found.Cards) {
+    // 読める文が無いか、読めなかった「{」が残っているなら、引用符・空白に似た文字を戻して、もう一度探す。
+    // 書き出した文では、それらの文字は \uXXXX と書いてあるので、戻しても、読めていた文は変わらない。
+    if (!scan.found || (scan.effects.isNotEmpty() && scan.anyDamaged)) {
         val fixed = repairText(plain)
-        val second = if (fixed !== plain) find(fixed) else found
-        if (second is Found.Effects || second is Found.Cards) {
-            found = second
-            repaired = true
-        } else {
-            // 直しても読めない。2つの答えのうち、詳しい方（別の JSON → 深すぎる → 壊れている → 見つからない）を言う。
-            fun rank(f: Found) = when (f) {
-                Found.NotOurs -> 0
-                Found.TooDeep -> 1
-                Found.Damaged -> 2
-                else -> 3
+        if (fixed !== plain) {
+            val second = scan(fixed)
+            when {
+                scan.found -> if (second.effects.size > scan.effects.size) {
+                    scan = second
+                    repaired = true
+                }
+                second.found -> {
+                    scan = second
+                    repaired = true
+                }
+                // 直しても読めない。2つの答えのうち、詳しい方（別の JSON → 深すぎる → 壊れている → 見つからない）を言う。
+                second.verdict.ordinal < scan.verdict.ordinal -> scan = second
             }
-            if (rank(second) < rank(found)) found = second
         }
     }
     val notes = mutableListOf<String>()
     if (repaired) notes += EffectImportMessages.REPAIRED
-    return when (found) {
-        is Found.Effects -> {
-            val root = found.root
-            val version = (root["formatVersion"] as? JsonPrimitive)?.intOrNull ?: CURRENT_EFFECT_FORMAT
-            if (version > CURRENT_EFFECT_FORMAT) notes += EffectImportMessages.NEWER
-            val items = root["effects"] as? JsonArray ?: refuse(EffectImportMessages.NO_EFFECTS)
-            Result.success(fileOf(version, items, root["master"] as? JsonObject, readTokens(root["tokens"]), notes, false, repaired))
-        }
-        is Found.Cards -> {
-            val root = found.root
+    return when {
+        scan.effects.isNotEmpty() -> Result.success(fileOfTexts(scan, notes, repaired))
+        scan.cards != null -> {
+            val root = scan.cards!!
             val items = root["effectPresets"] as? JsonArray
             if (items == null || items.isEmpty()) refuse(EffectImportMessages.CARD_FILE)
             notes += EffectImportMessages.FROM_CARD_FILE
             val version = (root["formatVersion"] as? JsonPrimitive)?.intOrNull ?: CURRENT_EXCHANGE_VERSION
             if (version > CURRENT_EXCHANGE_VERSION) notes += EffectImportMessages.NEWER
-            Result.success(fileOf(CURRENT_EFFECT_FORMAT, items, root["master"] as? JsonObject, tokensOfCards(root["cards"]), notes, true, repaired))
+            val read = readEffectItems(items)
+            if (read.effects.isEmpty()) refuseNoneReadable(read.skipped)
+            notes += read.notes
+            val master = cleanMaster(readMasterData(root["master"] as? JsonObject))
+            Result.success(EffectFile(CURRENT_EFFECT_FORMAT, read.effects, master, tokensOfCards(root["cards"]), notes, true, repaired))
         }
-        Found.NotOurs -> refuse(EffectImportMessages.NOT_OURS)
-        Found.TooDeep -> refuse(EffectImportMessages.TOO_DEEP)
-        Found.Damaged -> refuse(EffectImportMessages.DAMAGED)
-        Found.NoJson -> refuse(EffectImportMessages.NO_JSON)
+        else -> when (scan.verdict) {
+            // 読めた JSON が CardForge のものでなくても、文に保存した効果の印の文字があるか、JSON の外に閉じる括弧だけが
+            // 残っているなら、それは保存した効果の文のかけら（頭が切れて、後ろ半分だけが貼られた）。「CardForge の文では
+            // ありません」と言うと、本物の文を貼った人には嘘になり、次の手も分からない。コピーのし直しを勧める。
+            Verdict.NOT_OURS ->
+                refuse(if (scan.strayClosers || plain.contains(EFFECT_FILE_MARK)) EffectImportMessages.DAMAGED else EffectImportMessages.NOT_OURS)
+            Verdict.TOO_DEEP -> refuse(EffectImportMessages.TOO_DEEP)
+            Verdict.DAMAGED -> refuse(EffectImportMessages.DAMAGED)
+            Verdict.NO_JSON -> refuse(EffectImportMessages.NO_JSON)
+        }
     }
 }
 
-private fun fileOf(
-    version: Int,
-    items: JsonArray,
-    master: JsonObject?,
-    tokens: List<NamedEntry>,
-    notes: MutableList<String>,
-    fromCardFile: Boolean,
-    repaired: Boolean
-): EffectFile {
-    val read = readEffectItems(items)
-    if (read.effects.isEmpty()) {
-        if (items.isEmpty()) refuse(EffectImportMessages.NO_EFFECTS)
-        refuse((listOf(EffectImportMessages.NONE_READABLE) + read.notes).joinToString("\n"))
+/** 読める効果が1つも無かったときの断りの文：なぜ読めなかったか（効果の名前つき）と、次にすること。 */
+private fun refuseNoneReadable(skipped: SkippedEffects): Nothing {
+    val next = if (skipped.unreadable.isNotEmpty()) EffectImportMessages.NONE_READABLE_NEWER else EffectImportMessages.NONE_READABLE_ASK
+    refuse((listOf(EffectImportMessages.NONE_READABLE) + skipped.notes(anyRead = false) + next).joinToString("\n"))
+}
+
+/** 1つの保存した効果の文から読めたもの。 */
+private class TextPart(val effects: List<IncomingEffect>, val master: MasterData, val tokens: List<NamedEntry>)
+
+/**
+ * 見つけた保存した効果の文（1つ以上）を読んで、1つの [EffectFile] にする。
+ * 効果の数の上限（[MAX_EFFECTS_PER_FILE]）は、全部の文を合わせた数に掛ける。
+ */
+private fun fileOfTexts(scan: Scan, notes: MutableList<String>, repaired: Boolean): EffectFile {
+    val parts = mutableListOf<TextPart>()
+    var version = CURRENT_EFFECT_FORMAT
+    var skipped = SkippedEffects()
+    var anyItems = false
+    var room = MAX_EFFECTS_PER_FILE
+    scan.effects.forEach { root ->
+        (root["formatVersion"] as? JsonPrimitive)?.intOrNull?.let { if (it > version) version = it }
+        val items = root["effects"] as? JsonArray ?: return@forEach
+        if (items.isNotEmpty()) anyItems = true
+        val read = readEffectItems(items, room)
+        room -= read.effects.size
+        skipped += read.skipped
+        parts += TextPart(read.effects, cleanMaster(readMasterData(root["master"] as? JsonObject)), readTokens(root["tokens"]))
     }
-    notes += read.notes
-    return EffectFile(version, read.effects, cleanMaster(readMasterData(master)), tokens, notes, fromCardFile, repaired)
+    val (merged, folded) = mergeParts(parts)
+    skipped += SkippedEffects(duplicated = folded)
+    if (merged.effects.isEmpty()) {
+        if (!anyItems) refuse(EffectImportMessages.NO_EFFECTS)
+        refuseNoneReadable(skipped)
+    }
+    if (version > CURRENT_EFFECT_FORMAT) notes += EffectImportMessages.NEWER
+    if (scan.effects.size > 1) notes += EffectImportMessages.severalTexts(scan.effects.size)
+    if (scan.damagedTexts > 0) notes += EffectImportMessages.damagedTexts(scan.damagedTexts)
+    if (scan.unread) notes += EffectImportMessages.TOO_MANY_TEXTS
+    if (scan.cards?.let { "cards" in it || "decks" in it } == true) notes += EffectImportMessages.CARD_FILE_NOT_READ
+    notes += skipped.notes(anyRead = true)
+    return EffectFile(version, merged.effects, merged.master, merged.tokens, notes, false, repaired)
+}
+
+/**
+ * いくつかの文から読めたものを、1つにまとめる。まとめたものと、文をまたいで重なっていて1つにした効果の数を返す。
+ *
+ * 属性など・トークンは ID で持っているので、2つの文で同じ ID が別の名前を指していると（別の人の文・名前を変える前と後の
+ * 文）、そのまま合わせると、片方の効果がもう片方の名前の項目を指してしまう。そのときは、後の文の ID を新しい ID に替え、
+ * その文の効果の中の参照も貼り替える（手元との突き合わせは名前でするので、ID は何でもよい）。
+ * 同じ名前で同じ中身の効果は、1つの文の中と同じく、1つにまとめる。
+ */
+private fun mergeParts(parts: List<TextPart>): Pair<TextPart, Int> {
+    if (parts.size == 1) return parts[0] to 0
+    val master = MasterKind.entries.associateWith { LinkedHashMap<String, NamedEntry>() }
+    val tokens = LinkedHashMap<String, NamedEntry>()
+    val effects = mutableListOf<IncomingEffect>()
+    val seen = HashSet<Pair<String, EffectText>>()
+    var folded = 0
+    parts.forEach { part ->
+        val mapping = RefKind.entries.associateWith { mutableMapOf<String, String>() }
+        fun take(taken: MutableMap<String, NamedEntry>, entries: List<NamedEntry>, kind: RefKind) {
+            entries.forEach { entry ->
+                val earlier = taken[entry.id]
+                when {
+                    earlier == null -> taken[entry.id] = entry
+                    earlier.name == entry.name -> Unit                 // 同じ項目（同じ人の、同じ頃の文）
+                    else -> {
+                        val moved = entry.copy(id = newId())
+                        mapping.getValue(kind)[entry.id] = moved.id
+                        taken[moved.id] = moved
+                    }
+                }
+            }
+        }
+        take(master.getValue(MasterKind.ATTRIBUTE), part.master.attributes, RefKind.ATTRIBUTE)
+        take(master.getValue(MasterKind.RACE), part.master.races, RefKind.RACE)
+        take(master.getValue(MasterKind.CATEGORY), part.master.categories, RefKind.CATEGORY)
+        take(master.getValue(MasterKind.COUNTER), part.master.counters, RefKind.COUNTER)
+        take(tokens, part.tokens, RefKind.CARD)
+        val remap = mapping.values.any { it.isNotEmpty() }
+        part.effects.forEach { item ->
+            val effect = if (remap) CardReferences.remapByKind(probeCard(item.effect), mapping).effect ?: item.effect else item.effect
+            if (seen.add(item.name to effect)) effects += if (effect === item.effect) item else item.copy(effect = effect)
+            else folded++
+        }
+    }
+    val merged = MasterData(
+        attributes = master.getValue(MasterKind.ATTRIBUTE).values.toList(),
+        races = master.getValue(MasterKind.RACE).values.toList(),
+        categories = master.getValue(MasterKind.CATEGORY).values.toList(),
+        counters = master.getValue(MasterKind.COUNTER).values.toList()
+    )
+    return TextPart(effects, merged, tokens.values.toList()) to folded
 }
 
 /** 引用符・空白に似た文字を戻し、目に見えない文字を除いた文。 */
@@ -363,48 +491,85 @@ private fun repairText(text: String): String {
     return out.toString()
 }
 
-/** 文の中から、保存した効果の文（かカードの書き出しファイル）を探す。 */
-private fun find(text: String): Found {
-    var best: Found = Found.NoJson
+/**
+ * 保存した効果の文の始まり（{"file":"cardforge-effects" …）。引用符・空白が書き換わっていても当てはまるように、
+ * 引用符の所は何の1文字でもよく、空白は似た文字も数える。読めなかった「{」が、保存した効果の文だったかを見分ける。
+ */
+private val EFFECT_TEXT_HEAD = Regex(
+    "^\\{[\\s\u00A0\u2000-\u200A\u202F\u205F\u3000]*.?file.?[\\s\u00A0\u2000-\u200A\u202F\u205F\u3000]*:" +
+        "[\\s\u00A0\u2000-\u200A\u202F\u205F\u3000]*.?" + Regex.escape(EFFECT_FILE_MARK)
+)
+
+private fun looksLikeEffectText(text: String, start: Int): Boolean =
+    EFFECT_TEXT_HEAD.containsMatchIn(text.substring(start, minOf(text.length, start + 80)))
+
+/**
+ * [from] から [until] まで（JSON の外）に、対になる開く括弧の無い閉じる括弧があるか。「{」はどれも JSON の候補として
+ * 試すので、ここに「}」があれば、開く方が切れて無い。「]」は、同じ区間の「[」と対になっていなければ、同じ。
+ */
+private fun hasStrayCloser(text: String, from: Int, until: Int): Boolean {
+    var open = 0
+    for (i in from until until) {
+        when (text[i]) {
+            '[' -> open++
+            ']' -> if (open == 0) return true else open--
+            '}' -> return true
+        }
+    }
+    return false
+}
+
+/**
+ * 文の中から、保存した効果の文（全部）とカードの書き出しファイル（初めの1つ）を探す。
+ * 「{」を試す回数は [MAX_CANDIDATES] まで（読めた JSON は、中の「{」を試さずに飛ばす）。
+ */
+private fun scan(text: String): Scan {
+    val effects = mutableListOf<JsonObject>()
+    var cards: JsonObject? = null
+    var best = Verdict.NO_JSON
     var from = 0
     var tried = 0
     // 読めなかった「{」〜「}」の終わり。その中で見つかった別の JSON は、壊れた文の一部なので「別の JSON」とは言わない。
     var damagedUntil = -1
+    var damagedTexts = 0
+    var anyDamaged = false
+    var stray = false
+    // 深すぎる「{」のあとは、どこまでがその JSON か分からないので、外に残った括弧は数えない。
+    var watchStray = true
     while (tried < MAX_CANDIDATES) {
         val start = text.indexOf('{', from)
+        if (watchStray && !stray) stray = hasStrayCloser(text, maxOf(from, damagedUntil), if (start < 0) text.length else start)
         if (start < 0) break
         tried++
         val (end, deepest) = matchObject(text, start)
         if (deepest > MAX_TEXT_DEPTH) {
-            if (best == Found.NoJson || best == Found.Damaged) best = Found.TooDeep
+            if (best == Verdict.NO_JSON || best == Verdict.DAMAGED) best = Verdict.TOO_DEEP
+            watchStray = false
             from = start + 1
             continue
         }
-        if (end < 0) {
-            if (best == Found.NoJson) best = Found.Damaged
-            damagedUntil = text.length
-            from = start + 1
-            continue
-        }
-        val root = runCatching { Json.parseToJsonElement(text.substring(start, end)) }.getOrNull() as? JsonObject
+        val root = if (end < 0) null else runCatching { Json.parseToJsonElement(text.substring(start, end)) }.getOrNull() as? JsonObject
         if (root == null) {
-            if (best == Found.NoJson) best = Found.Damaged
-            damagedUntil = maxOf(damagedUntil, end)
+            if (best == Verdict.NO_JSON) best = Verdict.DAMAGED
+            anyDamaged = true
+            // 壊れた文の中の「{」は、その文の一部。外側の「{」だけを、保存した効果の文だったかどうか見る。
+            if (start >= damagedUntil && looksLikeEffectText(text, start)) damagedTexts++
+            damagedUntil = if (end < 0) text.length else maxOf(damagedUntil, end)
             from = start + 1
             continue
         }
         val mark = (root["file"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         when {
-            mark == EFFECT_FILE_MARK -> return Found.Effects(root)
-            mark == null && listOf("cards", "decks", "master", "effectPresets").any { it in root } -> return Found.Cards(root)
-            else -> {
-                // 読めたが別の JSON。その中の「{」は、その JSON の一部なので試さない。
-                if (start >= damagedUntil) best = Found.NotOurs
-                from = end
-            }
+            mark == EFFECT_FILE_MARK -> effects += root
+            mark == null && listOf("cards", "decks", "master", "effectPresets").any { it in root } -> if (cards == null) cards = root
+            // 読めたが別の JSON。
+            else -> if (start >= damagedUntil) best = Verdict.NOT_OURS
         }
+        // 読めた JSON の中の「{」は、その JSON の一部なので試さない。
+        from = end
     }
-    return best
+    val unread = tried >= MAX_CANDIDATES && effects.isNotEmpty() && text.indexOf(EFFECT_FILE_MARK, from) >= 0
+    return Scan(effects, cards, best, damagedTexts, anyDamaged, stray, unread)
 }
 
 /**
@@ -445,14 +610,64 @@ private fun matchObject(text: String, start: Int): Pair<Int, Int> {
     return -1 to deepest
 }
 
-/** 読めた効果の並びと、読めなかったものの知らせ。 */
-internal class EffectItemsRead(val effects: List<IncomingEffect>, val notes: List<String>)
+/**
+ * 読まずに飛ばした効果。[notes] で知らせの文にする。いくつかの文を読んだときは、足し合わせてから文にする
+ * （同じ知らせが、文の数だけ並ばないように）。
+ */
+internal data class SkippedEffects(
+    /** この版では読めない効果の名前（知らない種類の処理・知らない値・形が違う）。 */
+    val unreadable: List<String> = emptyList(),
+    /** 大きすぎるか、入れ子が深すぎる効果の名前。 */
+    val oversized: List<String> = emptyList(),
+    /** 処理の無い効果の名前。 */
+    val empty: List<String> = emptyList(),
+    /** 同じ名前で同じ中身なので、1つにまとめた数。 */
+    val duplicated: Int = 0,
+    /** 数の上限を超えたので、読まなかった数。 */
+    val overLimit: Int = 0
+) {
+    operator fun plus(other: SkippedEffects) = SkippedEffects(
+        unreadable + other.unreadable, oversized + other.oversized, empty + other.empty,
+        duplicated + other.duplicated, overLimit + other.overLimit
+    )
+
+    /**
+     * 知らせの文。[anyRead] は、ほかに取り込むものがあるか。無いとき（何も取り込めずに断るとき）は、
+     * 「それ以外を取り込みます」とは言わない（レビュー RX-6: 断りの文の中で、取り込むと言っていた）。
+     */
+    fun notes(anyRead: Boolean): List<String> {
+        val notes = mutableListOf<String>()
+        if (unreadable.isNotEmpty()) {
+            notes += "この版では読めない効果が${unreadable.size}個ありました（${quotedNames(unreadable)}）。" +
+                "新しい版のアプリで作ったか、文が途中で書き換わっています。" + if (anyRead) "それ以外を取り込みます。" else ""
+        }
+        if (oversized.isNotEmpty()) {
+            notes += "大きすぎるか、入れ子が深すぎる効果が${oversized.size}個ありました（${quotedNames(oversized)}）。この効果は取り込みません。"
+        }
+        if (empty.isNotEmpty()) {
+            notes += "処理の無い効果が${empty.size}個ありました（${quotedNames(empty)}）。この効果は取り込みません。"
+        }
+        if (duplicated > 0) notes += "同じ効果が重ねて入っていたので、${duplicated}個分は1つにまとめました。"
+        if (overLimit > 0) {
+            notes += "効果が多すぎるので、初めの${MAX_EFFECTS_PER_FILE}個だけを読みました（残りの${overLimit}個は読んでいません）。" +
+                "残りは、分けて書き出してから取り込んでください。"
+        }
+        return notes
+    }
+}
+
+/** 読めた効果の並びと、読まずに飛ばしたもの。 */
+internal class EffectItemsRead(val effects: List<IncomingEffect>, val skipped: SkippedEffects) {
+    /** 読まずに飛ばしたものの知らせ（ほかに取り込むものがあるときの文。カードの取り込みは、効果が読めなくてもカードを取り込む）。 */
+    val notes: List<String> get() = skipped.notes(anyRead = true)
+}
 
 /**
  * 効果の並び（文の "effects"、カードの書き出しファイルの "effectPresets"）を1つずつ読む。決して例外を投げない。
- * 読めないもの・大きすぎるもの・中身の無いものは飛ばし、名前を知らせる。同じ名前で同じ中身のものは1つにまとめる。
+ * 読めないもの・大きすぎるもの・中身の無いものは飛ばし、名前を残す。同じ名前で同じ中身のものは1つにまとめる。
+ * 読むのは [limit] 個まで（いくつかの文を読むときは、残りの数を渡す）。
  */
-internal fun readEffectItems(items: JsonArray): EffectItemsRead {
+internal fun readEffectItems(items: JsonArray, limit: Int = MAX_EFFECTS_PER_FILE): EffectItemsRead {
     val effects = mutableListOf<IncomingEffect>()
     val unreadable = mutableListOf<String>()
     val oversized = mutableListOf<String>()
@@ -461,7 +676,7 @@ internal fun readEffectItems(items: JsonArray): EffectItemsRead {
     var overLimit = 0
     val seen = HashSet<Pair<String, EffectText>>()
     for (item in items) {
-        if (effects.size >= MAX_EFFECTS_PER_FILE) {
+        if (effects.size >= limit) {
             overLimit++
             continue
         }
@@ -500,23 +715,7 @@ internal fun readEffectItems(items: JsonArray): EffectItemsRead {
             ?.takeIf { it.isNotBlank() && it.length <= 100 && it.none { c -> c.isISOControl() } }
         effects += IncomingEffect(id, name.name, effect, unknownFields = unknown, nameCut = name.cut)
     }
-    val notes = mutableListOf<String>()
-    if (unreadable.isNotEmpty()) {
-        notes += "この版では読めない効果が${unreadable.size}個ありました（${quotedNames(unreadable)}）。" +
-            "新しい版のアプリで作ったか、文が途中で書き換わっています。それ以外を取り込みます。"
-    }
-    if (oversized.isNotEmpty()) {
-        notes += "大きすぎるか、入れ子が深すぎる効果が${oversized.size}個ありました（${quotedNames(oversized)}）。この効果は取り込みません。"
-    }
-    if (empty.isNotEmpty()) {
-        notes += "処理の無い効果が${empty.size}個ありました（${quotedNames(empty)}）。この効果は取り込みません。"
-    }
-    if (duplicated > 0) notes += "同じ効果が重ねて入っていたので、${duplicated}個分は1つにまとめました。"
-    if (overLimit > 0) {
-        notes += "効果が多すぎるので、初めの${MAX_EFFECTS_PER_FILE}個だけを読みました（残りの${overLimit}個は読んでいません）。" +
-            "残りは、分けて書き出してから取り込んでください。"
-    }
-    return EffectItemsRead(effects, notes)
+    return EffectItemsRead(effects, SkippedEffects(unreadable, oversized, empty, duplicated, overLimit))
 }
 
 /** JSON の大きさ（要素の数と、文字列の長さの合計）。再帰しない。[limit] を超えたら数えるのをやめる。 */
