@@ -157,6 +157,20 @@ class LearnExperimentTest {
                 line(LearnEval.mirrored("$name lookahead-wide", lib.library, lib.trainDecks, wide, CpuSelfPlay.PLAIN, games, 200_001L).line())
                 line(LearnEval.mirrored("$name lookahead-narrow", lib.library, lib.trainDecks, narrow, CpuSelfPlay.PLAIN, games, 200_001L).line())
             }
+            "variants" -> for (name in libs) {
+                // 重みを大きく変えた CPU（学習なし）と、学ぶ前の CPU。重みでどれだけ強さが動くか（学習で動かせる幅の目安）。
+                val lib = LearnLibraries.byName(name)
+                val variants = listOf(
+                    "aggressive" to CpuWeights(turnDamage = 1.3, incoming = 0.2, minGain = 0.0, trapHold = 300.0, negateAt = 450.0, lastNegateAt = 600.0),
+                    "defensive" to CpuWeights(turnDamage = 0.5, incoming = 1.0, minGain = 60.0),
+                    "cardsCheap" to CpuWeights(handCard = 150.0, zoneCard = 150.0),
+                    "monstersDear" to CpuWeights(monster = 1.5, oppLife = 0.8)
+                )
+                for ((label, w) in variants) {
+                    val seat = CpuSelfPlay.tuned(CpuTuning(w))
+                    line(LearnEval.mirrored("$name variant-$label", lib.library, lib.trainDecks, seat, CpuSelfPlay.PLAIN, games, 200_001L).line())
+                }
+            }
             "guess" -> for (name in libs) {
                 // デッキを知っている型だけ（学習なし）：見えないモンスターの攻守を、相手のデッキ（学習の2つ）の中身から見込む。
                 val lib = LearnLibraries.byName(name)
@@ -190,7 +204,8 @@ class LearnExperimentTest {
             learnWeights = env("LEARN_WEIGHTS") == "1",
             learnCards = env("LEARN_CARDS") != "0",
             refreshEvery = env("LEARN_REFRESH")?.toInt() ?: 20,
-            deckKnowledge = env("LEARN_DECKS_KNOWN") == "1"
+            deckKnowledge = env("LEARN_DECKS_KNOWN") == "1",
+            spsaGateEvery = env("LEARN_GATE_EVERY")?.toInt() ?: 40
         )
         val models = env("LEARN_MODELS")?.let { File(it).also { d -> d.mkdirs() } }
         val tag = "${lib.name} ${method.name.lowercase()} decksKnown=${if (cfg.deckKnowledge) 1 else 0} gate=${cfg.gateGames} w=${if (cfg.learnWeights) 1 else 0} c=${if (cfg.learnCards) 1 else 0} seed=${cfg.seed}"

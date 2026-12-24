@@ -6,6 +6,8 @@ import com.cardforge.game.CpuTuning
 import com.cardforge.game.CpuWeights
 import com.cardforge.learn.CpuSelfPlay
 import com.cardforge.learn.CpuTrainer
+import com.cardforge.learn.CpuLearning
+import com.cardforge.learn.CpuLearningFile
 import com.cardforge.learn.LearnedCard
 import com.cardforge.learn.LearnedCpu
 import com.cardforge.learn.SelfPlayDuel
@@ -120,6 +122,24 @@ class LearnCoreTest {
         assertEquals(whole.state, resumed.state)
         assertEquals(LearnedCpu.encode(whole.model), LearnedCpu.encode(resumed.model))
         stopAt = 0
+    }
+
+    @Test
+    fun `the screen's entry point trains, saves, resumes, turns off and resets`() {
+        val l = CpuLearning(starter.library, starter.trainDecks)
+        assertSame(CpuTuning.NEUTRAL, l.tuning())
+        l.train(4)
+        assertEquals(4, l.gamesTrained)
+        val again = CpuLearning(starter.library, starter.trainDecks, CpuLearningFile.decode(CpuLearningFile.encode(l.file)))
+        assertEquals(4, again.gamesTrained)
+        again.train(2)
+        assertEquals(6, again.gamesTrained)
+        again.setEnabled(false)
+        assertSame(CpuTuning.NEUTRAL, again.tuning())
+        again.reset()
+        assertEquals(0, again.gamesTrained)
+        assertEquals(false, again.file.enabled)
+        assertEquals(CpuLearningFile(), CpuLearningFile.decode("not json"))
     }
 
     @Test

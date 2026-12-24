@@ -209,17 +209,16 @@ class CpuTrainer(
 
     // ---- 対戦 ----------------------------------------------------------------------------------------------------
 
-    /** 学習の [n] 局目の対戦（デッキ・席・先攻を [n] で入れ替える）。 */
-    private fun duel(n: Int, swapSeats: Boolean): SelfPlayDuel {
+    /**
+     * 学習の [n] 局目の対戦。2局で1組：同じデッキどうし（組ごとにデッキを替える）・同じ種で、席を入れ替える（先攻はいつも
+     * 席0 なので、1局目と2局目で先攻・後攻が入れ替わる）。同じデッキどうしにするのは、デッキの相性の差が大きいライブラリで、
+     * 勝ち負けがデッキで決まって、打ち方の差が見えなくなるのを避けるため（effects のデッキ A は B に 9 割勝つ）。
+     */
+    private fun duel(n: Int): SelfPlayDuel {
         val pair = n / 2
-        val a = decks[pair % decks.size]
-        val b = decks[(pair / decks.size + pair + 1) % decks.size]
+        val d = decks[pair % decks.size]
         val seed = TrainConfig.TRAIN_SEED_BASE + cfg.seed * 1_000_003L + pair
-        // 組の2局は、席（先攻・後攻）を入れ替えて同じデッキ・同じ種で打つ：先攻の席は同じなので、デッキ a の側は1局目と
-        // 2局目で先攻と後攻が入れ替わる。
-        val first = (pair / 2) % 2
-        return if (!swapSeats) SelfPlayDuel(library, a, b, seed, first, cfg.maxTurns)
-        else SelfPlayDuel(library, b, a, seed, first, cfg.maxTurns)
+        return SelfPlayDuel(library, d, d, seed, 0, cfg.maxTurns)
     }
 
     /** 値の並び [x] の CPU。null・空の並びは学ぶ前の CPU（デッキの見込みも使わない）。 */
@@ -232,7 +231,7 @@ class CpuTrainer(
     /** [a] と [b] の1局。[a] から見た点（勝ち 1、引き分け・決着なし 0.5、負け 0）。 */
     private fun match(n: Int, a: List<Double>?, b: List<Double>?, observer: SelfPlayObserver? = null): Double {
         val swap = n % 2 == 1
-        val d = duel(n, swap)
+        val d = duel(n)
         val sb = if (b == FIXED) opponent!! else seat(b)
         val r = if (!swap) CpuSelfPlay.play(d, seat(a), sb, observer) else CpuSelfPlay.play(d, sb, seat(a), observer)
         val aSeat = if (swap) 1 else 0
