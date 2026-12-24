@@ -125,7 +125,7 @@ private class EvenLines(
     fun widthFor(max: Int): Int {
         if (max != lastMax) {
             lastMax = max
-            lastWidth = if (maxLines < 2 || text.text.contains('\n')) max else choose(max)
+            lastWidth = if (maxLines < 2 || !style.fontSize.isSp || text.text.contains('\n')) max else choose(max)
         }
         return lastWidth
     }
@@ -179,14 +179,11 @@ private class EvenLines(
                 width = candidate
             }
         }
-        // 1行目がよい切れ目で終わる幅だけを、広いほうから試す（どれも測り直しになるので、数を限る）。
-        var tries = 0
-        for (i in text.length - 1 downTo 1) {
-            if (breaks[i].isNaN()) continue
-            val end = ceil(line.getHorizontalPosition(i, usePrimaryDirection = true)).toInt() + 1
-            if (end >= max) continue
-            if (end < narrow || tries++ == MostTries) break
-            consider(end)
+        // 広いほうから1文字ずつ狭めて試す（どれも組み直しになるので、数を限る）。
+        for (step in 1..MostTries) {
+            val candidate = max - (em * step).toInt()
+            if (candidate <= narrow) break
+            consider(candidate)
         }
         consider(narrow)
         return width
@@ -197,8 +194,13 @@ private class EvenLines(
         val last = laid.lineCount - 1
         var cost = 0f
         for (i in 0 until last) {
-            val strength = breaks.getOrElse(laid.getLineEnd(i)) { 0f }
-            cost += if (strength.isNaN()) BrokenWord else strength
+            val next = laid.getLineEnd(i)
+            val strength = breaks.getOrElse(next) { 0f }
+            cost += when {
+                !strength.isNaN() -> strength
+                text[next] in SmallKana -> BrokenSound
+                else -> BrokenWord
+            }
         }
         // 最後の行の長さは、短すぎないかどうかだけを見る。長いほうをよいとすると、どの幅でも言葉の途中で折れる文が、
         // 折れる所を移すためだけに狭くなる（「確かめておき/たいこと」が「確/かめておきたいこと」になる）。
@@ -212,6 +214,9 @@ private class EvenLines(
 
         /** 言葉の途中で折れた行の「悪さ」。いちばん弱い切れ目（0.25）より、ずっと大きい。 */
         const val BrokenWord = 0.6f
+
+        /** 「っ」「ッ」「ー」で始まる行の「悪さ」。言葉の途中のなかでも、いちばん目につく。 */
+        const val BrokenSound = 1f
 
         /** これより長い文は、幅を選ばずにそのまま組む（本文は、行がそろっているほうが読みやすい）。 */
         const val MostLines = 5
@@ -232,7 +237,7 @@ internal fun phraseBreaks(text: String): FloatArray = FloatArray(text.length) { 
 
 private fun breakStrength(before: Char, after: Char): Float = when {
     // 行の頭に来られない文字の前と、行の終わりに来られない文字の後ろ。
-    after in "、。，．・：；？！」』）】〉》〕ー々…％／/)] 　" || after in "ぁぃぅぇぉっゃゅょァィゥェォッャュョヵヶ" -> Float.NaN
+    after in "、。，．・：；？！」』）】〉》〕々…％／/)] 　" || after in SmallKana -> Float.NaN
     before in "（「『【〈《〔([" -> Float.NaN
     before in "、。？！" -> 0f
     before == ' ' || before == '　' -> 0.04f
@@ -251,6 +256,9 @@ private fun breakStrength(before: Char, after: Char): Float = when {
     before.isKanji() && after.isKatakana() -> 0.25f
     else -> Float.NaN
 }
+
+/** 前の文字と合わせて1つの音になる文字。行の頭に来ると、言葉が割れて見える。 */
+private const val SmallKana = "ーぁぃぅぇぉっゃゅょァィゥェォッャュョヵヶ"
 
 private fun Char.isHiragana(): Boolean = this in 'ぁ'..'ゟ'
 private fun Char.isKatakana(): Boolean = this in 'ァ'..'ヺ'
