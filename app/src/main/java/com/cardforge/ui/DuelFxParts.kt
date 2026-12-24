@@ -19,10 +19,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -36,7 +38,9 @@ import com.cardforge.ui.theme.Danger
 import com.cardforge.ui.theme.Ink0
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -106,20 +110,28 @@ internal fun scatter(seed: Long, index: Int, salt: Int): Float {
     return ((x ushr 40) and 0xFFFFFF).toFloat() / 16777216f
 }
 
-/** 中心から放射状に飛ぶ火花。[seed] で毎回同じ散り方にする。 */
+/**
+ * 中心から放射状に飛ぶ火花。[seed] で毎回同じ散り方にする。
+ *
+ * 飛んでいる向きに尾を引く。速い出始めは長く、勢いが落ちると短くなって、最後は点になる。始めは中心から少し離れた
+ * 所に出す（全部を中心の1点から出すと、最初のコマが、くっついた点のかたまりに見える）。
+ */
 internal fun DrawScope.sparks(center: Offset, reach: Float, t: Float, color: Color, count: Int, seed: Long) {
     if (t <= 0f || t >= 1f) return
-    val out = easeOut(t)
+    val out = 0.2f + 0.8f * easeOut(t)
+    val tail = 0.2f + 0.8f * easeOut(max(0f, t - 0.07f))
+    val drop = reach * 0.25f * t * t
     for (i in 0 until count) {
         val angle = scatter(seed, i, 1) * 2f * PI.toFloat()
-        val speed = 0.55f + scatter(seed, i, 2) * 0.6f
-        val d = reach * speed * out
-        val r = at2x(2.5f + scatter(seed, i, 3) * 3.5f) * (1f - t)
-        drawCircle(
+        val far = reach * (0.55f + scatter(seed, i, 2) * 0.6f)
+        val width = at2x(3f + scatter(seed, i, 3) * 4f) * (1f - t)
+        val dx = cos(angle) * far
+        val dy = sin(angle) * far
+        drawLine(
             color,
-            r,
-            Offset(center.x + cos(angle) * d, center.y + sin(angle) * d + reach * 0.25f * t * t),
-            alpha = 1f - t
+            Offset(center.x + dx * tail, center.y + dy * tail + drop),
+            Offset(center.x + dx * out, center.y + dy * out + drop),
+            width, StrokeCap.Round, alpha = 1f - t
         )
     }
 }
@@ -137,19 +149,45 @@ internal fun DrawScope.rising(center: Offset, spread: Float, t: Float, color: Co
     }
 }
 
-/** 四隅のかぎ（照準）。 */
+/** 四隅のかぎ（照準）。端を丸めて、2本の線が合わさる角が欠けて見えないようにする。 */
 internal fun DrawScope.corners(
     left: Float, top: Float, right: Float, bottom: Float,
     arm: Float, color: Color, width: Float, alpha: Float = 1f
 ) {
-    drawLine(color, Offset(left, top), Offset(left + arm, top), width, alpha = alpha)
-    drawLine(color, Offset(left, top), Offset(left, top + arm), width, alpha = alpha)
-    drawLine(color, Offset(right, top), Offset(right - arm, top), width, alpha = alpha)
-    drawLine(color, Offset(right, top), Offset(right, top + arm), width, alpha = alpha)
-    drawLine(color, Offset(left, bottom), Offset(left + arm, bottom), width, alpha = alpha)
-    drawLine(color, Offset(left, bottom), Offset(left, bottom - arm), width, alpha = alpha)
-    drawLine(color, Offset(right, bottom), Offset(right - arm, bottom), width, alpha = alpha)
-    drawLine(color, Offset(right, bottom), Offset(right, bottom - arm), width, alpha = alpha)
+    drawLine(color, Offset(left, top), Offset(left + arm, top), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(left, top), Offset(left, top + arm), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, top), Offset(right - arm, top), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, top), Offset(right, top + arm), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(left, bottom), Offset(left + arm, bottom), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(left, bottom), Offset(left, bottom - arm), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, bottom), Offset(right - arm, bottom), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, bottom), Offset(right, bottom - arm), width, StrokeCap.Round, alpha = alpha)
+}
+
+/**
+ * 刃の形：長さ 1（x が 0〜1）、いちばん太い所の幅 1 の、両端がとがった形。[blade] が伸ばして使う。
+ * 1度だけ作って使い回す。
+ */
+private val BladeShape = Path().apply {
+    moveTo(0f, 0f)
+    quadraticTo(0.55f, -1f, 1f, 0f)
+    quadraticTo(0.55f, 1f, 0f, 0f)
+    close()
+}
+
+/** 点 [a] から [b] へ走る、両端がとがった斬撃。いちばん太い所の幅が [width]。短すぎるときは描かない。 */
+internal fun DrawScope.blade(a: Offset, b: Offset, width: Float, color: Color, alpha: Float) {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val length = sqrt(dx * dx + dy * dy)
+    if (length < 1f || width <= 0f || alpha <= 0f) return
+    withTransform({
+        translate(a.x, a.y)
+        rotate(atan2(dy, dx) * 180f / PI.toFloat(), Offset.Zero)
+        scale(length, width, Offset.Zero)
+    }) {
+        drawPath(BladeShape, color, alpha = alpha)
+    }
 }
 
 // ---------------------------------------------------------------------------

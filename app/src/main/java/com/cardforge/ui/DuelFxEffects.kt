@@ -152,7 +152,7 @@ private fun FxView(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int,
         BoardSignalKind.TURN_START -> TurnBanner(fx, play, state, bottomIndex, hotseat)
         BoardSignalKind.SUMMONED -> SummonFx(play)
         BoardSignalKind.ACTIVATED -> ActivateFx(fx, play, state, bottomIndex)
-        BoardSignalKind.ATTACK -> AttackFx(play)
+        BoardSignalKind.ATTACK -> AttackFx(fx, play)
         BoardSignalKind.STRIKE -> StrikeFx(play, fx.layerWidth)
         BoardSignalKind.TARGETED -> TargetFx(play)
         BoardSignalKind.DESTROYED -> ShatterFx(play)
@@ -188,7 +188,9 @@ private fun StanceView(fx: DuelFx, stance: Stance) {
     // 攻撃の途中だと分かるよう、決着が付くまで、相手へ赤い線と照準を出しておく。
     Canvas(Modifier.fillMaxSize()) {
         if (stance.mode != StanceEnd.NONE) return@Canvas
-        val lift = stance.lift()
+        // 宣言の演出（[AttackFx]）の照準が絞りきられるところで、同じ場所に替わって出る。始めから出しておくと、
+        // 絞られてくる照準の内側に、もう1組の照準が先に立っていて、二重に見える。
+        val lift = seg(stance.reach.value, 0.8f, 1f)
         if (lift <= 0f) return@Canvas
         val from = home.rect.center + stance.shift()
         drawLine(Danger, from, aim.center, 2.dp.toPx(), StrokeCap.Round, alpha = 0.4f * lift)
@@ -221,36 +223,42 @@ private fun StanceView(fx: DuelFx, stance: Stance) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun AttackFx(play: FxPlay) {
+private fun AttackFx(fx: DuelFx, play: FxPlay) {
     val spot = play.from ?: return
     val to = play.to ?: return
-    val start = spot.rect.center
+    val home = spot.rect.center
     val aim = to.center
     val mark = remember(play) { play.targetSpot?.bounds() ?: to }
+    val bright = remember { Danger.lighten(0.25f) }
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
         // 攻撃するカードの足もとから、輪がひとつ広がる（「このカードが攻撃する」）。
-        val ring = seg(t, 0f, 0.5f)
+        val ring = seg(t, 0f, 0.55f)
         if (ring > 0f && ring < 1f) {
             drawCircle(
-                Danger, spot.rect.width * (0.45f + 0.5f * ring), start,
+                Danger, spot.rect.width * (0.45f + 0.5f * easeOut(ring)), home,
                 alpha = (1f - ring) * 0.8f, style = strokeOf(3.dp.toPx())
             )
         }
-        // 狙いの線が相手まで伸びる。
+        // 狙いの線が相手まで伸びる。飛び込むカードに付いて行く（元の枠から引いたままだと、カードの後ろに、
+        // 空の枠から伸びる線が残る）。
         val grow = easeOut(seg(t, 0.05f, 0.55f))
         val fade = 1f - seg(t, 0.6f, 1f)
         if (grow > 0f && fade > 0f) {
-            drawLine(Danger, start, lerp(start, aim, grow), 4.dp.toPx(), StrokeCap.Round, alpha = 0.7f * fade)
-            drawCircle(Color.White, 4.dp.toPx(), lerp(start, aim, grow), alpha = fade)
+            val stance = fx.stance
+            val start = if (stance != null && stance.card === play.signal.card) home + stance.shift() else home
+            val head = lerp(start, aim, grow)
+            drawLine(Danger, start, head, 4.dp.toPx(), StrokeCap.Round, alpha = 0.7f * fade)
+            drawCircle(Color.White, 4.dp.toPx(), head, alpha = fade)
         }
-        // 照準が相手に絞られる。
+        // 照準が相手に絞られる。広がりは短い方の辺から決める（横に長い LP の欄で、かぎが盤面のあちこちに散らない）。
         val close = easeOut(seg(t, 0.1f, 0.62f))
         if (close > 0f && fade > 0f) {
-            val pad = 3.dp.toPx() + mark.width * 0.4f * (1f - close)
+            val short = min(mark.width, mark.height)
+            val pad = 3.dp.toPx() + short * 0.4f * (1f - close)
             corners(
                 mark.left - pad, mark.top - pad, mark.right + pad, mark.bottom + pad,
-                min(mark.width, mark.height) * 0.26f, Danger.lighten(0.25f), 4.dp.toPx(), alpha = fade
+                short * 0.26f, bright, 4.dp.toPx(), alpha = fade * seg(t, 0.1f, 0.22f)
             )
         }
     }
@@ -279,22 +287,47 @@ private fun StrikeFx(play: FxPlay, layerWidth: Float) {
     val guarded = held || battle?.survived?.any { it === play.signal.target } == true
     val fxDensity = LocalDensity.current
     val reach = remember(play) {
-        with(fxDensity) { min(max(mark.width, mark.height), 110.dp.toPx()).coerceAtLeast(45.dp.toPx()) }
+        with(fxDensity) {
+            // 直接攻撃は、横に長い LP の欄に合わせる（カードの大きさのままだと、斬撃が画面の外と字幕まではみ出す）。
+            if (direct) 66.dp.toPx()
+            else min(max(mark.width, mark.height), 110.dp.toPx()).coerceAtLeast(45.dp.toPx())
+        }
     }
+    val spark = remember(direct) { if (direct) Danger.lighten(0.2f) else Gold.lighten(0.2f) }
+    // 当たりの光。芯だけ白く、外は火花と同じ色で消える（白のまま薄めると、暗い盤面では灰色の霧に見える）。
     val glow = remember(play) {
-        Brush.radialGradient(listOf(Color.White, Color.White.copy(alpha = 0f)), contact, reach)
+        Brush.radialGradient(
+            0f to Color.White,
+            0.18f to Color.White.copy(alpha = 0.92f),
+            0.42f to spark.lighten(0.25f).copy(alpha = 0.5f),
+            0.72f to spark.copy(alpha = 0.16f),
+            1f to spark.copy(alpha = 0f),
+            center = contact, radius = reach
+        )
     }
-    val spark = if (direct) Danger.lighten(0.2f) else Gold.lighten(0.2f)
+    val scar = remember { Danger.lighten(0.3f) }
+    // 光の出どころ：構えているカードの、相手側の縁（カードの絵の上には引かない）。当たる瞬間にカードが踏み込み、
+    // 少し大きくなっている分も足す。
+    val muzzle = remember(play) {
+        val spot = play.from
+        if (spot == null || from == null) from
+        else {
+            val edge = reachWithin(spot.bounds(), contact.x - from.x, contact.y - from.y) / dist(from, contact)
+            lerp(from, contact, (edge * 1.12f + 0.1f).coerceIn(0f, 0.9f))
+        }
+    }
 
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
         // 直接攻撃：構えた所から、相手の欄へ光が走る。
-        if (direct && from != null) {
+        if (direct && muzzle != null) {
             val beam = 1f - seg(t, 0.12f, 0.45f)
             if (beam > 0f) {
-                val head = lerp(from, contact, easeOut(seg(t, 0f, 0.14f)))
-                drawLine(Danger, from, head, 10.dp.toPx() * beam + 2f, StrokeCap.Round, alpha = 0.55f * beam)
-                drawLine(Color.White, from, head, 4.dp.toPx() * beam + 1f, StrokeCap.Round, alpha = beam)
+                // 当たったコマには、もう相手の欄に届いている。そのあとは、尾の方から欄へ吸い込まれて消える。
+                val head = contact
+                val tail = lerp(muzzle, contact, easeInOut(seg(t, 0.12f, 0.45f)))
+                drawLine(Danger, tail, head, 10.dp.toPx() * beam + 2f, StrokeCap.Round, alpha = 0.55f * beam)
+                drawLine(Color.White, tail, head, 4.dp.toPx() * beam + 1f, StrokeCap.Round, alpha = beam)
             }
         }
         // 当たった瞬間の光。
@@ -313,19 +346,23 @@ private fun StrikeFx(play: FxPlay, layerWidth: Float) {
                     Color.White, mark.topLeft, mark.size, CornerRadius(6.dp.toPx()), alpha = 0.6f * hit
                 )
             }
-            // 斬撃：2本の線が、順に走って消える。
-            val cut = reach * 0.62f
-            val first = easeOut(seg(t, 0f, 0.14f))
-            val second = easeOut(seg(t, 0.06f, 0.22f))
-            val fade = 1f - seg(t, 0.2f, 0.62f)
+            // 斬撃：両端のとがった刃が2本、順に走り抜ける。当たったコマには、もう半ばまで入っている。
+            // 消えるときは、細くなりながら、尾の方から抜けていく（止まったまま薄れない）。
+            val cut = reach * 0.68f
+            val fade = 1f - seg(t, 0.2f, 0.54f)
             if (fade > 0f) {
                 val a1 = Offset(contact.x - cut, contact.y - cut * 0.8f)
                 val b1 = Offset(contact.x + cut, contact.y + cut * 0.8f)
-                val a2 = Offset(contact.x + cut, contact.y - cut * 0.8f)
-                val b2 = Offset(contact.x - cut, contact.y + cut * 0.8f)
-                drawLine(Color.White, a1, lerp(a1, b1, first), 6.dp.toPx() * fade + 2f, StrokeCap.Round, alpha = fade)
+                val head1 = lerp(a1, b1, 0.45f + 0.55f * easeOut(seg(t, 0f, 0.12f)))
+                val tail1 = lerp(a1, b1, 0.8f * easeInOut(seg(t, 0.14f, 0.6f)))
+                blade(tail1, head1, 22.dp.toPx() * (0.35f + 0.65f * fade), spark, 0.35f * fade)
+                blade(tail1, head1, 11.dp.toPx() * (0.35f + 0.65f * fade), Color.White, min(1f, fade * 1.5f))
+                val second = easeOut(seg(t, 0.05f, 0.2f))
                 if (second > 0f) {
-                    drawLine(Danger.lighten(0.3f), a2, lerp(a2, b2, second), 4.dp.toPx() * fade + 2f, StrokeCap.Round, alpha = fade)
+                    val a2 = Offset(contact.x + cut, contact.y - cut * 0.8f)
+                    val b2 = Offset(contact.x - cut, contact.y + cut * 0.8f)
+                    val tail2 = lerp(a2, b2, 0.8f * easeInOut(seg(t, 0.2f, 0.62f)))
+                    blade(tail2, lerp(a2, b2, second), 9.dp.toPx() * (0.35f + 0.65f * fade), scar, min(1f, fade * 1.5f))
                 }
             }
         }
@@ -1017,12 +1054,56 @@ private fun TargetFx(play: FxPlay) {
 // 破壊：カードが白く光り、砕けて飛び散る。
 // ---------------------------------------------------------------------------
 
-/** カードを割る三角形。中心を頂点に、縁を2つずつ区切る（カードの四角に対する割合）。 */
-private val ShardCenter = Offset(0.5f, 0.48f)
-private val ShardRim = arrayOf(
-    Offset(0f, 0f), Offset(0.5f, 0f), Offset(1f, 0f), Offset(1f, 0.5f),
-    Offset(1f, 1f), Offset(0.5f, 1f), Offset(0f, 1f), Offset(0f, 0.5f)
+/**
+ * 破片の形：カードの四角（幅 1・高さ 1）を、大きさも向きもばらばらの多角形に割ったもの（x, y の順に並べた頂点）。
+ * 当たった所（中央の少し上）に近いほど細かい。同じ大きさの三角形に割ると、飛び散ったときに、そろって輪に並び、
+ * 砕けたのではなく花が開いたように見える。
+ */
+private val ShardCells = arrayOf(
+    floatArrayOf(0.647f, 1f, 0f, 1f, 0f, 0.927f, 0.473f, 0.820f, 0.640f, 0.938f),
+    floatArrayOf(0.516f, 0.723f, 0.317f, 0.583f, 0.490f, 0.475f, 0.878f, 0.659f, 0.808f, 0.696f),
+    floatArrayOf(0.431f, 0.109f, 0.730f, 0.268f, 0.493f, 0.465f, 0.335f, 0.313f),
+    floatArrayOf(0.335f, 0.313f, 0.493f, 0.465f, 0.490f, 0.475f, 0.317f, 0.583f, 0f, 0.629f, 0f, 0.373f),
+    floatArrayOf(0.473f, 0.820f, 0f, 0.927f, 0f, 0.629f, 0.317f, 0.583f, 0.516f, 0.723f),
+    floatArrayOf(0.353f, 0f, 1f, 0f, 1f, 0.168f, 0.746f, 0.268f, 0.730f, 0.268f, 0.431f, 0.109f),
+    floatArrayOf(0.948f, 0.651f, 0.878f, 0.659f, 0.490f, 0.475f, 0.493f, 0.465f, 0.730f, 0.268f, 0.746f, 0.268f),
+    floatArrayOf(1f, 0.658f, 1f, 1f, 0.647f, 1f, 0.640f, 0.938f, 0.808f, 0.696f, 0.878f, 0.659f, 0.948f, 0.651f),
+    floatArrayOf(1f, 0.168f, 1f, 0.658f, 0.948f, 0.651f, 0.746f, 0.268f),
+    floatArrayOf(0.640f, 0.938f, 0.473f, 0.820f, 0.516f, 0.723f, 0.808f, 0.696f),
+    floatArrayOf(0f, 0f, 0.353f, 0f, 0.431f, 0.109f, 0.335f, 0.313f, 0f, 0.373f)
 )
+
+/**
+ * 破片1つ。[cx], [cy] は重心（カードの四角に対する割合）、[vx], [vy] は飛んで行く先までの長さ（同じ割合で。落ちる分は
+ * 別に足す）、[spin] は飛んでいる間に回る角度。演出を始めるときに1度だけ作る。
+ */
+private class Shard(val shape: Path, val cx: Float, val cy: Float, val vx: Float, val vy: Float, val spin: Float)
+
+private fun shardOf(cell: FloatArray, index: Int, seed: Long, left: Float, top: Float, width: Float, height: Float): Shard {
+    var cx = 0f
+    var cy = 0f
+    val path = Path()
+    val corners = cell.size / 2
+    for (i in 0 until corners) {
+        val x = cell[i * 2]
+        val y = cell[i * 2 + 1]
+        cx += x / corners
+        cy += y / corners
+        if (i == 0) path.moveTo(left + x * width, top + y * height) else path.lineTo(left + x * width, top + y * height)
+    }
+    path.close()
+    // 当たった所から外へ。近い破片も、少しは飛ばす。速さと回り方は破片ごとに変える。
+    val dx = cx - 0.48f
+    val dy = cy - 0.44f
+    val away = sqrt(dx * dx + dy * dy).coerceAtLeast(0.05f)
+    val speed = (0.45f + away * 1.1f) * (0.75f + 0.6f * scatter(seed, index, 11))
+    val turn = 60f + 150f * scatter(seed, index, 12)
+    return Shard(
+        path, cx, cy,
+        vx = dx / away * speed, vy = dy / away * speed - 0.12f,
+        spin = if (scatter(seed, index, 13) < 0.5f) -turn else turn
+    )
+}
 
 @Composable
 private fun ShatterFx(play: FxPlay) {
@@ -1038,17 +1119,8 @@ private fun ShatterFx(play: FxPlay) {
     val picture = rememberGraphicsLayer()
     val shards = remember(play) {
         // 破片の形（枠の左上を原点に、カードが実際に占める四角を割る）。
-        val left = bounds.left - rect.left
-        val top = bounds.top - rect.top
-        Array(ShardRim.size) { i ->
-            val a = ShardRim[i]
-            val b = ShardRim[(i + 1) % ShardRim.size]
-            Path().apply {
-                moveTo(left + ShardCenter.x * bounds.width, top + ShardCenter.y * bounds.height)
-                lineTo(left + a.x * bounds.width, top + a.y * bounds.height)
-                lineTo(left + b.x * bounds.width, top + b.y * bounds.height)
-                close()
-            }
+        Array(ShardCells.size) { i ->
+            shardOf(ShardCells[i], i, play.signal.id, bounds.left - rect.left, bounds.top - rect.top, bounds.width, bounds.height)
         }
     }
     val tint = remember { Danger.lighten(0.2f) }
@@ -1070,38 +1142,36 @@ private fun ShatterFx(play: FxPlay) {
     }
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
-        // 先に白く光り、そのあと割れて飛ぶ。
-        val fly = easeOut(seg(t, 0.14f, 1f))
-        picture.alpha = 1f - seg(t, 0.5f, 1f)
+        // 先に白く光り、そのあと割れて飛ぶ。始めは勢いよく離れ、空気に押されて遅くなりながら、下へ落ちていく
+        // （止まったまま宙に浮いて薄れない）。
+        val p = seg(t, 0.12f, 1f)
+        val out = 1f - (1f - p) * (1f - p) * (1f - p)
+        val fall = bounds.height * 0.95f * p * p
+        picture.alpha = 1f - seg(t, 0.42f, 0.96f)
         for (i in shards.indices) {
-            val a = ShardRim[i]
-            val b = ShardRim[(i + 1) % ShardRim.size]
-            // 破片の重心の、カードの中心からの向き。
-            val mx = (ShardCenter.x + a.x + b.x) / 3f - 0.5f
-            val my = (ShardCenter.y + a.y + b.y) / 3f - 0.48f
-            val spin = (if (i % 2 == 0) 1f else -1f) * 110f * fly * (1f + i % 3 * 0.3f)
-            val cx = bounds.left - rect.left + (mx + 0.5f) * bounds.width
-            val cy = bounds.top - rect.top + (my + 0.48f) * bounds.height
+            val shard = shards[i]
+            val cx = bounds.left - rect.left + shard.cx * bounds.width
+            val cy = bounds.top - rect.top + shard.cy * bounds.height
             withTransform({
                 translate(
-                    rect.left + mx * bounds.width * 2.6f * fly,
-                    rect.top + my * bounds.height * 2.2f * fly + bounds.height * 0.5f * fly * fly
+                    rect.left + shard.vx * bounds.width * 1.35f * out,
+                    rect.top + shard.vy * bounds.height * 1.05f * out + fall
                 )
-                rotate(spin, Offset(cx, cy))
-                clipPath(shards[i])
+                rotate(shard.spin * out, Offset(cx, cy))
+                clipPath(shard.shape)
             }) {
                 drawLayer(picture)
             }
         }
-        // 一瞬だけ白く光る。
-        val flash = if (t < 0.06f) t / 0.06f else 1f - seg(t, 0.06f, 0.26f)
+        // 一瞬だけ白く光る。破片が離れきる前に消す（残すと、空いた枠に灰色の四角が浮く）。
+        val flash = if (t < 0.05f) t / 0.05f else 1f - seg(t, 0.05f, 0.18f)
         if (flash > 0f) {
             drawRoundRect(Color.White, bounds.topLeft, bounds.size, CornerRadius(at2x(10f)), alpha = 0.85f * flash)
         }
-        val ring = seg(t, 0.12f, 0.7f)
+        val ring = seg(t, 0.12f, 0.62f)
         if (ring > 0.001f && ring < 0.999f) {
             drawCircle(
-                tint, max(bounds.width, bounds.height) * (0.4f + ring), bounds.center,
+                tint, max(bounds.width, bounds.height) * (0.4f + 0.75f * easeOut(ring)), bounds.center,
                 alpha = 1f - ring, style = strokeOf(at2x(5f * (1f - ring) + 1f))
             )
         }
