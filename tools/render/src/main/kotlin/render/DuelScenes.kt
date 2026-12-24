@@ -160,6 +160,11 @@ object DuelScenes {
         put("duel-result-once") { resultOnce("duel-result-once") }
         // RY-3：見せ終えたお知らせは、端末を渡したあと、次に受け取ったときに蒸し返さない。
         put("duel-handover-notice") { passedNotice("duel-handover-notice") }
+        // 盤面の静かなときの見た目：手札の枚数（0・1・5・8・10・13）、お知らせ、字幕の3つの組み方、5桁と6桁のライフ、
+        // カードと絵はいつも同じなので、直す前と後の絵をそのまま比べられる。4つの大きさ。
+        for (size in lookSizes) {
+            put("duel-rest${size.suffix}") { restingBoard("duel-rest${size.suffix}", size) }
+        }
     }
 
     /**
@@ -1363,7 +1368,14 @@ object DuelScenes {
             tapDesc("デュエルログ")
             advance(600)
             shot("8-log")
-            check(exists("デュエルログ") && exists("攻撃")) { "$name: no log sheet" }
+            check(exists("デュエルログ")) { "$name: no log sheet" }
+            // 開いたときに見えるのは、いちばん新しい数行。攻撃の行は、低い画面では、その上に少し送った所にある。
+            if (!exists("攻撃")) {
+                // ゆっくり短く（勢いよく下へなぞると、シートごと閉じる）。
+                swipe(size.w / 2f, size.h * 0.5f, size.w / 2f, size.h * 0.5f + 120f, ms = 800)
+                advance(600)
+            }
+            check(exists("攻撃")) { "$name: the attack is not in the log" }
             tapNow("閉じる")
             advance(600)
 
@@ -2686,6 +2698,13 @@ object DuelScenes {
                 var backAt = -1L
                 var lastEnd = 0L
                 val busyFrames = ArrayList<Long>()
+                // 帯に出ているフェイズの名前が、演出を追い越さないこと。エンジンが CPU のフェイズを進めた時刻と、
+                // 帯の名前が変わった時刻を比べる。
+                val phaseNames = mapOf(Phase.DRAW to "ドロー", Phase.MAIN1 to "メイン1", Phase.BATTLE to "バトル", Phase.MAIN2 to "メイン2", Phase.END to "エンド")
+                var enginePhase = s.phase to s.turn
+                var enginePhaseAt = 0L
+                var stripPhase = s.phase
+                val stripNotes = ArrayList<String>()
                 var guard = 0
                 fun pace() = speed.factor
                 fun lengthOf(kind: com.cardforge.game.BoardSignalKind) =
@@ -2698,6 +2717,23 @@ object DuelScenes {
                         if (id !in started && id !in inQueue) {
                             started[id] = now
                             lastEnd = maxOf(lastEnd, now + lengthOf(signal.kind))
+                        }
+                    }
+                    if (s.phase to s.turn != enginePhase) {
+                        enginePhase = s.phase to s.turn
+                        enginePhaseAt = now
+                    }
+                    if (s.turnPlayerIndex == 1 && !exists(phaseNames.getValue(stripPhase))) {
+                        val shown = phaseNames.entries.firstOrNull { exists(it.value) }?.key
+                        if (shown != null) {
+                            stripPhase = shown
+                            // 前のフェイズの演出（変わる前に始まったもの）が、まだ出ているか。新しい演出が始まっていれば、もうよい。
+                            val left = started.filter { (id, at) -> at <= enginePhaseAt && now < at + lengthOf(queued.getValue(id).kind) - 48 }
+                            val newer = started.any { it.value > enginePhaseAt }
+                            stripNotes += "  %5d  帯が「%s」に（エンジンは %d、前の演出の残り %d）".format(now, phaseNames[shown], enginePhaseAt, left.size)
+                            check(s.phase != shown || left.isEmpty() || newer || shown == Phase.MAIN1 || shown == Phase.DRAW) {
+                                "$scene: the strip says ${phaseNames[shown]} while ${left.keys.map { queued.getValue(it).kind }} still plays"
+                            }
                         }
                     }
                     if (c.pendingPrompt != null) {
@@ -2729,6 +2765,8 @@ object DuelScenes {
                     val signal = queued.getValue(id)
                     notes += "  %5d - %5d  %-18s %s".format(at, at + lengthOf(signal.kind), signal.kind, signal.text)
                 }
+                notes += "-- 帯のフェイズ"
+                notes += stripNotes
                 if (speed == com.cardforge.data.FxSpeed.NORMAL) {
                     notes += "-- ログ"
                     notes += lines.map { "  $it" }
@@ -3618,6 +3656,96 @@ object DuelScenes {
             it.ownerIndex = owner
             it.summonedOnTurn = 1
         }
+
+    /** 盤面の静かなときの見た目。[fixedTable] の盤面で、手札の枚数・お知らせ・字幕・ライフの桁だけを変えて撮る。 */
+    private fun restingBoard(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val names = listOf(
+            "残響の巨神", "先読みの書", "宵の帰還", "アララギの巫女", "警告の妖精", "アララギの号令", "嘆きの巫子",
+            "知識の巻物", "巡りの祈り", "累なる怨嗟", "終わらない祝祭", "アララギの儀式", "静寂の結界"
+        )
+        fun deal(player: com.cardforge.game.PlayerState, count: Int) {
+            player.hand.clear()
+            names.take(count).forEach { player.hand.add(fixedCard(repo, it, owner = player.index)) }
+        }
+        fun caption(kind: com.cardforge.game.BoardSignalKind, text: String) = s.signal(kind, text, playerIndex = 1)
+        deal(me, 5)
+        deal(cpu, 5)
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            fun hands(mine: Int, theirs: Int) {
+                ui {
+                    deal(me, mine)
+                    deal(cpu, theirs)
+                }
+                advance(500)
+            }
+            advance(1800)
+            shot("0-five")
+            hands(1, 0)
+            shot("1-one-none")
+            hands(8, 8)
+            shot("2-eight")
+            hands(10, 10)
+            shot("3-ten")
+            hands(13, 13)
+            shot("4-thirteen")
+            // お知らせ：短いもの、エンジンのいちばん長い決まり文句。
+            hands(5, 10)
+            ui { c.toast("発動をやめた。") }
+            advance(400)
+            shot("5-toast-short")
+            advance(3200)
+            ui { c.toast("その組み合わせでは、残りのコストを払えない。選び直してください。") }
+            advance(400)
+            shot("6-toast-long")
+            advance(3200)
+            ui {
+                c.toast(
+                    "CPUが公開：「アララギの守護竜」、「残響の巨神」、「機械騎士アルマ」、「アララギの旗印」、「アララギの儀式」"
+                )
+            }
+            advance(400)
+            shot("6b-toast-longest")
+            advance(3200)
+            // 字幕：1行、2行（何が・どこから）、長い名前。場に無いカードの出来事として出す（演出は字幕だけになる）。
+            val kinds = com.cardforge.game.BoardSignalKind.entries.associateBy { it.name }
+            ui { caption(kinds.getValue("SET"), "CPU") }
+            advance(400)
+            shot("7-caption-short")
+            advance(2000)
+            ui { caption(kinds.getValue("ADDED_TO_HAND"), "カード（墓地から）") }
+            advance(400)
+            shot("8-caption-from")
+            check(exists("手札に加える") && exists("カード（墓地から）")) { "$name: the caption lost a part" }
+            advance(2000)
+            ui { caption(kinds.getValue("DESTROYED"), "「とても長い名前の決戦兵器ギガント」") }
+            advance(400)
+            shot("9-caption-long")
+            advance(2000)
+            // ライフの桁：盤面は動かない（自分の欄の上の端が同じ所にある）。
+            ui {
+                me.life = 12000
+                cpu.life = 3200
+            }
+            advance(1200)
+            shot("10-five-digits")
+            ui {
+                me.life = 123456
+                cpu.life = 900
+            }
+            advance(1200)
+            shot("11-six-digits")
+            // 何も無い除外ゾーン。
+            tapDesc("${me.name}の除外ゾーン")
+            advance(700)
+            shot("12-empty-zone")
+            println("$name ok")
+        }
+    }
 
     /** 寄りのコマ送りで撮る場所（400×860dp の画面で）。 */
     private val closeOwn = Crop(0, 230, 240, 580)
