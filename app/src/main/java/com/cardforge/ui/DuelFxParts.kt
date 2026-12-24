@@ -18,17 +18,24 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cardforge.game.CardInstance
@@ -37,6 +44,7 @@ import com.cardforge.ui.theme.Ink0
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -92,6 +100,14 @@ internal fun strokeOf(widthPx: Float): Stroke {
     return strokeCache[i] ?: Stroke(width = i.toFloat()).also { strokeCache[i] = it }
 }
 
+/** [strokeOf] の、端を丸めたもの（弧の切れ端に使う）。 */
+private val roundStrokeCache = arrayOfNulls<Stroke>(49)
+
+internal fun roundStrokeOf(widthPx: Float): Stroke {
+    val i = widthPx.roundToInt().coerceIn(1, 48)
+    return roundStrokeCache[i] ?: Stroke(width = i.toFloat(), cap = StrokeCap.Round).also { roundStrokeCache[i] = it }
+}
+
 /**
  * 種 [seed] と番号から決まる 0〜1 の値。同じ出来事はいつも同じ散り方になる。
  * 乱数の道具を作らずに、数を混ぜるだけで出す（描画のたびに物を作らないため）。
@@ -106,20 +122,28 @@ internal fun scatter(seed: Long, index: Int, salt: Int): Float {
     return ((x ushr 40) and 0xFFFFFF).toFloat() / 16777216f
 }
 
-/** 中心から放射状に飛ぶ火花。[seed] で毎回同じ散り方にする。 */
+/**
+ * 中心から放射状に飛ぶ火花。[seed] で毎回同じ散り方にする。
+ *
+ * 飛んでいる向きに尾を引く。速い出始めは長く、勢いが落ちると短くなって、最後は点になる。始めは中心から少し離れた
+ * 所に出す（全部を中心の1点から出すと、最初のコマが、くっついた点のかたまりに見える）。
+ */
 internal fun DrawScope.sparks(center: Offset, reach: Float, t: Float, color: Color, count: Int, seed: Long) {
     if (t <= 0f || t >= 1f) return
-    val out = easeOut(t)
+    val out = 0.2f + 0.8f * easeOut(t)
+    val tail = 0.2f + 0.8f * easeOut(max(0f, t - 0.07f))
+    val drop = reach * 0.25f * t * t
     for (i in 0 until count) {
         val angle = scatter(seed, i, 1) * 2f * PI.toFloat()
-        val speed = 0.55f + scatter(seed, i, 2) * 0.6f
-        val d = reach * speed * out
-        val r = at2x(2.5f + scatter(seed, i, 3) * 3.5f) * (1f - t)
-        drawCircle(
+        val far = reach * (0.55f + scatter(seed, i, 2) * 0.6f)
+        val width = at2x(3f + scatter(seed, i, 3) * 4f) * (1f - t)
+        val dx = cos(angle) * far
+        val dy = sin(angle) * far
+        drawLine(
             color,
-            r,
-            Offset(center.x + cos(angle) * d, center.y + sin(angle) * d + reach * 0.25f * t * t),
-            alpha = 1f - t
+            Offset(center.x + dx * tail, center.y + dy * tail + drop),
+            Offset(center.x + dx * out, center.y + dy * out + drop),
+            width, StrokeCap.Round, alpha = 1f - t
         )
     }
 }
@@ -137,19 +161,90 @@ internal fun DrawScope.rising(center: Offset, spread: Float, t: Float, color: Co
     }
 }
 
-/** 四隅のかぎ（照準）。 */
+/** まわりから中心へ集まる光の粒（[sparks] の逆）。近付くほど速く、明るくなり、着いたら消える。 */
+internal fun DrawScope.gathering(center: Offset, reach: Float, t: Float, color: Color, count: Int, seed: Long) {
+    if (t <= 0f || t >= 1f) return
+    for (i in 0 until count) {
+        // 粒ごとに少しずつ遅れて出て、そろって着く。
+        val local = seg(t, scatter(seed, i, 21) * 0.45f, 1f)
+        if (local <= 0f || local >= 1f) continue
+        val angle = scatter(seed, i, 22) * 2f * PI.toFloat()
+        val far = reach * (0.6f + scatter(seed, i, 23) * 0.55f)
+        val d = far * (1f - local * local)
+        val tail = far * (1f - max(0f, local - 0.12f).let { it * it })
+        val x = cos(angle)
+        val y = sin(angle)
+        drawLine(
+            color, Offset(center.x + x * tail, center.y + y * tail), Offset(center.x + x * d, center.y + y * d),
+            at2x(2f + scatter(seed, i, 24) * 3f), StrokeCap.Round, alpha = min(1f, local * 2f)
+        )
+    }
+}
+
+/**
+ * 立ちのぼる光。[brush] は原点を中心に半径 1 の円に塗った筆で、それを足もと [feet] から、幅の半分 [half]・高さ [height] に
+ * 伸ばして描く。筆が円の縁で透明になっているので、上も横も、どこにも切れ目が出ない。足もとから下へは、短く丸く収める
+ * （[below] は、下への長さの、幅の半分に対する割合。1 なら、上に伸びる前は丸い光になる）。
+ */
+internal fun DrawScope.lightPillar(
+    brush: Brush, feet: Offset, half: Float, height: Float, alpha: Float, below: Float = 0.45f
+) {
+    if (half < 1f || height < 1f || alpha <= 0f) return
+    withTransform({
+        translate(feet.x, feet.y)
+        scale(half, height, Offset.Zero)
+    }) {
+        drawRect(brush, Offset(-1f, -1f), Size(2f, 1f), alpha = min(1f, alpha))
+    }
+    withTransform({
+        translate(feet.x, feet.y)
+        scale(half, min(height, half) * below, Offset.Zero)
+    }) {
+        drawRect(brush, Offset(-1f, 0f), Size(2f, 1f), alpha = min(1f, alpha))
+    }
+}
+
+/** 四隅のかぎ（照準）。端を丸めて、2本の線が合わさる角が欠けて見えないようにする。 */
 internal fun DrawScope.corners(
     left: Float, top: Float, right: Float, bottom: Float,
     arm: Float, color: Color, width: Float, alpha: Float = 1f
 ) {
-    drawLine(color, Offset(left, top), Offset(left + arm, top), width, alpha = alpha)
-    drawLine(color, Offset(left, top), Offset(left, top + arm), width, alpha = alpha)
-    drawLine(color, Offset(right, top), Offset(right - arm, top), width, alpha = alpha)
-    drawLine(color, Offset(right, top), Offset(right, top + arm), width, alpha = alpha)
-    drawLine(color, Offset(left, bottom), Offset(left + arm, bottom), width, alpha = alpha)
-    drawLine(color, Offset(left, bottom), Offset(left, bottom - arm), width, alpha = alpha)
-    drawLine(color, Offset(right, bottom), Offset(right - arm, bottom), width, alpha = alpha)
-    drawLine(color, Offset(right, bottom), Offset(right, bottom - arm), width, alpha = alpha)
+    drawLine(color, Offset(left, top), Offset(left + arm, top), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(left, top), Offset(left, top + arm), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, top), Offset(right - arm, top), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, top), Offset(right, top + arm), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(left, bottom), Offset(left + arm, bottom), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(left, bottom), Offset(left, bottom - arm), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, bottom), Offset(right - arm, bottom), width, StrokeCap.Round, alpha = alpha)
+    drawLine(color, Offset(right, bottom), Offset(right, bottom - arm), width, StrokeCap.Round, alpha = alpha)
+}
+
+/**
+ * [blade] の形を組み立てる場所。描くたびに空にして使い回す（描画は1つのスレッドからしか呼ばれず、描く命令は、
+ * そのときの形を写して持って行く）。
+ *
+ * 大きさ 1 の形を1度だけ作って伸ばす方が簡単だが、Android 8 の描画は、形を伸ばす前の大きさ（1px）で絵にしてから
+ * 引き伸ばすので、刃がぼやけた四角になる。いつも画面の px で組み立てる。
+ */
+private val bladePath = Path()
+
+/** 点 [a] から [b] へ走る、両端がとがった斬撃。いちばん太い所の幅が [width]。短すぎるときは描かない。 */
+internal fun DrawScope.blade(a: Offset, b: Offset, width: Float, color: Color, alpha: Float) {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val length = sqrt(dx * dx + dy * dy)
+    if (length < 1f || width <= 0f || alpha <= 0f) return
+    // いちばん太い所（半ばを少し過ぎたあたり）の、線から外へ張り出す点。曲線は、この点までの半分だけ膨らむ。
+    val mx = a.x + dx * 0.55f
+    val my = a.y + dy * 0.55f
+    val nx = -dy / length * width
+    val ny = dx / length * width
+    bladePath.rewind()
+    bladePath.moveTo(a.x, a.y)
+    bladePath.quadraticTo(mx - nx, my - ny, b.x, b.y)
+    bladePath.quadraticTo(mx + nx, my + ny, a.x, a.y)
+    bladePath.close()
+    drawPath(bladePath, color, alpha = min(1f, alpha))
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +285,7 @@ internal fun reachWithin(rect: Rect, dx: Float, dy: Float): Float {
 
 /**
  * ひびの線（カードの四角に対する割合で、始点 x, y・終点 x, y の順）。当たった所（中央の少し上）から縁へ走り、
- * 途中で枝分かれする。並びは、中央に近い線から。
+ * 途中で枝分かれする。並びは、中央に近い線から（中央の3本、その先の5本、縁までの3本）。
  */
 private val CrackLines = floatArrayOf(
     0.50f, 0.45f, 0.33f, 0.30f,
@@ -215,12 +310,18 @@ internal fun DrawScope.drawWound(left: Float, top: Float, width: Float, height: 
     val corner = CornerRadius(5.dp.toPx())
     drawRoundRect(Ink0, Offset(left, top), Size(width, height), corner, alpha = 0.4f * amount)
     drawRoundRect(Danger, Offset(left, top), Size(width, height), corner, alpha = 0.2f * amount)
-    val glow = 3.5.dp.toPx()
-    val core = 1.4.dp.toPx()
+    // 出始め（ひびが閉じるときは終わり）は細く。短い線の端の丸だけが、点になって残らないように。
+    val thin = min(1f, amount * 3f)
+    val glow = 3.5.dp.toPx() * thin
+    val core = 1.4.dp.toPx() * thin
     val count = CrackLines.size / 4
     for (i in 0 until count) {
-        // 線は1本ずつ、少しずつ遅れて伸びる。
-        val grow = seg(amount, i * 0.06f, i * 0.06f + 0.4f)
+        // 中央の線が伸びきってから、その先の枝が伸びる（枝だけが、離れた所に浮いて見えないように）。
+        val grow = when {
+            i < 3 -> seg(amount, 0f, 0.36f)
+            i < 8 -> seg(amount, 0.36f, 0.7f)
+            else -> seg(amount, 0.7f, 1f)
+        }
         if (grow <= 0f) continue
         val ax = left + CrackLines[i * 4] * width
         val ay = top + CrackLines[i * 4 + 1] * height
@@ -301,6 +402,38 @@ internal fun AtPoint(
             .width(width)
             .then(modifier),
         contentAlignment = Alignment.TopCenter,
+        content = content
+    )
+}
+
+/**
+ * 数字の札を、点 [at] を横の中央・上端にして置く。札は、中身の幅いっぱいに取り（幅の決まった置き場に入れると、
+ * 5桁の数字の終わりが切れて、違う数に読める）、幅 [layerWidth] の画面からはみ出す分だけ内側へ寄せる。
+ * [grow] は、出てくるときにいちばん大きくなる倍率。大きくなっている間も、画面に収まるようにする。
+ */
+@Composable
+internal fun AtPointWithin(
+    at: Offset,
+    layerWidth: Float,
+    grow: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        Modifier
+            .layout { measurable, constraints ->
+                val plate = measurable.measure(Constraints())
+                val half = plate.width * grow / 2f + 4.dp.toPx()
+                val x = when {
+                    layerWidth <= 0f -> at.x
+                    layerWidth <= half * 2f -> layerWidth / 2f
+                    else -> at.x.coerceIn(half, layerWidth - half)
+                }
+                layout(constraints.constrainWidth(plate.width), constraints.constrainHeight(plate.height)) {
+                    plate.place((x - plate.width / 2f).roundToInt(), at.y.roundToInt())
+                }
+            }
+            .then(modifier),
         content = content
     )
 }

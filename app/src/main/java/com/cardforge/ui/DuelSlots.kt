@@ -8,8 +8,14 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -186,6 +193,8 @@ internal fun BoardCard(
     /** 枠の強調（使える・選んだ・攻撃の相手）の縁取りと、その濃さ（脈打つときに、描画の段階で読む）。 */
     ring: SlotMark? = null,
     ringAlpha: (() -> Float)? = null,
+    /** 押された知らせ。渡すと、押した跡をカードの形で描く。 */
+    press: InteractionSource? = null,
     decorate: (DrawScope.() -> Unit)? = null
 ) {
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -221,6 +230,7 @@ internal fun BoardCard(
             } else {
                 CardBack(Modifier.fillMaxSize())
             }
+            if (press != null) PressedCard(press)
         }
 
         // 枠の強調の縁取り。カードとは別の層に描いて、脈打つときは濃さだけを変える
@@ -631,6 +641,7 @@ fun FieldSlot(
             )
         } else null
 
+        val press = remember { MutableInteractionSource() }
         Box(
             Modifier
                 .fillMaxSize()
@@ -654,7 +665,8 @@ fun FieldSlot(
                     if (!shownFaceUp && hiddenName != null) Modifier.semantics { contentDescription = hiddenName(inst) }
                     else Modifier
                 )
-                .tapOrHold(
+                .cardTap(
+                    press,
                     onClick = { onClick(inst) },
                     onLongClick = { onLongClick(inst) },
                     // 裏面のカードは、長押ししても中身は開かない（「詳細を表示」とは読み上げない）。
@@ -677,10 +689,48 @@ fun FieldSlot(
                 defDelta = if (shownFaceUp) defDelta else 0,
                 deltaProgress = { float.value },
                 ring = mark,
-                ringAlpha = if (pulse != null) ({ pulse.value }) else null
+                ringAlpha = if (pulse != null) ({ pulse.value }) else null,
+                press = press
             )
         }
     }
+}
+
+/**
+ * カードを押す・長押しする。共通の [tapOrHold] と同じだが、押した跡は描かない（[PressedCard] がカードの形で描く）。
+ * 押せる範囲は置き場いっぱいで、カードより広い。そのまま波紋を出すと、カードのまわりに灰色の四角が出た。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun Modifier.cardTap(
+    source: MutableInteractionSource,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onLongClickLabel: String? = "詳細を表示"
+): Modifier {
+    val feedback = LocalFeedback.current
+    return combinedClickable(
+        interactionSource = source,
+        indication = null,
+        onClickLabel = "選択",
+        onLongClickLabel = onLongClickLabel,
+        onLongClick = {
+            feedback.haptic(Haptic.HEAVY)
+            onLongClick()
+        },
+        onClick = onClick
+    )
+}
+
+/** 押した跡を、カードの形に切って描く層。カードの絵の上に重ねる。 */
+@Composable
+internal fun BoxScope.PressedCard(source: InteractionSource) {
+    Box(
+        Modifier
+            .matchParentSize()
+            .clip(FaceShape)
+            .indication(source, LocalIndication.current)
+    )
 }
 
 /** 攻守の動いた量を浮かせる長さ（標準の速さ）。 */

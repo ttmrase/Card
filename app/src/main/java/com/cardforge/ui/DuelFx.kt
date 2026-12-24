@@ -293,11 +293,20 @@ class DuelFx(private val state: GameState) {
     private var stanceJob: Job? = null
 
     /**
+     * 始めた演出の、次を始めるまでの間を待っているか。真なら、待ち行列の先頭は、前の演出が済むのを待っている。
+     * 偽なら、すぐ始まる（盤面の並べ直しを待つ2コマのあと）。
+     */
+    private var spacing: Boolean by mutableStateOf(false)
+
+    /**
      * 戦闘で破壊されると決まったカード。攻撃が当たった瞬間（STRIKE）から、そのカードが場を離れる演出が始まるまで。
      * 盤面の枠・残像・構えが、ひびの入った見た目で描く（[woundOf]）。
      */
     private val doomed = mutableStateListOf<CardInstance>()
     private var doomJob: Job? = null
+
+    /** ひびが閉じていく進み（0〜1）。破壊が来ないと分かって、傷を消している間だけある。 */
+    private var mending: Animatable<Float, AnimationVector1D>? by mutableStateOf(null)
 
     /**
      * 画面を見ている人（決定14）。この人が知ってはいけないカードは、演出でも裏だけを描く。
@@ -544,12 +553,17 @@ class DuelFx(private val state: GameState) {
     /**
      * 盤面の枠が、まだ見せておく前の見た目。表になった（または、その場で裏になった）カードは、
      * その演出の番が来るまで、前の見た目のまま描く。変わるのを待っていなければ null。
+     *
+     * 伏せてあったカードの発動も同じ。エンジンは発動と同時に表にするので、そのまま描くと、攻撃に罠で応答したときに、
+     * 攻撃が飛び込む前に罠だけが先に開き、何に応じたのかが逆に見える。
      */
     fun heldLook(card: CardInstance): Spot? {
         val queue = state.signals
         for (i in queue.indices) {
             val s = queue[i]
-            if (s.card === card && changesLook(s)) return held[card.uid] ?: spots[card.uid]
+            if (s.card !== card) continue
+            if (changesLook(s)) return held[card.uid] ?: spots[card.uid]
+            if (s.kind == BoardSignalKind.ACTIVATED) (held[card.uid] ?: spots[card.uid])?.let { if (it.set) return it }
         }
         return null
     }
@@ -565,6 +579,9 @@ class DuelFx(private val state: GameState) {
      * - 場を離れたカード：離れる演出の番が来るまで。
      * - 発動したカード・無効にしたカード：発動を終えた魔法・罠は、合図を出さずに墓地へ行く。発動の帯や、
      *   無効にする光が出ている間に枠が空になっていると、どのカードの発動か分からないので、その演出が済むまで表で残す。
+     * - 手札から出るカード（召喚・セット）：すぐ飛び始めるなら、それまで手札のあった所に。盤面の並べ直しを待つ2コマの間、
+     *   手札からも盤面からも消えて、ちらつくのを防ぐ。前の演出（リリース、発動の帯）が済むのを待つときは出さない。
+     *   手札はもう詰めて並べ直しているので、隣の2枚の上に1枚だけ重なって居座って見える。
      */
     fun ghosts(): List<Pair<CardInstance, Spot>> {
         val out = ArrayList<Pair<CardInstance, Spot>>()
@@ -577,13 +594,27 @@ class DuelFx(private val state: GameState) {
             val card = signal.card
             // 構えている攻撃モンスターは、構えの位置に描いている。
             if (signal.kind.isLeaving && card != null && stance?.card !== card) add(card, faceUp = false)
-            actingCard(signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
+            // 伏せてあったカードは、発動の番が来るまで伏せたまま（[heldLook] と同じ決まり）。
+            actingCard(signal)?.let { if (!isPlaced(it)) add(it, faceUp = signal === state.signals.first() || !isStillSet(it)) }
         }
         for (i in playing.indices) {
             actingCard(playing[i].signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
         }
+        val next = if (spacing) null else state.signals.firstOrNull()
+        if (next != null && isLeavingHand(next)) {
+            val card = next.card
+            val spot = card?.let { held[it.uid] ?: spots[it.uid] }?.let(::localSpot)
+            if (card != null && spot != null && isInHand(spot.rect)) out += card to spot
+        }
         return out
     }
+
+    /** 手札から場に出る合図か（召喚・セット。その場で裏にするセットは除く）。 */
+    private fun isLeavingHand(signal: BoardSignal): Boolean =
+        signal.kind == BoardSignalKind.SUMMONED || (signal.kind == BoardSignalKind.SET && signal.from != signal.to)
+
+    /** 伏せたまま、発動の番を待っているカードか。 */
+    private fun isStillSet(card: CardInstance): Boolean = heldLook(card)?.set == true
 
     /** その合図で「働いている」カード：発動したカード、無効にしたカード。どちらも、その間は誰が見てもよい。 */
     private fun actingCard(signal: BoardSignal): CardInstance? = when (signal.kind) {
@@ -597,8 +628,10 @@ class DuelFx(private val state: GameState) {
      * 描画の段階で読む。
      */
     fun ghostAlpha(card: CardInstance): Float {
-        if (isHidden(card)) return 0f
         val queue = state.signals
+        // 手札のあった所で、飛び始めるのを待っているカード（枠の方は、着くまで隠れている）。
+        if (queue.isNotEmpty() && queue[0].card === card && isLeavingHand(queue[0])) return 1f
+        if (isHidden(card)) return 0f
         for (i in queue.indices) {
             val s = queue[i]
             if (s.card === card || s.by === card) return 1f
@@ -609,6 +642,25 @@ class DuelFx(private val state: GameState) {
             if (actingCard(p.signal) === card) alpha = max(alpha, 1f - seg(p.progress.value, 0.8f, 1f))
         }
         return alpha
+    }
+
+    /**
+     * 手札から発動したカードの残像が、発動の帯に場所を譲って手札を離れる進み（0〜1）。描画の段階で読む。
+     *
+     * 問い合わせの無い魔法は、場の枠に並ぶ間もなく墓地へ行くので、残像の場所は手札のまま。手札はすぐに詰めて並べ直すので、
+     * 帯が出ている間じゅう残しておくと、隣の手札の上に1枚だけ重なって居座って見える。カードの絵は帯の中にもあるので、
+     * 帯が入ってくるのに合わせて送り出す。このあとまだ出番がある（無効にする・破壊される）カードは残す。
+     */
+    fun handGhostLeave(card: CardInstance): Float {
+        val queue = state.signals
+        for (i in queue.indices) if (queue[i].card === card || queue[i].by === card) return 0f
+        var leave = 0f
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (p.signal.by === card) return 0f
+            if (p.signal.kind == BoardSignalKind.ACTIVATED && p.signal.card === card) leave = seg(p.progress.value, 0.03f, 0.26f)
+        }
+        return leave
     }
 
     /** 画面に出している LP。ダメージの演出が始まるまでは、前の値のまま見せる。 */
@@ -632,12 +684,12 @@ class DuelFx(private val state: GameState) {
         return 0f
     }
 
-    /** 大きなダメージのときに盤面ごと揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。 */
+    /** 大きなダメージ（[isBigHit]）のときに盤面ごと揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。 */
     fun boardShake(): Float {
         if (reducedMotion) return 0f
         for (i in playing.indices) {
             val signal = playing[i].signal
-            if (signal.kind == BoardSignalKind.DAMAGE && signal.amount >= BIG_HIT) {
+            if (signal.kind == BoardSignalKind.DAMAGE && isBigHit(signal)) {
                 val t = playing[i].progress.value
                 if (t > 0.4f) return 0f
                 return (sin(t * PI * 20).toFloat() * (1f - t / 0.4f)) * 10f
@@ -683,6 +735,19 @@ class DuelFx(private val state: GameState) {
     }
 
     /**
+     * 対象の照準 [play] を、そのカードが場を離れ始めたので引っ込める割合（0〜1）。描画の段階で読む。
+     */
+    fun departFold(play: FxPlay): Float {
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (p.signal.kind.isLeaving && p.signal.card === play.signal.card && p.signal.id > play.signal.id) {
+                return (p.progress.value * p.durationMs / BAND_FOLD_MS).coerceIn(0f, 1f)
+            }
+        }
+        return 0f
+    }
+
+    /**
      * 攻撃が当たった瞬間に、当てられたカードを押し戻す量（px）。描画の段階で読む。
      * 盤面の枠も、演出の残像も、これで同じように押される。
      */
@@ -719,7 +784,8 @@ class DuelFx(private val state: GameState) {
                 return seg(p.progress.value, 0.02f, 0.24f)
             }
         }
-        return 1f
+        val closing = mending ?: return 1f
+        return 1f - closing.value
     }
 
     private fun isDoomed(card: CardInstance): Boolean {
@@ -728,11 +794,15 @@ class DuelFx(private val state: GameState) {
     }
 
     /**
-     * 当たったカードに傷を付け、破壊の演出が来ないまま処理が終わったら（ダメージで決着した、割り込んだ効果で
-     * 破壊されなくなった）、傷を消す。
+     * 当たったカードに傷を付け、破壊の演出が来ないまま処理が終わったら（割り込んだ効果で破壊されなくなった、など）、
+     * ひびを、伸びたときの逆に縁から中央へ閉じて、元の見た目に戻す（1コマで消すと、何が起きたのか分からない）。
+     *
+     * その戦闘のダメージで決着したときは、閉じない。盤面はそこで止まり、倒されかけた姿のまま結果の画面の後ろに残る。
      */
     private fun CoroutineScope.doom(cards: List<CardInstance>) {
         if (cards.isEmpty()) return
+        // 前の戦闘のひびが閉じている途中なら、そちらはここで消す。
+        if (mending != null) clearWounds()
         for (card in cards) if (!isDoomed(card)) doomed.add(card)
         doomJob?.cancel()
         doomJob = launch {
@@ -740,9 +810,20 @@ class DuelFx(private val state: GameState) {
                 snapshotFlow { doomed.isEmpty() || (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) }
                     .first { it }
                 awaitGap(STANCE_GRACE_MS)
-                if (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) doomed.clear()
+                if (state.finished) return@launch
+                if (doomed.isNotEmpty() && state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) {
+                    val closing = Animatable(0f)
+                    mending = closing
+                    closing.animateTo(1f, tween((MEND_MS / pace).roundToInt().coerceAtLeast(MIN_DURATION_MS)))
+                    clearWounds()
+                }
             }
         }
+    }
+
+    private fun clearWounds() {
+        doomed.clear()
+        mending = null
     }
 
     /**
@@ -837,6 +918,7 @@ class DuelFx(private val state: GameState) {
         // ここまでの合図は、盤面がその状態で並べ直されたあと、と分かっている番号。
         var laidOutUpTo = Long.MIN_VALUE
         var previous: BoardSignalKind? = null
+        spacing = false
         while (isActive) {
             val next = snapshotFlow { state.signals.firstOrNull() }.filterNotNull().first()
             if (next.id > laidOutUpTo) {
@@ -855,6 +937,7 @@ class DuelFx(private val state: GameState) {
             Snapshot.withMutableSnapshot {
                 state.signals.remove(next)
                 playing.add(play)
+                spacing = true
                 when (next.kind) {
                     BoardSignalKind.ATTACK -> beginStance(play)
                     BoardSignalKind.STRIKE -> {
@@ -870,7 +953,7 @@ class DuelFx(private val state: GameState) {
                     // 次のターンまで構えが残ることは無い。傷も残さない。
                     BoardSignalKind.TURN_START -> {
                         dropStance()
-                        doomed.clear()
+                        clearWounds()
                     }
 
                     else -> Unit
@@ -912,6 +995,8 @@ class DuelFx(private val state: GameState) {
                 cueJob.join()
                 withFrameMillis { }
             }
+            // もう積まれている合図は、このまま続けて始まる。次に積まれるものから、すぐ始まる。
+            if (state.signals.isEmpty()) spacing = false
         }
     }
 
@@ -1067,6 +1152,10 @@ class DuelFx(private val state: GameState) {
                 }
                 // このカードを待っている演出がほかに無ければ、取っておいた前の見た目はもう要らない。
                 if (pendingCount(card) <= 1) held.remove(card.uid)
+                // まだあるなら、伏せてあったカードは、発動したところで表になったものとして覚え直す（このあと墓地へ行くときも表で）。
+                else if (kind == BoardSignalKind.ACTIVATED) {
+                    held[card.uid]?.let { if (it.set) held[card.uid] = it.copy(faceUp = true, set = false) }
+                }
                 at
             }
         }
@@ -1160,8 +1249,8 @@ class DuelFx(private val state: GameState) {
         )
     }
 
-    /** その場所が、どちらかの手札の置き場の中か。 */
-    private fun isInHand(rect: Rect): Boolean {
+    /** その場所（演出の座標系）が、どちらかの手札の置き場の中か。 */
+    internal fun isInHand(rect: Rect): Boolean {
         for (player in 0..1) {
             val hand = anchorOf(Anchor.hand(player)) ?: continue
             if (hand.inflate(4f).contains(rect.center)) return true
@@ -1243,6 +1332,9 @@ class DuelFx(private val state: GameState) {
 
         /** 構えたまま、決着の合図も問い合わせも無いときに、構えを解くまで待つ長さ。 */
         private const val STANCE_GRACE_MS = 160f
+
+        /** 破壊されなかったカードの、ひびが閉じる長さ。 */
+        private const val MEND_MS = 320f
 
         /** 構えを解いて戻る長さ。 */
         private const val RELEASE_MS = 260f

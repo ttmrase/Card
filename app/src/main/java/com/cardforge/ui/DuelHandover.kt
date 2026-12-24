@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -66,6 +68,7 @@ private const val RECAP_LINES = 6
  * 画面のどこを触っても進まない。進むのは「受け取りました」のボタンだけ（渡している途中の手が当たっても進まないように）。
  * [onMenu] は左上の「メニュー」（デュエルをやめる入口）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HandoverCover(
     to: PlayerState,
@@ -99,30 +102,32 @@ internal fun HandoverCover(
             verticalArrangement = Arrangement.spacedBy(Space.md)
         ) {
             // デュエルをやめる入口（端末の「戻る」と同じ）。渡している途中でも、やめることはできる。
-            TextAction("メニュー", Modifier.align(Alignment.Start), onClick = onMenu)
+            TextAction("メニュー", Modifier.align(Alignment.Start).flushStart(), onClick = onMenu)
             // 上の、送れる部分。文字が大きい端末や低い画面でも、下のボタンが押し出されないようにする。
+            val scroll = rememberScrollState()
             Column(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFade(scroll, Ink)
+                    .verticalScroll(scroll),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Space.md, Alignment.CenterVertically)
             ) {
                 PassMark(state.players[1 - to.index], to)
-                Text(
+                EvenText(
                     "${to.name} に端末を渡してください",
                     style = MaterialTheme.typography.headlineSmall,
                     color = OnSurface,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { heading() }
                 )
-                Text(
-                    "ターン${state.turn}　${state.turnPlayer.name}のターン（${state.phase.label}）",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OnSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
+                // 1行に入らなければ、フェイズだけを次の行に送る（「（メインフェイ／ズ1）」と折れない）。
+                FlowRow(horizontalArrangement = Arrangement.Center) {
+                    listOf("ターン${state.turn}　${state.turnPlayer.name}のターン", "（${state.phase.label}）").forEach {
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant, textAlign = TextAlign.Center)
+                    }
+                }
                 // お互いのライフ。1人に1行ずつ、名前を左、ライフを右にそろえて置く。2人ぶんを横1行に並べていたときは、
                 // 名前が長い（8文字まで付けられる）と、2人目のライフが画面の外へ切れた（レビュー RY-4）。
                 Column(
@@ -172,18 +177,12 @@ internal fun HandoverCover(
                             color = OnSurfaceMuted
                         )
                         recap.takeLast(RECAP_LINES).forEach { line ->
-                            Text(
-                                line,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OnSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            EvenText(line, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant, maxLines = 2)
                         }
                     }
                 }
             }
-            Text(
+            EvenText(
                 "${to.name} が受け取ってから押してください。",
                 style = MaterialTheme.typography.bodySmall,
                 color = OnSurfaceMuted,

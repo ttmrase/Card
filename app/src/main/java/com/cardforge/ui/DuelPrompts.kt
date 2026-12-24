@@ -5,18 +5,23 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -25,20 +30,33 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import com.cardforge.audio.Sfx
 import com.cardforge.game.CardInstance
 import com.cardforge.game.PromptInfo
@@ -130,6 +148,7 @@ internal fun togglePick(prompt: DuelPrompt.CardSelection, picks: SnapshotStateLi
  * [onPreview] は、カードを大きく見るとき（答える人が見てよいカードにだけ呼ぶ）。
  * [notices] は、この問い合わせと一緒に届いたお知らせ（選び直しになった理由、相手が見せたカード、など）。
  * 見出しのすぐ下に出し、答えるまで出しておく。
+ * [stretches] は、欄の上端が相手の欄や相手の手札の行を途中で切る高さ（[PanelStretch]）。
  */
 @Composable
 internal fun PromptPanel(
@@ -141,6 +160,7 @@ internal fun PromptPanel(
     onToggleCollapsed: () -> Unit,
     maxHeight: Dp,
     notices: List<String> = emptyList(),
+    stretches: List<PanelStretch> = emptyList(),
     onPreview: (CardInstance) -> Unit
 ) {
     // 問い合わせが出た瞬間に知らせる。相手のターン中に目を離していても気づけるように。
@@ -157,11 +177,12 @@ internal fun PromptPanel(
             eyebrow = eyebrow,
             collapsed = collapsed,
             onToggleCollapsed = onToggleCollapsed,
+            stretches = stretches,
             notices = notices,
             buttons = {
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    OutlineButton("いいえ", Modifier.weight(1f)) { controller.resolveConfirm(false, prompt) }
-                    PrimaryButton("はい", Modifier.weight(1f)) { controller.resolveConfirm(true, prompt) }
+                ButtonPair { half ->
+                    OutlineButton("いいえ", half) { controller.resolveConfirm(false, prompt) }
+                    PrimaryButton("はい", half) { controller.resolveConfirm(true, prompt) }
                 }
             }
         ) {
@@ -169,7 +190,7 @@ internal fun PromptPanel(
             // 「①を発動しますか？」だけでは中身が分からないので、その効果の文を添える。
             prompt.info.optionTexts.firstOrNull()?.takeIf { it.isNotBlank() }?.let { EffectBox(it) }
             if (prompt.info.purpose == PromptPurpose.OPTIONAL_TRIGGER) {
-                Text(
+                EvenText(
                     "「いいえ」を選ぶと、この処理が終わるまで、この効果はもう聞かれません。",
                     style = MaterialTheme.typography.labelSmall,
                     color = OnSurfaceMuted
@@ -183,6 +204,7 @@ internal fun PromptPanel(
             eyebrow = eyebrow,
             collapsed = collapsed,
             onToggleCollapsed = onToggleCollapsed,
+            stretches = stretches,
             notices = notices,
             buttons = if (!prompt.cancellable) null else {
                 { OutlineButton("やめる", Modifier.fillMaxWidth()) { controller.cancelPrompt(prompt) } }
@@ -195,7 +217,7 @@ internal fun PromptPanel(
         }
 
         is DuelPrompt.CardSelection -> SelectionPanel(
-            prompt, controller, master, picks, eyebrow, collapsed, onToggleCollapsed, maxHeight, notices, onPreview
+            prompt, controller, master, picks, eyebrow, collapsed, onToggleCollapsed, maxHeight, notices, stretches, onPreview
         )
     }
 }
@@ -216,7 +238,7 @@ private fun OptionRow(label: String, body: String?, onClick: () -> Unit) {
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = OnAccentContainer)
         if (body != null) {
-            Text(body, style = MaterialTheme.typography.bodySmall, color = OnAccentContainer)
+            EvenText(body, style = MaterialTheme.typography.bodySmall, color = OnAccentContainer)
         }
     }
 }
@@ -257,13 +279,13 @@ private fun PromptContext(info: PromptInfo, master: MasterData, onPreview: (Card
                     target != null -> "攻撃の相手：「${target.card.name}」"
                     else -> null
                 }
-                if (line != null) Text(line, style = MaterialTheme.typography.bodySmall, color = DangerText)
+                if (line != null) EvenText(line, style = MaterialTheme.typography.bodySmall, color = DangerText)
             }
 
             // 誘発効果：何が起きたから聞かれているのか。
             info.purpose == PromptPurpose.OPTIONAL_TRIGGER && trigger.summary.isNotBlank() -> {
                 val card = trigger.card?.takeIf { it !== about }?.let { "（「${it.card.name}」）" }.orEmpty()
-                Text(
+                EvenText(
                     "きっかけ：${trigger.summary}$card",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant
@@ -276,7 +298,7 @@ private fun PromptContext(info: PromptInfo, master: MasterData, onPreview: (Card
     if (action != null && info.purpose != PromptPurpose.OPTIONAL_STEP) {
         val text = EffectTextRenderer.actionToText(action, master)
         if (text.isNotBlank()) {
-            Text("処理：$text", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+            EvenText("処理：$text", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
         }
     }
 }
@@ -305,15 +327,28 @@ private fun AboutCard(card: CardInstance, master: MasterData, onPreview: (CardIn
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                EffectTextRenderer.summary(card.card, master),
-                style = MaterialTheme.typography.labelSmall,
-                color = OnSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            AboutSummary(EffectTextRenderer.summary(card.card, master))
         }
         Text("効果を見る", style = MaterialTheme.typography.labelMedium, color = AccentBright, maxLines = 1)
+    }
+}
+
+/**
+ * 問い合わせのもとになったカードの要約（「★4 光/戦士族 ATK 1800 / DEF 1500」）。1行に入らなければ、数字を切らずに、
+ * 攻守だけを残す（カードの絵と同じ決まり）。「ATK 1000 / …」と、いつも守備力が消えていた。残りは「効果を見る」で読める。
+ */
+@Composable
+private fun AboutSummary(summary: String) {
+    val style = MaterialTheme.typography.labelSmall
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    BoxWithConstraints {
+        val room = constraints.maxWidth
+        val shown = remember(summary, room, density, style) {
+            val whole = measurer.measure(summary, style, maxLines = 1, softWrap = false, density = density).size.width
+            if (whole <= room) summary else splitSummary(summary).second ?: summary
+        }
+        Text(shown, style = style, color = OnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -332,6 +367,7 @@ private fun SelectionPanel(
     onToggleCollapsed: () -> Unit,
     maxHeight: Dp,
     notices: List<String>,
+    stretches: List<PanelStretch>,
     onPreview: (CardInstance) -> Unit
 ) {
     val state = controller.state
@@ -349,24 +385,25 @@ private fun SelectionPanel(
         eyebrow = eyebrow,
         collapsed = collapsed,
         onToggleCollapsed = onToggleCollapsed,
+        stretches = stretches,
         scrollable = false,
         notices = notices,
         buttons = {
             if (empty) {
                 PrimaryButton("進む", Modifier.fillMaxWidth()) { controller.resolveSelection(emptyList(), prompt) }
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                ButtonPair { half ->
                     // 安全な側のボタンを左に置く。やめられるなら「やめる」、選ばなくてよいなら「発動しない」。
                     if (prompt.cancellable) {
-                        OutlineButton("やめる", Modifier.weight(1f)) { controller.cancelPrompt(prompt) }
+                        OutlineButton("やめる", half) { controller.cancelPrompt(prompt) }
                     } else if (prompt.min == 0) {
-                        OutlineButton(declineLabel(prompt), Modifier.weight(1f)) {
+                        OutlineButton(declineLabel(prompt), half) {
                             controller.resolveSelection(emptyList(), prompt)
                         }
                     }
                     PrimaryButton(
                         if (activation) "発動する" else "決定",
-                        Modifier.weight(1f),
+                        half,
                         // 発動するかどうかの問い合わせは、選ばずに進むのは「発動しない」の役目。
                         enabled = picks.size >= prompt.min && (!activation || picks.isNotEmpty())
                     ) { controller.resolveSelection(picks.toList(), prompt) }
@@ -384,57 +421,121 @@ private fun SelectionPanel(
         // （360x640 の手札の上限）。
         if (!empty) {
             Text(
-                "選択 ${picks.size} / ${prompt.max}　（長押しで効果を確認）",
-                style = MaterialTheme.typography.labelMedium,
-                color = GoldBright,
+                buildAnnotatedString {
+                    // 目に留まってほしいのは枚数。案内は控えめに。
+                    withStyle(MaterialTheme.typography.labelMedium.toSpanStyle().copy(color = GoldBright, fontWeight = FontWeight.Bold)) {
+                        append("選択 ${picks.size} / ${prompt.max}")
+                    }
+                    append("　（長押しで効果を確認）")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = OnSurfaceVariant,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
             )
         }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 76.dp),
-            modifier = Modifier
+        val grid = rememberLazyGridState()
+        val small = MaterialTheme.typography.labelSmall
+        val density = LocalDensity.current
+        val em = with(density) { small.fontSize.toDp() }
+        val measurer = rememberTextMeasurer(cacheSize = 0)
+        BoxWithConstraints(
+            Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(Space.sm)
+                .fillMaxWidth()
         ) {
-            // 誘発の空の窓は、見出しがもう「ここで発動できる効果はありません。」と言っている。
-            val saysEmpty = empty && prompt.info.purpose != PromptPurpose.OPTIONAL_TRIGGER
-            // 添えるものが何も無いときは、空の行を置かない（候補の上に、すき間だけが空く）。
-            val info = prompt.info
-            if (saysEmpty || info.subject != null || info.source != null || info.trigger != null || info.action != null) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                        PromptContext(info, master, onPreview)
-                        if (saysEmpty) {
-                            Text(
-                                "ここで選べるカードはありません。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OnSurfaceVariant
-                            )
+            // 札の幅は、1行に5文字は入るだけ取る。文字を大きくしている端末では、列を減らして札を広げる
+            // （4列のままだと「モンスタ／ー 4列目」「先読みの／書」と、言葉の途中で折れた）。
+            val narrowest = max(76.dp, em * 5.2f + TilePadding * 2)
+            val columns = ((maxWidth + TileGap) / (narrowest + TileGap)).toInt().coerceAtLeast(1)
+            // 答える人が知ってはいけない候補（相手の裏側のカードや手札）は、裏のまま名前を出さない（決定14）。
+            val named = prompt.candidates.map { card ->
+                val hidden = prompt.isHidden(card)
+                (if (hidden) state.hiddenLabel(card) else card.card.name) to
+                    candidateWhere(card, controller, prompt.playerIndex, hidden)
+            }
+            // 札の文（名前と場所）の高さは、同じ段のいちばん高い札にそろえる。名前が2行の札と1行の札が並ぶと、同じ段の
+            // 札の下の端がでこぼこになった。全部の札を1つの高さにはしない：長い名前のカードが1枚あるだけで、どの段の下にも
+            // 何も無い所ができ、画面に入る段が減った（名前はプレイヤーが付けるので、長い名前はふつうにある）。
+            val textWidth = with(density) { ((maxWidth - TileGap * (columns - 1)) / columns - TilePadding * 2).roundToPx() }
+            val textHeights = remember(named, textWidth, columns, density) {
+                fun heightOf(text: String, lines: Int) = measurer.measure(
+                    text, small, maxLines = lines, constraints = Constraints(maxWidth = textWidth), density = density
+                ).size.height
+                val gap = with(density) { TileTextGap.roundToPx() }
+                val each = named.distinct().associateWith { (name, where) ->
+                    heightOf(name, TileNameLines) + if (where != null) gap + heightOf(where, TileWhereLines) else 0
+                }
+                // 実際に組んだ行は、欧文と和文の混ざり方で 1px ほど高くなることがあるので、その分のゆとりを足す。
+                named.chunked(columns).map { row -> with(density) { row.maxOf(each::getValue).toDp() } + 2.dp }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                state = grid,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .gridEdgeFade(grid, Surface2),
+                horizontalArrangement = Arrangement.spacedBy(TileGap),
+                verticalArrangement = Arrangement.spacedBy(Space.sm)
+            ) {
+                // 誘発の空の窓は、見出しがもう「ここで発動できる効果はありません。」と言っている。
+                val saysEmpty = empty && prompt.info.purpose != PromptPurpose.OPTIONAL_TRIGGER
+                // 添えるものが何も無いときは、空の行を置かない（候補の上に、すき間だけが空く）。
+                val info = prompt.info
+                if (saysEmpty || info.subject != null || info.source != null || info.trigger != null || info.action != null) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                            PromptContext(info, master, onPreview)
+                            if (saysEmpty) {
+                                Text(
+                                    "ここで選べるカードはありません。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OnSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
-            }
-            // 同じカードが2度来ても行の鍵が重ならないよう、並びの番号も鍵に入れる。
-            itemsIndexed(prompt.candidates, key = { index, card -> "$index:${card.uid}" }) { _, card ->
-                // 答える人が知ってはいけない候補（相手の裏側のカードや手札）は、裏のまま名前を出さない（決定14）。
-                val hidden = prompt.isHidden(card)
-                val picked = picks.any { it === card }
-                CandidateTile(
-                    card = card,
-                    hidden = hidden,
-                    picked = picked,
-                    label = if (hidden) state.hiddenLabel(card) else card.card.name,
-                    where = candidateWhere(card, controller, prompt.playerIndex, hidden),
-                    atk = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.atkOf(card),
-                    def = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.defOf(card),
-                    onClick = { togglePick(prompt, picks, card) },
-                    // 長押しの振動は、共通の部品（tapOrHold）が返す。
-                    onLongClick = { if (!hidden) onPreview(card) }
-                )
+                // 同じカードが2度来ても行の鍵が重ならないよう、並びの番号も鍵に入れる。
+                itemsIndexed(prompt.candidates, key = { index, card -> "$index:${card.uid}" }) { index, card ->
+                    val hidden = prompt.isHidden(card)
+                    CandidateTile(
+                        card = card,
+                        hidden = hidden,
+                        picked = picks.any { it === card },
+                        label = named[index].first,
+                        where = named[index].second,
+                        textHeight = textHeights[index / columns],
+                        atk = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.atkOf(card),
+                        def = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.defOf(card),
+                        onClick = { togglePick(prompt, picks, card) },
+                        // 長押しの振動は、共通の部品（tapOrHold）が返す。
+                        onLongClick = { if (!hidden) onPreview(card) }
+                    )
+                }
             }
         }
+    }
+}
+
+/** 候補の札の間、札の内側の余白、名前と場所の間。 */
+private val TileGap = 6.dp
+private val TilePadding = Space.xs
+private val TileTextGap = Space.xxs
+
+/** 札の、名前と場所の行数の上限。 */
+private const val TileNameLines = 3
+private const val TileWhereLines = 2
+
+/** [scrollEdgeFade] の、格子の一覧用。まだ続きがある側の端だけを、地の色 [color] へぼかす。 */
+private fun Modifier.gridEdgeFade(state: LazyGridState, color: Color): Modifier = drawWithCache {
+    val h = 16.dp.toPx()
+    val clear = color.copy(alpha = 0f)
+    val top = Brush.verticalGradient(listOf(color, clear), startY = 0f, endY = h)
+    val bottom = Brush.verticalGradient(listOf(clear, color), startY = size.height - h, endY = size.height)
+    onDrawWithContent {
+        drawContent()
+        if (state.canScrollBackward) drawRect(top, size = Size(size.width, h))
+        if (state.canScrollForward) drawRect(bottom, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
     }
 }
 
@@ -446,13 +547,15 @@ private fun CandidateTile(
     picked: Boolean,
     label: String,
     where: String?,
+    /** 名前と場所に、少なくとも空けておく高さ（同じ段の札の高さをそろえる）。 */
+    textHeight: Dp,
     atk: Int?,
     def: Int?,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val shape = MaterialTheme.shapes.extraSmall
-    Column(
+    Box(
         Modifier
             .clip(shape)
             .background(if (picked) AccentContainer else Surface3.copy(alpha = 0.5f))
@@ -469,50 +572,58 @@ private fun CandidateTile(
                 // 見えない候補は、長押ししても何も開かない。
                 onLongClickLabel = if (hidden) null else "詳細を表示"
             )
-            .padding(Space.xs),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Space.xxs)
+            .padding(TilePadding)
     ) {
-        Box {
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Space.xxs)
+        ) {
             val face = Modifier
                 .width(60.dp)
                 .aspectRatio(CARD_ASPECT)
             if (hidden) CardBack(face)
             // 名前は下に文字で出すので、絵の中の文字は読み上げない。
             else CardFace(card.card, face.clearAndSetSemantics { }, atk = atk, def = def)
-            if (picked) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(2.dp)
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(Accent),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Check, contentDescription = "選択中", tint = OnAccent, modifier = Modifier.size(14.dp))
+            Column(
+                Modifier.heightIn(min = textHeight),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(TileTextGap)
+            ) {
+                EvenText(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OnSurface,
+                    textAlign = TextAlign.Center,
+                    // 「CPUの裏側のカード」が、文字の大きい端末でも最後まで入る行数。
+                    maxLines = TileNameLines
+                )
+                if (where != null) {
+                    EvenText(
+                        where,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OnSurfaceMuted,
+                        textAlign = TextAlign.Center,
+                        // 「モンスター 4列目」の列の番号まで出す（1行で切ると、いちばん要る番号が消える）。
+                        maxLines = TileWhereLines
+                    )
                 }
             }
         }
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = OnSurface,
-            textAlign = TextAlign.Center,
-            // 「CPUの裏側のカード」が、文字の大きい端末でも最後まで入る行数。
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (where != null) {
-            Text(
-                where,
-                style = MaterialTheme.typography.labelSmall,
-                color = OnSurfaceMuted,
-                textAlign = TextAlign.Center,
-                // 「モンスター 4列目」の列の番号まで出す（1行で切ると、いちばん要る番号が消える）。
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+        if (picked) {
+            // 札の角いっぱいに置く。カードの角に重ねると、属性の印と名前の終わりが隠れた。
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 3.dp, y = (-3).dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Accent)
+                    .border(1.5.dp, AccentContainer, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Check, contentDescription = "選択中", tint = OnAccent, modifier = Modifier.size(14.dp))
+            }
         }
     }
 }

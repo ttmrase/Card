@@ -33,8 +33,8 @@ fun signalColor(kind: BoardSignalKind): Color = when (kind) {
 /** 鳴らす音と、その高さの倍率（1.0 が元の高さ）。 */
 class SoundCue(val sfx: Sfx, val rate: Float = 1f)
 
-/** ダメージを「大きい」として扱うか。盤面を揺らす大きさか、とどめの一撃。 */
-private fun isBigHit(signal: BoardSignal): Boolean {
+/** ダメージを「大きい」として扱うか。盤面を揺らす大きさか、とどめの一撃。音・振動・絵（[DuelFx.boardShake]）で同じ。 */
+internal fun isBigHit(signal: BoardSignal): Boolean {
     val lethal = signal.lifeBefore?.let { it - signal.amount <= 0 } ?: false
     return signal.amount >= DuelFx.BIG_HIT || lethal
 }

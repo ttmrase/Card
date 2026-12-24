@@ -5,7 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -126,7 +128,7 @@ internal fun DuelLogSheet(
         title = "デュエルログ",
         subtitle = "古い順です。下がいちばん新しい出来事です。",
         scrollable = false,
-        contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = Space.sm),
+        contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.sm),
         bottomAction = { close -> OutlineButton("閉じる", Modifier.weight(1f)) { close() } }
     ) {
         LazyColumn(
@@ -190,7 +192,7 @@ private fun LogRow(entry: LogEntry, viewer: Int?, bottomIndex: Int, onOpenCard: 
             kindLabel(entry.kind)?.let { label ->
                 Text(label, style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted, maxLines = 1)
             }
-            Text(entry.text, style = MaterialTheme.typography.bodySmall, color = OnSurface)
+            EvenText(entry.text, style = MaterialTheme.typography.bodySmall, color = OnSurface)
         }
         // その行のカード。見ている人に名前を見せてよいものだけ。
         val cards = remember(entry, viewer) { entry.cardsShownTo(viewer).take(3) }
@@ -232,7 +234,8 @@ internal fun ZoneSheet(
         title = "${player.name}の$name",
         subtitle = if (cards.isEmpty()) null else "${cards.size}枚。上が新しく置かれたカードです。",
         scrollable = false,
-        contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = Space.sm),
+        // 行（ListRow）は自分の中に 12dp の余白を持つので、その分だけ外へ出して、絵の左の端を題とそろえる。
+        contentPadding = PaddingValues(start = Space.xs, end = Space.xs, bottom = Space.sm),
         bottomAction = { close -> OutlineButton("閉じる", Modifier.weight(1f)) { close() } }
     ) { close ->
         if (cards.isEmpty()) {
@@ -240,7 +243,7 @@ internal fun ZoneSheet(
                 "カードがありません。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = OnSurfaceVariant,
-                modifier = Modifier.padding(vertical = Space.lg)
+                modifier = Modifier.padding(horizontal = Space.md, vertical = Space.lg)
             )
         } else {
             LazyColumn(
@@ -253,7 +256,7 @@ internal fun ZoneSheet(
                 items(cards.asReversed().distinct(), key = { it.uid }) { card ->
                     ListRow(
                         title = card.card.name,
-                        supporting = EffectTextRenderer.summary(card.card, master),
+                        supportingContent = { CardSummaryText(EffectTextRenderer.summary(card.card, master)) },
                         leading = { CardThumb(card.card, ThumbSize.M) },
                         tags = if (usable.any { it === card }) {
                             { Tag("発動できる", color = Gold) }
@@ -323,8 +326,8 @@ internal fun DuelMenuDialog(
                 onCheckedChange = onStrictHandover
             )
         }
-        if (onConcede != null) Text("降参：このデュエルを負けにして、結果を出します。")
-        Text("終了：デュエルを中断して戻ります。結果は残りません。")
+        if (onConcede != null) EvenText("降参：このデュエルを負けにして、結果を出します。")
+        EvenText("終了：デュエルを中断して戻ります。結果は残りません。")
     }
 }
 
@@ -402,9 +405,11 @@ internal fun DuelResult(
         Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = (progress.value * 3f).coerceAtMost(1f) }
-            .background(Ink0.copy(alpha = 0.82f))
-            // 下の盤面を触らせない。
-            .clickable(enabled = true, onClickLabel = null, onClick = {}),
+            // 盤面は、形がうっすら分かるところまで沈める。もっと透かすと、ボタンや文の後ろに、カードの数字や
+            // 「〇〇のターン」の字が重なって読みにくい（盤面は「盤面を見る」で見られる）。
+            .background(Ink0.copy(alpha = 0.95f))
+            // 下の盤面を触らせない。押した跡（波紋）は出さない（画面全体が明るくなってしまう）。
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
         contentAlignment = Alignment.Center
     ) {
         Canvas(Modifier.fillMaxSize()) {
@@ -466,7 +471,7 @@ internal fun DuelResult(
                 )
             }
             if (!reason.isNullOrBlank()) {
-                Text(
+                EvenText(
                     "$reason。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = OnSurfaceVariant,
@@ -493,16 +498,18 @@ internal fun ResultPeekBar(onBack: () -> Unit, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
             .background(Surface2)
+            // 盤面に重ねるほかの欄（DuelPanel）と同じ縁。
+            .border(Dimens.hairline, Outline.copy(alpha = 0.6f), MaterialTheme.shapes.medium)
             .padding(horizontal = Space.md, vertical = Space.sm)
             .defaultMinSize(minHeight = Dimens.button),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.md)
     ) {
-        Text(
+        EvenText(
             "デュエルは終わりました。",
+            Modifier.weight(1f),
             style = MaterialTheme.typography.bodyMedium,
-            color = OnSurfaceVariant,
-            modifier = Modifier.weight(1f)
+            color = OnSurfaceVariant
         )
         PrimaryButton("結果に戻る", onClick = onBack)
     }

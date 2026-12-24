@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -54,7 +55,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -65,10 +66,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -135,6 +138,8 @@ fun PlayerPanel(
     // 数えている間の値は、数字（[LifeNumber]）と残量の棒が、描画の段階でだけ読む（数えている間、何も組み立て直さない）。
     val life = animateIntAsState(fx.shownLife(index), tween((700 / fx.pace).toInt()), label = "life")
     val shape = MaterialTheme.shapes.small
+    // 注記の1行の高さ。
+    val noteHeight = with(LocalDensity.current) { DuelType.BoardLabel.lineHeight.toDp() }
 
     Row(
         modifier
@@ -177,74 +182,72 @@ fun PlayerPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 名前の頭文字の丸。手番のときは金色。2人対戦の「1P」「2P」は数字で見分けられる。
-            Box(
-                Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(if (isTurnPlayer) Gold else Surface3),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    player.name.take(1),
-                    style = DuelType.BoardTitle,
-                    color = if (isTurnPlayer) OnGold else OnSurface,
-                    maxLines = 1
-                )
-            }
+            // 手番のときは金色。2人対戦の「1P」「2P」は数字で見分けられる。
+            PlayerInitial(
+                player.name,
+                background = if (isTurnPlayer) Gold else Surface3,
+                color = if (isTurnPlayer) OnGold else OnSurface
+            )
             Column(
                 Modifier
                     .weight(1f)
                     .onGloballyPositioned { fx.anchor(Anchor.lp(index), it.windowRect()) },
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayerName(
-                        player.name,
-                        color = if (isTurnPlayer) GoldBright else OnSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
-                    LifeNumber(life, fx.shownLife(index))
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // LP の残り。
-                    Canvas(
-                        Modifier
-                            .weight(1f)
-                            .height(5.dp)
-                    ) {
-                        val round = CornerRadius(size.height, size.height)
-                        drawRoundRect(Color.White, cornerRadius = round, alpha = 0.08f)
-                        // 残量は、棒いっぱいの塗りを、残りの割合で切って見せる（数えている間、塗りを作り直さない）。
-                        val fraction = (life.value.toFloat() / DeckRules.STARTING_LIFE).coerceIn(0f, 1f)
-                        val level = when {
-                            fraction > 0.5f -> 0
-                            fraction > 0.25f -> 1
-                            else -> 2
-                        }
-                        val end = size.width * fraction
-                        if (end > 0f) {
-                            clipRect(right = end) { drawRoundRect(LifeBrushes[level], cornerRadius = round) }
-                            // 切った端を丸める。
-                            if (end >= size.height) {
-                                drawCircle(LifeEnds[level], size.height / 2, Offset(end - size.height / 2, size.height / 2))
-                            }
-                        }
-                    }
-                    when {
-                        thinking -> PanelNote("考え中…", AccentBright)
-                        statusCount > 0 -> PanelNote("効果 $statusCount", GoldBright)
-                    }
-                    // 通常召喚がまだ残っているか。残っていれば金、使い切ったら沈める。
-                    if (summonsLeft != null) {
-                        PanelNote(
-                            if (summonsLeft > 0) "召喚 あと$summonsLeft" else "召喚 済み",
-                            if (summonsLeft > 0) GoldBright else OnSurfaceMuted
+                // 名前とライフの行と、注記の行。数字の行には上下に字のすき間があるので、その分だけ詰める。
+                Column(verticalArrangement = Arrangement.spacedBy((-3).dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PlayerName(
+                            player.name,
+                            color = if (isTurnPlayer) GoldBright else OnSurface,
+                            modifier = Modifier.weight(1f)
                         )
+                        Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
+                        LifeNumber(life, fx.shownLife(index))
+                    }
+                    // 注記は、残量の棒の隣ではなく、数字の下に置く。隣に置いて棒を縮めていたときは、同じ 8000 でも番の側の
+                    // 棒が半分ほどの長さになり、番が替わるたび、CPU が考え始めるたびに伸び縮みして、ライフが減ったように
+                    // 見えた。注記が無いときも行は空けておく（欄の高さが変わると、盤面全体が動く）。
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = noteHeight),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+                    ) {
+                        when {
+                            thinking -> PanelNote("考え中…", AccentBright)
+                            statusCount > 0 -> PanelNote("効果 $statusCount", GoldBright)
+                        }
+                        // 通常召喚がまだ残っているか。残っていれば金、使い切ったら沈める。
+                        if (summonsLeft != null) {
+                            PanelNote(
+                                if (summonsLeft > 0) "召喚 あと$summonsLeft" else "召喚 済み",
+                                if (summonsLeft > 0) GoldBright else OnSurfaceMuted
+                            )
+                        }
+                    }
+                }
+                // LP の残り。
+                Canvas(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(Pill)
+                ) {
+                    val round = CornerRadius(size.height, size.height)
+                    drawRoundRect(Color.White, cornerRadius = round, alpha = 0.08f)
+                    // 残量は、棒いっぱいの塗りを、残りの割合まで左へずらして見せる（数えている間、塗りを作り直さない）。
+                    // 右の端はいつも塗りの明るい側の丸い端で、左へ出た分は棒の形で切れる。割合の所で切って丸を足して
+                    // いたときは、丸だけ色が明るく、棒の先に玉が付いて見えた。
+                    val fraction = (life.value.toFloat() / DeckRules.STARTING_LIFE).coerceIn(0f, 1f)
+                    val level = when {
+                        fraction > 0.5f -> 0
+                        fraction > 0.25f -> 1
+                        else -> 2
+                    }
+                    val end = size.width * fraction
+                    if (end > 0f) {
+                        translate(left = end - size.width) { drawRoundRect(LifeBrushes[level], cornerRadius = round) }
                     }
                 }
             }
@@ -266,6 +269,20 @@ fun PlayerPanel(
             description = "${player.name}の除外ゾーン",
             onClick = { onOpenZone(player, ZoneType.BANISHED) }
         )
+    }
+}
+
+/** プレイヤーの、名前の頭文字の丸。盤面の欄と、攻撃の相手を選ぶ欄の「直接攻撃」に出す。 */
+@Composable
+internal fun PlayerInitial(name: String, background: Color, color: Color = OnSurface) {
+    Box(
+        Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(background),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(name.take(1), style = DuelType.BoardTitle, color = color, maxLines = 1)
     }
 }
 
@@ -347,10 +364,8 @@ internal fun fitName(name: String, maxWidth: Int, widthOf: (String, Boolean) -> 
     return NameFit(name.substring(0, best).trimEnd() + "\n" + name.substring(best).trimStart(), small = true, lines = 2)
 }
 
-/** ライフの残量の棒の塗り（多い・半分以下・4分の1以下）と、その右端の色。 */
-private val LifeColors = listOf(LpHigh, LpMid, LpLow)
-private val LifeBrushes = LifeColors.map { Brush.horizontalGradient(listOf(it.darken(0.2f), it.lighten(0.2f))) }
-private val LifeEnds = LifeColors.map { it.lighten(0.2f) }
+/** ライフの残量の棒の塗り（多い・半分以下・4分の1以下）。 */
+private val LifeBrushes = listOf(LpHigh, LpMid, LpLow).map { Brush.horizontalGradient(listOf(it.darken(0.2f), it.lighten(0.2f))) }
 
 /**
  * ライフの数字。数え上げ・数え下げの間の値（[life]）は、描画の段階でだけ読む。
@@ -366,12 +381,6 @@ private val LifeEnds = LifeColors.map { it.lighten(0.2f) }
 private fun LifeNumber(life: State<Int>, target: Int) {
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val density = LocalDensity.current
-    val style = remember { DuelType.Lp.copy(color = OnSurface) }
-    val glyphs = remember(measurer, density) {
-        Array(10) { digit -> measurer.measure(digit.toString(), style, maxLines = 1, softWrap = false, density = density) }
-    }
-    val digitWidth = remember(glyphs) { glyphs.maxOf { it.size.width } }
-    val height = glyphs[0].size.height
     // 数えている間は、前の値と数え終わりの値の、桁の多い方の幅にしておく（10000 → 9200 で、途中の5桁が欠けない）。
     var settled by remember { mutableIntStateOf(target) }
     LaunchedEffect(target) {
@@ -379,6 +388,22 @@ private fun LifeNumber(life: State<Int>, target: Int) {
         settled = target
     }
     val digits = maxOf(digitCount(settled), digitCount(target))
+    // 5桁からは、4桁ぶんの幅に収まる段の字にする。同じ大きさのままだと、左の名前が押されてもう1行折れ、欄が高くなって、
+    // ライフが 10000 を越えた瞬間に盤面全体が動いた。
+    val wide = MaterialTheme.typography.titleMedium
+    val style = remember(digits, wide) {
+        when {
+            digits <= 4 -> DuelType.Lp
+            digits == 5 -> wide.numeral()
+            else -> DuelType.BoardCount.numeral()
+        }.copy(color = OnSurface)
+    }
+    val glyphs = remember(measurer, density, style) {
+        Array(10) { digit -> measurer.measure(digit.toString(), style, maxLines = 1, softWrap = false, density = density) }
+    }
+    val digitWidth = remember(glyphs) { glyphs.maxOf { it.size.width } }
+    // 行の高さは、どの桁数でも同じ。
+    val height = with(density) { DuelType.Lp.lineHeight.roundToPx() }
     Box(
         Modifier
             .size(with(density) { (digitWidth * digits).toDp() }, with(density) { height.toDp() })
@@ -388,7 +413,7 @@ private fun LifeNumber(life: State<Int>, target: Int) {
                 var x = size.width - digitWidth
                 do {
                     val glyph = glyphs[value % 10]
-                    drawText(glyph, topLeft = Offset(x + (digitWidth - glyph.size.width) / 2f, 0f))
+                    drawText(glyph, topLeft = Offset(x + (digitWidth - glyph.size.width) / 2f, (size.height - glyph.size.height) / 2f))
                     value /= 10
                     x -= digitWidth
                 } while (value > 0)
@@ -493,16 +518,21 @@ fun OpponentHand(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                Modifier.weight(1f),
+                Modifier.weight(HAND_SHARE),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) { OpponentHandCards(player, turn, fx, onInspect, concealAll) }
-            // 字幕の場所。手札（1）より広く取る（「破壊　「カードの名前」」が、たいてい切れずに入る幅。
-            // いちばん長い決まり文句「手札に加える　カード（デッキから）」が、幅 400dp で切れずに入る割合）。
-            Box(Modifier.weight(1.9f), contentAlignment = Alignment.CenterEnd, content = trailing)
+            Box(Modifier.weight(CAPTION_SHARE), contentAlignment = Alignment.CenterEnd, content = trailing)
         }
     }
 }
+
+/**
+ * 相手の手札の行の分け方：手札と、右側の字幕の場所。字幕は、「破壊　「カードの名前」」がたいてい1行で入る幅
+ * （入らない字幕は2行に組む）。前は 1 対 1.9 で、手札が10枚を越えると、裏面が数えられないほど詰まっていた。
+ */
+internal const val HAND_SHARE = 1f
+internal const val CAPTION_SHARE = 1.25f
 
 /** 相手の手札の、重ねた裏面と枚数。 */
 @Composable
@@ -513,10 +543,18 @@ private fun RowScope.OpponentHandCards(
     onInspect: (CardInstance) -> Unit,
     concealAll: Boolean
 ) {
-    BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+    // 傾けたカードの角が、画面の端の余白（プレイヤーの欄の縁）からはみ出さないだけ、内側に置く。
+    BoxWithConstraints(
+        Modifier
+            .weight(1f, fill = false)
+            .padding(horizontal = 3.dp)
+    ) {
         val shown = player.hand.take(12)
         val cardW = 26.dp
         val cardH = cardW / CARD_ASPECT
+        // 1枚ごとの傾き。枚数が増えても、扇の端から端までの傾きは FAN_SPREAD まで（10枚で端が 15 度近く傾き、
+        // 扇ではなく束に見えていた）。
+        val turn1 = if (shown.size <= 1) 0f else minOf(3f, FAN_SPREAD / (shown.size - 1))
         // 重ねる幅は、枚数が増えたら詰める（行からはみ出さないように）。
         val step = if (shown.size <= 1) 0.dp else min(17.dp, (maxWidth - cardW) / (shown.size - 1))
         // 重ねたあとの幅を自分の幅にする。こうしないと、行の中央に来ない（枚数が多いほど左へ寄っていた）。
@@ -527,6 +565,14 @@ private fun RowScope.OpponentHandCards(
                 // 何も無い所へ着かないようにする。
                 .onGloballyPositioned { fx.anchor(Anchor.hand(player.index), it.windowRect()) }
         ) {
+            // 手札が無いときは、カード1枚ぶんの枠だけを描く（枚数の字だけが、行の途中に浮いて見えないように）。
+            if (shown.isEmpty()) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .border(Dimens.hairline, Outline.copy(alpha = 0.45f), FaceShape)
+                )
+            }
             shown.forEachIndexed { i, card ->
                 val revealed = !concealAll && card.isRevealed(turn)
                 key(card.uid) {
@@ -536,7 +582,7 @@ private fun RowScope.OpponentHandCards(
                             .size(cardW, cardH)
                             .onGloballyPositioned { fx.place(card, it.windowRect(), revealed, false) }
                             .graphicsLayer {
-                                rotationZ = (i - (shown.size - 1) / 2f) * 3f
+                                rotationZ = (i - (shown.size - 1) / 2f) * turn1
                                 // 引いた・加えたカードは、演出が着くまで隠す（自分の手札と同じ）。
                                 alpha = if (fx.isHidden(card)) 0f else 1f
                             }
@@ -553,14 +599,24 @@ private fun RowScope.OpponentHandCards(
         }
     }
     // 重なった裏面は数えにくいので、枚数を数字でも出す。
+    // 数は、デッキや墓地の枚数と同じ字にする（知りたいのは数の方）。
+    val size = player.hand.size
     Text(
-        "手札 ${player.hand.size}",
-        style = DuelType.BoardLabel,
+        remember(size) {
+            buildAnnotatedString {
+                append("手札 ")
+                withStyle(DuelType.BoardCount.toSpanStyle().copy(color = OnSurface)) { append(size.toString()) }
+            }
+        },
+        style = DuelType.BoardLabel.copy(lineHeight = DuelType.BoardCount.lineHeight),
         color = OnSurfaceVariant,
         maxLines = 1,
         softWrap = false
     )
 }
+
+/** 相手の手札の扇の、端から端までの傾きの上限（度）。 */
+private const val FAN_SPREAD = 14f
 
 /**
  * 自分の手札。幅に収まるように重ねて並べる（横に送らないので、何枚あっても全部が見える）。
@@ -617,6 +673,7 @@ fun OwnHand(
                         mark.low, 0.75f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse"
                     )
                 } else null
+                val press = remember { MutableInteractionSource() }
                 Box(
                     Modifier
                         .offset { IntOffset(x.value.roundToPx(), y.value.roundToPx()) }
@@ -626,9 +683,10 @@ fun OwnHand(
                         .size(width = cardW, height = cardH)
                         .onGloballyPositioned { fx.place(card, it.windowRect(), true, false) }
                         .graphicsLayer { alpha = if (fx.isHidden(card)) 0f else 1f }
-                        .tapOrHold(onClick = { onClick(card) }, onLongClick = { onLongClick(card) })
+                        .cardTap(press, onClick = { onClick(card) }, onLongClick = { onLongClick(card) })
                 ) {
                     CardFace(card.card, Modifier.fillMaxSize(), atk = engine.atkOf(card), def = engine.defOf(card))
+                    PressedCard(press)
                     // 縁取り（選んだ・使える）は、カードとは別の層に描いて、脈打つときは濃さだけを変える
                     // （カードと同じ層に描くと、脈打つたびに、使える手札の絵を毎コマ描き直すことになる）。
                     val ring = if (lifted) SlotMark.CHOSEN else mark
