@@ -492,24 +492,27 @@ fun AppSheet(
                     }
                 }
             }
-            if (scrollable) {
-                val scroll = rememberScrollState()
-                Column(
-                    Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth()
-                        .scrollEdgeFade(scroll, Surface1)
-                        .verticalScroll(scroll)
-                        .padding(contentPadding),
-                    verticalArrangement = Arrangement.spacedBy(contentSpacing)
-                ) { content(close) }
-            } else {
-                Column(
-                    Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth()
-                        .padding(contentPadding)
-                ) { content(close) }
+            // シートの地は段1なので、中の一覧の行は1段明るくして、箱だと分かるようにする。
+            CompositionLocalProvider(LocalRowFill provides Surface2) {
+                if (scrollable) {
+                    val scroll = rememberScrollState()
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .scrollEdgeFade(scroll, Surface1)
+                            .verticalScroll(scroll)
+                            .padding(contentPadding),
+                        verticalArrangement = Arrangement.spacedBy(contentSpacing)
+                    ) { content(close) }
+                } else {
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .padding(contentPadding)
+                    ) { content(close) }
+                }
             }
             if (bottomAction != null) {
                 BottomActionBar { bottomAction(close) }

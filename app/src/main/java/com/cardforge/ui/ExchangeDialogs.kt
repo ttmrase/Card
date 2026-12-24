@@ -3,6 +3,7 @@ package com.cardforge.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -97,10 +98,14 @@ fun ExchangeSelectionDialog(
             ) { onConfirm(ExchangeSelection(selectedCards.toSet(), selectedDecks.toSet())) }
         }
     ) { _ ->
+        val listState = rememberLazyListState()
         LazyColumn(
             Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                // 題の下・固定した行の上で、箱が横一文字に切れて見えないように。
+                .scrollEdgeFade(listState, Surface1),
+            state = listState,
             contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.md),
             verticalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
@@ -122,7 +127,7 @@ fun ExchangeSelectionDialog(
             }
             item(key = "#cards") {
                 ImportGroupTitle("カード", cards.size, "絵を押すと、カードの内容を見られます。") {
-                    TextAction(if (all) "すべて外す" else "すべて選ぶ") {
+                    TextAction(if (all) "すべて外す" else "すべて選ぶ", Modifier.flushEnd()) {
                         selectedCards.clear()
                         selectedDecks.clear()
                         if (!all) {
@@ -258,10 +263,14 @@ fun ImportPreviewSheet(
             PrimaryButton("取り込む", Modifier.weight(1f), enabled = outcome.changesSomething) { onConfirm(choices) }
         }
     ) { _ ->
+        val listState = rememberLazyListState()
         LazyColumn(
             Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                // 題の下・固定した行の上で、箱が横一文字に切れて見えないように。
+                .scrollEdgeFade(listState, Surface1),
+            state = listState,
             contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.md),
             verticalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
@@ -315,7 +324,7 @@ fun ImportPreviewSheet(
                 item(key = "#new-head") {
                     ImportGroupTitle("新しいカード", newCards.size, "手元に無いカードです。取り込まないものは、チェックを外します。") {
                         val allIn = skippedNewCards.isEmpty()
-                        TextAction(if (allIn) "すべて外す" else "すべて選ぶ") {
+                        TextAction(if (allIn) "すべて外す" else "すべて選ぶ", Modifier.flushEnd()) {
                             skippedNewCards.clear()
                             if (allIn) skippedNewCards.addAll(newCards.map { it.incoming.id })
                         }
