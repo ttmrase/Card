@@ -114,7 +114,10 @@ object EditorScenes {
         "editor-regenerate" to { editorRegenerate() },
         // レビュー RX-8: 「カードを動かす」で自身を対象にしたコストの行は「このカードを墓地へ送る」と読める。確かめの注意は
         // 「コストの種類を『このカードを墓地へ送る』に」と言うので、行に種類を出す。行を押して種類を替えると、注意が消える。
-        "editor-cost-kind" to { editorCostKind() }
+        "editor-cost-kind" to { editorCostKind() },
+        // 見た目だけを撮る場面。editor-look に出てこない状態：写真のあるカード・長い名前・いちばん大きな数・魔法カード・
+        // 開いた「召喚のしかた」「詳しい設定」「共通の指定」・場合分け・数えて決める数・小さなダイアログ・切り抜き。
+        "editor-states" to { editorStates() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1120,6 +1123,154 @@ object EditorScenes {
                 advance(400)
                 openEffectTab()
                 shot("two-effects-0"); down(); shot("two-effects-1"); down(); shot("two-effects-2")
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // ふだんの見本に出てこない状態の見た目（editor-states）
+    // -----------------------------------------------------------------------
+
+    /** 見本の写真（横長。切り抜きの画面で、枠の外が暗くなるのが分かるように）。 */
+    private fun samplePhoto(): androidx.compose.ui.graphics.ImageBitmap {
+        val image = androidx.compose.ui.graphics.ImageBitmap(PhotoW, PhotoH)
+        val canvas = androidx.compose.ui.graphics.Canvas(image)
+        val paint = androidx.compose.ui.graphics.Paint()
+        fun rect(color: Long, l: Float, t: Float, r: Float, b: Float) {
+            paint.color = androidx.compose.ui.graphics.Color(color)
+            canvas.drawRect(l, t, r, b, paint)
+        }
+        rect(0xFF9FD3F2, 0f, 0f, 640f, 260f)       // 空
+        rect(0xFFFFE27A, 470f, 40f, 560f, 130f)    // 太陽
+        rect(0xFF3D6B3A, 0f, 260f, 640f, 480f)     // 草地
+        rect(0xFF7A3B2E, 240f, 130f, 400f, 380f)   // 建物
+        rect(0xFFEDE7E0, 290f, 220f, 350f, 380f)   // 扉
+        rect(0xFF1E2A1C, 0f, 420f, 640f, 480f)     // 手前の影
+        return image
+    }
+
+    private const val PhotoW = 640
+    private const val PhotoH = 480
+    private const val PhotoPath = "/harness/editor-photo.png"
+
+    /** ハーネスは画像ファイルを読めないので、読み込み済みの絵の置き場に直接入れる（ComponentScenes の seedImage と同じ）。 */
+    private fun seedPhoto() {
+        val cache = Class.forName("com.cardforge.ui.CardImageCache")
+        val instance = cache.getField("INSTANCE").get(null)
+        val entries = cache.getDeclaredField("entries").apply { isAccessible = true }.get(instance)
+        val entry = Class.forName("com.cardforge.ui.CardImageCache\$Entry").declaredConstructors.first().apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val map = entries as MutableMap<String, Any>
+        val photo = samplePhoto()
+        for (size in listOf(160, 320, 640)) map["$size|$PhotoPath"] = entry.newInstance(photo, 0L, PhotoW.toLong() * PhotoH * 4)
+    }
+
+    /** どの欄にも何か書いてあるモンスター（長い名前・いちばん大きな数・写真つき）。 */
+    private fun crowdedCard(library: Library): CardDef {
+        val m = library.master
+        val dark = AttributeFilter(m.attributes.first().id)
+        val mine = CardScope(who = PlayerRef.SELF, zone = ZoneType.HAND)
+        return CardDef(
+            id = "card-states",
+            name = "深淵より来たりし終焉の機械竜アルティメット・ヴェルガド",
+            kind = CardKind.MONSTER, level = 12, imagePath = PhotoPath,
+            attributeId = m.attributes.first().id, raceId = m.races.first().id, atk = 999999, def = 999999,
+            categoryIds = m.categories.map { it.id },
+            cannotNormalSummon = true, uniqueOnField = UniqueScope.OWN_FIELD,
+            specialSummonOnlyBy = listOf(dark, LevelFilter(Cmp.GE, 7)),
+            selfRestrictions = listOf(RestrictionKind.DIRECT_ATTACK),
+            effect = EffectText(
+                locations = listOf(ActivationLocation.FIELD, ActivationLocation.HAND),
+                limits = listOf(UsageLimit(scope = LimitScope.SAME_NAME, times = 2)),
+                clauses = listOf(
+                    EffectClause(
+                        conditions = listOf(
+                            CardExistsCondition(CardScope(who = PlayerRef.SELF, zone = ZoneType.FIELD, filters = listOf(dark))),
+                            LifeCondition(PlayerRef.SELF, Cmp.LE, 4000)
+                        ),
+                        costs = listOf(PayLifeCost(0, CountValue(CardScope(who = PlayerRef.SELF, zone = ZoneType.GRAVEYARD, selection = SelectionMode.ALL), 500))),
+                        actions = listOf(
+                            DestroyAction(CardScope(count = 2, filters = listOf(LevelFilter(Cmp.LE, 4), dark))),
+                            DrawAction(PlayerRef.SELF, 2),
+                            DamageAction(PlayerRef.OPPONENT, 1500)
+                        ),
+                        optionalSteps = listOf(0), linkedSteps = listOf(1),
+                        quick = true,
+                        playLocks = listOf(PlayLock(filters = listOf(dark))),
+                        branches = listOf(
+                            EffectBranch(
+                                conditions = listOf(SelfZoneCondition(listOf(ZoneType.GRAVEYARD))),
+                                actions = listOf(DiscardAction(PlayerRef.OPPONENT, 1), ToHandAction(mine.copy(zone = ZoneType.DECK)))
+                            )
+                        )
+                    ),
+                    EffectClause(mode = ActivationMode.CONTINUOUS, actions = listOf(DamageAction(PlayerRef.OPPONENT, 500)))
+                )
+            )
+        )
+    }
+
+    /** 見た目だけを撮る（確かめは、ほかの場面がしている）。 */
+    private fun editorStates() {
+        seedPhoto()
+        for (size in threeSizes) {
+            val name = "editor-states-${size.tag}"
+            val repo = freshRepository()
+            val card = crowdedCard(repo.library)
+            repo.upsertCard(card)
+            repo.updateSettings { it.copy(seenHints = it.seenHints + "editor.effect.legend") }
+            val spell = repo.library.cards.first { it.kind == CardKind.SPELL }
+            var currentId by mutableStateOf(card.id)
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                key(currentId) { CardEditScreen(repo, currentId, {}) }
+            }) {
+                fun pages(label: String, count: Int) {
+                    shot("$label-0")
+                    for (i in 1..count) {
+                        // 下のバーは、大きな数と大きな文字では背が高い。バーの上から指を置くと送れないので、その上から始める。
+                        swipe(wDp / 2f, hDp * 0.74f, wDp / 2f, hDp * 0.2f); advance(1100)
+                        shot("$label-$i")
+                    }
+                }
+                advance(400)
+                pages("basic", if (size.h < 700) 5 else 4)
+                openEffectTab()
+                pages("effect", if (size.h < 700) 9 else 6)
+                // 長い画面を送り直さずに済むよう、行は送らずに押す（tapLast）。
+                // 行を押して開く窓：縛り（小さな窓）と、その中の絞り込み、カード全体の回数制限、数えて決めるコスト、素材での召喚。
+                val effect = card.effect!!
+                val lock = effect.clauses[0].playLocks[0]
+                tapLast(EffectTextRenderer.playLockToText(lock, repo.library.master)); advance(600)
+                shot("dialog-lock")
+                tapLast("闇属性"); advance(600)
+                shot("dialog-filter")
+                tapLast("キャンセル"); advance(400)
+                tapLast("キャンセル"); advance(400)
+                tapLast(EffectTextRenderer.limitToText(effect.limits[0], repo.library.master, cardWide = true)); advance(600)
+                shot("dialog-limit-common")
+                tapNow("キャンセル"); advance(400)
+                tapLast(EffectTextRenderer.costToText(effect.clauses[0].costs[0], repo.library.master)); advance(600)
+                pages("dialog-count", 1)
+                tapDesc("閉じる"); advance(500)
+                tapLast("効果の文を追加"); advance(900)
+                reachInSheet("素材を送って特殊召喚する（儀式・融合など）")
+                frontNode("素材を送って特殊召喚する（儀式・融合など）").performClick(); advance(900)
+                pages("dialog-material", 1)
+                tapDesc("閉じる"); advance(500)
+                tapNow("テキスト"); advance(400)
+                pages("text", 1)
+                tapNow("基本"); advance(400)
+                tap("切り抜き"); advance(600)
+                shot("crop")
+                tap("切り抜かない"); advance(500)
+                currentId = spell.id
+                advance(400)
+                shot("spell")
+                // 要らない注意が出ないよう、いちばん上から撮る。
+                openEffectTab()
+                bringIntoView("この効果を保存"); advance(300)
+                tap("この効果を保存"); advance(600)
+                shot("name-preset")
             }
         }
     }
