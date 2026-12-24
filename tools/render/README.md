@@ -11,7 +11,7 @@ cd tools/render
 gradle render -Pshots=home,cards 2>&1 | grep -E "^e:|shot:|strip:|FAILED|BUILD"
 # → build/run/shots/<場面>-<ラベル>.png
 gradle render -Pshots=list            # 場面の名前の一覧
-gradle render                          # 全部（数分）
+gradle render                          # 全部（266 場面。この機械では2時間を超える。下の「全部を流す」）
 ```
 
 - 既定ではこのリポジトリ自身（`tools/render` の2つ上）のソースを描く。別のチェックアウトを描くときは
@@ -20,8 +20,57 @@ gradle render                          # 全部（数分）
   大きさ・文字の拡大率・キーボードの高さを変えるときは `sceneAt(name, wDp, hDp, fontScale, imeDp, ...)` を使う。
 - システムの Gradle（8.x）と JDK 21 を使う。初回はコンパイルで1分ほど。失敗に 429 が出たら Maven Central の
   一時的な制限なので、20秒待って再実行する。
+- ほかの Gradle が共有の Kotlin のコンパイルのデーモンを使い切っている（「GC overhead limit exceeded」など）ときは、
+  `-Pkotlin.daemon.jvmargs=-Xmx2304m` を付けると、この組み立てだけ別のデーモンで動く。
 - 場面は分野ごとのファイルに分けてある: `Scenes.kt`（基本）、`DsScenes.kt`（大きさ・文字の拡大率の組み合わせ）、
   `ComponentScenes.kt`、`ShellScenes.kt`、`SoundScenes.kt`、`DuelScenes.kt`、`EditorScenes.kt`、`LibraryScenes.kt`。
+- 失敗した場面は `scene <名前> FAILED: …` と出して、その時点の画面を `<名前>-error.png` に撮り、次の場面へ進む。
+  確かめの行（`CHECK … true/false`、`PASS`、`n / n PASS`）を出す場面もある。標準出力は UTF-8（日本語の理由が読める）。
+
+### 大きさ
+
+多くの場面は、いくつかの大きさで撮る。ファイル名の印は、ファイルによって次のとおり。
+
+| 印 | 大きさ | 使うファイル |
+| --- | --- | --- |
+| なし・`400` | 400×860dp・文字 1.0 倍 | どこでも |
+| `360` | 360×640dp・文字 1.0 倍 | `ComponentScenes.kt`（カードの絵と部品）・`EditorScenes.kt`・`LibraryScenes.kt` |
+| `360fs13` | 360×640dp・文字 1.3 倍 | 同上 |
+| `400fs13` | 400×860dp・文字 1.3 倍 | 同上 |
+| `-s10` / `-s13` / `-l13` | 360×640・1.0 倍 / 360×640・1.3 倍 / 400×860・1.3 倍 | `DuelScenes.kt`（`-small` は 360×640・1.3 倍） |
+| `400x860-1.0` / `360x640-1.3` | 名前のとおり | `ShellScenes.kt` |
+| `ds-<印>-…` | `fs13`・`fs20`（400×860・1.3 倍 / 2.0 倍）、`small`・`smallfs13`（360×640・1.0 倍 / 1.3 倍）、`tablet`（800×1280）、`land`（860×400）、`mid-…`（360×740・393×780・412×840 など）、`density-…`（密度 2・3・3.5） | `DsScenes.kt` |
+
+`LibraryScenes.kt` の `lib-setup-start` は、ほかに 393×780dp（`393x780`）でも撮る。狭くて文字の大きい 360×640・1.3 倍で、
+押すものが画面の外へ出ていないかを見るのが、どの大きさの組み合わせでもいちばんきつい。
+
+### 全部を流す
+
+全部を1回で流すと、この機械では2時間を超える。`-Pshots=list` の一覧を3つに分けて、3つの `gradle render -Pshots=…` を同時に
+流している。分け方の例（266 場面のとき）：
+
+1. 基本の場面（`home`・`cards` など）、`ds-*`、`components-*`、`card-art-*`、`shell-*`、`snd-*`（119）
+2. デュエルの操作の場面 `duel-*`（`duel-fx-*` を除く。61）
+3. `edit-*`・`editor-*`・`effects-*`・`lib-*`・`fx-*`・`duel-fx-*`（86）
+
+`-Pshots=list` の出力のうち場面の名前の行を、1行に1つずつ3つのファイルに分け、それぞれを次のように流す。
+
+```bash
+gradle render -Pshots="$(paste -sd, part1.txt)" -q --console=plain > part1.log 2>&1
+```
+
+終わったら、ログに `FAILED` が無いこと、`KNOWN-FAIL` が 0 であることを見る。いちばん長いのは、画面のボタンを押すだけで
+デュエルを最後まで遊ぶ `duel-full-cpu`・`duel-full-2p`・`duel-full-2p-strict`（1つで数分から20分ほど。シャッフルしだいで、
+ターン数も長さも変わる）。
+
+### 数を出す場面
+
+- `duel-cpu-pace`：いつも同じ手札とデッキ（`stack`）にした CPU の1ターンを、演出の速さの3段階で流し、「ターン終了」を押してから
+  自分の番になるまでの時間（場面の時計。50ms 刻み、問い合わせには 200ms 後に答える）を出す。3つとも同じターンなので、比べられる。
+  前は速さごとにデッキを切り直していて、3つの数は別々のターンだった。
+- `duel-cpu-turn`：同じターンを 16ms 刻みで流し、演出の時刻表（`duel-cpu-turn-notes.txt`）と、演出が何も出ていない時間を出す。
+- `duel-fx-heavy`：重い瞬間（4枚が同時に砕ける、大ダメージで盤面が揺れる など）の、1コマあたりの組み立て直しの回数と、確保したメモリ。
+- どれもパソコン上の数で、機械の混み具合で変わる。スマホの速さではない。
 
 ## 場面の書き方（`src/main/kotlin/render/*Scenes.kt`）
 
@@ -49,9 +98,21 @@ gradle render                          # 全部（数分）
 - `dumpClickables("ラベル")` は、押せる要素の大きさ（dp）の一覧を `clickables-*.txt` に書き出す（48dp 未満を見つける用）。
 - デュエルは `stagedDuel(repo)` で盤面にカードを並べた `DuelController` が作れる。`c.state` を直接いじって
   `s.signal(BoardSignalKind.ATTACK, ...)` を積めば演出だけを再生できる（既存の `fx-*` の場面を参照）。
-  実際のエンジンを通すなら、カードをタップして出るダイアログのボタンを `tap("通常召喚する")` のように押す。
-- デュエル盤面のおおよその位置（dp）: 列の中心 x = 44 / 122 / 200 / 278 / 356。
-  行の中心 y = 相手の魔法罠 228、相手モンスター 344、中央の帯 427、自分モンスター 510、自分の魔法罠 626、手札 805。
+  攻撃の演出は ATTACK（宣言）のあとに STRIKE（当たり）を積まないと、斬撃も当たる音も出ない。
+- 実際のエンジンを通すなら、画面のボタンを押す。デュエルの操作はダイアログではなく、盤面の下側（手札のすぐ上）に重なる欄で、
+  カードを押すとカードの欄が開き、そのボタンを `tapNow("通常召喚する")` のように押す。問い合わせも同じ場所の欄に出る。
+- 盤面のカードは、名前の文字で押す（`tapNow("アララギの守護竜")`）。文字の無い裏向きのカードと、重なった手札のカード（真ん中は
+  右隣の下にある）は、`DuelScenes.kt` の `faceDownSlots`・`cardSpots`・`tapHandCard`（いまの画面の押せる要素の一覧から場所を探す）
+  を写して使う。欄の下に隠れた盤面のカードは押せないので、欄の中の行や候補は `tapLast(名前)`（同じ文言のいちばん後ろ）で押す。
+  候補を並んだ場所で押すのは `candidateTiles`（同じ名前のカードが2枚あっても、どちらに当たるかがシャッフルで変わらない）。
+- 盤面の位置は、決め打ちの座標より上の探し方を使う。参考に、400×860dp・文字 1.0 倍の `stagedDuel` の盤面での
+  カードの中心（dp）：列 x = 44 / 122 / 200 / 278 / 356、行 y = 相手の魔法罠 210、相手モンスター 332、中央の帯のボタン 420、
+  自分モンスター 507、自分の魔法罠 629、手札 803 前後。大きさと文字の拡大率が変わると、どれも変わる。
+- 2人対戦の `DuelTable` を、既定の `AppSettings()` のまま置くと、受け渡しの覆い（`hotseatHandover` の既定は入）の後ろから始まる。
+  覆いが要らない場面は `settings = AppSettings(hotseatHandover = false)` を渡すか、先に「受け取りました」を押す。
+- 「ターン終了」を押す場面は、攻撃できるモンスターが残っていると確認（「ターンを終了しますか？」）が出て、ターンが終わらない
+  （`confirmEndTurn` の既定は入）。`settings = AppSettings(confirmEndTurn = false)` を渡すか、「終了する」を押す。
+- 端末の「戻る」は `BackPresses.press()`（`androidstubs/ActivityCompose.kt`）。後から登録された受け手が先に受ける。
 - 文字入力は `type("文字", intoNodeWithText = "ラベル")`。
 - `tap(text)` は、ぴったり同じ文言の要素を優先し、無ければ「含む」要素を選ぶ。下端に固定されたボタンは
   `tapNow(text)`（スクロールせずにその場で押す）。
@@ -64,6 +125,29 @@ gradle render                          # 全部（数分）
   分からないので、`ShellScenes.kt` の `scrollOf(anchor)`（意味づけの `VerticalScrollAxisRange` の位置と終わり）で比べる。
   なぞってスクロールさせるのは `dragAt`（本物のドラッグ）。
 - `performScrollTo()` は使わない（時間を手で進める設定だと戻ってこない）。`tap` が代わりにスクロールする。
+- 画面にまったく出ていない（切り詰められて見える部分が無い）要素に `performClick()` すると、窓の左上の角が押される。
+  外側を押すと閉じるシートでは、シートが閉じてしまう。遅延リストは窓の少し外の行も組んでいるので、シートの中の一覧の行は、
+  `EditorScenes.kt` の `tapInList`（一覧の窓の中に全体が見えている要素だけを押し、無ければ送って探す）を写して使う。
+- 遅延リストは、同じ鍵が同じコマで組まれたときだけ例外を出す。全部の行で確かめたいときは、全部の行が1度に入る背の高い窓で開く
+  （`LibraryScenes.kt` の `tall`）。
+
+### 端末の機能の置き換え（`androidstubs/`）
+
+- **ファイルを選ぶ画面**：`android.content.FakeFiles`。`FakeFiles.nextOpen = bytes` で次の「ファイルを開く」がそのファイルを返し、
+  `FakeFiles.acceptCreate = true` で「保存先を選ぶ」が書ける先を返す（書かれた中身は `FakeFiles.written`）。場面の初めに
+  `FakeFiles.reset()`。何も用意しなければ、前と同じく何も返らない。
+- **共有**：`android.content.FakeShare.texts` に、共有に渡された文が入る。`FakeShare.fail = true` で、共有先を開けなかったことにする。
+- **クリップボード**：置き換えは無い。場面が `LocalClipboardManager` を自分で渡す（`EditorScenes.kt` の `FakeClipboard`・`WithClipboard`）。
+- **`DialogProperties(…, decorFitsSystemWindows = …)`**：Android だけにある引数を、同じ名前・同じパッケージの関数
+  （`androidstubs/DialogProperties.kt`）で受けて捨てる。
+
+### 描くときの落とし穴（アプリのコード）
+
+- Compose 1.7 では、`drawWithContent` の中の `graphicsLayer.record { }` の中で、外側の描画の道具の `dp.toPx()` を呼ぶと、
+  密度を尋ね続けて止まらなくなる（`StackOverflowError`。その演出を通るどの場面も落ちる）。録る中身に飾りを足すときは、
+  子の `Modifier.drawWithContent` で描く（`ui/DuelFxEffects.kt` の `ShatterFx` の注）。
+- 演出の線の太さ・丸み・粒・揺れは、ハーネスの密度2で決めた px の値を、描くときに `DrawScope.at2x(px)` で今の画面に直す。
+  密度2のハーネスだけで見ていると、密度3の端末で3分の1細くなっていても気付かない（`ds-density` で密度 2・3・3.5 を並べて見る）。
 
 ## デュエルを動かす場面：コントローラとエンジンは `ui { }` の中から
 
@@ -116,6 +200,8 @@ scene("duel-my-case", { DuelTable(c, repo.library.master, {}, {}) }) {
 ## 本物の Android ビルドでの確認
 
 ハーネスは Compose Desktop なので、Android 固有の部分（音・振動・画像の取り込み・マニフェスト）は確かめられない。
+共有の画面・クリップボード・ファイルを選ぶ画面も、上の置き換えで答えているだけ。音と振動は、頼んだものを `SfxLog` に書き出して
+数える（鳴ったか・震えたかは分からない）。キーボードは、窓の高さを縮めて似せている（`sceneAt(…, imeDp = …)`）。
 コンパイルとユニットテストは本物のビルドで確認する:
 
 ```bash
