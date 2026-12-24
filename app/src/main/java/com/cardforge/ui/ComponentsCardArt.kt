@@ -403,7 +403,8 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     private val motifLight = if (boldMotif) MotifLightBold else MotifLight
     private val motifDark = if (boldMotif) MotifDarkBold else MotifDark
     private val motifStroke = Stroke(w * 0.07f)
-    private val latticeStroke = Stroke(max(hair, w * 0.02f))
+    // 格子は細い線の柄。大きな絵で線まで太くなると、紋章より目立ってしまう。
+    private val latticeStroke = Stroke((w * 0.02f).coerceIn(hair, hair * 3f))
     private val moonCenter = Offset(if (plan.flip) w * 0.24f else w * 0.76f, h * 0.2f)
     private val arcCenter = Offset(if (plan.flip) 0f else w, h)
     private val horizonY = h * 0.7f

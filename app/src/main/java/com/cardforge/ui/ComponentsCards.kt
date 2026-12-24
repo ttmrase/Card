@@ -338,12 +338,11 @@ private const val NoName = "－"
 
 @Composable
 private fun CardName(card: CardDef, style: TextStyle, maxLines: Int) {
-    Text(
+    EvenText(
         card.name,
         style = style,
         color = OnSurface,
         maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.semantics { heading() }
     )
 }

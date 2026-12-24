@@ -223,7 +223,7 @@ private fun CheckRow(item: CheckItem, look: CheckLook) {
                 }
             }
         }
-        Text(item.message, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
+        EvenText(item.message, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
     }
 }
 

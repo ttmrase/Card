@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import com.cardforge.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
@@ -134,6 +136,7 @@ fun LabeledCheckbox(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = Dimens.touchMin)
+            .pressMargin()
             .clip(MaterialTheme.shapes.small)
             .toggleable(
                 value = checked,
@@ -142,7 +145,7 @@ fun LabeledCheckbox(
                 // 切り替えには軽い振動だけを返す（音は付けない）。
                 onValueChange = { tick(); onCheckedChange(it) }
             )
-            .padding(vertical = 6.dp),
+            .padding(horizontal = PressMargin, vertical = 6.dp),
         verticalAlignment = if (supporting == null) Alignment.CenterVertically else Alignment.Top
     ) {
         // 箱そのものは押せなくして、行全体を1つの押す先にする。
@@ -172,6 +175,7 @@ fun LabeledSwitch(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = Dimens.touchMin)
+            .pressMargin()
             .clip(MaterialTheme.shapes.small)
             .toggleable(
                 value = checked,
@@ -180,13 +184,26 @@ fun LabeledSwitch(
                 // 切り替えには軽い振動だけを返す（音は付けない）。先に返すので、「振動」の設定を切る操作にも手応えがある。
                 onValueChange = { tick(); onCheckedChange(it) }
             )
-            .padding(vertical = 6.dp),
+            .padding(horizontal = PressMargin, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ToggleTexts(text, supporting, enabled, Modifier.weight(1f))
         Spacer(Modifier.width(Space.md))
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
+}
+
+/** 行全体を押せる部品（チェック・スイッチ）の、押した跡が文字の左右にはみ出す幅。 */
+private val PressMargin: Dp = 8.dp
+
+/**
+ * 置く場所の幅はそのままに、中身だけを左右へ [PressMargin] ずつ広げる。
+ * 押した跡の端が文字の端とぴったり重なると、切れているように見えるため。文字の位置は、中の余白で元へ戻す。
+ */
+private fun Modifier.pressMargin(): Modifier = layout { measurable, constraints ->
+    val margin = PressMargin.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = margin * 2))
+    layout(placeable.width - margin * 2, placeable.height) { placeable.place(-margin, 0) }
 }
 
 @Composable
