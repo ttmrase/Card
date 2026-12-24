@@ -283,4 +283,71 @@ class UndoTest {
         assertEquals(emptyList<String>(), library.cardDeletionImpact("m")!!.lines)
         assertNull(library.cardDeletionImpact("nope"))
     }
+
+    // -- 控えの札（undoToken）: 同じ文になる操作が続いても、知らせは自分の操作の控えだけを扱う（レビュー RX-5）----------
+
+    /** 効果1つの、保存した効果の文。 */
+    private fun effectText(name: String, draws: Int): String {
+        val effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, draws)))))
+        val library = Library(effectPresets = listOf(EffectPreset("x-$name", name, effect)))
+        return exportEffectsText(library, library.effectPresets)
+    }
+
+    @Test
+    fun `two imports with the same sentence have different undo tokens, and the first cannot drop the second`() {
+        val repo = repoWith(sample())
+        assertNull(repo.undoToken)
+
+        val first = repo.applyEffectImport(repo.planEffectImport(effectText("Aさんの効果", 1)).getOrThrow())
+        val firstToken = repo.undoToken
+        assertTrue(firstToken != null)
+        assertSame(firstToken, repo.undoToken)
+
+        val afterFirst = repo.library
+        val second = repo.applyEffectImport(repo.planEffectImport(effectText("Bさんの効果", 2)).getOrThrow())
+        val secondToken = repo.undoToken
+        // 知らせの文は同じ（以前は、この文で見分けていた）。
+        assertEquals(first.message, second.message)
+        assertEquals("保存した効果を取り込みました：新しい効果1個。", repo.undoMessage)
+        assertTrue(secondToken != null && secondToken !== firstToken)
+
+        // 1回目の知らせが閉じる（2回目の知らせに押し出される）: 2回目の控えは残る。
+        assertFalse(repo.forgetUndo(firstToken))
+        assertSame(secondToken, repo.undoToken)
+        // 1回目の知らせの「元に戻す」は、もう効かない（2回目の取り込みを勝手に戻さない）。
+        assertFalse(repo.undo(firstToken))
+        assertEquals(listOf("よく使う効果", "Aさんの効果", "Bさんの効果"), repo.library.effectPresets.map { it.name })
+
+        // 2回目の知らせの「元に戻す」は、2回目の取り込みだけを戻す。
+        assertTrue(repo.undo(secondToken))
+        assertSame(afterFirst, repo.library)
+        assertNull(repo.undoToken)
+        assertTrue(repo.saved())
+        assertEquals(listOf("よく使う効果", "Aさんの効果"), onDisk().effectPresets.map { it.name })
+    }
+
+    @Test
+    fun `forgetting by token drops only that record, and a stale or missing token does nothing`() {
+        val repo = repoWith(sample())
+        assertFalse(repo.forgetUndo(null))
+        assertFalse(repo.undo(null))
+
+        repo.deleteCard("a")
+        val token = repo.undoToken
+        assertEquals("カード「A」を削除しました（デッキ2個から合わせて3枚外しました）。", repo.undoMessage)
+        assertTrue(repo.forgetUndo(token))
+        assertNull(repo.undoMessage)
+        assertNull(repo.undoToken)
+        assertFalse(repo.forgetUndo(token))
+        assertFalse(repo.undo(token))
+
+        // ほかの変更が入ると、控えは戻せなくなる（札も無くなる）。前の札では、何も戻らない。
+        repo.deleteCard("c")
+        val stale = repo.undoToken
+        repo.upsertCard(CardDef(id = "z", name = "Z", kind = CardKind.TRAP))
+        assertNull(repo.undoToken)
+        val now = repo.library
+        assertFalse(repo.undo(stale))
+        assertSame(now, repo.library)
+    }
 }

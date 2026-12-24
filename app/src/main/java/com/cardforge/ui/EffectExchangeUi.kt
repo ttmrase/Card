@@ -472,6 +472,7 @@ fun EffectImportFlow(
 /**
  * 保存した効果を取り込んだあとの知らせ。端末に書けたのを確かめてから、結果の文（取り込みの側が作ったもの）を出す。
  * 何かが変わっていれば「元に戻す」を付ける（押すと、取り込む前とまったく同じに戻る）。
+ * 取り込み（[LibraryRepository.applyEffectImport]）のすぐあとに呼ぶ（そのときの控えを、この取り込みのものとして覚える）。
  * 例: `onImported = { scope.announceEffectImport(repository, snack, feedback, it) }`
  */
 fun CoroutineScope.announceEffectImport(
@@ -480,25 +481,29 @@ fun CoroutineScope.announceEffectImport(
     feedback: Feedback,
     result: EffectImportResult
 ) {
+    // この取り込みの控え。知らせの文で見分けると、同じ文の取り込みが続いたとき（効果を1つずつ2回、など）に、
+    // 前の知らせが閉じるときに後の取り込みの控えを捨ててしまい、出ている「元に戻す」が効かなくなる（レビュー RX-5）。
+    val record = repository.undoToken?.takeIf { result.changedLibrary && repository.undoMessage == result.message }
     launch {
         val saved = repository.awaitSaved()
         if (!saved) feedback.both(Sfx.UI_ERROR, Haptic.REJECT)
         else if (result.changedLibrary) feedback.both(Sfx.SAVE, Haptic.CONFIRM)
         val message = result.reportAfterSave(saved)
-        // 取り込みの控えが残っているときだけ、戻せる（控えの文は、結果の文と同じ）。
-        val undoable = result.changedLibrary && repository.undoMessage == result.message
+        // この取り込みの控えが残っているときだけ、戻せる。
+        val undoable = record != null && repository.undoToken === record
         if (!undoable) {
             snack.showMessage(message, millis = 6000L)
         } else if (snack.showMessage(message, "元に戻す", 8000L)) {
-            if (repository.undo()) {
+            if (repository.undo(record)) {
                 feedback.sound(Sfx.UI_CONFIRM)
                 snack.showMessage("取り込みを元に戻しました。")
             } else {
                 // 知らせが出ている間に、ほかの変更が入った（戻すと、その変更まで消えてしまう）。
                 snack.showMessage("ほかの変更をしたあとなので、元に戻せませんでした。")
             }
-        } else if (repository.undoMessage == result.message) {
-            repository.forgetUndo()
+        } else {
+            // 知らせが閉じた（時間で、または次の知らせに押し出されて）。この取り込みの控えだけを捨てる。
+            repository.forgetUndo(record)
         }
     }
 }

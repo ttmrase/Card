@@ -321,6 +321,17 @@ class LibraryRepository internal constructor(
     val undoMessage: String? get() = liveUndo?.message
 
     /**
+     * いま元に戻せる操作の控えの札。戻せるものが無ければ null。中身は見せない: 同じ操作の控えかどうかを、[undo]・
+     * [forgetUndo] に渡して確かめてもらうためのもの。
+     *
+     * 「元に戻す」付きの知らせを出す画面は、操作のすぐあとにこれを取っておき、知らせが閉じたら `forgetUndo(札)`、
+     * 押されたら `undo(札)` を呼ぶ。文（[undoMessage]）で見分けると、同じ文になる操作が続いたとき（効果を1つずつ
+     * 2回取り込む、など）に、前の知らせが後の操作の控えを捨ててしまい、出ている「元に戻す」が効かなくなる（レビュー RX-5）。
+     * 例: `val mine = repository.undoToken` … `if (pressed) repository.undo(mine) else repository.forgetUndo(mine)`
+     */
+    val undoToken: Any? get() = liveUndo
+
+    /**
      * 直前の消す操作を元に戻し、保存する（library.json も操作の前の中身に戻る）。戻せなければ false。
      * 戻した後の保存が書けなければ [saveFailed] が立つ（ほかの保存と同じ。[retrySave] で書き直せる）。
      */
@@ -336,6 +347,12 @@ class LibraryRepository internal constructor(
         return true
     }
 
+    /**
+     * 札 [token]（[undoToken]）の操作を元に戻す。いま戻せる操作がそれでなければ（そのあとに、ほかの変更が入った）、
+     * 何も変えずに false（知らせの「元に戻す」が、知らせに書いてあるのとは別の操作を戻してしまわないように）。
+     */
+    fun undo(token: Any?): Boolean = token != null && liveUndo === token && undo()
+
     /** 戻すための控えを捨てる（知らせを閉じたときなど）。控えだけが使っていた絵は、ここで片付けてよくなる。 */
     fun forgetUndo() {
         synchronized(releasedImages) {
@@ -343,6 +360,16 @@ class LibraryRepository internal constructor(
             guardUndo = null
         }
         if (hasReleasedImages()) persist()
+    }
+
+    /**
+     * 札 [token]（[undoToken]）の控えを捨てる。いまの控えがそれでなければ（ほかの操作の控えに替わっている）、
+     * 何もしない。捨てたら true。
+     */
+    fun forgetUndo(token: Any?): Boolean {
+        if (token == null || undoRecord !== token) return false
+        forgetUndo()
+        return true
     }
 
     /**

@@ -107,6 +107,9 @@ object EditorScenes {
         // レビュー RX-4: 保存した効果の文を2つまとめて貼り付けると、両方を読んで、そう知らせる（以前は初めの1つだけ）。
         // 初めの文が途中で切れていれば、読めた方を取り込み、読めなかった文があったと知らせる。
         "effects-two-pasted" to { effectsTwoPasted() },
+        // レビュー RX-5: 続けて2回取り込み、どちらの知らせも同じ文のとき、2回目の「元に戻す」が2回目の取り込みを戻す
+        // （以前は、1回目の知らせが閉じるときに2回目の控えを捨てていて、「元に戻せませんでした」と出た）。
+        "effects-undo-twice" to { effectsUndoTwice() },
     )
 
     private val json = Json { encodeDefaults = true }
@@ -1994,6 +1997,70 @@ object EditorScenes {
             total += c.close()
         }
         finish("effects-two-pasted", total, failures)
+    }
+
+    /**
+     * 効果を1つずつ、続けて2回取り込む（RX-5）。知らせはどちらも「…新しい効果1個。」で、2回目の知らせが1回目を押し出す。
+     * 2回目の「元に戻す」は、2回目の取り込みだけを戻す。消した直後の「元に戻す」と取り込みの知らせが続いても、取り違えない。
+     */
+    private fun effectsUndoTwice() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val a = textOfEffects("Aさんの効果")
+        val b = textOfEffects("Bさんの効果", base = 2)
+        val cText = textOfEffects("Cさんの効果", base = 3)
+        for (size in threeSizes) {
+            val name = "effects-undo-twice-${size.tag}"
+            val c = Checks(name, failures, out, expected = 8)
+            val repo = emptyRepository()
+            val clip = FakeClipboard().apply { value = a }
+            fun names() = repo.library.effectPresets.map { it.name }
+            sceneAt(name, size.w, size.h, size.fontScale, content = {
+                WithClipboard(clip) { com.cardforge.ui.SavedEffectsScreen(repo, {}) }
+            }) {
+                advance(300)
+                tapNow("取り込む"); advance(400)
+                tapNow("コピーした文を貼り付け"); advance(700)
+                tapLast("取り込む"); advance(900)
+                shot("0-first")
+                c.check("the first import is announced with an undo", names() == listOf("Aさんの効果") && exists("元に戻す"))
+                // 1回目の知らせが出ているうちに、2回目。
+                clip.value = b
+                tapNow("取り込む"); advance(400)
+                tapNow("コピーした文を貼り付け"); advance(700)
+                tapLast("取り込む"); advance(900)
+                shot("1-second")
+                c.check("the second import has the same sentence and still can be undone",
+                    names() == listOf("Aさんの効果", "Bさんの効果") && exists("元に戻す") &&
+                        repo.undoMessage == "保存した効果を取り込みました：新しい効果1個。")
+                tapNow("元に戻す"); advance(900)
+                shot("2-undone")
+                c.check("undo takes back the second import only", names() == listOf("Aさんの効果") && exists("取り込みを元に戻しました。"))
+                c.check("and does not say that it could not", !exists("元に戻せませんでした"))
+                advance(4000)
+
+                // 取り込んですぐ、その効果を消す: 消したことの「元に戻す」は、消した効果を戻す（取り込みは戻さない）。
+                clip.value = cText
+                tapNow("取り込む"); advance(400)
+                tapNow("コピーした文を貼り付け"); advance(700)
+                tapLast("取り込む"); advance(900)
+                tapDesc("「Cさんの効果」の操作"); advance(400)
+                tapNow("削除する"); advance(700)
+                shot("3-deleted")
+                c.check("deleting right after an import offers its own undo", names() == listOf("Aさんの効果") && exists("元に戻す"))
+                tapNow("元に戻す"); advance(900)
+                c.check("that undo brings back the deleted effect, the import stays", names() == listOf("Aさんの効果", "Cさんの効果"))
+                // 知らせが時間で消えたら、控えも捨てる（戻せるものは残らない）。
+                advance(4000)
+                tapDesc("「Cさんの効果」の操作"); advance(400)
+                tapNow("削除する"); advance(700)
+                c.check("a deletion can be undone while its note is shown", repo.undoMessage != null)
+                advance(10000)
+                c.check("after the note went away by itself nothing is left to undo", repo.undoMessage == null && !exists("元に戻す"))
+            }
+            total += c.close()
+        }
+        finish("effects-undo-twice", total, failures)
     }
 
     // -----------------------------------------------------------------------
