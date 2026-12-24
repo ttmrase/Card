@@ -112,6 +112,9 @@ object EditorScenes {
         "effects-undo-twice" to { effectsUndoTwice() },
         // レビュー RX-7: 「自動生成し直す」は、書き直した文を消す前に確かめ、置き換えたあとに「元に戻す」を出す。
         "editor-regenerate" to { editorRegenerate() },
+        // レビュー RX-8: 「カードを動かす」で自身を対象にしたコストの行は「このカードを墓地へ送る」と読める。確かめの注意は
+        // 「コストの種類を『このカードを墓地へ送る』に」と言うので、行に種類を出す。行を押して種類を替えると、注意が消える。
+        "editor-cost-kind" to { editorCostKind() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -2122,6 +2125,58 @@ object EditorScenes {
             total += c.close()
         }
         finish("editor-regenerate", total, failures)
+    }
+
+    /**
+     * 「カードを動かす」で「この効果を持つカード自身」を対象にしたコスト（払えない）の行（RX-8）。行の文は、払える方の
+     * 種類「このカードを墓地へ送る」と同じなので、行に種類の一言を出す。注意の言うとおりに、行を押して種類を替えると直る。
+     */
+    private fun editorCostKind() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val caption = com.cardforge.ui.SELF_MOVE_COST_CAPTION
+        for (size in threeSizes) {
+            val name = "editor-cost-kind-${size.tag}"
+            val c = Checks(name, failures, out, expected = 6)
+            val repo = freshRepository()
+            repo.updateSettings { it.copy(seenHints = it.seenHints + "editor.effect.legend") }
+            val base = repo.library.cards.first { it.kind == CardKind.MONSTER && it.effect == null }
+            val card = base.copy(
+                id = newId(), name = "身を捧げる番人",
+                effect = EffectText(clauses = listOf(EffectClause(
+                    costs = listOf(MoveCost(CardScope(selfOnly = true), MoveDestination.GRAVEYARD)),
+                    actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                )))
+            )
+            repo.upsertCard(card)
+            repo.forgetUndo()
+            val note = checkBeforeSave(card, repo.library).issues.first { it.code == IssueCode.SELF_MOVE_COST }.message
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, {}) }) {
+                advance(300)
+                openEffectTab()
+                bringIntoView(caption)
+                shot("0-row")
+                c.check("the row reads like the cost kind the note asks for", dumpTexts().contains("このカードを墓地へ送る") && exists(note))
+                c.check("and says which kind it really is, in view with the note", inView(caption))
+                // 行を押すと、コストのダイアログ。種類の欄に「カードを動かす」と出ている。
+                node(caption).performClick(); advance(800)
+                shot("1-dialog")
+                c.check("the dialog shows the kind 「カードを動かす」", exists("コストの種類") && exists("カードを動かす（対象を自由に指定）"))
+                tapNow("カードを動かす（対象を自由に指定）"); advance(800)
+                reachInSheet("このカードを墓地へ送る")
+                shot("2-kinds")
+                frontNode("このカードを墓地へ送る").performClick(); advance(900)
+                tapNow("決定"); advance(700)
+                shot("3-fixed")
+                c.check("after changing the kind, the row reads the same and the caption is gone", dumpTexts().contains("このカードを墓地へ送る") && !exists(caption))
+                c.check("and the note is gone", !exists(note))
+                saveCard(); advance(400)
+                c.check("the saved cost is the kind that can be paid",
+                    repo.library.card(card.id)?.effect?.clauses?.firstOrNull()?.costs == listOf(DiscardSelfCost(banish = false)))
+            }
+            total += c.close()
+        }
+        finish("editor-cost-kind", total, failures)
     }
 
     // -----------------------------------------------------------------------
