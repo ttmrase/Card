@@ -456,19 +456,20 @@ private fun SelectionPanel(
                 (if (hidden) state.hiddenLabel(card) else card.card.name) to
                     candidateWhere(card, controller, prompt.playerIndex, hidden)
             }
-            // 札の文（名前と場所）の高さは、いちばん高い札にそろえる。名前が2行の札と1行の札が並ぶと、同じ段の札の下の端が
-            // でこぼこになった。
+            // 札の文（名前と場所）の高さは、同じ段のいちばん高い札にそろえる。名前が2行の札と1行の札が並ぶと、同じ段の
+            // 札の下の端がでこぼこになった。全部の札を1つの高さにはしない：長い名前のカードが1枚あるだけで、どの段の下にも
+            // 何も無い所ができ、画面に入る段が減った（名前はプレイヤーが付けるので、長い名前はふつうにある）。
             val textWidth = with(density) { ((maxWidth - TileGap * (columns - 1)) / columns - TilePadding * 2).roundToPx() }
-            val textHeight = remember(named, textWidth, density) {
+            val textHeights = remember(named, textWidth, columns, density) {
                 fun heightOf(text: String, lines: Int) = measurer.measure(
                     text, small, maxLines = lines, constraints = Constraints(maxWidth = textWidth), density = density
                 ).size.height
                 val gap = with(density) { TileTextGap.roundToPx() }
-                val tallest = named.distinct().maxOfOrNull { (name, where) ->
+                val each = named.distinct().associateWith { (name, where) ->
                     heightOf(name, TileNameLines) + if (where != null) gap + heightOf(where, TileWhereLines) else 0
-                } ?: 0
+                }
                 // 実際に組んだ行は、欧文と和文の混ざり方で 1px ほど高くなることがあるので、その分のゆとりを足す。
-                with(density) { tallest.toDp() } + 2.dp
+                named.chunked(columns).map { row -> with(density) { row.maxOf(each::getValue).toDp() } + 2.dp }
             }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
@@ -506,7 +507,7 @@ private fun SelectionPanel(
                         picked = picks.any { it === card },
                         label = named[index].first,
                         where = named[index].second,
-                        textHeight = textHeight,
+                        textHeight = textHeights[index / columns],
                         atk = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.atkOf(card),
                         def = if (hidden || card.card.kind != CardKind.MONSTER) null else engine.defOf(card),
                         onClick = { togglePick(prompt, picks, card) },
