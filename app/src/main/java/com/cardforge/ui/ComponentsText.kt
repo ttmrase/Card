@@ -185,27 +185,33 @@ private class EvenLines(
         val torn = tornIn(full, breaks, em)
         if (torn == 0f) return max
         fillEdges(edges)
-        var missed = Float.NaN
-        repeat(MostTries) {
-            var width = -1
-            var least = torn - 0.01f
-            // 広いほうから半文字ずつ狭めて、折れる所の見当を付ける（文は組まない）。
-            for (step in 1..MostSteps) {
-                val candidate = max - (em * step / 2f).toInt()
-                if (candidate < max / 2) break
-                val cost = foresee(edges, candidate.toFloat(), lines, breaks, em)
-                if (cost < least - 0.001f && cost != missed) {
-                    least = cost
-                    width = candidate
-                }
+        // 広いほうから半文字ずつ狭めて、折れる所の見当を付ける（文は組まない）。
+        var width = max
+        var least = torn - 0.01f
+        for (step in 1..MostSteps) {
+            val candidate = max - (em * step / 2f).toInt()
+            if (candidate < max / 2) break
+            val cost = foresee(edges, candidate.toFloat(), lines, breaks, em)
+            if (cost < least - 0.001f) {
+                least = cost
+                width = candidate
             }
-            if (width < 0) return max
-            // 見当どおりに折れるとは限らないので、組んで確かめる。
-            val laid = lay(width)
-            if (laid.lineCount <= lines && tornIn(laid, breaks, em) < torn - 0.01f) return width
-            missed = least
         }
-        return max
+        if (width == max) return max
+        // 見当どおりに折れるとは限らないので、組んで確かめる。わずかなずれで1文字先まで行に入ってしまうことがあるので、
+        // 見当より割れていたら、もう半文字だけ狭めた幅も組んでみて、割れ方の少ないほうを採る。
+        fun tornAt(candidate: Int): Float {
+            val laid = lay(candidate)
+            return if (laid.lineCount <= lines) tornIn(laid, breaks, em) else Float.MAX_VALUE
+        }
+        val first = tornAt(width)
+        val inner = width - (em / 2f).toInt()
+        val second = if (first > least + 0.01f) tornAt(inner) else Float.MAX_VALUE
+        return when {
+            minOf(first, second) >= torn - 0.01f -> max
+            second < first -> inner
+            else -> width
+        }
     }
 
     /** 組んだ文の「言葉の割れ方」。言葉の途中で折れた行と、短く取り残された最後の行があるほど大きい（無ければ 0）。 */
@@ -270,9 +276,8 @@ private class EvenLines(
         /** これより長い文は、幅を選ばずにそのまま組む（本文は、行がそろっているほうが読みやすい）。 */
         const val MostLines = 5
 
-        /** 幅の見当を付けるのは、半文字ずつ8文字ぶんまで。組んで確かめるのは2つまで。 */
+        /** 幅の見当を付けるのは、半文字ずつ8文字ぶんまで。 */
         const val MostSteps = 16
-        const val MostTries = 2
     }
 }
 
@@ -283,10 +288,15 @@ private fun widthHint(c: Char): Float = when {
     else -> 1f
 }
 
-/** 端末が [before] と [after] の間で行を折ることがあるか（日本語は、行の頭と終わりに来られない文字のほかは、どこでも折る）。 */
+/**
+ * 端末が [before] と [after] の間で行を折ることがあるか。日本語は、行の頭と終わりに来られない文字のほかは、どこでも折る。
+ * 英数字と記号（①②③ や … も）どうしの間では、空白のあとでだけ折る。
+ */
 private fun mayWrap(before: Char, after: Char): Boolean = when {
+    // 「／」「＝」の前は、ここでは切れ目と見なさないが（[NeverFirst]）、端末は折る。
+    after in "／＝～" -> true
     after in NeverFirst || before in NeverLast || before == NoBreakSpace || after == NoBreakSpace -> false
-    before.code < 0x250 && after.code < 0x250 -> before == ' '
+    before.code < 0x2E80 && after.code < 0x2E80 -> before == ' '
     else -> true
 }
 
@@ -294,8 +304,8 @@ private fun mayWrap(before: Char, after: Char): Boolean = when {
 private fun tearCost(text: String, i: Int): Float = when {
     // 数字と、その単位・見出し（「1 / 枚」「ATK / 1200」）。知らせたい数が割れるので、いちばん悪い。
     text[i - 1].isDigit() || text[i - 1] == ' ' && text[i].isDigit() -> 2f
-    // 「っ」「ッ」「ー」で始まる行。言葉が2つ割れるより、もっと目につく。
-    text[i] in SmallKana -> 1.3f
+    // 「っ」「ッ」「ー」や「／」で始まる行。言葉が2つ割れるより、もっと目につく。
+    text[i] in SmallKana || text[i] in NeverFirst -> 1.3f
     // 数字が、単位ごと次の行へ行く（「デッキ / 1個」）。
     text[i].isDigit() -> 0.3f
     // かなどうしでも、助詞や「て」のあとなら、言葉の切れ目のことが多い（「として / まとめて」）。
@@ -321,8 +331,8 @@ private fun breakStrength(text: String, i: Int): Float {
         // 行の頭に来られない文字の前と、行の終わりに来られない文字の後ろ。
         after in NeverFirst || after in SmallKana -> Float.NaN
         before in NeverLast -> Float.NaN
-        // 空白の前の見出しと、後ろの数字は組（「ATK 1200」「カード 20」）。
-        before == ' ' && after.isDigit() -> Float.NaN
+        // 空白の前の見出しと、後ろの数字は組（「ATK 1200」「カード 20」）。助詞のあとの空白は、ただの間なので折ってよい（「ライフは 8000」）。
+        before == ' ' && after.isDigit() -> if (text.getOrNull(i - 2)?.isHiragana() == true) 0.1f else Float.NaN
         before in "、。？！：；" -> 0f
         before == ' ' || before == '　' -> 0.04f
         // 閉じ括弧のあとの助詞は、括弧と離さない（「アララギ」の）。
