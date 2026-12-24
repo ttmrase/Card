@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -253,16 +254,21 @@ fun CheckNote(level: CheckLevel, message: String, modifier: Modifier = Modifier)
                 .background(look.bar)
         )
         Row(Modifier.padding(horizontal = Space.sm, vertical = Space.xs + Space.xxs)) {
-            Icon(
-                look.icon,
-                contentDescription = spokenLevel(level),
-                tint = look.text,
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(Dimens.iconTag)
-            )
+            val style = MaterialTheme.typography.bodySmall
+            // 印は、1行目の高さの真ん中に置く（文字を大きくした端末でも、文の頭とそろう）。
+            Box(
+                Modifier.height(with(LocalDensity.current) { style.lineHeight.toDp() }),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    look.icon,
+                    contentDescription = spokenLevel(level),
+                    tint = look.text,
+                    modifier = Modifier.size(Dimens.iconTag)
+                )
+            }
             Spacer(Modifier.width(Space.sm))
-            Text(message, style = MaterialTheme.typography.bodySmall, color = OnSurface)
+            EvenText(message, style = style, color = OnSurface)
         }
     }
 }
