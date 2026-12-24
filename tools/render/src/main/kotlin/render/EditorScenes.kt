@@ -117,7 +117,9 @@ object EditorScenes {
         "editor-cost-kind" to { editorCostKind() },
         // 見た目だけを撮る場面。editor-look に出てこない状態：写真のあるカード・長い名前・いちばん大きな数・魔法カード・
         // 開いた「召喚のしかた」「詳しい設定」「共通の指定」・場合分け・数えて決める数・小さなダイアログ・切り抜き。
-        "editor-states" to { editorStates() }
+        "editor-states" to { editorStates() },
+        // 動きを撮る場面。読みかたの案内を閉じる・「詳しい指定」を開けるときに、下の中身が跳ねないか（コマを横に並べた絵）。
+        "editor-motion" to { editorMotion() }
     )
 
     private val json = Json { encodeDefaults = true }
@@ -862,10 +864,12 @@ object EditorScenes {
                     repeat(3) { swipe(wDp / 2f, hDp * 0.35f, wDp / 2f, hDp * 0.85f, ms = 200); advance(700) }
                     return shot(label)
                 }
-                // 基本のタブの絵は、「カードの種類」の左（同じ高さから始まる）。下のバーの絵は、バーの左端。
+                // 基本のタブの絵（96×128dp）は、「イラストを選ぶ」の左。上下の真ん中が、このボタンとそろう。
+                // 下のバーの絵は、バーの左端。
                 fun art(file: java.io.File): IntArray {
-                    val caption = node("カードの種類").fetchSemanticsNode()
-                    return pixels(file, 32f, caption.positionInWindow.y / density, 96f, 128f)
+                    val button = node("イラストを選ぶ").fetchSemanticsNode()
+                    val middle = (button.positionInWindow.y + button.size.height / 2f) / density
+                    return pixels(file, 32f, middle - 64f, 96f, 128f)
                 }
                 fun thumb(file: java.io.File): IntArray {
                     val bar = node("（カード名未設定）").fetchSemanticsNode()
@@ -1210,6 +1214,34 @@ object EditorScenes {
         )
     }
 
+    /** 案内を閉じる・「詳しい指定」を開ける動きを、40ms ごとのコマで並べる。 */
+    private fun editorMotion() {
+        fun Scene.frames() {
+            repeat(8) { advance(40); shot() }
+            strip(scale = 0.32f)
+        }
+        val repo = freshRepository()
+        val dragon = repo.library.cards.first { it.name == "アララギの守護竜" }
+        sceneAt("editor-motion-guide", 360, 640, 1f, content = { CardEditScreen(repo, dragon.id, {}) }) {
+            advance(300); openEffectTab(); advance(500)
+            node("分かった").performClick()
+            frames()
+        }
+        // 下にも欄が続く「攻撃力・守備力を変化させる」で開く（畳んだ欄が最後にあると、開いた中身が画面の外に出る）。
+        val weaken = dragon.copy(
+            id = "card-motion", name = "動きの見本",
+            effect = EffectText(clauses = listOf(EffectClause(actions = listOf(ModifyStatAction(CardScope(), StatKind.ATK, 500)))))
+        )
+        repo.upsertCard(weaken)
+        sceneAt("editor-motion-fold", 400, 860, 1f, content = { CardEditScreen(repo, weaken.id, {}) }) {
+            advance(300); openEffectTab()
+            tapLast(EffectTextRenderer.actionToText(weaken.effect!!.clauses[0].actions[0], repo.library.master) + "。"); advance(600)
+            swipe(wDp / 2f, hDp * 0.75f, wDp / 2f, hDp * 0.2f); advance(1100)
+            node("詳しい指定").performClick()
+            frames()
+        }
+    }
+
     /** 見た目だけを撮る（確かめは、ほかの場面がしている）。 */
     private fun editorStates() {
         seedPhoto()
@@ -1236,6 +1268,13 @@ object EditorScenes {
                 pages("basic", if (size.h < 700) 5 else 4)
                 openEffectTab()
                 pages("effect", if (size.h < 700) 9 else 6)
+                // 消した知らせ（「元に戻す」）が出ている間も、いちばん下のボタンをその上まで送れるか。
+                compose().onAllNodes(androidx.compose.ui.test.hasContentDescription("削除"))[0]
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                advance(500)
+                repeat(3) { swipe(wDp / 2f, hDp * 0.6f, wDp / 2f, hDp * 0.2f, ms = 200); advance(300) }
+                shot("undo-room")
+                tapLast("元に戻す"); advance(600)
                 // 長い画面を送り直さずに済むよう、行は送らずに押す（tapLast）。
                 // 行を押して開く窓：縛り（小さな窓）と、その中の絞り込み、カード全体の回数制限、数えて決めるコスト、素材での召喚。
                 val effect = card.effect!!
