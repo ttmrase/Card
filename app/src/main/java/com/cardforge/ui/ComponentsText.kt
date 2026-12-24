@@ -142,6 +142,9 @@ private class EvenLines(
         val shaped = MultiParagraphIntrinsics(text, resolveDefaults(style, direction), emptyList(), density, fonts)
         fun lay(width: Int) = MultiParagraph(shaped, Constraints(maxWidth = width))
         val whole = shaped.maxIntrinsicWidth
+        // 幅いっぱいに組んでも [MostLines] 行を超える長さの文は、下でもそろえない。ここで先に返すのは、1行に並べて測る幅が
+        // Constraints の表せる大きさを超えると落ちるため（取り込んだ効果には、数万文字の名前がありうる）。
+        if (whole > max.toFloat() * (MostLines + 1)) return max
         val em = with(density) { style.fontSize.toPx() }
         val breaks = phraseBreaks(text.text)
         // 1行に並べたときの、折ってよい所の左端の位置（ほかの文字の所は、あとで間を埋める）。
