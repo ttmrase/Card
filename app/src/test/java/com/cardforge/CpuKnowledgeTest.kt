@@ -156,6 +156,39 @@ class CpuKnowledgeTest {
         assertNotEquals(true, CpuSight.knows(state, c, 1))
     }
 
+    /**
+     * K1 は見せられたカードを、動くまで覚えている（人と同じ）。K0 は見せている間だけ知っている。誰にでも見える場所から1回だけ
+     * 動いて手札に来たカード（手札に戻した）も覚えている。デッキに戻ったカードは忘れる（どこにあるかは分からない）。
+     */
+    @Test
+    fun `K1 remembers a shown card until it moves, K0 forgets it when the showing ends`() {
+        for (k in listOf(CpuKnowledgeLevel.K0, CpuKnowledgeLevel.K1)) {
+            val state = GameState(listOf(PlayerState(0, "あなた"), PlayerState(1, "CPU")), lib.master)
+            state.turnPlayerIndex = 1; state.turn = 3; state.phase = Phase.MAIN1
+            val you = state.players[0]
+            val shown = monster("見せた", 1000, 1000, 0).also { you.hand += it; it.revealedUntilTurn = 3 }
+            val bounced = monster("戻した", 1200, 1200, 0).also { you.monsterZones[0] = it }
+            val other = monster("ほか", 500, 500, 0).also { you.hand += it }
+            val knowledge = CpuKnowledge.forDuel(k, state, 1)
+            AiInteraction(state, 1, CpuTuning.NEUTRAL.withKnowledge(knowledge))
+            knowledge.observe(state, 1)
+            // 見せ終わり、場の表側のカードは手札に戻る（1回動く）。ほかのカードは見せられていない。
+            state.turn = 4
+            you.monsterZones[0] = null
+            you.hand += bounced
+            bounced.timesMoved++
+            knowledge.observe(state, 1)
+            val k1 = k == CpuKnowledgeLevel.K1
+            assertEquals("$k shown card after the showing ended", k1, CpuSight.knows(state, shown, 1))
+            assertEquals("$k face-up card returned to the hand", k1, CpuSight.knows(state, bounced, 1))
+            assertEquals("$k a card never shown", false, CpuSight.knows(state, other, 1))
+            // 手札からデッキに戻ると（動く）、どこにあるかは分からない：忘れる。
+            you.hand.remove(shown); you.deck += shown; shown.timesMoved++
+            knowledge.observe(state, 1)
+            assertEquals("$k shown card shuffled into the deck", false, CpuSight.knows(state, shown, 1))
+        }
+    }
+
     @Test
     fun `K2 knows the set cards, K3 the hand too, no level the deck`() {
         for (k in CpuKnowledgeLevel.values()) {
