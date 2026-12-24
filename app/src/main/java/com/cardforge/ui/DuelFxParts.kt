@@ -277,7 +277,7 @@ internal fun reachWithin(rect: Rect, dx: Float, dy: Float): Float {
 
 /**
  * ひびの線（カードの四角に対する割合で、始点 x, y・終点 x, y の順）。当たった所（中央の少し上）から縁へ走り、
- * 途中で枝分かれする。並びは、中央に近い線から。
+ * 途中で枝分かれする。並びは、中央に近い線から（中央の3本、その先の5本、縁までの3本）。
  */
 private val CrackLines = floatArrayOf(
     0.50f, 0.45f, 0.33f, 0.30f,
@@ -302,12 +302,18 @@ internal fun DrawScope.drawWound(left: Float, top: Float, width: Float, height: 
     val corner = CornerRadius(5.dp.toPx())
     drawRoundRect(Ink0, Offset(left, top), Size(width, height), corner, alpha = 0.4f * amount)
     drawRoundRect(Danger, Offset(left, top), Size(width, height), corner, alpha = 0.2f * amount)
-    val glow = 3.5.dp.toPx()
-    val core = 1.4.dp.toPx()
+    // 出始め（ひびが閉じるときは終わり）は細く。短い線の端の丸だけが、点になって残らないように。
+    val thin = min(1f, amount * 3f)
+    val glow = 3.5.dp.toPx() * thin
+    val core = 1.4.dp.toPx() * thin
     val count = CrackLines.size / 4
     for (i in 0 until count) {
-        // 線は1本ずつ、少しずつ遅れて伸びる。
-        val grow = seg(amount, i * 0.06f, i * 0.06f + 0.4f)
+        // 中央の線が伸びきってから、その先の枝が伸びる（枝だけが、離れた所に浮いて見えないように）。
+        val grow = when {
+            i < 3 -> seg(amount, 0f, 0.36f)
+            i < 8 -> seg(amount, 0.36f, 0.7f)
+            else -> seg(amount, 0.7f, 1f)
+        }
         if (grow <= 0f) continue
         val ax = left + CrackLines[i * 4] * width
         val ay = top + CrackLines[i * 4 + 1] * height

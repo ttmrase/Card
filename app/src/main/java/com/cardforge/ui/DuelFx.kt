@@ -299,6 +299,9 @@ class DuelFx(private val state: GameState) {
     private val doomed = mutableStateListOf<CardInstance>()
     private var doomJob: Job? = null
 
+    /** ひびが閉じていく進み（0〜1）。破壊が来ないと分かって、傷を消している間だけある。 */
+    private var mending: Animatable<Float, AnimationVector1D>? by mutableStateOf(null)
+
     /**
      * 画面を見ている人（決定14）。この人が知ってはいけないカードは、演出でも裏だけを描く。
      * null は「どちらのプレイヤーにも見せてよいものだけ」。[DuelFxLayer] が入れる。
@@ -746,7 +749,8 @@ class DuelFx(private val state: GameState) {
                 return seg(p.progress.value, 0.02f, 0.24f)
             }
         }
-        return 1f
+        val closing = mending ?: return 1f
+        return 1f - closing.value
     }
 
     private fun isDoomed(card: CardInstance): Boolean {
@@ -755,11 +759,15 @@ class DuelFx(private val state: GameState) {
     }
 
     /**
-     * 当たったカードに傷を付け、破壊の演出が来ないまま処理が終わったら（ダメージで決着した、割り込んだ効果で
-     * 破壊されなくなった）、傷を消す。
+     * 当たったカードに傷を付け、破壊の演出が来ないまま処理が終わったら（割り込んだ効果で破壊されなくなった、など）、
+     * ひびを、伸びたときの逆に縁から中央へ閉じて、元の見た目に戻す（1コマで消すと、何が起きたのか分からない）。
+     *
+     * その戦闘のダメージで決着したときは、閉じない。盤面はそこで止まり、倒されかけた姿のまま結果の画面の後ろに残る。
      */
     private fun CoroutineScope.doom(cards: List<CardInstance>) {
         if (cards.isEmpty()) return
+        // 前の戦闘のひびが閉じている途中なら、そちらはここで消す。
+        if (mending != null) clearWounds()
         for (card in cards) if (!isDoomed(card)) doomed.add(card)
         doomJob?.cancel()
         doomJob = launch {
@@ -767,9 +775,20 @@ class DuelFx(private val state: GameState) {
                 snapshotFlow { doomed.isEmpty() || (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) }
                     .first { it }
                 awaitGap(STANCE_GRACE_MS)
-                if (state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) doomed.clear()
+                if (state.finished) return@launch
+                if (doomed.isNotEmpty() && state.signals.isEmpty() && playing.isEmpty() && !engineHolds()) {
+                    val closing = Animatable(0f)
+                    mending = closing
+                    closing.animateTo(1f, tween((MEND_MS / pace).roundToInt().coerceAtLeast(MIN_DURATION_MS)))
+                    clearWounds()
+                }
             }
         }
+    }
+
+    private fun clearWounds() {
+        doomed.clear()
+        mending = null
     }
 
     /**
@@ -897,7 +916,7 @@ class DuelFx(private val state: GameState) {
                     // 次のターンまで構えが残ることは無い。傷も残さない。
                     BoardSignalKind.TURN_START -> {
                         dropStance()
-                        doomed.clear()
+                        clearWounds()
                     }
 
                     else -> Unit
@@ -1270,6 +1289,9 @@ class DuelFx(private val state: GameState) {
 
         /** 構えたまま、決着の合図も問い合わせも無いときに、構えを解くまで待つ長さ。 */
         private const val STANCE_GRACE_MS = 160f
+
+        /** 破壊されなかったカードの、ひびが閉じる長さ。 */
+        private const val MEND_MS = 320f
 
         /** 構えを解いて戻る長さ。 */
         private const val RELEASE_MS = 260f
