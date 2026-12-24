@@ -407,7 +407,7 @@ internal fun DuelResult(
             .graphicsLayer { alpha = (progress.value * 3f).coerceAtMost(1f) }
             // 盤面は、形がうっすら分かるところまで沈める。もっと透かすと、ボタンや文の後ろに、カードの数字や
             // 「〇〇のターン」の字が重なって読みにくい（盤面は「盤面を見る」で見られる）。
-            .background(Ink0.copy(alpha = 0.93f))
+            .background(Ink0.copy(alpha = 0.95f))
             // 下の盤面を触らせない。押した跡（波紋）は出さない（画面全体が明るくなってしまう）。
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
         contentAlignment = Alignment.Center

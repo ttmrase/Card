@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -66,6 +68,7 @@ private const val RECAP_LINES = 6
  * 画面のどこを触っても進まない。進むのは「受け取りました」のボタンだけ（渡している途中の手が当たっても進まないように）。
  * [onMenu] は左上の「メニュー」（デュエルをやめる入口）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HandoverCover(
     to: PlayerState,
@@ -119,12 +122,12 @@ internal fun HandoverCover(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { heading() }
                 )
-                EvenText(
-                    "ターン${state.turn}　${state.turnPlayer.name}のターン（${state.phase.label}）",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OnSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
+                // 1行に入らなければ、フェイズだけを次の行に送る（「（メインフェイ／ズ1）」と折れない）。
+                FlowRow(horizontalArrangement = Arrangement.Center) {
+                    listOf("ターン${state.turn}　${state.turnPlayer.name}のターン", "（${state.phase.label}）").forEach {
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant, textAlign = TextAlign.Center)
+                    }
+                }
                 // お互いのライフ。1人に1行ずつ、名前を左、ライフを右にそろえて置く。2人ぶんを横1行に並べていたときは、
                 // 名前が長い（8文字まで付けられる）と、2人目のライフが画面の外へ切れた（レビュー RY-4）。
                 Column(
