@@ -139,6 +139,8 @@ object DuelScenes {
             put("duel-notice-prompt${size.suffix}") { noticeInPrompt("duel-notice-prompt${size.suffix}", size) }
             // RY-4・RY-5：いちばん長い名前（8文字）の2人でも、覆い・盤面の欄・ターンの帯で名前とライフが切れない。
             put("duel-names${size.suffix}") { longNames("duel-names${size.suffix}", size) }
+            // RY-6：召喚できる手札のモンスターの欄で、読む所が4行ぶん残る。
+            put("duel-card-room${size.suffix}") { cardRoom("duel-card-room${size.suffix}", size) }
         }
         // RY-2：決着の音・振動・出てくる動きは、盤面を見て戻ってきても繰り返さない。
         put("duel-result-once") { resultOnce("duel-result-once") }
@@ -3782,6 +3784,96 @@ object DuelScenes {
             advance(1200)
             shot("5-five-digit-life")
             board("five-digit life")
+            note(name, notes + problems.map { "PROBLEM: $it" })
+            check(problems.isEmpty()) { "$name: ${problems.joinToString("; ")}" }
+            println("$name ok")
+        }
+        note(name, notes + problems.map { "PROBLEM: $it" })
+    }
+
+    /**
+     * RY-6：手札のモンスターの欄で、召喚とセットのボタンを出しても、読む所（できない理由・効果の文）が4行ぶん残る。
+     * ふつうのカード（召喚とセット）と、名前が2行になる長い名前でリリースが要るカードの2つを開く。
+     * 召喚とセットは横に並び、文言は1行に収まる。
+     */
+    private fun cardRoom(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val me = c.state.players[0]
+        val longName = "深淵より来たる終焉の機械竜騎士アルマゲドン改"
+        val heavy = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = longName, kind = CardKind.MONSTER, level = 8, atk = 3200, def = 2800,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 2)), limits = listOf(UsageLimit())),
+                        EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, 800)))
+                    )
+                )
+            )
+        ).also { it.ownerIndex = 0 }
+        me.hand.clear()
+        me.hand.add(heavy)
+        listOf("アララギの巫女", "先読みの書", "宵の帰還", "警告の妖精", "嘆きの巫子", "知識の巻物")
+            .forEach { me.hand.add(cardOf(repo, it)) }
+        val notes = mutableListOf<String>()
+        val problems = mutableListOf<String>()
+        // 欄の本文（補足の文字）の、1行の高さ（dp）。
+        val line = 20f * size.font
+        // 読む所に残したい行数。
+        val wanted = 4f
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            fun room(step: String, tribute: Boolean) {
+                val nodes = nodesAround("自分の手札")
+                val view = nodes.filter { it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) }
+                    .maxByOrNull { it.size.height } ?: error("$name: no scrolling part in the card panel")
+                val picture = nodes.first { "カードを大きく見る" in it.spoken() }
+                // 送れる所の高さから、いちばん上のカードの絵の段を引いた残りが、文を読む所。
+                val reading = (view.size.height - picture.size.height) / density - 8f
+                val buttons = nodes.filter { n ->
+                    n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Button &&
+                        n.texts().any { it.contains("召喚する") || it.contains("セット") }
+                }
+                val rows = buttons.map { topOf(it).toInt() }.distinct().size
+                val wrapped = buttons.filter { (it.textLayout()?.lineCount ?: 1) > 1 || it.isCut() }.flatMap { it.texts() }
+                notes += "$step: reading area ${reading.toInt()} dp = ${"%.1f".format(reading / line)} lines; " +
+                    "buttons=${buttons.flatMap { it.texts() }} on $rows row(s); wrapped or cut=$wrapped; " +
+                    "tribute note=${nodes.flatMap { it.texts() }.filter { it.contains("リリース") }}"
+                if (reading < wanted * line) problems += "$step: only ${"%.1f".format(reading / line)} lines to read"
+                if (buttons.size != 2 || rows != 1) problems += "$step: summon and set are not side by side"
+                if (wrapped.isNotEmpty()) problems += "$step: a button label does not fit on one line: $wrapped"
+                if (tribute && nodes.flatMap { it.texts() }.none { it.contains("リリース") && it.contains("2体") }) {
+                    problems += "$step: the number of tributes is not on the panel"
+                }
+            }
+            advance(1800)
+            tapHandCard(name, "アララギの巫女")
+            advance(500)
+            check(exists("通常召喚する") && exists("自分の手札")) { "$name: no card panel" }
+            shot("0-hand-monster")
+            room("plain monster", tribute = false)
+            back()
+            tapHandCard(name, longName)
+            advance(500)
+            check(exists("通常召喚する") && exists("自分の手札")) { "$name: no card panel for the tribute monster" }
+            shot("1-tribute-monster")
+            room("long name, two tributes", tribute = true)
+            // セットのボタンは、本当にセットする（文言を短くしても、押した結果は同じ）。
+            back()
+            tapHandCard(name, "アララギの巫女")
+            advance(500)
+            val setButton = nodesAround("自分の手札").first { n ->
+                n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Button &&
+                    n.texts().any { it.contains("セット") }
+            }
+            tapAt((setButton.positionInWindow.x + setButton.size.width / 2f) / density, (topOf(setButton) + bottomOf(setButton)) / 2f)
+            settle(c)
+            val set = me.monsterZones.filterNotNull().firstOrNull { it.card.name == "アララギの巫女" }
+            notes += "set button pressed: on the field=${set != null} face-down=${set?.faceDown}"
+            shot("2-after-set")
+            if (set?.faceDown != true) problems += "the set button did not set the monster face-down"
             note(name, notes + problems.map { "PROBLEM: $it" })
             check(problems.isEmpty()) { "$name: ${problems.joinToString("; ")}" }
             println("$name ok")

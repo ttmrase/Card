@@ -215,11 +215,23 @@ internal fun DuelPanel(
 // カードの欄：中身・いまの状態・できること／できない理由
 // ---------------------------------------------------------------------------
 
-/** 横に2つ並べてよいボタンの文言の長さ（これより長いと、半分の幅では折り返しが増える）。 */
-private const val SHORT_LABEL = 8
+/**
+ * 横に2つ並べてよいボタンの文言の長さ。幅 360dp の画面の半分の幅のボタンに、1行で入るのは7文字まで
+ * （8文字からは折り返して、ボタンが2行ぶんの高さになる）。
+ */
+private const val SHORT_LABEL = 7
 
-/** カードに対してできる操作1つ。[refusal] が入っていれば、いまはできない（その理由）。 */
-private class CardAction(val label: String, val refusal: ActionRefusal?, val run: () -> Unit)
+/**
+ * カードに対してできる操作1つ。[refusal] が入っていれば、いまはできない（その理由）。
+ * [label] は、何をするかを言い切る文言（できない理由の見出しに使う）。[button] は、ボタンに書く文言
+ * （横に2つ並べられるよう、短い言い方があればそれを渡す）。
+ */
+private class CardAction(
+    val label: String,
+    val refusal: ActionRefusal?,
+    val button: String = label,
+    val run: () -> Unit
+)
 
 /**
  * カード1枚の欄。押したカードの中身と、いまの状態、できることを出す。
@@ -274,14 +286,21 @@ internal fun CardPanel(
             }
             val zone = location?.zone
             if (zone == ZoneType.HAND && isMonster) {
+                // ボタンは「裏側でセット」「通常召喚する」と短く書いて、横に並べる。長い文言（「裏側守備でセットする
+                // （2体リリース）」）のままだと、ボタンが縦に2段になり、低い画面では、できない理由や効果の文を読む所が
+                // 2行ほどしか残らなかった（レビュー RY-6）。リリースの数は、カードの札（「リリース2体が必要」）に出す。
                 val need = def.tributesRequired
                 val suffix = if (need > 0) "（${need}体リリース）" else ""
-                add(CardAction("通常召喚する$suffix", engine.whyCannotNormalSummon(card, viewer)) {
+                add(CardAction("通常召喚する$suffix", engine.whyCannotNormalSummon(card, viewer), button = "通常召喚する") {
                     act { normalSummon(card, viewer, asSet = false) }
                 })
-                add(CardAction("裏側守備でセットする$suffix", engine.whyCannotNormalSummon(card, viewer, asSet = true)) {
-                    act { normalSummon(card, viewer, asSet = true) }
-                })
+                add(
+                    CardAction(
+                        "裏側守備でセットする$suffix",
+                        engine.whyCannotNormalSummon(card, viewer, asSet = true),
+                        button = "裏側でセット"
+                    ) { act { normalSummon(card, viewer, asSet = true) } }
+                )
                 // 【場所】に手札を指定した効果（手札誘発や自己特殊召喚）は、召喚せずにここから発動する。
                 if (def.hasEffect) {
                     add(CardAction("効果を発動する", engine.activationRefusal(card, viewer)) {
@@ -338,6 +357,8 @@ internal fun CardPanel(
         maxHeight = maxHeight,
         eyebrow = cardWhere(card, controller, viewerIndex),
         onClose = onClose,
+        // 低い画面では、名前は2行まで（全部は、カードの絵を押した大きな表示で読める）。
+        titleLines = if (compact) 2 else 4,
         buttons = if (possible.isEmpty()) null else {
             {
                 // ボタンの文字だけ、拡大を抑える（低い画面では盤面と同じ 1.15 倍まで、ほかは 1.3 倍まで）。
@@ -346,19 +367,19 @@ internal fun CardPanel(
                 CappedFontScale(if (compact) 1.15f else 1.3f) {
                     val best = possible.first()
                     val rest = possible.drop(1)
-                    if (rest.size == 1 && best.label.length <= SHORT_LABEL && rest[0].label.length <= SHORT_LABEL) {
+                    if (rest.size == 1 && best.button.length <= SHORT_LABEL && rest[0].button.length <= SHORT_LABEL) {
                         // 短い文言の操作が2つだけなら、横に並べて欄を低くする（主役は右）。
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                            SecondaryButton(rest[0].label, Modifier.weight(1f), enabled = canOperate, onClick = rest[0].run)
-                            PrimaryButton(best.label, Modifier.weight(1f), enabled = canOperate, onClick = best.run)
+                            SecondaryButton(rest[0].button, Modifier.weight(1f), enabled = canOperate, onClick = rest[0].run)
+                            PrimaryButton(best.button, Modifier.weight(1f), enabled = canOperate, onClick = best.run)
                         }
                     } else {
                         // いちばん上の操作を主役のボタンに、残りは2つずつ並べる。
-                        PrimaryButton(best.label, Modifier.fillMaxWidth(), enabled = canOperate, onClick = best.run)
+                        PrimaryButton(best.button, Modifier.fillMaxWidth(), enabled = canOperate, onClick = best.run)
                         rest.chunked(2).forEach { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                                 pair.forEach { action ->
-                                    SecondaryButton(action.label, Modifier.weight(1f), enabled = canOperate, onClick = action.run)
+                                    SecondaryButton(action.button, Modifier.weight(1f), enabled = canOperate, onClick = action.run)
                                 }
                             }
                         }
@@ -387,6 +408,10 @@ internal fun CardPanel(
                     Tag(def.kind.label, color = kindTextColor(def.kind))
                     if (def.isToken) Tag("トークン")
                     if (onField) Tag(if (isMonster) card.displayPosition.label else if (card.faceDown) "裏側" else "表側")
+                    // 手札のモンスター：通常召喚・セットに要るリリースの数（レベル5以上）。
+                    if (location?.zone == ZoneType.HAND && def.tributesRequired > 0) {
+                        Tag("リリース${def.tributesRequired}体が必要", color = Gold)
+                    }
                 }
                 if (isMonster) {
                     Text(
