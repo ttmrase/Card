@@ -37,7 +37,7 @@ class DeepGoldenDigest {
 
     companion object {
         /** 種 [seed] の1局：デッキ A と B を [g] で席を入れ替えて、先攻も [g] で入れ替える。 */
-        fun duel(lib: LearnLibraries.Lib, seed: Long, g: Int): SelfPlayDuel {
+        internal fun duel(lib: LearnLibraries.Lib, seed: Long, g: Int): SelfPlayDuel {
             val (a, b) = lib.trainDecks
             val swap = g % 2 == 1
             return SelfPlayDuel(lib.library, if (swap) b else a, if (swap) a else b, seed, first = (g / 2) % 2)

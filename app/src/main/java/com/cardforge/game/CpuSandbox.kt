@@ -17,6 +17,8 @@ import kotlin.coroutines.startCoroutine
 // 公平さ（CPU の席が知ってよいことだけで決める）：
 // - 相手の手札・デッキ・伏せたカードのうち、CPU が知ってはいけないもの（Visibility.kt の mayKnow）は、写しの中では
 //   中身の無い代わりのカード（[CpuSandbox.standIns]）に置き換える。試した結果は、隠れたカードが何であっても同じになる。
+//   （知ってよいかは CpuKnowledge.kt の CpuSight.knows で尋ねる。既定の K0 では mayKnow そのもの。a2 の K2・K3 では、相手の場の
+//   裏側・手札も本物のまま写す。デッキはどの段階でも代わりのカード。）
 // - 自分のデッキも、並びは知らない。写しの中ではカードの ID の順に並べ直す（中身の組み合わせは知ってよい：サーチで見る）。
 // - 乱数は固定の種。同じ盤面なら、何度試しても同じ結果になる（テストで決めた種のまま再現できる）。
 // - 写しの中の問い合わせには、CPU の側は [answers] が、相手の側は「何もしない」が答える（相手の伏せカードは代わりの
@@ -231,7 +233,7 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
                 blind.hasAttacked = original.hasAttacked
                 swapped[original] = blind
             }
-        fun hidden(card: CardInstance) = !state.mayKnow(card, me)
+        fun hidden(card: CardInstance) = !CpuSight.knows(state, card, me)
 
         for (player in state.players) {
             if (player.index == me) continue

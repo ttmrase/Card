@@ -13,7 +13,8 @@ import kotlin.math.min
 // 値はライフ1ポイントを1とした「CPU にとっての得」。正なら CPU の得、負なら損。
 //
 // 読むのは CPU の席が知ってよいものだけ：自分のカードの文、発動中（公開中）のカードの文、ライフ・枚数、
-// 見えているカードの攻守。相手の手札や伏せカードの中身は読まない（枚数だけは見えている）。
+// 見えているカードの攻守。相手の手札や伏せカードの中身は読まない（枚数だけは見えている）。知ってよいかは
+// CpuKnowledge.kt の CpuSight.knows で尋ねる（既定の K0 では mayKnow そのもの）。
 // ===========================================================================
 
 internal object CpuEffectSense {
@@ -62,8 +63,9 @@ internal object CpuEffectSense {
      * どれも同じ値にする（並びは変わらない）。
      */
     fun cardWorth(card: CardInstance, state: GameState, me: Int, hidden: Boolean = false): Double {
-        if (hidden || !state.mayKnow(card, me)) {
-            return if (state.locationOf(card)?.zone == ZoneType.MONSTER_ZONE) GUESSED_MONSTER else HAND_CARD
+        if (hidden || !CpuSight.knows(state, card, me)) {
+            return CpuSight.unseenWorth(state, card, me)
+                ?: if (state.locationOf(card)?.zone == ZoneType.MONSTER_ZONE) GUESSED_MONSTER else HAND_CARD
         }
         return if (card.card.kind == CardKind.MONSTER) monsterWorth(card.atkValue, card.defValue) else 500.0
     }
@@ -225,7 +227,7 @@ internal object CpuEffectSense {
      */
     private fun kindMatches(scope: CardScope, card: CardInstance, state: GameState, viewer: Int): Boolean {
         val kinds = scope.filters.filterIsInstance<KindFilter>().map { it.kind }
-        return kinds.isEmpty() || !state.mayKnow(card, viewer) || card.card.kind in kinds
+        return kinds.isEmpty() || !CpuSight.knows(state, card, viewer) || card.card.kind in kinds
     }
 
     /** [scope] が指す領域にあるカード（絞り込みは見ない）。 */
@@ -324,7 +326,7 @@ internal object CpuEffectSense {
             is SpecialSummonAction -> {
                 val destination = playersOf(action.controller, actor).first()
                 val pool = cardsIn(action.scope, actor, state)
-                    .filter { it.card.kind == CardKind.MONSTER && state.mayKnow(it, me) }
+                    .filter { it.card.kind == CardKind.MONSTER && CpuSight.knows(state, it, me) }
                 val best = pool.maxOfOrNull { monsterWorth(it.card.atk, it.card.def) }
                     ?: if (cardsIn(action.scope, actor, state).isNotEmpty()) GUESSED_MONSTER else 0.0
                 sideSign(destination) * best * min(action.scope.count.coerceAtLeast(1), max(pool.size, 1))

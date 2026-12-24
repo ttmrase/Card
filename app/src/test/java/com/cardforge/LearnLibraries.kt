@@ -24,7 +24,14 @@ internal object LearnLibraries {
 
     val NAMES = listOf("starter", "beatdown", "effects", "traps", "tokens", "removal")
 
-    fun byName(name: String): Lib = canonical(build(name))
+    /**
+     * 独立の確かめ（a1 のレビュー）が作ったライブラリ2つ（a2 で使う）。summon は召喚の流れ（特殊召喚・サーチ・リリースの要る
+     * モンスター・強化）、burn はライフを削る・回復・ドロー・捨てる・デッキを削る魔法罠と壁。作り方も id の置き換え方（"v" ＋番号）も
+     * レビューのものと同じなので、レビューが保存した学んだこと（id と指紋で引く）がそのまま使える。
+     */
+    val REVIEW_NAMES = listOf("summon", "burn")
+
+    fun byName(name: String): Lib = if (name in REVIEW_NAMES) canonical(build(name), "v") else canonical(build(name))
 
     /**
      * ライブラリの中のでたらめな番号（スターターのカード・属性などの id は、作るたびに違う UUID）を、出てくる順の決まった
@@ -32,12 +39,12 @@ internal object LearnLibraries {
      * 変わる（a1 で見つけた：同じコードを2つの JVM で打つと、スターターの 160 局のうち 54 局が違った）。ユーザーのライブラリの
      * id は保存されていて変わらないので、実機では問題にならない。
      */
-    private fun canonical(lib: Lib): Lib {
+    private fun canonical(lib: Lib, prefix: String = "u"): Lib {
         val json = kotlinx.serialization.json.Json { encodeDefaults = true }
         val text = json.encodeToString(Library.serializer(), lib.library)
         val uuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         val map = LinkedHashMap<String, String>()
-        val out = uuid.replace(text) { m -> map.getOrPut(m.value) { "u" + map.size.toString().padStart(4, '0') } }
+        val out = uuid.replace(text) { m -> map.getOrPut(m.value) { prefix + map.size.toString().padStart(4, '0') } }
         val library = json.decodeFromString(Library.serializer(), out)
         return Lib(lib.name, library, library.decks)
     }
@@ -71,7 +78,58 @@ internal object LearnLibraries {
             Slot(4) { c, _ -> c.kind == CardKind.MONSTER && c.atk >= 1000 },
             Slot(1) { c, _ -> c.kind != CardKind.MONSTER }
         ))
+        // レビューのライブラリ（[REVIEW_NAMES]）。カードの数・デッキの作り方はレビューのまま（40 種、デッキは 36〜40 枚）。
+        "burn" -> reviewGenerated(name, 9101, listOf(
+            Slot(5) { c, t ->
+                c.kind != CardKind.MONSTER && ("type:damage" in t || "type:recover" in t || "type:draw" in t ||
+                    "type:discard" in t || "type:payLife" in t || "type:mill" in t)
+            },
+            Slot(3) { c, _ -> c.kind == CardKind.MONSTER && c.def >= 1600 },
+            Slot(2) { c, t -> c.kind == CardKind.MONSTER && ("type:damage" in t || "type:recover" in t || "type:draw" in t) }
+        ))
+        "summon" -> reviewGenerated(name, 9202, listOf(
+            Slot(4) { _, t -> "type:specialSummon" in t || "type:toHand" in t || "type:extraSummon" in t || "type:ritualSummon" in t },
+            Slot(3) { c, _ -> c.kind == CardKind.MONSTER && c.level >= 5 },
+            Slot(2) { _, t -> "type:statBuff" in t || "type:grantEffect" in t || "type:modifyStat" in t || "type:grantProtection" in t },
+            Slot(1) { c, _ -> c.kind == CardKind.TRAP }
+        ))
         else -> error("no library $name")
+    }
+
+    /** レビューの生成ライブラリ：生成カード 40 種、デッキ3つ（生成カード 15 種を1〜3枚＋スターターで 36〜40 枚）。 */
+    private fun reviewGenerated(name: String, seed: Long, slots: List<Slot>): Lib {
+        val base = RgCardGen.base()
+        val tokens = base.cards.filter { it.isToken }.map { it.id }
+        val gen = RgCardGen(seed, base.master, tokens)
+        var lib = base
+        val made = ArrayList<CardDef>()
+        val total = slots.sumOf { it.weight }
+        for (slot in slots) {
+            val want = 40 * slot.weight / total
+            var got = 0
+            var tries = 0
+            while (got < want && tries < 6000) {
+                tries++
+                val c = gen.card(lib)
+                if (!slot.fits(c, RgCoverage.typesIn(c))) continue
+                made += c
+                lib = lib.copy(cards = lib.cards + c)
+                got++
+            }
+        }
+        val rng = kotlin.random.Random(seed * 17 + 3)
+        val starters = lib.cards.filter { !it.isToken && !it.id.startsWith("rg-") }
+        val decks = List(3) { i ->
+            val ids = ArrayList<String>()
+            made.shuffled(rng).take(15).forEach { c -> repeat(rng.nextInt(1, 4)) { ids += c.id } }
+            val target = rng.nextInt(36, 41)
+            while (ids.size < target) {
+                val s = starters[rng.nextInt(starters.size)].id
+                if (ids.count { it == s } < 3) ids += s
+            }
+            Deck(id = "rv-$name-$i", name = "$name-${"ABC"[i]}", cardIds = ids.shuffled(rng))
+        }
+        return Lib(name, lib.copy(decks = decks), decks)
     }
 
     /**

@@ -3,10 +3,12 @@ package com.cardforge.learn
 import com.cardforge.game.AiController
 import com.cardforge.game.AiInteraction
 import com.cardforge.game.CpuCardPrint
+import com.cardforge.game.CpuKnowledge
+import com.cardforge.game.CpuKnowledgeLevel
+import com.cardforge.game.CpuSight
 import com.cardforge.game.CpuTuning
 import com.cardforge.game.CpuWeights
 import com.cardforge.game.GameState
-import com.cardforge.game.mayKnow
 import com.cardforge.model.Deck
 import com.cardforge.model.Library
 import kotlinx.serialization.Serializable
@@ -163,7 +165,12 @@ class CpuTrainer(
      * 決まった相手（実験用：ユーザーの代わり）。あれば、VALUE はいつもこの相手と打ち、EXPLOIT はこの相手を負かす向きを探し、
      * 王者の確かめもこの相手と学ぶ前の CPU で行う。保存しない（続きから打つときも同じ相手を渡す）。
      */
-    private val opponent: SeatFactory? = null
+    private val opponent: SeatFactory? = null,
+    /**
+     * CPU が知ってよいことの段階（a2 の実験。[CpuKnowledgeLevel]）。学習の対戦の両方の席と、確かめの「学ぶ前の CPU」が、
+     * この段階で打つ。既定の K0 なら、いままでとまったく同じ学習。保存しない（続きから打つときも同じ段階を渡す）。
+     */
+    private val knowledge: CpuKnowledgeLevel = CpuKnowledgeLevel.K0
 ) {
     init {
         require(decks.isNotEmpty()) { "decks" }
@@ -221,9 +228,10 @@ class CpuTrainer(
         return SelfPlayDuel(library, d, d, seed, 0, cfg.maxTurns)
     }
 
-    /** 値の並び [x] の CPU。null・空の並びは学ぶ前の CPU（デッキの見込みも使わない）。 */
+    /** 値の並び [x] の CPU。null・空の並びは学ぶ前の CPU（デッキの見込みも使わない）。どちらも段階 [knowledge] で打つ。 */
     private fun seat(x: List<Double>?): SeatFactory =
-        if (x.isNullOrEmpty()) CpuSelfPlay.PLAIN else CpuSelfPlay.tuned(codec.tuning(x))
+        if (knowledge != CpuKnowledgeLevel.K0) CpuSelfPlay.knowing(if (x.isNullOrEmpty()) CpuTuning.NEUTRAL else codec.tuning(x), knowledge)
+        else if (x.isNullOrEmpty()) CpuSelfPlay.PLAIN else CpuSelfPlay.tuned(codec.tuning(x))
 
     /** 決まった相手（[opponent]）を表す並び。 */
     private val FIXED = listOf(1e9)
@@ -345,7 +353,7 @@ class CpuTrainer(
  * VALUE の回帰：局面（ターンの終わり、そのターンの人から見て）の記録から、勝つ確率を当てるロジスティック回帰。
  * 説明の値は、ライフの差・モンスターの値の差（攻守からの値。CPU の点数と同じ式）・手札・魔法罠の枚数の差・デッキ切れの近さと、
  * カードごとの「場にある（自分 +1 / 相手 −1）」「自分の手札にある」。カードの係数をライフの差の係数で割ると、そのカードの
- * 値がライフのポイントで出る（攻守から見た値に上乗せする分）。読むのは、その席が知ってよいカードだけ（[mayKnow]）。
+ * 値がライフのポイントで出る（攻守から見た値に上乗せする分）。読むのは、その席が知ってよいカードだけ（[CpuSight.knows]）。
  */
 class ValueFit(
     private val cards: Int,
@@ -398,14 +406,14 @@ class ValueFit(
             put(1, (my.life - opp.life) / 1000.0)
             var worth = 0.0
             for (m in my.monsters) worth += monsterWorth(m.atkValue, m.defValue)
-            for (m in opp.monsters) worth -= if (state.mayKnow(m, me)) monsterWorth(m.atkValue, m.defValue) else GUESSED
+            for (m in opp.monsters) worth -= if (CpuSight.knows(state, m, me)) monsterWorth(m.atkValue, m.defValue) else GUESSED
             put(2, worth / 1000.0)
             put(3, (my.hand.size - opp.hand.size).toDouble())
             put(4, (my.spellsAndTraps.size - opp.spellsAndTraps.size).toDouble())
             put(5, ((3 - my.deck.size).coerceAtLeast(0) - (3 - opp.deck.size).coerceAtLeast(0)).toDouble())
             for (c in my.monsters + my.spellsAndTraps) slot[c.card.id]?.let { put(CONTROLS + 2 * it, 1.0) }
             for (c in opp.monsters + opp.spellsAndTraps) {
-                if (!state.mayKnow(c, me)) continue
+                if (!CpuSight.knows(state, c, me)) continue
                 slot[c.card.id]?.let { put(CONTROLS + 2 * it, -1.0) }
             }
             for (c in my.hand) slot[c.card.id]?.let { put(CONTROLS + 2 * it + 1, 1.0) }
@@ -487,3 +495,13 @@ class ValueFit(
 fun CpuSelfPlay.tuned(tuning: CpuTuning): SeatFactory = SeatFactory { engine, state, seat, _ ->
     SelfPlaySeat(AiController(engine, seat, tuning = tuning), AiInteraction(state, seat, tuning))
 }
+
+/**
+ * [CpuSelfPlay] の、調整値 [tuning] を使い、知ってよいことの段階 [level] で打つ CPU の作り方（a2）。段階（相手のデッキの一覧と
+ * 見せられたカードの覚え）は対戦ごと・席ごとに、対戦の初めの盤面から作る（[CpuKnowledge.forDuel]）。K0 なら [tuned] と同じ。
+ */
+fun CpuSelfPlay.knowing(tuning: CpuTuning, level: CpuKnowledgeLevel): SeatFactory =
+    if (level == CpuKnowledgeLevel.K0) tuned(tuning) else SeatFactory { engine, state, seat, _ ->
+        val t = tuning.withKnowledge(CpuKnowledge.forDuel(level, state, seat))
+        SelfPlaySeat(AiController(engine, seat, tuning = t), AiInteraction(state, seat, t))
+    }

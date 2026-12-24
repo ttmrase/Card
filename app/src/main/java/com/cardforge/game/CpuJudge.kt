@@ -117,6 +117,8 @@ internal object CpuJudge {
         tuning: CpuTuning = CpuTuning.NEUTRAL
     ): Double {
         val state = engine.state
+        // 知ってよいことの段階（a2）が K1 以上なら、見込みの値をこの盤面の数え上げに替える。K0 なら tuning そのもの。
+        @Suppress("NAME_SHADOWING") val tuning = CpuSight.onBoard(tuning, state, me)
         if (state.finished) {
             return when (state.winnerIndex) {
                 me -> WIN
@@ -258,7 +260,8 @@ internal object CpuJudge {
         fun atk(m: CardInstance): Int = atk.getOrPut(m) { ask { atkOf(m) } }
         fun def(m: CardInstance): Int = def.getOrPut(m) { ask { defOf(m) } }
         fun worth(m: CardInstance): Double =
-            if (CpuStandIns.isStandIn(m)) tuning.guess?.let { CpuEffectSense.monsterWorth(it.atk, it.def) } ?: CpuEffectSense.GUESSED_MONSTER
+            if (CpuStandIns.isStandIn(m)) (tuning.guess?.let { CpuEffectSense.monsterWorth(it.atk, it.def) } ?: CpuEffectSense.GUESSED_MONSTER)
+                .let { w -> tuning.unseen?.let { w + it.monsterValue } ?: w }
             else if (tuning.noCards || viewer < 0) CpuEffectSense.monsterWorth(atk(m), def(m))
             else CpuEffectSense.monsterWorth(atk(m), def(m)) + tuning.fieldValue(m, engine.state, viewer)
 
@@ -314,7 +317,7 @@ internal object CpuJudge {
             val attackPosition = !m.faceDown && m.position == Position.ATTACK
             if (!attackPosition && !next.ask { allowed(opp, RestrictionKind.CHANGE_POSITION, m) }) continue
             if (!next.ask { allowed(opp, RestrictionKind.ATTACK, m) } || next.ask { isAttackLocked(m) }) continue
-            val atk = if (m.faceDown || CpuStandIns.isStandIn(m)) tuning.guess?.atk ?: CpuStandIns.GUESSED_STAT else next.atk(m)
+            val atk = if (CpuSight.blindFaceDown(state, m, me) || CpuStandIns.isStandIn(m)) tuning.guess?.atk ?: CpuStandIns.GUESSED_STAT else next.atk(m)
             attackers += next.striker(opp, m, atk)
         }
         guessedAttacker(next, opp, my)?.let { attackers += it }
@@ -446,7 +449,7 @@ internal object CpuJudge {
         } else emptyList()
         if (strikers.isEmpty() && fromHand.isEmpty()) return NO_STRIKES
         val guards = state.players[1 - me].monsters.map { m ->
-            if (CpuStandIns.isStandIn(m) || m.faceDown) {
+            if (CpuStandIns.isStandIn(m) || CpuSight.blindFaceDown(state, m, me)) {
                 now.tuning.guess?.let { Guard(false, it.atk, it.def, CpuEffectSense.monsterWorth(it.atk, it.def)) }
                     ?: Guard(false, CpuStandIns.GUESSED_STAT, CpuStandIns.GUESSED_STAT, CpuEffectSense.GUESSED_MONSTER)
             } else {

@@ -14,6 +14,7 @@ import com.cardforge.model.CardDef
 //
 // 公平さ：カードの値を使うのは、CPU の席がそのカードを知ってよいとき（[GameState.mayKnow]：自分のカード、相手の表側・
 // 見せたカード）だけ。「もしも」の盤面では、知らないカードは中身の無い代わりのカード（CpuStandIns）になっていて、値は付かない。
+// 知ってよいかは [CpuSight.knows] で尋ねる（a2：知ってよいことの段階 [knowledge]。既定の K0 では mayKnow そのもの）。
 // ===========================================================================
 
 /**
@@ -73,8 +74,11 @@ data class CpuCardValue(val field: Double = 0.0, val hand: Double = 0.0)
 /**
  * CPU の調整値。[weights] は点数の重みと判断の境目、[cards] は学んだカードの値（カードの id ごと。その対戦のカードの中身と
  * 指紋（[CpuCardPrint]）が合うものだけが入っている：[CpuTuning.forDuel]）。
+ *
+ * データクラスにしてあるのは、写し（[copy]）がいつも全部の値を写すため。調整値どうしを == で比べる使い方はしていない
+ * （[NEUTRAL] かどうかも、テストは同じ物か（assertSame）で見る）。
  */
-class CpuTuning(
+data class CpuTuning(
     val weights: CpuWeights = CpuWeights(),
     val cards: Map<String, CpuCardValue> = emptyMap(),
     /** 相手のデッキの見込み（[CpuGuess]）。null なら、いまの決まった値（1500）。 */
@@ -88,28 +92,53 @@ class CpuTuning(
     val activationSims: Int = 5,
     val workScale: Long = 1L,
     /** 読みの深さ（d1：ターンの残りと相手の次のターンまで読む）。既定 [CpuDepth.OFF] は、いまの1手先読みの CPU そのもの。 */
-    val depth: CpuDepth = CpuDepth.OFF
+    val depth: CpuDepth = CpuDepth.OFF,
+    /**
+     * CPU が知ってよいことの段階（a2。[CpuKnowledge]）。既定は K0（いまのまま）。K1〜K3 は実験のためのもので、対戦ごと・席ごとに
+     * 作って渡す（[CpuKnowledge.forDuel]）。画面からは選べない。
+     */
+    val knowledge: CpuKnowledge = CpuKnowledge.STRICT,
+    /** K1 以上で、点数を打つ盤面の数え上げ（[CpuSight.onBoard] が入れる）。ふだんは null。 */
+    val unseen: CpuUnseen? = null
 ) {
     /** カードの値が1つも無い（点数にカードごとの上乗せをしない）。 */
     val noCards: Boolean = cards.isEmpty()
 
-    /** 同じ重み・カードの値で、深く読まない CPU（深い読みの中で、残りの手を打つ CPU。[lookAhead] は [CpuDepth.policySims]）。 */
-    fun shallow(): CpuTuning = CpuTuning(weights, cards, guess, depth.policySims, activationSims, workScale, CpuDepth.OFF)
+    // 下の写しは、どれも copy（データクラスが作る：替えない値は全部そのまま写る）で作る。値を1つずつ並べて写すと、あとで
+    // 足した値（読みの深さ・知ってよいことの段階など）を写し忘れても気づけない（2系統を1つにしたときの見直し）。
+
+    /**
+     * 同じ重み・カードの値・知ってよいことの段階で、深く読まない CPU（深い読みの中で、残りの手を打つ CPU。[lookAhead] は
+     * [CpuDepth.policySims]）。
+     */
+    fun shallow(): CpuTuning = copy(lookAhead = depth.policySims, depth = CpuDepth.OFF)
+
+    /** [knowledge] だけを替えたもの（a2）。 */
+    fun withKnowledge(k: CpuKnowledge): CpuTuning = copy(knowledge = k)
+
+    /** 盤面の数え上げ [u] を入れたもの（a2。見込みの値 [guess] も、数え上げのものに替える）。 */
+    internal fun seeing(u: CpuUnseen): CpuTuning = copy(guess = u.guess, unseen = u)
 
     /**
      * [viewer] の席から見た、場の [card] の上乗せ。知ってはいけないカード・代わりのカード・学んでいないカードは 0。
+     * K1 以上で数え上げがあれば（[unseen]）、代わりのカード（見えない裏側）は、山の学んだ値の見込み。
      */
     fun fieldValue(card: CardInstance, state: GameState, viewer: Int): Double {
-        if (noCards || CpuStandIns.isStandIn(card)) return 0.0
+        if (noCards) return 0.0
+        if (CpuStandIns.isStandIn(card)) return unseen?.let {
+            if (card.card === CpuStandIns.faceDownMonster) it.monsterValue
+            else if (card.card === CpuStandIns.setCard) it.setValue
+            else 0.0
+        } ?: 0.0
         val v = cards[card.card.id] ?: return 0.0
-        return if (state.mayKnow(card, viewer)) v.field else 0.0
+        return if (CpuSight.knows(state, card, viewer)) v.field else 0.0
     }
 
     /** [viewer] の席の手札の [card] の上乗せ（自分の手札だけ。知ってはいけないカードは 0）。 */
     fun handValue(card: CardInstance, state: GameState, viewer: Int): Double {
         if (noCards || CpuStandIns.isStandIn(card)) return 0.0
         val v = cards[card.card.id] ?: return 0.0
-        return if (state.mayKnow(card, viewer)) v.hand else 0.0
+        return if (CpuSight.knows(state, card, viewer)) v.hand else 0.0
     }
 
     companion object {
