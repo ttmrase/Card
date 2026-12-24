@@ -1,5 +1,6 @@
 package render
 
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.semantics.getOrNull
 import com.cardforge.game.CardInstance
 import com.cardforge.game.PromptPurpose
@@ -165,6 +166,8 @@ object DuelScenes {
         for (size in lookSizes) {
             put("duel-rest${size.suffix}") { restingBoard("duel-rest${size.suffix}", size) }
         }
+        // カードの欄が出てくるところ（ぱっと現れず、せり上がる）。コマ送り。
+        put("duel-panel-enter") { panelEnters("duel-panel-enter", lookSizes[1]) }
     }
 
     /**
@@ -3743,6 +3746,20 @@ object DuelScenes {
             tapDesc("${me.name}の除外ゾーン")
             advance(700)
             shot("12-empty-zone")
+            println("$name ok")
+        }
+    }
+
+    /** 手札のカードを押してから、欄が出そろうまで。 */
+    private fun panelEnters(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val me = c.state.players[0]
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            // tapNow は押したあと時計を進めるので、ここでは押すだけにして、そのあとを1コマずつ撮る。
+            node(me.hand[0].card.name).performClick()
+            film(name, "1-card-panel", 256, step = 32, scale = 0.7f)
             println("$name ok")
         }
     }
