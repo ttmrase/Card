@@ -42,6 +42,8 @@ class EvenTextTest {
             assertTrue(word, phraseBreaks(word).all { it.isNaN() })
         }
         assertEquals("機械騎士|ヴェル", marked("機械騎士ヴェル"))
+        // 前の言葉に付く記号は、行の頭に来ない。
+        assertEquals("両方残す＝|手元は|残し、|足す／|飛ばす", marked("両方残す＝手元は残し、足す／飛ばす"))
         // 読点のあとは、助詞のあとより折りやすい。
         val breaks = phraseBreaks("見る、人に渡す")
         assertTrue(breaks[3] < breaks[5])
