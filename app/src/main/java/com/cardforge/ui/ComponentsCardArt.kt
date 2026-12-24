@@ -369,7 +369,8 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     private val w = size.width
     private val h = size.height
     private val least = min(w, h)
-    private val center = Offset(w / 2f, h * 0.48f)
+    // 絵の芯。名前を center にすると、描くとき（DrawScope の中）に「面のまん中」の center と取り違える。
+    private val core = Offset(w / 2f, h * 0.48f)
     private val r = least * 0.38f
     private val plain = least < with(density) { ArtPlainMax.toPx() }
     private val fine = least >= with(density) { ArtFineMin.toPx() }
@@ -385,7 +386,7 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
 
     private val glow = Brush.radialGradient(
         listOf(Glyph.copy(alpha = 0.26f), Color.Transparent),
-        center = center,
+        center = core,
         radius = r * 1.5f
     )
     private val gloss = Brush.linearGradient(
@@ -419,13 +420,13 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     private val emblemRadius = if (plain) least * 0.29f else r * 0.52f
     private val emblemShade = Brush.radialGradient(
         listOf(plan.bottom.copy(alpha = 0.55f), plan.bottom.copy(alpha = 0.26f), Color.Transparent),
-        center = center,
+        center = core,
         radius = emblemRadius * 1.7f
     )
-    private val glyph: GlyphPaths? = emblemAt(center, emblemRadius)
+    private val glyph: GlyphPaths? = emblemAt(core, emblemRadius)
 
     /** 紋章が種類の紋章そのものになる魔法・罠では、[glyph] の代わりにこれを描く。 */
-    private val kindEmblem: EmblemPicture? = if (glyph != null) null else EmblemPicture(plan.kind, center, emblemRadius * 0.95f, density)
+    private val kindEmblem: EmblemPicture? = if (glyph != null) null else EmblemPicture(plan.kind, core, emblemRadius * 0.95f, density)
 
     /** この札の紋章を、中心 [c]・半径 [radius] に作る。種類の紋章そのもの（星・逆三角）なら null。 */
     private fun emblemAt(c: Offset, radius: Float): GlyphPaths? {
@@ -441,14 +442,14 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     private fun sealPoint(i: Int): Offset {
         val n = plan.seal.points
         val a = 2 * PI * i / n - PI / 2 + if (plan.sealTurned) PI / n else 0.0
-        return Offset(center.x + (sealRadius * cos(a)).toFloat(), center.y + (sealRadius * sin(a)).toFloat())
+        return Offset(core.x + (sealRadius * cos(a)).toFloat(), core.y + (sealRadius * sin(a)).toFloat())
     }
 
     private fun sealPath(): Path = Path().apply {
         val n = plan.seal.points
         if (n == 0) {
             val radius = sealRadius * 0.94f
-            addOval(Rect(center.x - radius, center.y - radius, center.x + radius, center.y + radius))
+            addOval(Rect(core.x - radius, core.y - radius, core.x + radius, core.y + radius))
             return@apply
         }
         // まだ通っていない点から始めて、step 個おきに一周する（六芒星は、三角が2つになる）。
@@ -476,9 +477,9 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
             val half = PI / n * 0.42
             for (i in 0 until n) {
                 val a = 2 * PI * (i + plan.motifTurn) / n
-                moveTo(center.x, center.y)
-                lineTo(center.x + (far * cos(a - half)).toFloat(), center.y + (far * sin(a - half)).toFloat())
-                lineTo(center.x + (far * cos(a + half)).toFloat(), center.y + (far * sin(a + half)).toFloat())
+                moveTo(core.x, core.y)
+                lineTo(core.x + (far * cos(a - half)).toFloat(), core.y + (far * sin(a - half)).toFloat())
+                lineTo(core.x + (far * cos(a + half)).toFloat(), core.y + (far * sin(a + half)).toFloat())
                 close()
             }
         }
@@ -553,10 +554,10 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
     fun draw(scope: DrawScope) = with(scope) {
         drawRect(plan.background)
         drawMotif()
-        drawCircle(glow, radius = r * 1.5f, center = center)
+        drawCircle(glow, radius = r * 1.5f, center = core)
 
-        if (!plain) drawCircle(RingColor, r, center, style = line)
-        if (fine && plan.rings > 1) drawCircle(InnerRingColor, r * 0.72f, center, style = line)
+        if (!plain) drawCircle(RingColor, r, core, style = line)
+        if (fine && plan.rings > 1) drawCircle(InnerRingColor, r * 0.72f, core, style = line)
         drawPath(seal, sealFill)
         if (!plain) drawPath(seal, if (fine) SealFineColor else SealColor, style = sealLine)
         dots?.let {
@@ -568,7 +569,7 @@ private class ArtPicture(private val plan: CardArtPlan, size: Size, density: Den
         }
 
         // 紋章の後ろを少し沈めて、後ろの線と混ざらないようにする。
-        drawCircle(emblemShade, radius = emblemRadius * 1.7f, center = center)
+        drawCircle(emblemShade, radius = emblemRadius * 1.7f, center = core)
         glyph?.draw(this, GlyphColor, plan.bottom)
         kindEmblem?.draw(this, GlyphColor)
 
@@ -699,7 +700,7 @@ private fun buildSpellSign(sign: SpellSign, c: Offset, r: Float, lineWidth: Floa
                 cu(0.92f, 0.02f, 0.86f, 0.98f, 0f, 0.98f)
                 cu(-0.86f, 0.98f, -0.92f, 0.02f, -0.17f, -0.2f)
                 close()
-                softBox(-0.32f, -1.0f, 0.32f, -0.78f, 0.08f)
+                m(-0.32f, -1.0f); l(0.32f, -1.0f); l(0.32f, -0.76f); l(-0.32f, -0.76f); close()
             },
             shade = null, line = null,
             cut = Path().apply {
@@ -932,7 +933,8 @@ private fun buildGlyph(glyph: RaceGlyph, c: Offset, r: Float, lineWidth: Float):
                 // 鍔
                 m(-0.62f, 0.28f); l(0.62f, 0.28f); l(0.62f, 0.48f); l(-0.62f, 0.48f); close()
                 // 柄と柄頭
-                m(-0.11f, 0.48f); l(0.11f, 0.48f); l(0.11f, 0.8f); l(-0.11f, 0.8f); close()
+                // （円と同じ向きに回る。逆向きだと、重なった所が打ち消し合って穴になる）
+                m(-0.11f, 0.48f); l(-0.11f, 0.8f); l(0.11f, 0.8f); l(0.11f, 0.48f); close()
                 circle(0f, 0.9f, 0.17f)
             }
             cut = Path().apply { m(0f, -0.68f); l(0f, 0.16f) }
