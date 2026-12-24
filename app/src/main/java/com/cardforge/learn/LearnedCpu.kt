@@ -62,7 +62,7 @@ data class LearnedCpu(
         // 使える値が1つも残らなければ（直した・消したカードの値だけ、知らない重みの名前だけ）、学んだことの無い CPU と同じもの。
         val g = guess?.let { CpuGuess(it.atk, it.def, it.attacker) }
         if (values.isEmpty() && w == CpuWeights() && g == null) return CpuTuning.NEUTRAL
-        return CpuTuning(w, values, g)
+        return CpuTuning(weights = w, cards = values, guess = g)
     }
 
     companion object {
