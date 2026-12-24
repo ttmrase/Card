@@ -168,6 +168,14 @@ object DuelScenes {
         }
         // カードの欄が出てくるところ（ぱっと現れず、せり上がる）。コマ送り。
         put("duel-panel-enter") { panelEnters("duel-panel-enter", lookSizes[1]) }
+        // 欄から欄へ替わるところ。間に盤面が透けない（1コマずつ、画素で確かめる）。
+        put("duel-panel-swap") { panelSwaps("duel-panel-swap", lookSizes[1]) }
+        // 12枚の候補に、長い名前が1枚：高くなるのはその段だけ。
+        for (size in lookSizes.drop(1)) {
+            put("duel-prompt-tiles${size.suffix}") { promptTiles("duel-prompt-tiles${size.suffix}", size) }
+        }
+        // 欄を開いたままのお知らせが最後まで読める。2行の字幕の縁が、薄れている間も切れない。
+        put("duel-notice-panel-s13") { noticeOverPanel("duel-notice-panel-s13", lookSizes[2]) }
     }
 
     /**
@@ -3760,6 +3768,116 @@ object DuelScenes {
             // tapNow は押したあと時計を進めるので、ここでは押すだけにして、そのあとを1コマずつ撮る。
             node(me.hand[0].card.name).performClick()
             film(name, "1-card-panel", 256, step = 32, scale = 0.7f)
+            println("$name ok")
+        }
+    }
+
+    /**
+     * 欄から欄へ：手札の魔法の欄で「発動する」→ コストを選ぶ欄、攻撃の相手選び → 「ほかの操作」。前の欄が消えて盤面が
+     * 一瞬見え、そこへ次の欄が薄く重なってくる、というちらつきの見張り。欄の左の余白（文の無い所）の色を、1コマずつ見る。
+     */
+    private fun panelSwaps(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val me = c.state.players[0]
+        c.state.players[1].hand.clear()
+        c.state.players[1].spellTrapZones[2] = null
+        val spell = CardInstance(
+            newId(),
+            CardDef(
+                id = "fixed-swap", name = "捨てて引く術", kind = CardKind.SPELL,
+                effect = EffectText(
+                    clauses = listOf(EffectClause(costs = listOf(DiscardCost(1)), actions = listOf(DrawAction(PlayerRef.SELF, 1))))
+                )
+            )
+        ).also { it.ownerIndex = 0 }
+        me.hand.add(0, spell)
+        val quiet = com.cardforge.data.AppSettings(confirmEndTurn = false)
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}, settings = quiet) }) {
+            // 欄の左の余白（枠のすぐ内側）が、欄の地の色のままか。
+            fun swap(button: String, label: String, y: Int) {
+                node(button).performClick()
+                repeat(12) { frame ->
+                    advance(16)
+                    val file = shot("$label-%02d".format(frame))
+                    val image = javax.imageio.ImageIO.read(file)
+                    val rgb = image.getRGB((10 * density).toInt(), (y * density).toInt()) and 0xFFFFFF
+                    check(rgb == 0x262140) { "$name: $label frame $frame: the board shows through (%06x)".format(rgb) }
+                    if (frame !in listOf(0, 2, 5, 11)) file.delete()
+                }
+            }
+            advance(1800)
+            tapHandCard(name, spell.card.name)
+            advance(600)
+            shot("0-card-panel")
+            swap("発動する", "1-to-cost", 440)
+            check(exists("やめる")) { "$name: no cost prompt" }
+            tapNow("やめる")
+            settle(c)
+            tapNow("バトルへ")
+            settle(c)
+            advance(600)
+            tapAt(size.w * 0.305f, size.h * 0.61f)
+            advance(500)
+            shot("2-attack-panel")
+            swap("ほかの操作", "3-to-card", 440)
+            println("$name ok")
+        }
+    }
+
+    /** 手札の上限で12枚から選ぶ。名前はプレイヤーが付けるので、1枚だけ長い名前が混ざることがふつうにある。 */
+    private fun promptTiles(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val me = c.state.players[0]
+        c.state.players[1].hand.clear()
+        c.state.players[1].spellTrapZones[2] = null
+        me.hand.clear()
+        listOf(
+            "残響の巨神", "先読みの書", "宵の帰還", "アララギの巫女", "警告の妖精", "アララギの号令", "嘆きの巫子",
+            "知識の巻物", "巡りの祈り", "累なる怨嗟", "終わらない祝祭"
+        ).forEach { me.hand.add(fixedCard(repo, it)) }
+        me.hand.add(
+            CardInstance(
+                newId(),
+                CardDef(
+                    id = "fixed-long", name = "とても長い名前の決戦兵器ギガントマキア", kind = CardKind.MONSTER,
+                    level = 4, atk = 123456, def = 98765
+                )
+            ).also { it.ownerIndex = 0 }
+        )
+        val quiet = com.cardforge.data.AppSettings(hotseatHandover = false, confirmEndTurn = false)
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}, settings = quiet) }) {
+            advance(1800)
+            check(ui { c.act { endTurnImmediately() } }) { "$name: end turn refused" }
+            waitFor("hand limit") { exists("手札の上限") }
+            advance(500)
+            shot("0-limit")
+            println("$name ok")
+        }
+    }
+
+    /** お知らせが出ている間に、カードの欄を開いて閉じる。続けて、2行に組んだ字幕が薄れて出て、薄れて消える。 */
+    private fun noticeOverPanel(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val me = c.state.players[0]
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            ui { c.toast("CPUが公開：「アララギの守護竜」、「残響の巨神」") }
+            advance(400)
+            shot("0-notice")
+            tapHandCard(name, me.hand[0].card.name)
+            advance(600)
+            shot("1-over-panel")
+            tapDesc("閉じる")
+            advance(300)
+            shot("2-panel-closed")
+            // 欄の開け閉めで出し直さない：出てから 2.8 秒で消える。
+            advance(1800)
+            check(!exists("CPUが公開")) { "$name: the notice started over when the panel opened" }
+            ui { c.state.signal(com.cardforge.game.BoardSignalKind.DESTROYED, "「アララギの守護竜」", playerIndex = 1) }
+            film(name, "3-caption", 1920, step = 120, crop = Crop(size.w / 2 - 40, 90, size.w / 2 + 40, 75), scale = 1f)
             println("$name ok")
         }
     }
