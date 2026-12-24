@@ -182,7 +182,9 @@ class KnowledgeExperimentTest {
      */
     private fun playRecorded(
         lib: LearnLibraries.Lib, d0: Deck, d1: Deck, seed: Long, first: Int, switchAt: Int = -1,
-        level: CpuKnowledgeLevel = CpuKnowledgeLevel.K0
+        level: CpuKnowledgeLevel = CpuKnowledgeLevel.K0,
+        /** 両方の席の CPU の調整値（学んだ CPU の局面で比べるとき。既定は学ぶ前の CPU）。 */
+        base: CpuTuning = CpuTuning.NEUTRAL
     ): Map<Int, List<String>> {
         val state = GameSetup.build(
             lib.library, d0, "A", d1, "B", firstPlayer = first, random = kotlin.random.Random(seed),
@@ -194,11 +196,11 @@ class KnowledgeExperimentTest {
         val observe = { knowledge.observe(state, 1) }
         val router = Router()
         val engine = GameEngine(state, router, kotlin.random.Random(seed * 31 + 7))
-        val c0 = AiController(engine, 0)
-        val c1 = AiController(engine, 1)
+        val c0 = AiController(engine, 0, tuning = base)
+        val c1 = AiController(engine, 1, tuning = base)
         c1.onDecision = { what, cards -> observe(); current += "cpu $what " + cards.joinToString(",") { it?.uid ?: "direct" } }
-        val a1 = Recording(AiInteraction(state, 1), current, observe)
-        router.seats[0] = AiInteraction(state, 0)
+        val a1 = Recording(AiInteraction(state, 1, base), current, observe)
+        router.seats[0] = AiInteraction(state, 0, base)
         router.seats[1] = a1
         runBlocking {
             var stuck = 0
@@ -209,7 +211,7 @@ class KnowledgeExperimentTest {
                 a1.log = current
                 if (turn == switchAt) {
                     // この1ターンだけ、席1を段階 [level] の CPU にする。
-                    val t = CpuTuning.NEUTRAL.withKnowledge(knowledge)
+                    val t = base.withKnowledge(knowledge)
                     val kc = AiController(engine, 1, tuning = t)
                     kc.onDecision = { what, cards -> current += "cpu $what " + cards.joinToString(",") { it?.uid ?: "direct" } }
                     router.seats[1] = Recording(AiInteraction(state, 1, t), current) {}
@@ -231,6 +233,10 @@ class KnowledgeExperimentTest {
         val levels = (env("A2_LEVELS") ?: "K1,K2,K3").split(",").map { level(it) }
         val games = env("A2_GAMES")?.toInt() ?: 24
         val seed0 = env("A2_SHARE_SEED")?.toLong() ?: 8_400_001L
+        // A2_SHARE_MODEL：学んだ CPU（ファイル）。両方の席がそれを K0 で打つ対戦の局面で、席1を段階 K にしたときの違い。
+        val modelFile = env("A2_SHARE_MODEL")
+        val baseTuning = modelFile?.let { model(File(it)).tuningFor(lib.library) } ?: CpuTuning.NEUTRAL
+        val tag = modelFile?.let { " model=" + File(it).name } ?: ""
         val (dA, dB) = lib.trainDecks
         // 局面：K0 どうしの本物の対戦（デッキの組 A-B・B-A・A-A・B-B と先攻2通り）。
         val base = (0 until games).map { g ->
@@ -238,7 +244,7 @@ class KnowledgeExperimentTest {
             val d0 = if (pairing == 0 || pairing == 2) dA else dB
             val d1 = when (pairing) { 0 -> dB; 1 -> dA; 2 -> dA; else -> dB }
             val duel = Triple(d0, d1, g % 2)
-            duel to playRecorded(lib, d0, d1, seed0 + g, g % 2)
+            duel to playRecorded(lib, d0, d1, seed0 + g, g % 2, base = baseTuning)
         }
         for (k in levels) {
             var decisions = 0; var differ = 0; var turns = 0; var turnsDiffer = 0
@@ -248,7 +254,7 @@ class KnowledgeExperimentTest {
                 val (duel, rec) = pair
                 for ((turn, seq) in rec) {
                     if (seq.isEmpty()) continue
-                    val other = playRecorded(lib, duel.first, duel.second, seed0 + g, duel.third, switchAt = turn, level = k)[turn].orEmpty()
+                    val other = playRecorded(lib, duel.first, duel.second, seed0 + g, duel.third, switchAt = turn, level = k, base = baseTuning)[turn].orEmpty()
                     turns++
                     val n = minOf(seq.size, other.size)
                     val at = (0 until n).firstOrNull { seq[it] != other[it] } ?: if (seq.size != other.size) n else null
@@ -266,7 +272,7 @@ class KnowledgeExperimentTest {
                     }
                 }
             }
-            line("share ${lib.name} $k games=$games turns=$turns turnsDiffer=$turnsDiffer decisions=$decisions differ=$differ " +
+            line("share ${lib.name} $k$tag games=$games turns=$turns turnsDiffer=$turnsDiffer decisions=$decisions differ=$differ " +
                 "rate=${"%.4f".format(differ.toDouble() / maxOf(1, decisions))} sec=${"%.0f".format((System.nanoTime() - t0) / 1e9)} load=${load()} " +
                 "byKind=" + kinds.entries.joinToString(";") { "${it.key.replace(' ', '_')}:${it.value[1]}/${it.value[0]}" })
         }

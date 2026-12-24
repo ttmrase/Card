@@ -431,10 +431,13 @@ class CpuFairnessSwapTest {
         assertEquals(text, 0, opp.aiDiff)
     }
 
-    /** 対照（K1・入れ替えの世界）：人の手札に罠があるとバトルフェイズを攻撃せずに終える、ずるい CPU は、やはり見つかる。 */
+    /**
+     * 対照（K1・入れ替えの世界）：人の手札に罠があるとバトルフェイズを攻撃せずに終える、ずるい CPU は、やはり見つかる。入れ替えの
+     * 世界では、手札の罠が片方の世界にだけあることが新しく引き直す世界より少ない（50 局面で 10 ほど）ので、局面を倍にする。
+     */
     @org.junit.Test
     fun `K1 control - a cpu that peeks at the human's hand is still caught with exchanged hidden cards`() {
-        val t = runSwap(CONTROL_N, 300001L, cheat = Cheat.SKIP_BATTLE, level = CpuKnowledgeLevel.K1, exchange = Exchange.ALL)
+        val t = runSwap(2 * CONTROL_N, 300001L, cheat = Cheat.SKIP_BATTLE, level = CpuKnowledgeLevel.K1, exchange = Exchange.ALL)
         val text = swapText("K1 control SKIP_BATTLE", t)
         println(text)
         assertCaught(t, text)
