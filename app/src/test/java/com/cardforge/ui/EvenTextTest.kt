@@ -52,6 +52,27 @@ class EvenTextTest {
     }
 
     @Test
+    fun aNumberStaysWithItsLabelAndItsCounter() {
+        // 見出しと数字の間の空白では折らない（「ATK / 1200」にしない）。区切りの「/」の後ろでは折れる。
+        assertEquals("★4 |光/戦士族 |ATK 1700 / |DEF 1200", marked("★4 光/戦士族 ATK 1700 / DEF 1200"))
+        assertEquals("カード 20 / 20　|デッキ 1 / 1", marked("カード 20 / 20　デッキ 1 / 1"))
+        // 数字と、その単位の間（「1 / 枚」）。
+        assertEquals("新しい|カード1枚・|上書きになる|デッキ1個", marked("新しいカード1枚・上書きになるデッキ1個"))
+    }
+
+    @Test
+    fun aVerbInKanaMayStartALineAfterItsTopic() {
+        assertEquals("使っている|カードは|ありません", marked("使っているカードはありません"))
+        assertEquals("効果が|ありません", marked("効果がありません"))
+        assertEquals("名前を|つける", marked("名前をつける"))
+        // 「の分」「いる間」は、ほかに切れ目があれば割らない。「分類」は言葉の頭なので、ふつうに折れる。
+        assertTrue(phraseBreaks("攻撃力の分のダメージ")[4] > phraseBreaks("攻撃力の分のダメージ")[6])
+        assertTrue(phraseBreaks("カードに付ける分類")[7] < 0.2f)
+        // 「ではありません」は、ひとつの言い方。
+        assertEquals("これは|数ではありません", marked("これは数ではありません"))
+    }
+
+    @Test
     fun aSummaryIsSplitBeforeTheStats() {
         val (head, stats) = splitSummary("★4 光/戦士族 ATK 1700 / DEF 1200")
         assertEquals("★4 光/戦士族", head)
