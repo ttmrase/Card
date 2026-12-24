@@ -213,9 +213,8 @@ class CpuDepthTest {
      * 重い盤面（効果の多いカードで埋まった手札と場、トークンを出し続ける効果）でも、1つの判断の深い読みは上限
      * （[CpuDepth.decisionSims]）を超えず、ターンは終わる。
      */
-    @Test
-    fun `a heavy board stays within the budget and the turn ends`() {
-        val t = CpuTuning(depth = CpuDepth(plies = 2, decisionSims = 60, turnSims = 300))
+    /** 重い盤面：両方の場にモンスター、効果を3つ持つ魔法6枚と、トークンを5体出す魔法の手札。 */
+    private fun heavyPosition(): Pos {
         val tokenDef = lib.cards.firstOrNull { it.isToken }
         val p = cpuTurn {
             you.life = 8000
@@ -233,6 +232,13 @@ class CpuDepthTest {
             }
         }
         p.state.tokenDefs = lib.cards.filter { it.isToken }
+        return p
+    }
+
+    @Test
+    fun `a heavy board stays within the budget and the turn ends`() {
+        val t = CpuTuning(depth = CpuDepth(plies = 2, decisionSims = 60, turnSims = 300))
+        val p = heavyPosition()
         val ai = p.play(t)
         assertTrue("the turn did not end\n  ${p.log()}", p.state.finished || p.state.turnPlayerIndex == 0)
         assertTrue("sims=${ai.deepStats.sims}", ai.deepStats.sims <= 300)
@@ -247,5 +253,70 @@ class CpuDepthTest {
             val b = make(); b.play(deep2)
             assertEquals(a.state.log.toList(), b.state.log.toList())
         }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // 5. 手間の上限（レビュー d1 の D1-R2）と、調べものの行（D1-R8）
+    // -----------------------------------------------------------------------------------------------------------------
+
+    /**
+     * 決めた設定は、1つの判断と1ターンの深い読みの手間（スナップショットの番号の数）に上限を持つ。数（「もしも」の本数）だけの
+     * 上限では、重い盤面で読み1本・1ターンが数秒になっていた（D1-R2）。
+     */
+    @Test
+    fun `the presets bound the engine work of a decision and of a turn`() {
+        for (d in listOf(CpuDepth.LIGHT, CpuDepth.BATTLE, CpuDepth.STRONG)) {
+            assertTrue("$d", d.decisionWork < Long.MAX_VALUE && d.turnWork < Long.MAX_VALUE && d.decisionWork <= d.turnWork)
+        }
+    }
+
+    /**
+     * 手間の上限に届いた読みは、途中でやめる（D1-R2）。この重い盤面では、上限の無い読み1本が 5 万回を超えて状態を読む。1つの判断の
+     * 上限を [CUT_LIMIT] にすると、読み1本も1つの判断も、上限にエンジンの1つの処理（攻撃1回・「もしも」1回）の分
+     * （[CUT_STEP] まで）を足した手間しか使わない。1ターンの上限も同じ。前は、読み1本の途中では手間を数えず、上限は次の読みの
+     * 前にだけ効いていた（読み1本はいつも最後まで打った）。
+     */
+    @Test
+    fun `a look-ahead stops in the middle when the work limit is reached`() {
+        for (d in listOf(CpuDepth.LIGHT, CpuDepth.STRONG)) {
+            val free = heavyPosition().play(CpuTuning(depth = d.copy(decisionWork = Long.MAX_VALUE, turnWork = Long.MAX_VALUE))).deepStats
+            assertTrue("$d: the board is not heavy enough (${free.heaviestRolloutWork})", free.heaviestRolloutWork > CUT_LIMIT + CUT_STEP + 10_000)
+            val cut = heavyPosition().play(CpuTuning(depth = d.copy(decisionWork = CUT_LIMIT, turnWork = Long.MAX_VALUE))).deepStats
+            assertTrue("$d: heaviest look-ahead ${cut.heaviestRolloutWork}", cut.heaviestRolloutWork <= CUT_LIMIT + CUT_STEP)
+            assertTrue("$d: work per decision ${cut.workPerDecision}", cut.workPerDecision.all { it <= CUT_LIMIT + CUT_STEP })
+            assertTrue("$d: no decision reached the limit", cut.exhausted > 0)
+            val turn = heavyPosition().play(CpuTuning(depth = d.copy(decisionWork = Long.MAX_VALUE, turnWork = 3 * CUT_LIMIT))).deepStats
+            assertTrue("$d: work in the turn ${turn.work}", turn.work <= 3 * CUT_LIMIT + CUT_STEP)
+        }
+    }
+
+    /**
+     * 調べものの行（[AiController.onDeep]）は、CPU が知ってはいけないカードの名前を出さない（D1-R8：攻撃の読みの行が、人の裏側の
+     * モンスターの本当の名前を出していた）。人の裏側のモンスターが裏側のうちに出た行だけを見る（表になれば名前は見えてよい）。
+     */
+    @Test
+    fun `the trace names no card the cpu may not know`() {
+        for (t in listOf(light, CpuTuning(depth = CpuDepth.BATTLE), strong)) {
+            lateinit var secret: CardInstance
+            val p = cpuTurn {
+                secret = field(you, vanilla("秘密の番兵", 0, 1000, you), Position.FACE_DOWN_DEFENSE, on = 1)
+                field(cpu, vanilla("剣士A", 1900, 1000, cpu))
+                field(cpu, vanilla("剣士B", 1800, 1000, cpu))
+            }
+            val lines = ArrayList<String>()
+            val ai = AiController(p.engine, 1, tuning = t)
+            ai.onDeep = { line -> if (secret.faceDown) lines += line }
+            runBlocking { ai.playTurn() }
+            assertTrue("${t.depth}: no trace of an attack on the face-down monster\n${lines.joinToString("\n")}",
+                lines.any { it.startsWith("  rollout") && "face-down" in it })
+            val leaked = lines.filter { "秘密の番兵" in it }
+            assertTrue("${t.depth}: the trace names the face-down monster\n${leaked.joinToString("\n")}", leaked.isEmpty())
+        }
+    }
+
+    private companion object {
+        /** 途中でやめる読みの確かめの、1つの判断の手間の上限と、エンジンの1つの処理の分の手間の見込み。 */
+        const val CUT_LIMIT = 20_000L
+        const val CUT_STEP = 20_000L
     }
 }
