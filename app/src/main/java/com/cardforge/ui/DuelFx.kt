@@ -547,12 +547,17 @@ class DuelFx(private val state: GameState) {
     /**
      * 盤面の枠が、まだ見せておく前の見た目。表になった（または、その場で裏になった）カードは、
      * その演出の番が来るまで、前の見た目のまま描く。変わるのを待っていなければ null。
+     *
+     * 伏せてあったカードの発動も同じ。エンジンは発動と同時に表にするので、そのまま描くと、攻撃に罠で応答したときに、
+     * 攻撃が飛び込む前に罠だけが先に開き、何に応じたのかが逆に見える。
      */
     fun heldLook(card: CardInstance): Spot? {
         val queue = state.signals
         for (i in queue.indices) {
             val s = queue[i]
-            if (s.card === card && changesLook(s)) return held[card.uid] ?: spots[card.uid]
+            if (s.card !== card) continue
+            if (changesLook(s)) return held[card.uid] ?: spots[card.uid]
+            if (s.kind == BoardSignalKind.ACTIVATED) (held[card.uid] ?: spots[card.uid])?.let { if (it.set) return it }
         }
         return null
     }
@@ -582,7 +587,8 @@ class DuelFx(private val state: GameState) {
             val card = signal.card
             // 構えている攻撃モンスターは、構えの位置に描いている。
             if (signal.kind.isLeaving && card != null && stance?.card !== card) add(card, faceUp = false)
-            actingCard(signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
+            // 伏せてあったカードは、発動の番が来るまで伏せたまま（[heldLook] と同じ決まり）。
+            actingCard(signal)?.let { if (!isPlaced(it)) add(it, faceUp = signal === state.signals.first() || !isStillSet(it)) }
         }
         for (i in playing.indices) {
             actingCard(playing[i].signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
@@ -599,6 +605,9 @@ class DuelFx(private val state: GameState) {
     /** 手札から場に出る合図か（召喚・セット。その場で裏にするセットは除く）。 */
     private fun isLeavingHand(signal: BoardSignal): Boolean =
         signal.kind == BoardSignalKind.SUMMONED || (signal.kind == BoardSignalKind.SET && signal.from != signal.to)
+
+    /** 伏せたまま、発動の番を待っているカードか。 */
+    private fun isStillSet(card: CardInstance): Boolean = heldLook(card)?.set == true
 
     /** その合図で「働いている」カード：発動したカード、無効にしたカード。どちらも、その間は誰が見てもよい。 */
     private fun actingCard(signal: BoardSignal): CardInstance? = when (signal.kind) {
@@ -626,6 +635,25 @@ class DuelFx(private val state: GameState) {
             if (actingCard(p.signal) === card) alpha = max(alpha, 1f - seg(p.progress.value, 0.8f, 1f))
         }
         return alpha
+    }
+
+    /**
+     * 手札から発動したカードの残像が、発動の帯に場所を譲って手札を離れる進み（0〜1）。描画の段階で読む。
+     *
+     * 問い合わせの無い魔法は、場の枠に並ぶ間もなく墓地へ行くので、残像の場所は手札のまま。手札はすぐに詰めて並べ直すので、
+     * 帯が出ている間じゅう残しておくと、隣の手札の上に1枚だけ重なって居座って見える。カードの絵は帯の中にもあるので、
+     * 帯が入ってくるのに合わせて送り出す。このあとまだ出番がある（無効にする・破壊される）カードは残す。
+     */
+    fun handGhostLeave(card: CardInstance): Float {
+        val queue = state.signals
+        for (i in queue.indices) if (queue[i].card === card || queue[i].by === card) return 0f
+        var leave = 0f
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (p.signal.by === card) return 0f
+            if (p.signal.kind == BoardSignalKind.ACTIVATED && p.signal.card === card) leave = seg(p.progress.value, 0.03f, 0.26f)
+        }
+        return leave
     }
 
     /** 画面に出している LP。ダメージの演出が始まるまでは、前の値のまま見せる。 */
@@ -1113,6 +1141,10 @@ class DuelFx(private val state: GameState) {
                 }
                 // このカードを待っている演出がほかに無ければ、取っておいた前の見た目はもう要らない。
                 if (pendingCount(card) <= 1) held.remove(card.uid)
+                // まだあるなら、伏せてあったカードは、発動したところで表になったものとして覚え直す（このあと墓地へ行くときも表で）。
+                else if (kind == BoardSignalKind.ACTIVATED) {
+                    held[card.uid]?.let { if (it.set) held[card.uid] = it.copy(faceUp = true, set = false) }
+                }
                 at
             }
         }
@@ -1206,8 +1238,8 @@ class DuelFx(private val state: GameState) {
         )
     }
 
-    /** その場所が、どちらかの手札の置き場の中か。 */
-    private fun isInHand(rect: Rect): Boolean {
+    /** その場所（演出の座標系）が、どちらかの手札の置き場の中か。 */
+    internal fun isInHand(rect: Rect): Boolean {
         for (player in 0..1) {
             val hand = anchorOf(Anchor.hand(player)) ?: continue
             if (hand.inflate(4f).contains(rect.center)) return true

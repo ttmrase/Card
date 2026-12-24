@@ -134,14 +134,19 @@ private fun layerOf(kind: BoardSignalKind): Int = when (kind) {
 
 @Composable
 private fun GhostCard(fx: DuelFx, card: CardInstance, spot: Spot) {
+    // 手札から発動したカードは、盤面の中央（発動の帯）の方へ送り出す。
+    val lift = remember(spot) {
+        if (fx.isInHand(spot.rect)) fx.anchorOf(Anchor.CENTER)?.let { (it.center.y - spot.rect.center.y) * 0.3f } else null
+    }
     AtRect(
         spot.rect,
         Modifier.graphicsLayer {
             // 攻撃が当たった瞬間は、残像も押し戻される。反転の演出の間は、演出の方が描く。
             val push = fx.recoilOf(card)
+            val leave = if (lift != null) fx.handGhostLeave(card) else 0f
             translationX = push.x
-            translationY = push.y
-            alpha = fx.ghostAlpha(card)
+            translationY = push.y + (lift ?: 0f) * easeIn(leave)
+            alpha = fx.ghostAlpha(card) * (1f - easeInOut(leave))
         }
             // 攻撃が当たって破壊されると決まったカードは、砕けるまで、ひびの入った見た目で残す。
             .wounded(fx, card) { spot.rotated }
@@ -950,9 +955,11 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
     play.from?.let { spot ->
         val bounds = remember(play) { spot.bounds() }
         val glow = remember(play) { tint.lighten(0.3f) }
+        // 手札から発動したカードは、すぐに手札を離れる（[DuelFx.handGhostLeave]）。いなくなった所で2回目を光らせない。
+        val waves = remember(play) { if (fx.isInHand(spot.rect)) 1 else 2 }
         Canvas(Modifier.fillMaxSize()) {
             val t = play.progress.value
-            for (wave in 0..1) {
+            for (wave in 0 until waves) {
                 val w = seg(t, wave * 0.22f, 0.45f + wave * 0.22f)
                 if (w <= 0f || w >= 1f) continue
                 val pad = bounds.width * 0.3f * easeOut(w)

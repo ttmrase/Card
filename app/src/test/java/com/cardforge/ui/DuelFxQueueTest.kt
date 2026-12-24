@@ -255,6 +255,85 @@ class DuelFxQueueTest {
     }
 
     @Test
+    fun `a set trap opens when its activation plays, not when the attack it answers starts`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val attacker = card("attacker")
+        val trap = card("trap", CardKind.TRAP)
+        val done = card("done", CardKind.TRAP)
+        fx.place(attacker, rect(100f, 500f), faceUp = true, rotated = false)
+        s.players[1].spellTrapZones[0] = trap
+        fx.place(trap, rect(100f, 100f), faceUp = false, rotated = false, set = true)
+        fx.place(done, rect(200f, 100f), faceUp = false, rotated = false, set = true)
+        // 攻撃の宣言に、罠が2枚続けて応じる。2枚目は、もう処理を終えて墓地にある。
+        s.signal(BoardSignalKind.ATTACK, "「attacker」", card = attacker, playerIndex = 0)
+        s.signal(BoardSignalKind.ACTIVATED, "「trap」", card = trap, playerIndex = 1)
+        s.signal(BoardSignalKind.ACTIVATED, "「done」", card = done, playerIndex = 1)
+        fx.place(trap, rect(100f, 100f), faceUp = true, rotated = false)
+        var openBefore = 0
+        var setAfter = 0
+        play(s, fx) { r ->
+            val opened = r.starts.count { it.first == BoardSignalKind.ACTIVATED }
+            val look = fx.heldLook(trap)
+            if (opened == 0 && look?.set != true) openBefore++
+            if (opened > 0 && look != null) setAfter++
+            val ghost = fx.ghosts().firstOrNull { it.first === done }?.second
+            // 残像は、次の番になったら表にする（始まるまでの2コマは、並べ直しを待っているだけ）。
+            if (opened == 0 && s.signals.first().card !== done && ghost?.set != true) openBefore++
+        }
+        assertEquals("frames in which a trap was open before its turn", 0, openBefore)
+        assertEquals("frames in which the trap stayed set after its activation started", 0, setAfter)
+    }
+
+    @Test
+    fun `a card played from the hand stays in sight until its flight starts`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val c = card("summoned")
+        fx.anchor(Anchor.hand(0), Rect(0f, 700f, 400f, 820f))
+        fx.place(c, rect(50f, 710f), faceUp = true, rotated = false)
+        s.players[0].monsterZones[0] = c
+        s.signal(BoardSignalKind.SUMMONED, "「summoned」", card = c, playerIndex = 0)
+        fx.place(c, rect(100f, 500f), faceUp = true, rotated = false)
+        var gone = 0
+        val run = play(s, fx, frames = 10) { r ->
+            val waiting = fx.ghosts().firstOrNull { it.first === c }?.second
+            val inSight = waiting != null && waiting.rect.top == 710f && fx.ghostAlpha(c) == 1f
+            if (r.starts.isEmpty() && !inSight) gone++
+            if (r.starts.isNotEmpty() && waiting != null) gone++
+        }
+        assertTrue("the summon played", run.starts.isNotEmpty())
+        assertEquals("frames in which the card was nowhere, or twice", 0, gone)
+    }
+
+    @Test
+    fun `a spell played from the hand leaves the hand while its band enters`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val spell = card("spell", CardKind.SPELL)
+        fx.place(spell, rect(50f, 710f), faceUp = true, rotated = false)
+        s.signal(BoardSignalKind.ACTIVATED, "「spell」", card = spell, playerIndex = 0)
+        val seen = ArrayList<Float>()
+        play(s, fx, frames = 40) { if (fx.playing.isNotEmpty()) seen += fx.handGhostLeave(spell) }
+        assertEquals("it is still there when the band starts", 0f, seen.first(), 0.05f)
+        assertEquals("and gone well before the band leaves", 1f, seen.last(), 0f)
+        assertTrue("without a jump", seen.zipWithNext().all { (a, b) -> b - a in 0f..0.2f })
+
+        // このあと無効にされるカードは、印を押す場所として残る。
+        val t = state()
+        val other = DuelFx(t)
+        other.place(spell, rect(50f, 710f), faceUp = true, rotated = false)
+        t.signal(BoardSignalKind.ACTIVATED, "「spell」", card = spell, playerIndex = 0)
+        t.signal(
+            BoardSignalKind.NEGATED, "「spell」の発動", card = spell, playerIndex = 0,
+            negated = NegatedAction.ACTIVATION
+        )
+        play(t, other, frames = 30) {
+            if (t.signals.isNotEmpty()) assertEquals("it waits for the mark", 0f, other.handGhostLeave(spell), 0f)
+        }
+    }
+
+    @Test
     fun `a face is drawn only for cards the viewer may know`() {
         fun reveal(viewer: Int?, hiddenFrom: Set<Int>): Boolean {
             val s = state()
@@ -419,7 +498,23 @@ class DuelFxQueueTest {
         var seen = false
         play(b.state, b.fx, frames = 120) { if (b.fx.woundOf(b.target) > 0f) seen = true }
         assertTrue("wounded at the hit", seen)
-        // ダメージで決着した、割り込んだ効果で破壊されなくなった、など：処理が終わったら無傷に戻す。
+        // 割り込んだ効果で破壊されなくなったときは、ひびが少しずつ閉じる（1コマで消えない）。
+        val m = declared()
+        m.fx.engineHolds = { false }
+        m.state.signal(BoardSignalKind.STRIKE, "x", card = m.attacker, playerIndex = 0, target = m.target, battle = lost(m))
+        val closing = ArrayList<Float>()
+        play(m.state, m.fx, frames = 120) { closing += m.fx.woundOf(m.target) }
+        val from = closing.indexOfLast { it >= 1f }
+        val to = closing.indexOfLast { it > 0f }
+        assertTrue("the cracks closed in ${(to - from) * 16} ms", (to - from) * 16 in 200..500)
+        // その戦闘のダメージで決着したら、倒されかけた姿のまま止まる。
+        val e = declared()
+        e.fx.engineHolds = { false }
+        e.state.finished = true
+        e.state.signal(BoardSignalKind.STRIKE, "x", card = e.attacker, playerIndex = 0, target = e.target, battle = lost(e))
+        play(e.state, e.fx, frames = 120)
+        assertEquals("the duel ended on this hit", 1f, e.fx.woundOf(e.target), 0f)
+        // 割り込んだ効果で破壊されなくなった、など：処理が終わったら無傷に戻す。
         assertEquals(0f, b.fx.woundOf(b.target), 0f)
 
         // 次のターンまで傷が残ることも無い。

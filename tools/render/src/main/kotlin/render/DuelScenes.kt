@@ -3906,6 +3906,15 @@ object DuelScenes {
             ui { s.signal(turn, cpu.name, playerIndex = 1, amount = 6) }
             advance(450)
             shot("6-turn")
+            advance(1200)
+            // 手札から発動して、その場で済んだ魔法（問い合わせが無いと、場の枠に並ぶ間もなく墓地へ行く）。
+            ui {
+                val spell = me.hand[1]
+                me.hand.remove(spell)
+                me.graveyard.add(spell)
+                s.signal(activated, "「${spell.card.name}」", card = spell, playerIndex = 0)
+            }
+            film(name, "7-from-hand", 1152, step = 96, crop = Crop(0, 330, 400, 530), scale = 0.5f)
             println("$name ok")
         }
     }
