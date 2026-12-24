@@ -10,6 +10,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -50,34 +51,57 @@ fun EvenText(
     color: Color = Color.Unspecified,
     textAlign: TextAlign? = null,
     maxLines: Int = Int.MAX_VALUE
-) {
+) = Text(
+    text,
+    modifier = modifier.evenLines(remember(text) { AnnotatedString(text) }, style, maxLines),
+    style = style,
+    color = color,
+    textAlign = textAlign,
+    maxLines = maxLines,
+    overflow = TextOverflow.Ellipsis
+)
+
+/** 一部の色や太さを変えた文の [EvenText]。 */
+@Composable
+fun EvenText(
+    text: AnnotatedString,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    textAlign: TextAlign? = null,
+    maxLines: Int = Int.MAX_VALUE
+) = Text(
+    text,
+    modifier = modifier.evenLines(text, style, maxLines),
+    style = style,
+    color = color,
+    textAlign = textAlign,
+    maxLines = maxLines,
+    overflow = TextOverflow.Ellipsis
+)
+
+/** Text に付ける、文を組む幅を決める修飾子。 */
+@Composable
+private fun Modifier.evenLines(text: AnnotatedString, style: TextStyle, maxLines: Int): Modifier {
     val fonts = LocalFontFamilyResolver.current
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val even = remember(text, style, maxLines, fonts, density, direction) {
         EvenLines(text, style, maxLines, fonts, density, direction)
     }
-    Text(
-        text,
-        modifier = modifier.layout { measurable, constraints ->
-            val whole = if (constraints.hasBoundedWidth) measurable.maxIntrinsicWidth(Constraints.Infinity) else 0
-            val width = if (whole > constraints.maxWidth) even.widthFor(constraints.maxWidth) else constraints.maxWidth
-            val placeable = measurable.measure(
-                constraints.copy(minWidth = minOf(constraints.minWidth, width), maxWidth = width)
-            )
-            layout(constraints.constrainWidth(placeable.width), placeable.height) { placeable.placeRelative(0, 0) }
-        },
-        style = style,
-        color = color,
-        textAlign = textAlign,
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis
-    )
+    return layout { measurable, constraints ->
+        val whole = if (constraints.hasBoundedWidth) measurable.maxIntrinsicWidth(Constraints.Infinity) else 0
+        val width = if (whole > constraints.maxWidth) even.widthFor(constraints.maxWidth) else constraints.maxWidth
+        val placeable = measurable.measure(
+            constraints.copy(minWidth = minOf(constraints.minWidth, width), maxWidth = width)
+        )
+        layout(constraints.constrainWidth(placeable.width), placeable.height) { placeable.placeRelative(0, 0) }
+    }
 }
 
 /** [EvenText] の、文を組む幅を決める係。同じ幅で測り直されたときは、前の答えを返す。 */
 private class EvenLines(
-    private val text: String,
+    private val text: AnnotatedString,
     private val style: TextStyle,
     private val maxLines: Int,
     private val fonts: FontFamily.Resolver,
@@ -91,7 +115,7 @@ private class EvenLines(
     fun widthFor(max: Int): Int {
         if (max != lastMax) {
             lastMax = max
-            lastWidth = if (text.contains('\n')) max else choose(max)
+            lastWidth = if (text.text.contains('\n')) max else choose(max)
         }
         return lastWidth
     }
@@ -104,7 +128,7 @@ private class EvenLines(
         val em = with(density) { style.fontSize.toPx() }
 
         // ---- 2行に分ける。1行目が2行目より短いと、組んだ幅に2行目が収まらない。 ----
-        val breaks = phraseBreaks(text)
+        val breaks = phraseBreaks(text.text)
         var best = -1f
         var bestCost = Float.MAX_VALUE
         for (i in 1 until text.length) {
