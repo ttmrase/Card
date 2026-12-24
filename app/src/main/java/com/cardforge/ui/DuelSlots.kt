@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -43,7 +44,10 @@ import com.cardforge.game.GameEngine
 import com.cardforge.game.GameState
 import com.cardforge.game.StatusKind
 import com.cardforge.game.StatusLine
+import com.cardforge.game.hiddenLabel
+import com.cardforge.game.locationOf
 import com.cardforge.model.CardKind
+import com.cardforge.model.ZoneType
 import com.cardforge.ui.theme.*
 import kotlin.math.abs
 import kotlin.math.min
@@ -531,6 +535,32 @@ enum class SlotMark(val color: Color, val pulse: Boolean, val width: Float, val 
     CHOSEN(Gold, false, 5f, 1f)
 }
 
+/**
+ * 場のカードが、どの枠にあるか（「モンスター 4列目」「魔法・罠 2列目」。画面の左から数える）。場に無ければ null。
+ * 枠は盤面を見れば分かることで、カードの中身は読まない。
+ */
+internal fun GameState.slotPlace(card: CardInstance): String? {
+    val loc = locationOf(card) ?: return null
+    return when (loc.zone) {
+        ZoneType.MONSTER_ZONE -> "モンスター ${loc.index + 1}列目"
+        ZoneType.SPELL_TRAP_ZONE -> "魔法・罠 ${loc.index + 1}列目"
+        else -> null
+    }
+}
+
+/**
+ * 裏面で描くカードの、読み上げ用の呼び名：「CPUの裏側のカード　モンスター 4列目」。
+ * だれの、どの枠のカードか、という、2人とも知っていることだけで作る（決定14。名前も種類も入れない）。
+ * 候補のカードの一覧（問い合わせの欄）が、見えない候補に出している言い方と同じ。
+ */
+internal fun GameState.hiddenSlotName(card: CardInstance): String =
+    listOfNotNull(hiddenLabel(card), slotPlace(card)).joinToString("　")
+
+/**
+ * 盤面の1枠。[hiddenName] は、カードを裏面で描いているときの読み上げ用の呼び名（[GameState.hiddenSlotName]）。
+ * 裏面の絵には文字が無いので、これを渡さないと、画面の読み上げでは「名前の無い、押せる何か」になる
+ * （レビュー RY-7。表のカードは、カードの絵が名前を読み上げる）。
+ */
 @Composable
 fun FieldSlot(
     inst: CardInstance?,
@@ -543,7 +573,8 @@ fun FieldSlot(
     mark: SlotMark? = null,
     onClick: (CardInstance) -> Unit = {},
     onLongClick: (CardInstance) -> Unit = onClick,
-    status: SlotStatus? = null
+    status: SlotStatus? = null,
+    hiddenName: ((CardInstance) -> String)? = null
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
         EmptySlotFrame(kind)
@@ -618,7 +649,17 @@ fun FieldSlot(
                 }
                 // 攻撃が当たって破壊されると決まったカードは、砕ける演出が始まるまで、ひびの入った見た目にする。
                 .wounded(fx, inst) { shownRotated }
-                .tapOrHold(onClick = { onClick(inst) }, onLongClick = { onLongClick(inst) })
+                // 裏面で描いている間は、だれの・どの枠のカードかを読み上げる（呼び名は、読み上げるときに作る）。
+                .then(
+                    if (!shownFaceUp && hiddenName != null) Modifier.semantics { contentDescription = hiddenName(inst) }
+                    else Modifier
+                )
+                .tapOrHold(
+                    onClick = { onClick(inst) },
+                    onLongClick = { onLongClick(inst) },
+                    // 裏面のカードは、長押ししても中身は開かない（「詳細を表示」とは読み上げない）。
+                    onLongClickLabel = if (shownFaceUp) "詳細を表示" else null
+                )
         ) {
             BoardCard(
                 inst = inst,
@@ -720,7 +761,9 @@ fun ZoneRow(
     onClick: (CardInstance) -> Unit,
     onLongClick: (CardInstance) -> Unit = onClick,
     /** そのカードにいま効いているものの印。[boardStatus] の結果から引いて渡す。 */
-    statusOf: (CardInstance) -> SlotStatus? = { null }
+    statusOf: (CardInstance) -> SlotStatus? = { null },
+    /** 裏面で描くカードの、読み上げ用の呼び名（[GameState.hiddenSlotName]）。 */
+    hiddenName: ((CardInstance) -> String)? = null
 ) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         zones.forEach { card ->
@@ -737,7 +780,8 @@ fun ZoneRow(
                 mark = card?.let(markOf),
                 onClick = onClick,
                 onLongClick = onLongClick,
-                status = card?.let(statusOf)
+                status = card?.let(statusOf),
+                hiddenName = hiddenName
             )
         }
     }

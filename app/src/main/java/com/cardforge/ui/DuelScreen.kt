@@ -521,6 +521,8 @@ fun DuelTable(
                                 boardStatus(engine, state, viewerIndex)
                             }
                             val statusOf: (CardInstance) -> SlotStatus? = { slotStatus[it.uid] }
+                            // 裏面で描くカードの、読み上げ用の呼び名（だれの、どの枠のカードか）。
+                            val hiddenName: (CardInstance) -> String = { state.hiddenSlotName(it) }
                             PlayerPanel(
                                 player = top,
                                 isTurnPlayer = state.turnPlayerIndex == top.index,
@@ -556,7 +558,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
                             ZoneRow(
                                 zones = top.monsterZones,
@@ -568,7 +571,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
 
                             PhaseStrip(
@@ -599,7 +603,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
                             ZoneRow(
                                 zones = bottom.spellTrapZones,
@@ -610,7 +615,8 @@ fun DuelTable(
                                 markOf = markOf,
                                 onClick = onCardTap,
                                 onLongClick = onCardHold,
-                                statusOf = statusOf
+                                statusOf = statusOf,
+                                hiddenName = hiddenName
                             )
                             PlayerPanel(
                                 player = bottom,

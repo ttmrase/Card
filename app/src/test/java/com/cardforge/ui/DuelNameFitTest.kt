@@ -1,13 +1,18 @@
 package com.cardforge.ui
 
 import com.cardforge.data.DuelNames
+import com.cardforge.game.CardInstance
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardKind
+import com.cardforge.TestBoard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * プレイヤーの欄の名前の出し方（[fitName]）。
+ * プレイヤーの欄の名前の出し方（[fitName]）と、裏面で描くカードの読み上げ用の呼び名（[hiddenSlotName]）。
  *
  * 名前は8文字まで付けられる（[DuelNames.MAX_LENGTH]）。幅 360dp の画面では、名前の場所は4文字ぶんほどしか無いので、
  * 1行に入らない名前は小さい字で2行に分け、最後の文字まで出す（レビュー RY-5：「もう…」「なが…」と切れていた）。
@@ -82,5 +87,29 @@ class DuelNameFitTest {
     @Test
     fun `a single character that does not fit is left to the caller`() {
         assertEquals(NameFit("あ", small = true, lines = 1), fitName("あ", 4, widthOf))
+    }
+
+    // ---- 裏面で描くカードの呼び名（RY-7） ----
+
+    @Test
+    fun `a face-down card is named by its owner and its slot, never by its content`() {
+        val (state, _) = TestBoard.game()
+        val owner = state.players[1]
+        val secret = CardInstance("secret-1", CardDef(id = "d1", name = "秘密の門番", kind = CardKind.MONSTER, level = 4))
+            .also { it.faceDown = true; it.ownerIndex = 1 }
+        val trap = CardInstance("secret-2", CardDef(id = "d2", name = "秘密の結界", kind = CardKind.TRAP))
+            .also { it.faceDown = true; it.ownerIndex = 1 }
+        owner.monsterZones[3] = secret
+        owner.spellTrapZones[0] = trap
+
+        assertEquals("${owner.name}の裏側のカード　モンスター 4列目", state.hiddenSlotName(secret))
+        assertEquals("${owner.name}の裏側のカード　魔法・罠 1列目", state.hiddenSlotName(trap))
+        for (spoken in listOf(state.hiddenSlotName(secret), state.hiddenSlotName(trap))) {
+            assertFalse("名前は入らない", spoken.contains("秘密"))
+        }
+        // 場に無いカードには、枠の言い方は無い。
+        val inHand = CardInstance("h", CardDef(id = "d3", name = "手札の札", kind = CardKind.SPELL)).also { owner.hand.add(it) }
+        assertNull(state.slotPlace(inHand))
+        assertEquals("${owner.name}の手札のカード", state.hiddenSlotName(inHand))
     }
 }

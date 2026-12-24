@@ -526,13 +526,8 @@ private fun CandidateTile(
  */
 private fun candidateWhere(card: CardInstance, controller: DuelController, answerer: Int, hidden: Boolean): String? {
     val loc = controller.state.locationOf(card) ?: return null
-    if (hidden) {
-        return when (loc.zone) {
-            ZoneType.MONSTER_ZONE -> "モンスター ${loc.index + 1}列目"
-            ZoneType.SPELL_TRAP_ZONE -> "魔法・罠 ${loc.index + 1}列目"
-            else -> null
-        }
-    }
+    // 盤面の裏側のカードの読み上げ（[hiddenSlotName]）と同じ言い方。
+    if (hidden) return controller.state.slotPlace(card)
     val where = when (loc.zone) {
         ZoneType.MONSTER_ZONE, ZoneType.SPELL_TRAP_ZONE, ZoneType.FIELD -> "場"
         ZoneType.HAND -> "手札"

@@ -246,6 +246,14 @@ object DuelScenes {
 
         sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
             advance(1800)
+            // RY-7：裏側のカードの枠にも、読み上げる名前がある（だれの、どの枠の、裏側のカードか）。中身の名前は入らない。
+            val spokenNow = nodesAround("ターン終了").flatMap { it.spoken() }
+            val hiddenSpoken = spokenNow.filter { it.contains("CPUの裏側のカード") }
+            notes += "spoken names of the CPU's face-down cards: $hiddenSpoken"
+            check(hiddenSpoken.size == 2 && hiddenSpoken.any { "魔法・罠 3列目" in it } && hiddenSpoken.any { "モンスター 4列目" in it }) {
+                "the CPU's face-down cards have no spoken name: $hiddenSpoken"
+            }
+            check(secretNames.none { secret -> spokenNow.any { secret in it } }) { "a face-down card is named in a spoken description" }
             // 相手の裏側のカード（文字の無い、押せる枠）を、上から順に押す：魔法・罠ゾーンの伏せカード、裏側守備のモンスター。
             val faceDown = faceDownSlots(name).filter { it.y < hDp / 2f }
             check(faceDown.size == 2) { "the CPU's two face-down cards were not found: $faceDown" }
@@ -319,8 +327,10 @@ object DuelScenes {
         return File(outDir, "clickables-$scene-probe.txt").readLines().mapNotNull { row ->
             val m = line.find(row) ?: return@mapNotNull null
             val (w, h, x, y, long, text, cd) = m.destructured
-            // 表向きのカードは読み上げ用の説明（名前から始まる）を持つ。カードでない、説明付きの長押し要素は除く。
-            val isCard = cd.startsWith("null") || (text != "null" && cd.startsWith(text.substringBefore('|')))
+            // 表向きのカードは読み上げ用の説明（名前から始まる）を持つ。裏向きのカードは、文字は無く、説明は
+            // 「〇〇の裏側のカード　モンスター 4列目」。カードでない、説明付きの長押し要素は除く。
+            val isCard = cd.startsWith("null") || cd.contains("の裏側のカード") ||
+                (text != "null" && cd.startsWith(text.substringBefore('|')))
             if (long != "true" || !isCard) null
             else Spot(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), text.takeIf { it != "null" })
         }
@@ -1799,7 +1809,8 @@ object DuelScenes {
                 .filter { it !in logged }
         }
         if (forbidden.isEmpty()) return emptyList()
-        val texts = dumpTexts()
+        // 文字だけでなく、読み上げ用の説明（カードの絵は名前を説明に持つ）も調べる。
+        val texts = dumpTexts() + runCatching { nodesAround("").flatMap { it.spoken() } }.getOrDefault(emptyList())
         return forbidden.filter { name -> texts.any { it.contains(name) } }
     }
 
