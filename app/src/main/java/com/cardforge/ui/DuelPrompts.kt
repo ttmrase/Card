@@ -148,6 +148,7 @@ internal fun togglePick(prompt: DuelPrompt.CardSelection, picks: SnapshotStateLi
  * [onPreview] は、カードを大きく見るとき（答える人が見てよいカードにだけ呼ぶ）。
  * [notices] は、この問い合わせと一緒に届いたお知らせ（選び直しになった理由、相手が見せたカード、など）。
  * 見出しのすぐ下に出し、答えるまで出しておく。
+ * [stretches] は、欄の上端が相手の欄や相手の手札の行を途中で切る高さ（[PanelStretch]）。
  */
 @Composable
 internal fun PromptPanel(
@@ -159,6 +160,7 @@ internal fun PromptPanel(
     onToggleCollapsed: () -> Unit,
     maxHeight: Dp,
     notices: List<String> = emptyList(),
+    stretches: List<PanelStretch> = emptyList(),
     onPreview: (CardInstance) -> Unit
 ) {
     // 問い合わせが出た瞬間に知らせる。相手のターン中に目を離していても気づけるように。
@@ -175,7 +177,7 @@ internal fun PromptPanel(
             eyebrow = eyebrow,
             collapsed = collapsed,
             onToggleCollapsed = onToggleCollapsed,
-            snap = PromptSnap,
+            stretches = stretches,
             notices = notices,
             buttons = {
                 ButtonPair { half ->
@@ -202,7 +204,7 @@ internal fun PromptPanel(
             eyebrow = eyebrow,
             collapsed = collapsed,
             onToggleCollapsed = onToggleCollapsed,
-            snap = PromptSnap,
+            stretches = stretches,
             notices = notices,
             buttons = if (!prompt.cancellable) null else {
                 { OutlineButton("やめる", Modifier.fillMaxWidth()) { controller.cancelPrompt(prompt) } }
@@ -215,16 +217,10 @@ internal fun PromptPanel(
         }
 
         is DuelPrompt.CardSelection -> SelectionPanel(
-            prompt, controller, master, picks, eyebrow, collapsed, onToggleCollapsed, maxHeight, notices, onPreview
+            prompt, controller, master, picks, eyebrow, collapsed, onToggleCollapsed, maxHeight, notices, stretches, onPreview
         )
     }
 }
-
-/**
- * 問い合わせの欄を、盤面の上端まで届かせる手前の高さ（[DuelPanel] の snap）。欄の上端が、相手の欄の名前とライフの
- * 高さに掛かるとき。それより低ければ、相手の名前とライフは欄の上に全部見えている。
- */
-private val PromptSnap = 36.dp
 
 /** 選択肢1つ。番号だけでは選べないので、その効果の文をそのまま添える。 */
 @Composable
@@ -371,6 +367,7 @@ private fun SelectionPanel(
     onToggleCollapsed: () -> Unit,
     maxHeight: Dp,
     notices: List<String>,
+    stretches: List<PanelStretch>,
     onPreview: (CardInstance) -> Unit
 ) {
     val state = controller.state
@@ -388,7 +385,7 @@ private fun SelectionPanel(
         eyebrow = eyebrow,
         collapsed = collapsed,
         onToggleCollapsed = onToggleCollapsed,
-        snap = PromptSnap,
+        stretches = stretches,
         scrollable = false,
         notices = notices,
         buttons = {

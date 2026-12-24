@@ -2,6 +2,7 @@ package com.cardforge.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,6 +57,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -63,6 +65,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -495,6 +498,47 @@ fun DuelTable(
                         val handHeight = min(handCardWidth / CARD_ASPECT + HAND_LIFT + 2.dp, maxHeight * 0.2f)
                         val aboveHand = maxHeight - handHeight - 12.dp
 
+                        // 盤面の下側に欄（カードの操作・攻撃の相手・問い合わせ）が立っているか。
+                        val panelStanding = !state.finished &&
+                            (prompt != null || attacker != null || statusFor != null || selected != null)
+                        // 相手の欄の高さ（名前やライフの桁で変わる）。その下の行がどこにあるかは、ここから決まる。
+                        var foePanelHeight by remember { mutableIntStateOf(0) }
+                        val foePanel = with(LocalDensity.current) { foePanelHeight.toDp() }
+                        val foeHandTop = BoardEdge + foePanel + BoardGap
+
+                        // 問い合わせの欄の上端が、相手の欄か相手の手札の行の途中に来たら、その行を覆うところまで伸ばす
+                        // （いちばん高い欄の上端は、盤面の上端から 2dp 下）。
+                        val stretches = remember(foePanel) {
+                            listOf(
+                                // 相手の名前とライフの数字の高さまで。それより低ければ、どちらも欄の上に全部見えている。
+                                PanelStretch(below = 0.dp, reach = 36.dp),
+                                // 枚数と、直前の出来事の字幕の行。
+                                PanelStretch(below = foeHandTop - 4.dp, reach = FoeHandHeight + 2.dp)
+                            )
+                        }
+
+                        // お知らせ（画面からのもの・エンジンからのもの）と、その濃さ。消えるまでの時計はここで回す。置き場所は、
+                        // 欄が開いているかどうかで替わる（[ToastStack]）ので、そのたびに出し直さないように。
+                        val toast = if (prompt == null) controller.shownToasts.firstOrNull() else null
+                        val noticeFade = rememberToastFade(notice, ms = 1800) { notice = null }
+                        val toastFade = rememberToastFade(
+                            toast?.id, ms = 2800, onShown = { toast?.let { shownToastIds += it.id } }
+                        ) {
+                            toast?.let { controller.toasts.remove(it) }
+                        }
+                        val toasts: @Composable (Modifier, Boolean) -> Unit = { place, overPanel ->
+                            ToastStack(
+                                notice = notice,
+                                noticeFade = noticeFade,
+                                toast = toast?.text,
+                                toastFade = toastFade,
+                                overPanel = overPanel,
+                                onNoticeDone = { notice = null },
+                                onToastDone = { toast?.let { controller.toasts.remove(it) } },
+                                modifier = place
+                            )
+                        }
+
                         Column(
                             Modifier
                                 .fillMaxSize()
@@ -514,8 +558,8 @@ fun DuelTable(
                                         fx.hurry()
                                     }
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(horizontal = 8.dp, vertical = BoardEdge),
+                            verticalArrangement = Arrangement.spacedBy(BoardGap)
                         ) {
                             val openZone: (PlayerState, ZoneType) -> Unit = { player, zone ->
                                 zoneViewer = player.index to zone
@@ -542,6 +586,7 @@ fun DuelTable(
                                 thinking = controller.aiThinking && top.index == controller.aiIndex,
                                 fx = fx,
                                 onOpenZone = openZone,
+                                modifier = Modifier.onSizeChanged { foePanelHeight = it.height },
                                 statusCount = topStatus,
                                 onOpenStatus = { statusFor = top; selected = null },
                                 onDirectAttack = directAttacker?.takeIf { interactive }?.let { by -> { declare(by, null) } }
@@ -552,7 +597,7 @@ fun DuelTable(
                                 fx = fx,
                                 onInspect = onCardTap,
                                 modifier = Modifier
-                                    .height(38.dp)
+                                    .height(FoeHandHeight)
                                     // 長いお知らせは、下の行（相手の魔法・罠）の上まで伸びる。その下敷きにならないように。
                                     .zIndex(1f),
                                 // 直前の出来事の字幕とお知らせは、相手の手札の行の右側に出す（手札には重ねない）。
@@ -563,17 +608,8 @@ fun DuelTable(
                                         (it.signal.kind == BoardSignalKind.DAMAGE || it.signal.kind == BoardSignalKind.RECOVER) &&
                                             it.signal.playerIndex == top.index
                                     }
-                                    // 問い合わせの欄が出ている間は、エンジンのお知らせは欄の中に出す（上の説明）。
-                                    val toast = if (prompt == null) controller.shownToasts.firstOrNull() else null
                                     SignalCaption(caption, hidden = lifeMoving || notice != null || toast != null) { caption = null }
-                                    ToastStack(
-                                        controller = controller,
-                                        notice = notice,
-                                        toast = toast,
-                                        onShown = { shownToastIds += it.id },
-                                        onNoticeDone = { notice = null },
-                                        modifier = Modifier.align(Alignment.TopEnd)
-                                    )
+                                    if (!panelStanding) toasts(Modifier.align(Alignment.TopEnd), false)
                                 }
                             )
                             ZoneRow(
@@ -693,75 +729,88 @@ fun DuelTable(
                                 val picked = selected
                                 val by = attacker
                                 val about = statusFor
-                                when {
-                                    state.finished -> Unit
-                                    prompt != null -> PromptPanel(
-                                        prompt = prompt,
-                                        controller = controller,
-                                        master = master,
-                                        picks = picks,
-                                        collapsed = promptCollapsed,
-                                        onToggleCollapsed = { promptCollapsed = !promptCollapsed },
-                                        // いちばん高いときは、相手の欄をすっかり覆う高さ（盤面の上端から 2dp）。欄の縁をわずかに残すと、
-                                        // 角の丸い線が二重に見える。
-                                        maxHeight = aboveHand + 4.dp,
-                                        notices = noticesInPrompt,
-                                        // 欄が呼ぶのは、答える人が見てよいカードだけ。
-                                        onPreview = { detail = it }
-                                    )
+                                PanelEntrance(panelStanding) {
+                                    when {
+                                        state.finished -> Unit
+                                        prompt != null -> PromptPanel(
+                                            prompt = prompt,
+                                            controller = controller,
+                                            master = master,
+                                            picks = picks,
+                                            collapsed = promptCollapsed,
+                                            onToggleCollapsed = { promptCollapsed = !promptCollapsed },
+                                            // いちばん高いときは、相手の欄をすっかり覆う高さ（盤面の上端から 2dp）。欄の縁をわずかに残すと、
+                                            // 角の丸い線が二重に見える。
+                                            maxHeight = aboveHand + 4.dp,
+                                            notices = noticesInPrompt,
+                                            stretches = stretches,
+                                            // 欄が呼ぶのは、答える人が見てよいカードだけ。
+                                            onPreview = { detail = it }
+                                        )
 
-                                    by != null -> AttackPanel(
-                                        attacker = by,
-                                        controller = controller,
-                                        bottomIndex = bottomIndex,
-                                        canOperate = interactive,
-                                        maxHeight = aboveHand * (if (aboveHand < 520.dp) 0.7f else 0.55f),
-                                        onAttack = { target -> declare(by, target) },
-                                        onCancel = { attacker = null },
-                                        onOtherActions = {
-                                            attacker = null
-                                            selected = by
-                                        }
-                                    )
+                                        by != null -> AttackPanel(
+                                            attacker = by,
+                                            controller = controller,
+                                            bottomIndex = bottomIndex,
+                                            canOperate = interactive,
+                                            maxHeight = aboveHand * (if (aboveHand < 520.dp) 0.7f else 0.55f),
+                                            onAttack = { target -> declare(by, target) },
+                                            onCancel = { attacker = null },
+                                            onOtherActions = {
+                                                attacker = null
+                                                selected = by
+                                            }
+                                        )
 
-                                    about != null -> PlayerStatusPanel(
-                                        player = about,
-                                        controller = controller,
-                                        bottomIndex = bottomIndex,
-                                        maxHeight = aboveHand * 0.62f,
-                                        onClose = { statusFor = null }
-                                    )
+                                        about != null -> PlayerStatusPanel(
+                                            player = about,
+                                            controller = controller,
+                                            bottomIndex = bottomIndex,
+                                            maxHeight = aboveHand * 0.62f,
+                                            onClose = { statusFor = null }
+                                        )
 
-                                    picked != null -> CardPanel(
-                                        card = picked,
-                                        controller = controller,
-                                        master = master,
-                                        bottomIndex = bottomIndex,
-                                        canOperate = interactive,
-                                        // 相手の場が見えたままになる高さまで。入りきらない分は欄の中で送る。
-                                        // 低い画面で文字を大きくしていると、カードの絵と攻守だけで欄が埋まり、できない理由・
-                                        // 攻守の内訳・効果の文を読む所が3行ほどしか残らない。そのときは、相手の欄と手札の行
-                                        // （字幕の出る所）だけを残して上まで使う。欄は中身の分しか伸びないので、短いカードでは
-                                        // 低いまま。
-                                        maxHeight = when {
-                                            aboveHand >= 520.dp -> aboveHand * 0.55f
-                                            fullDensity.fontScale > 1.15f -> aboveHand - 94.dp
-                                            else -> aboveHand * 0.66f
-                                        },
-                                        onClose = { selected = null },
-                                        onShowFull = { detail = picked },
-                                        onStartAttack = {
-                                            selected = null
-                                            attacker = picked
-                                        },
-                                        compact = aboveHand < 520.dp
-                                    )
+                                        picked != null -> CardPanel(
+                                            card = picked,
+                                            controller = controller,
+                                            master = master,
+                                            bottomIndex = bottomIndex,
+                                            canOperate = interactive,
+                                            // 相手の場が見えたままになる高さまで。入りきらない分は欄の中で送る。
+                                            // 低い画面で文字を大きくしていると、カードの絵と攻守だけで欄が埋まり、できない理由・
+                                            // 攻守の内訳・効果の文を読む所が3行ほどしか残らない。そのときは、相手の欄と手札の行
+                                            // （字幕の出る所）だけを残して上まで使う。欄は中身の分しか伸びないので、短いカードでは
+                                            // 低いまま。
+                                            maxHeight = when {
+                                                aboveHand >= 520.dp -> aboveHand * 0.55f
+                                                fullDensity.fontScale > 1.15f -> aboveHand - 94.dp
+                                                else -> aboveHand * 0.66f
+                                            },
+                                            onClose = { selected = null },
+                                            onShowFull = { detail = picked },
+                                            onStartAttack = {
+                                                selected = null
+                                                attacker = picked
+                                            },
+                                            compact = aboveHand < 520.dp
+                                        )
+                                    }
                                 }
                                 // 決着のあと、結果をどけて盤面を見ている間の戻り口。
                                 if (state.finished && idle && peekBoard) {
                                     ResultPeekBar(onBack = { peekBoard = false })
                                 }
                             }
+                        }
+                        // 欄が立っている間のお知らせ。盤面の中に置くと、上まで伸びた欄の下敷きになって読めない。
+                        if (panelStanding) {
+                            toasts(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    // 欄との重なりを少しでも減らすため、相手の欄とのすき間を半分使う。
+                                    .padding(top = foeHandTop - 2.dp, start = 8.dp, end = 8.dp),
+                                true
+                            )
                         }
                     }
                 }
@@ -1038,7 +1087,7 @@ private fun SignalCaption(signal: BoardSignal?, hidden: Boolean, onDone: () -> U
     val line = "$label　${signal.text}"
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val density = LocalDensity.current
-    BoxWithConstraints(Modifier.graphicsLayer { this.alpha = if (hidden) 0f else alpha.value }) {
+    BoxWithConstraints {
         val room = constraints.maxWidth - with(density) { (CaptionPadding * 2).roundToPx() }
         val layout = remember(line, room, density) {
             fun fits(text: String) =
@@ -1053,6 +1102,9 @@ private fun SignalCaption(signal: BoardSignal?, hidden: Boolean, onDone: () -> U
         val frame = Modifier
             // 2行のときは、文字を大きくしている端末で行（38dp）よりわずかに高くなる。切らずに、上下のすき間へはみ出させる。
             .wrapContentHeight(unbounded = true)
+            // 濃さは、この枠そのものに付ける。外側（行の高さ）に付けると、薄れている間だけ行の高さで切られて、
+            // はみ出した上下の縁が消え、濃くなりきった1コマで急に現れる。
+            .graphicsLayer { this.alpha = if (hidden) 0f else alpha.value }
             .background(Ink.copy(alpha = 0.86f), shape)
             .border(Dimens.hairline, color.copy(alpha = 0.6f), shape)
             .padding(horizontal = CaptionPadding, vertical = if (layout == CaptionLayout.ONE_LINE) 4.dp else 2.dp)
@@ -1084,15 +1136,21 @@ private val CaptionPadding = 12.dp
  * 相手の手札の行の右側、直前の出来事の字幕と同じ場所に出す。行の真ん中に出していたときは、相手の手札とその枚数が
  * 隠れた。長い文は下へ伸びて、相手の魔法・罠の列の上に重なる。そこでも高くなりすぎる文（見せたカードの名前が
  * いくつも並ぶとき）は、手札の行の下に、盤面の幅いっぱいで出す。
- * [onShown] は、エンジンからのお知らせを画面に出したときに呼ぶ（端末を渡すときに、見せ終えた分を片付けるため）。
+ *
+ * 盤面の下側に欄が立っている間（[overPanel]）は、欄より手前の、手札の行の高さに、盤面の幅いっぱいで出す。行の右側では
+ * 文が3行に折れ、低い画面では、すぐ下まで伸びた欄の下敷きになって1行しか読めない。
+ *
+ * [noticeFade]・[toastFade] は、それぞれの濃さ（[rememberToastFade]）。
  */
 @Composable
 private fun ToastStack(
-    controller: DuelController,
     notice: String?,
-    toast: DuelToast?,
-    onShown: (DuelToast) -> Unit,
+    noticeFade: ToastFade,
+    toast: String?,
+    toastFade: ToastFade,
+    overPanel: Boolean,
     onNoticeDone: () -> Unit,
+    onToastDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (notice == null && toast == null) return
@@ -1100,8 +1158,8 @@ private fun ToastStack(
         val measurer = rememberTextMeasurer(cacheSize = 0)
         val density = LocalDensity.current
         val room = with(density) { constraints.maxWidth - (CaptionPadding * 2).roundToPx() }
-        val tall = remember(notice, toast, room, density) {
-            listOfNotNull(notice, toast?.text).any {
+        val tall = !overPanel && remember(notice, toast, room, density) {
+            listOfNotNull(notice, toast).any {
                 measurer.measure(it, DuelType.Caption, constraints = Constraints(maxWidth = room), density = density)
                     .lineCount > TOAST_LINES
             }
@@ -1117,10 +1175,8 @@ private fun ToastStack(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(Space.xs)
         ) {
-            if (notice != null) ToastText(notice, id = notice, ms = 1800, onDone = onNoticeDone)
-            if (toast != null) {
-                ToastText(toast.text, id = toast.id, ms = 2800, onShown = { onShown(toast) }) { controller.toasts.remove(toast) }
-            }
+            if (notice != null) ToastText(notice, noticeFade, overPanel, onNoticeDone)
+            if (toast != null) ToastText(toast, toastFade, overPanel, onToastDone)
         }
     }
 }
@@ -1128,28 +1184,59 @@ private fun ToastStack(
 /** お知らせを、手札の行の右側に置く行数の上限。これより長ければ、行の下に幅いっぱいで出す。 */
 private const val TOAST_LINES = 3
 
-/** お知らせ1つ。[ms] ミリ秒のあいだ出して、薄れて消えたら [onDone]。押しても消える。同じ [id] の間は出し直さない。 */
+/**
+ * お知らせ1つ。押すと消える。
+ * 欄に重ねるとき（[overPanel]）は、欄の見出しと ✕ に掛からないよう、上下の余白を詰める。1行に入らない文は盤面の幅
+ * いっぱいに広げる（文の幅のままだと、下の「手札 4」が途中から隠れて、切れて見える）。
+ */
 @Composable
-private fun ToastText(text: String, id: Any, ms: Long, onShown: () -> Unit = {}, onDone: () -> Unit) {
+private fun ToastText(text: String, fade: ToastFade, overPanel: Boolean, onDone: () -> Unit) {
+    val shape = MaterialTheme.shapes.small
+    BoxWithConstraints {
+        val measurer = rememberTextMeasurer(cacheSize = 0)
+        val density = LocalDensity.current
+        val room = with(density) { constraints.maxWidth - (CaptionPadding * 2).roundToPx() }
+        val spread = overPanel && remember(text, room, density) {
+            measurer.measure(text, DuelType.Caption, maxLines = 1, softWrap = false, density = density).size.width > room
+        }
+        EvenText(
+            text,
+            style = DuelType.Caption,
+            color = OnSurface,
+            textAlign = if (spread) TextAlign.Center else null,
+            modifier = (if (spread) Modifier.fillMaxWidth() else Modifier)
+                .graphicsLayer { alpha = fade.value }
+                .clip(shape)
+                .background(Surface2.copy(alpha = 0.96f))
+                .border(Dimens.hairline, Accent.copy(alpha = 0.6f), shape)
+                .clickable(onClickLabel = "閉じる", onClick = onDone)
+                .padding(horizontal = CaptionPadding, vertical = if (overPanel) Space.xs else Space.sm)
+        )
+    }
+}
+
+/** お知らせの濃さ。 */
+private typealias ToastFade = Animatable<Float, AnimationVector1D>
+
+/**
+ * お知らせの時計。[id] のお知らせを [ms] ミリ秒のあいだ出して、薄れて消えたら [onDone]。同じ [id] の間は出し直さない。
+ * [id] が null なら何も出ていない。返すのは、いまの濃さ（描くときにだけ読む）。
+ */
+@Composable
+private fun rememberToastFade(id: Any?, ms: Long, onShown: () -> Unit = {}, onDone: () -> Unit): ToastFade {
     val alpha = remember(id) { Animatable(0f) }
     LaunchedEffect(id) {
+        if (id == null) return@LaunchedEffect
         onShown()
         alpha.animateTo(1f, tween(Motion.Fast))
         delay(ms - Motion.Fast - Motion.Base)
         alpha.animateTo(0f, tween(Motion.Base))
         onDone()
     }
-    val shape = MaterialTheme.shapes.small
-    EvenText(
-        text,
-        style = DuelType.Caption,
-        color = OnSurface,
-        modifier = Modifier
-            .graphicsLayer { this.alpha = alpha.value }
-            .clip(shape)
-            .background(Surface2.copy(alpha = 0.96f))
-            .border(Dimens.hairline, Accent.copy(alpha = 0.6f), shape)
-            .clickable(onClickLabel = "閉じる", onClick = onDone)
-            .padding(horizontal = CaptionPadding, vertical = Space.sm)
-    )
+    return alpha
 }
+
+/** 盤面の上下の余白、行と行の間、相手の手札の行の高さ。 */
+private val BoardEdge = 4.dp
+private val BoardGap = 4.dp
+private val FoeHandHeight = 38.dp

@@ -31,19 +31,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -53,6 +52,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cardforge.game.ActionRefusal
@@ -94,8 +94,11 @@ import com.cardforge.ui.theme.*
  * - [notices] は、この欄に添えるお知らせ（エンジンが「その組み合わせでは払えない。選び直してください。」と言って
  *   同じ問い合わせを出し直したとき、など）。見出しのすぐ下に、送れる中身の外へ出す。
  * - [titleLines] は見出しの行数の上限。低い画面のカードの欄では2行にして、読む所を残す。
- * - [snap] は、あとこれだけで [maxHeight] に届くなら、いっそ届かせる高さ。盤面の上端近くまで伸びた欄が、相手の欄の
- *   名前とライフを途中で切って残すのを避ける（余った分は、中身とボタンの間に空く）。
+ * - [stretches] は、欄の上端が盤面の行を途中で切る高さ。そこに来たら、行をすっかり覆うところまで伸ばす
+ *   （[PanelStretch]。余った分は、中身とボタンの間に空く）。
+ *
+ * 出てくるときは、下から少しせり上がる（[LocalPanelEntrance]）。地は最初のコマから不透明で、濃くなっていくのは中身だけ。
+ * 欄ごと薄く出すと、盤面のカードや数字の上に欄の文が重なって、どちらも読めないコマが続いた。
  */
 @Composable
 internal fun DuelPanel(
@@ -109,131 +112,194 @@ internal fun DuelPanel(
     scrollable: Boolean = true,
     notices: List<String> = emptyList(),
     titleLines: Int = 4,
-    snap: Dp = 0.dp,
+    stretches: List<PanelStretch> = emptyList(),
     buttons: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = MaterialTheme.shapes.medium
-    // 下から少しせり上がりながら出る（決まりどおりの、入ってくるものの動き）。値は描くときにだけ読む。
-    val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, tween(Motion.Base, easing = Motion.Enter)) }
-    // 中身の高さは、いちど組んでみないと分からない。届かせると決まるのは最初のコマで、そのとき欄はまだ見えていない。
-    var full by remember(title, collapsed, maxHeight) { mutableStateOf(false) }
-    val density = LocalDensity.current
-    Column(
-        modifier
+    // 値は描くときにだけ読む。
+    val entrance = LocalPanelEntrance.current
+    Layout(
+        contents = listOf(
+            {
+                PanelHead(title, eyebrow, titleLines, collapsed, onToggleCollapsed, onClose)
+                if (!collapsed && notices.isNotEmpty()) PanelNotices(notices)
+            },
+            {
+                if (!collapsed) {
+                    val body = Modifier
+                        .fillMaxWidth()
+                        .padding(end = Space.sm)
+                    if (scrollable) {
+                        val scroll = rememberScrollState()
+                        Column(
+                            body
+                                .scrollEdgeFade(scroll, Surface2)
+                                .verticalScroll(scroll),
+                            verticalArrangement = Arrangement.spacedBy(Space.sm),
+                            content = content
+                        )
+                    } else {
+                        Column(body, verticalArrangement = Arrangement.spacedBy(Space.sm), content = content)
+                    }
+                }
+            },
+            {
+                if (!collapsed && buttons != null) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = Space.sm, end = Space.sm),
+                        verticalArrangement = Arrangement.spacedBy(Space.sm),
+                        content = buttons
+                    )
+                }
+            }
+        ),
+        modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                alpha = appear.value
-                translationY = (1f - appear.value) * Space.sm.toPx()
-            }
-            .onSizeChanged { size ->
-                val short = with(density) { maxHeight.toPx() } - size.height
-                if (!collapsed && short >= 1f && short < with(density) { snap.toPx() }) full = true
-            }
-            .heightIn(min = if (full) maxHeight else 0.dp, max = maxHeight)
+            .graphicsLayer { translationY = (1f - entrance()) * Space.sm.toPx() }
+            .heightIn(max = maxHeight)
             .clip(shape)
             .background(Surface2)
             .border(Dimens.hairline, Outline.copy(alpha = 0.6f), shape)
             // 欄の上を押しても、下の盤面のカードが反応しないようにする。
             .pointerInput(Unit) { detectTapGestures { } }
+            // 中身は、薄いところから濃くなる。何も書かれていない欄が見えるコマは作らない。
+            .graphicsLayer { alpha = (0.4f + 1.2f * entrance()).coerceAtMost(1f) }
             .padding(start = Space.md, end = Space.xs, top = Space.xs, bottom = if (collapsed) Space.xs else Space.md)
+    ) { (head, body, foot), constraints ->
+        // 見出しとボタンの高さを先に取り、残りが中身の場所。
+        val width = constraints.maxWidth
+        fun room(taken: Int) = Constraints(
+            minWidth = width, maxWidth = width,
+            maxHeight = if (constraints.hasBoundedHeight) (constraints.maxHeight - taken).coerceAtLeast(0) else Constraints.Infinity
+        )
+        var taken = 0
+        fun List<Measurable>.fit() = map { m -> m.measure(room(taken)).also { taken += it.height } }
+        val heads = head.fit()
+        val feet = foot.fit()
+        val bodies = body.fit()
+        // どこまで伸ばすかも、同じコマで決める（いちど描いてから伸ばすと、欄が1コマだけ低く見える）。
+        val spare = if (constraints.hasBoundedHeight) constraints.maxHeight - taken else 0
+        val whole = taken + if (collapsed) 0 else stretches.maxOfOrNull { stretch ->
+            val short = spare - stretch.below.roundToPx()
+            if (short > 0 && short < stretch.reach.roundToPx()) short else 0
+        } ?: 0
+        layout(width, whole) {
+            var y = 0
+            (heads + bodies).forEach { it.placeRelative(0, y); y += it.height }
+            y = whole - feet.sumOf { it.height }
+            feet.forEach { it.placeRelative(0, y); y += it.height }
+        }
+    }
+}
+
+/**
+ * 欄の高さの、中途半端な所。欄の上端が盤面の行（相手の欄、相手の手札の行）の途中に来ると、名前や数字が、
+ * 字の真ん中で切れて残る。そのときは行の上端まで伸ばし、行を丸ごと見せるか、丸ごと覆うかのどちらかにする。
+ *
+ * [below] は、行の上端が、いちばん高い欄（[DuelPanel] の maxHeight）の上端からどれだけ下にあるか。[reach] は行の高さ。
+ */
+internal data class PanelStretch(val below: Dp, val reach: Dp)
+
+/** 欄が出てくる動きの進み（0〜1）。[PanelEntrance] が配る。 */
+private val LocalPanelEntrance = staticCompositionLocalOf<() -> Float> { { 1f } }
+
+/**
+ * 盤面に重ねる欄の置き場。[standing] は、いま欄が1つ立っているか。
+ *
+ * 出てくる動きは、欄の無いところへ出てきたときだけ。欄から欄へ替わるとき（「発動する」を押してコストを選ぶ欄へ、
+ * 攻撃の相手選びから「ほかの操作」へ）は、次の欄をその場に出す。欄ごとに動きを付けると、前の欄が消えて盤面が一瞬
+ * 丸見えになり、そこへ次の欄が入ってきて、画面全体がちらついた。
+ */
+@Composable
+internal fun PanelEntrance(standing: Boolean, content: @Composable () -> Unit) {
+    val appear = remember(standing) { Animatable(0f) }
+    LaunchedEffect(appear) { if (standing) appear.animateTo(1f, tween(Motion.Base, easing = Motion.Enter)) }
+    CompositionLocalProvider(LocalPanelEntrance provides remember(appear) { { appear.value } }, content = content)
+}
+
+/** 欄の見出しの行。小さな行（[eyebrow]）と見出し、右にたたむボタンと ✕。 */
+@Composable
+private fun PanelHead(
+    title: String,
+    eyebrow: String?,
+    titleLines: Int,
+    collapsed: Boolean,
+    onToggleCollapsed: (() -> Unit)?,
+    onClose: (() -> Unit)?
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp)
+            .then(
+                if (collapsed && onToggleCollapsed != null) {
+                    Modifier.clickable(onClickLabel = "開く", role = Role.Button, onClick = onToggleCollapsed)
+                } else Modifier
+            ),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        Column(
             Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 44.dp)
-                .then(
-                    if (collapsed && onToggleCollapsed != null) {
-                        Modifier.clickable(onClickLabel = "開く", role = Role.Button, onClick = onToggleCollapsed)
-                    } else Modifier
-                ),
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1f)
+                .padding(vertical = Space.xs)
         ) {
-            Column(
-                Modifier
-                    .weight(1f)
-                    .padding(vertical = Space.xs)
-            ) {
-                if (eyebrow != null) {
-                    Text(
-                        eyebrow,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GoldBright,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                EvenText(
-                    title,
-                    Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = OnSurface,
-                    maxLines = if (collapsed) 1 else titleLines
+            if (eyebrow != null) {
+                Text(
+                    eyebrow,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GoldBright,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            if (onToggleCollapsed != null) {
-                IconButton(onClick = onToggleCollapsed) {
-                    Icon(
-                        if (collapsed) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = if (collapsed) "欄を開く" else "盤面を見る",
-                        tint = AccentBright
-                    )
-                }
-            }
-            if (onClose != null) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.Close, contentDescription = "閉じる", tint = OnSurfaceVariant)
-                }
+            EvenText(
+                title,
+                Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleSmall,
+                color = OnSurface,
+                maxLines = if (collapsed) 1 else titleLines
+            )
+        }
+        if (onToggleCollapsed != null) {
+            IconButton(onClick = onToggleCollapsed) {
+                Icon(
+                    if (collapsed) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (collapsed) "欄を開く" else "盤面を見る",
+                    tint = AccentBright
+                )
             }
         }
-        if (collapsed) return@Column
-
-        // 欄に添えるお知らせ。盤面の上に浮かせると、上まで伸びた欄の下敷きになって読めない（レビュー RY-1）。
-        // 欄の中の、見出しのすぐ下に置く。出たときに読み上げる。
-        // 色は案内の帯（InfoBanner の Notice）と同じ金。帯そのものは使わない：印と余白のぶん文が3行になり、
-        // 低い画面では、下の候補が1段しか見えなくなる。
-        if (notices.isNotEmpty()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(end = Space.sm, bottom = Space.sm)
-                    .clip(MaterialTheme.shapes.small)
-                    .background(GoldContainer)
-                    .padding(horizontal = Space.sm, vertical = 6.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-                verticalArrangement = Arrangement.spacedBy(Space.xs)
-            ) {
-                notices.forEach { line ->
-                    EvenText(line, style = MaterialTheme.typography.bodySmall, color = OnGoldContainer)
-                }
+        if (onClose != null) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Rounded.Close, contentDescription = "閉じる", tint = OnSurfaceVariant)
             }
         }
+    }
+}
 
-        val body = Modifier
-            .weight(1f, fill = full)
+/**
+ * 欄に添えるお知らせ。盤面の上に浮かせると、上まで伸びた欄の下敷きになって読めない（レビュー RY-1）。
+ * 欄の中の、見出しのすぐ下に置く。出たときに読み上げる。
+ * 色は案内の帯（InfoBanner の Notice）と同じ金。帯そのものは使わない：印と余白のぶん文が3行になり、
+ * 低い画面では、下の候補が1段しか見えなくなる。
+ */
+@Composable
+private fun PanelNotices(notices: List<String>) {
+    Column(
+        Modifier
             .fillMaxWidth()
-            .padding(end = Space.sm)
-        if (scrollable) {
-            val scroll = rememberScrollState()
-            Column(
-                body
-                    .scrollEdgeFade(scroll, Surface2)
-                    .verticalScroll(scroll),
-                verticalArrangement = Arrangement.spacedBy(Space.sm),
-                content = content
-            )
-        } else {
-            Column(body, verticalArrangement = Arrangement.spacedBy(Space.sm), content = content)
-        }
-        if (buttons != null) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = Space.sm, end = Space.sm),
-                verticalArrangement = Arrangement.spacedBy(Space.sm),
-                content = buttons
-            )
+            .padding(end = Space.sm, bottom = Space.sm)
+            .clip(MaterialTheme.shapes.small)
+            .background(GoldContainer)
+            .padding(horizontal = Space.sm, vertical = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(Space.xs)
+    ) {
+        notices.forEach { line ->
+            EvenText(line, style = MaterialTheme.typography.bodySmall, color = OnGoldContainer)
         }
     }
 }
@@ -546,7 +612,7 @@ internal fun CardPanel(
  */
 @Composable
 private fun WithCardNames(master: MasterData, content: @Composable () -> Unit) {
-    androidx.compose.runtime.CompositionLocalProvider(LocalMasterData provides master, content = content)
+    CompositionLocalProvider(LocalMasterData provides master, content = content)
 }
 
 /** 「ATK 3500」。元々の値から上がっていれば緑、下がっていれば赤。 */
@@ -679,7 +745,12 @@ internal fun AttackPanel(
                 preview = preview,
                 enabled = canOperate,
                 // 攻撃の相手はプレイヤー本人。盤面の欄にある、名前の頭文字の丸を置く（カードの行と、左の端がそろう）。
-                leading = { PlayerInitial(state.players[1 - state.turnPlayerIndex].name, background = Surface1) },
+                // 行のほかの絵と同じく、読み上げない（「C、直接攻撃、…」と、知らない文字から始まってしまう）。
+                leading = {
+                    Box(Modifier.clearAndSetSemantics { }) {
+                        PlayerInitial(state.players[1 - state.turnPlayerIndex].name, background = Surface1)
+                    }
+                },
                 onClick = { onAttack(null) }
             )
         }
