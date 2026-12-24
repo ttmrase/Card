@@ -413,7 +413,7 @@ fun CardListScreen(
                         )
                     }
                     item(key = "#end", span = { GridItemSpan(maxLineSpan) }, contentType = "end") {
-                        Spacer(Modifier.height(ListEndSpace))
+                        ListEnd(snack)
                     }
                 }
             } else {
@@ -441,7 +441,7 @@ fun CardListScreen(
                                 .animateItem()
                         )
                     }
-                    item(key = "#end", contentType = "end") { Spacer(Modifier.height(ListEndSpace)) }
+                    item(key = "#end", contentType = "end") { ListEnd(snack) }
                 }
             }
         }
@@ -529,12 +529,12 @@ fun CardListScreen(
                 CardDetail(current, master)
                 // 絵で並べているときは行のメニューが無いので、複製と削除はここから。
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    TextAction("複製する", icon = Icons.Rounded.ContentCopy) {
+                    TextAction("複製する", Modifier.flushStart(), icon = Icons.Rounded.ContentCopy) {
                         close()
                         duplicate(current)
                     }
                     Spacer(Modifier.weight(1f))
-                    DangerTextAction("削除する") {
+                    DangerTextAction("削除する", Modifier.flushEnd(), icon = Icons.Rounded.Delete) {
                         close()
                         requestDelete(current)
                     }

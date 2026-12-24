@@ -1,5 +1,7 @@
 package com.cardforge.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -25,10 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cardforge.audio.Sfx
 import com.cardforge.data.CardSearchIndex
 import com.cardforge.data.CardSort
@@ -269,3 +275,21 @@ internal fun CardThumbButton(
 
 /** 一覧のいちばん下の余白。右下の丸いボタンが、最後の行の操作に重ならないようにする。 */
 internal val ListEndSpace = 88.dp
+
+/**
+ * 一覧のいちばん下に置く余白。ふだんは [base]。
+ *
+ * お知らせ（「元に戻す」など）が出ている間は、その高さの分だけ増やす。お知らせは一覧の上に重なるので、増やさないと、
+ * いちばん下の行は、いっぱいまで送ってもお知らせの下に隠れたままになる。
+ */
+@Composable
+internal fun ListEnd(snack: SnackbarHostState, base: Dp = ListEndSpace) {
+    // お知らせの高さ: 上下の余白と、文の2行分（端末の文字の大きさに合わせて伸びる）。
+    val room = with(LocalDensity.current) { 44.sp.toDp() } + 36.dp
+    val extra by animateDpAsState(
+        targetValue = if (snack.currentSnackbarData != null) room else 0.dp,
+        animationSpec = tween(Motion.Base, easing = Motion.Enter),
+        label = "listEnd"
+    )
+    Spacer(Modifier.height(base + extra))
+}

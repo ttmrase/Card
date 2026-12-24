@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -121,7 +122,22 @@ fun OutlineButton(
     minHeight = Dimens.button, minWidth = 64.dp
 )
 
-/** 文字だけのボタン。ダイアログの「キャンセル」や、文中の「追加・編集」など。 */
+/** 文字だけのボタンの、左右の余白（押した跡が文字にくっつかないように）。 */
+private val TextActionPadding = 12.dp
+
+/**
+ * 文字だけのボタン（[TextAction]・[DangerTextAction]）の、文字の左の端を、まわりの文の左の端とそろえる。
+ * ボタンは自分の中に余白を持つので、そのまま文の下に置くと 12dp だけ右へずれて見える。
+ */
+fun Modifier.flushStart(): Modifier = offset(x = -TextActionPadding)
+
+/** [flushStart] の右側版。文字の右の端を、まわりの中身の右の端とそろえる。 */
+fun Modifier.flushEnd(): Modifier = offset(x = TextActionPadding)
+
+/**
+ * 文字だけのボタン。ダイアログの「キャンセル」や、文中の「追加・編集」など。
+ * 文の下や、行の端に1つだけ置くときは、[flushStart]・[flushEnd] で文字の端をまわりとそろえられる。
+ */
 @Composable
 fun TextAction(
     text: String,
@@ -132,7 +148,7 @@ fun TextAction(
 ) = ButtonBody(
     text, onClick, modifier, enabled, false, icon,
     fill = null, content = AccentBright, border = null,
-    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = 12.dp
+    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = TextActionPadding
 )
 
 /** 取り返しのつかない操作のボタン（48dp、赤の塗り）。ふつうのボタンのすぐ隣には並べない。 */
@@ -155,11 +171,12 @@ fun DangerTextAction(
     text: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
     onClick: () -> Unit
 ) = ButtonBody(
-    text, onClick, modifier, enabled, false, null,
+    text, onClick, modifier, enabled, false, icon,
     fill = null, content = DangerText, border = null,
-    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = 12.dp
+    minHeight = Dimens.button, minWidth = Dimens.touchMin, horizontalPadding = TextActionPadding
 )
 
 /**

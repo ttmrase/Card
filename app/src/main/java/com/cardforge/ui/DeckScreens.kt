@@ -33,8 +33,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -237,7 +241,7 @@ fun DeckListScreen(
                         modifier = Modifier.animateItem()
                     )
                 }
-                item(key = "#end") { Spacer(Modifier.height(ListEndSpace)) }
+                item(key = "#end") { ListEnd(snack) }
             }
         }
     }
@@ -581,7 +585,7 @@ fun DeckEditScreen(
                     )
                     if (deck.cardIds.isEmpty()) {
                         // まだ1枚も入れていない人にだけ、入れ方を言う。
-                        Text(
+                        EvenText(
                             "行を押すと、そのカードが1枚入ります。絵を押すと、カードの内容を見られます。",
                             style = MaterialTheme.typography.bodySmall,
                             color = OnSurfaceVariant,
@@ -635,6 +639,7 @@ fun DeckEditScreen(
                     if (onCreateCard != null) {
                         TextAction("新しいカードを作る", icon = Icons.Rounded.Add, onClick = onCreateCard)
                     }
+                    ListEnd(snack, base = 0.dp)
                 }
             }
         }
@@ -764,12 +769,16 @@ private fun KindBar(composition: DeckComposition) {
         val radius = CornerRadius(barHeight / 2f, barHeight / 2f)
         drawRoundRect(Surface3, Offset(0f, top), Size(size.width, barHeight), radius)
         val unit = size.width / DeckRules.MAX_SIZE
-        var x = 0f
-        parts.forEach { (count, color) ->
-            if (count > 0) {
-                val w = (count * unit).coerceAtMost(size.width - x)
-                drawRect(color, Offset(x, top), Size(w, barHeight))
-                x += w
+        // 色の部分も、棒の丸い端に合わせて切る（左の端だけ四角く残らないように）。
+        val bar = Path().apply { addRoundRect(RoundRect(Rect(Offset(0f, top), Size(size.width, barHeight)), radius)) }
+        clipPath(bar) {
+            var x = 0f
+            parts.forEach { (count, color) ->
+                if (count > 0) {
+                    val w = (count * unit).coerceAtMost(size.width - x)
+                    drawRect(color, Offset(x, top), Size(w, barHeight))
+                    x += w
+                }
             }
         }
         // 20枚の印。
@@ -975,7 +984,7 @@ fun DuelSetupScreen(
                     ChoiceChip("AIと対戦", selected = versusAi) { versusAi = true }
                     ChoiceChip("2人で交代（同じ端末）", selected = !versusAi) { versusAi = false }
                 }
-                Text(
+                EvenText(
                     if (versusAi) "相手の手番は自動で進みます。"
                     else "1台の端末を回して、お互いのターンを手動で操作します。",
                     style = MaterialTheme.typography.bodySmall,
@@ -1064,7 +1073,15 @@ private fun SetupDeckField(label: String, deck: Deck?, library: Library, onClick
 /** 遊び方の「ルール」の章への入口（以前は、この画面に6行のルールを書いていた）。 */
 @Composable
 private fun RulesLink(onClick: () -> Unit) {
-    TextAction("ルールを確かめる", icon = Icons.AutoMirrored.Rounded.HelpOutline, onClick = onClick)
+    // 印の左の端を、上の箱の中身とそろえる。
+    TextAction(
+        "ルールを確かめる",
+        Modifier
+            .padding(start = Space.lg)
+            .flushStart(),
+        icon = Icons.AutoMirrored.Rounded.HelpOutline,
+        onClick = onClick
+    )
 }
 
 /** 先頭から [max] 文字まで（絵文字などを途中で切らない）。 */

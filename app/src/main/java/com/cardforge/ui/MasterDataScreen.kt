@@ -91,10 +91,11 @@ fun MasterDataScreen(
             )
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(Space.lg),
+                contentPadding = PaddingValues(start = Space.lg, end = Space.lg, top = Space.lg, bottom = Space.sm),
                 verticalArrangement = Arrangement.spacedBy(Space.sm)
             ) {
-                item(key = "#failed") { SaveFailedBanner(repository) }
+                // 中身の無い項目を置くと、その前後の間隔だけが残って、説明の上が空きすぎる。
+                if (repository.saveFailed) item(key = "#failed") { SaveFailedBanner(repository) }
                 item(key = "#about") {
                     Text(aboutOf(kind), style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 }
@@ -135,6 +136,7 @@ fun MasterDataScreen(
                         modifier = Modifier.animateItem()
                     )
                 }
+                item(key = "#end") { ListEnd(snack, base = 0.dp) }
             }
         }
     }
