@@ -61,7 +61,10 @@ data class ImportFile(
      */
     fun imageBytes(key: String?): ByteArray? = key?.let { images[it] }?.let(::decodeImage)?.let(::usableImage)
 
-    /** 前の版の API（ImportSelectionDialog など）に渡す形。 */
+    /**
+     * [CardExchange] の形にしたもの。[LibraryRepository.parseExchange] が返すのに使う（画面の取り込みは [ImportPlan] を使い、これは使わない）。
+     * [notes] と [effects]（保存した効果）は、この形には入らない。
+     */
     fun toExchange(): CardExchange =
         CardExchange(formatVersion = formatVersion, master = master, cards = cards, decks = decks, images = images)
 
