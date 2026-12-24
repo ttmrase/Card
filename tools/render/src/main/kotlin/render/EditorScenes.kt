@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import com.cardforge.data.MasterKind
 import com.cardforge.data.entries
@@ -118,6 +119,9 @@ object EditorScenes {
         // 見た目だけを撮る場面。editor-look に出てこない状態：写真のあるカード・長い名前・いちばん大きな数・魔法カード・
         // 開いた「召喚のしかた」「詳しい設定」「共通の指定」・場合分け・数えて決める数・小さなダイアログ・切り抜き。
         "editor-states" to { editorStates() },
+        // レビュー RX-1: 小さな画面でキーボードが出ている間、下のバーが伸びて、打っている欄を隠さないこと
+        // （長い種族・大きな攻守・大きな文字。キーボードの分だけ低くした画面で、本当に欄へ打ち込む）。
+        "editor-typing" to { editorTyping() },
         // 動きを撮る場面。読みかたの案内を閉じる・「詳しい指定」を開けるときに、下の中身が跳ねないか（コマを横に並べた絵）。
         "editor-motion" to { editorMotion() }
     )
@@ -1134,6 +1138,40 @@ object EditorScenes {
     // -----------------------------------------------------------------------
     // ふだんの見本に出てこない状態の見た目（editor-states）
     // -----------------------------------------------------------------------
+
+    private fun editorTyping() {
+        val failures = mutableListOf<String>()
+        var done = 0
+        for ((tag, fs) in listOf("360" to 1f, "360fs13" to 1.3f)) for (crowded in listOf(false, true)) {
+            val repo = freshRepository()
+            val m = repo.library.master
+            val race = NamedEntry("typing-race", "いにしえの幻影機械獣人族")
+            repo.updateMaster(m.copy(races = m.races + race))
+            val dragon = repo.library.cards.first { it.name == "アララギの守護竜" }
+            val card = dragon.copy(id = "card-typing", raceId = if (crowded) race.id else dragon.raceId, atk = if (crowded) 999999 else 12500, def = if (crowded) 999999 else 10000)
+            repo.upsertCard(card)
+            val name = "editor-typing-$tag" + if (crowded) "-crowded" else ""
+            sceneAt(name, 360, 640, fs, imeDp = 270, content = { CardEditScreen(repo, card.id, {}) }) {
+                advance(300)
+                tapNow("テキスト"); advance(500)
+                val field = compose().onAllNodes(androidx.compose.ui.test.hasSetTextAction())[0]
+                field.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); advance(900)
+                field.performTextInput("いにしえの竜。\n二行目の文。"); advance(900)
+                shot("flavour")
+                val stats = "ATK\u00A0${card.atk}\u00A0/ DEF\u00A0${card.def}"
+                // 欄（上の見出しを含む）のうち、見えている高さ。下のバーに隠れた分は、boundsInWindow から除かれる。
+                // 見出しと、1行目が読めるだけは要る。
+                val seen = field.fetchSemanticsNode().boundsInWindow.height / density
+                val whole = exists(stats)
+                done++
+                out.println("CHECK $name field seen: ${seen.toInt()}dp, stats whole in the bar: $whole")
+                if (seen < 16f + 44f * fs) failures += "$name: 打っている欄が ${seen.toInt()}dp しか見えない"
+                if (!whole) failures += "$name: 下のバーに攻守が出ていない"
+            }
+        }
+        finish("editor-typing", done, failures)
+        check(done == 4) { "4つのうち $done しか動いていない" }
+    }
 
     /** 見本の写真（横長。切り抜きの画面で、枠の外が暗くなるのが分かるように）。 */
     private fun samplePhoto(): androidx.compose.ui.graphics.ImageBitmap {

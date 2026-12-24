@@ -1,5 +1,11 @@
+@file:OptIn(ExperimentalTestApi::class)
+
 package render
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.DesktopComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.performSemanticsAction
 import com.cardforge.ui.*
 
@@ -15,6 +21,16 @@ object DsScenes {
         Variant("tablet", 800, 1280, 1.0f),
         Variant("land", 860, 400, 1.0f)
     )
+
+    /** 縦に送れる所のうち、いちばん長いものに、まだ下の続きがあるか。 */
+    private fun Scene.formHasMore(): Boolean {
+        val test = Scene::class.java.getDeclaredField("test").apply { isAccessible = true }.get(this) as DesktopComposeUiTest
+        return test.onAllNodes(SemanticsMatcher("scrolls") { it.config.contains(SemanticsProperties.VerticalScrollAxisRange) })
+            .fetchSemanticsNodes()
+            .map { it.config[SemanticsProperties.VerticalScrollAxisRange] }
+            .maxByOrNull { it.maxValue() }
+            ?.let { it.value() < it.maxValue() } ?: false
+    }
 
     fun all(): Map<String, () -> Unit> {
         val m = linkedMapOf<String, () -> Unit>()
@@ -34,10 +50,16 @@ object DsScenes {
                 val repo = freshRepository()
                 val id = repo.library.cards.first { it.name == "アララギの守護竜" }.id
                 sceneAt("ds-${v.key}-edit", v.w, v.h, v.fs, content = { CardEditScreen(repo, id, {}) }) {
-                    shot("0")
-                    swipe(v.w / 2f, v.h * 0.85f, v.w / 2f, v.h * 0.15f); shot("1")
-                    swipe(v.w / 2f, v.h * 0.85f, v.w / 2f, v.h * 0.15f); shot("2")
-                    swipe(v.w / 2f, v.h * 0.85f, v.w / 2f, v.h * 0.15f); shot("3")
+                    // なぞり始めは、下のバーより上（バーの上から始めると、何も送られない）。横長の画面では、残りの真ん中から。
+                    var last = shot("0").readBytes()
+                    for (n in 1..3) {
+                        val more = formHasMore()
+                        swipe(v.w / 2f, v.h * 0.7f, v.w / 2f, v.h * 0.12f)
+                        val next = shot("$n").readBytes()
+                        // まだ続きがあったのに同じ絵なら、送れていない。同じ絵を何枚も見比べても、下の半分は見張れない。
+                        check(!more || !next.contentEquals(last)) { "ds-${v.key}-edit: 送っても画面が変わらない（$n）" }
+                        last = next
+                    }
                 }
             }
             m["ds-${v.key}-deckedit"] = {

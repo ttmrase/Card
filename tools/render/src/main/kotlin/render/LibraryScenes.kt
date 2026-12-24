@@ -94,7 +94,7 @@ object LibraryScenes {
         // レビュー RX-2: 取り込みの下見に、まったく同じ文の知らせが2つあっても開ける
         // （同じ名前のデッキが2つあり、どちらにも、どこにも無いカードが入っているファイル）。
         "lib-import-same-notes" to { importSameNotes() },
-        // 「元に戻す」が出ている間も、一覧のいちばん下の行を、知らせの上まで送れる（行・絵・属性の一覧）。
+        // 「元に戻す」が出ている間も、一覧のいちばん下の行を、知らせの上まで送れる（行・絵・属性の一覧・保存した効果）。
         "lib-undo-room" to { undoRoom() }
     )
 
@@ -362,7 +362,7 @@ object LibraryScenes {
                 tapNow("ルールと画面の見方"); advance(700)
                 val helpFromTile = exists("効果の書き方") && !exists("デュエルを始める")
                 tapDesc("戻る"); advance(700)
-                tapNow("音・振動・演出の速さ"); advance(800)
+                tapNow("音・振動・演出"); advance(800)
                 val settingsFromTile = exists("効果音")
                 shot("4-settings-from-tile")
                 out.println("CHECK lib-home-$tag tiles: guide opens: $helpFromTile settings open: $settingsFromTile")
@@ -589,8 +589,28 @@ object LibraryScenes {
                 tapNow("削除する"); advance(400)
                 endClears(name, "「$last」の操作", "「$unused」")
             }
+            // 長い名前の効果を消すと、知らせは4〜6行になる。いちばん下の行の「共有」「コピー」まで、その上へ送れること。
+            val many = freshRepository()
+            val effect = many.library.cards.first { it.effect?.isEmpty == false }.effect!!
+            repeat(5) { many.saveEffectPreset("とこしえの園に咲く花の守り手たちの効果その$it（とても長い名前のもの）", effect) }
+            many.forgetUndo()
+            val long = "lib-undo-room-$tag-effects"
+            sceneAt(long, w, h, fs, content = { com.cardforge.ui.SavedEffectsScreen(many, {}) }) {
+                advance(300)
+                val gone = many.library.effectPresets.first { exists(it.name) }.name
+                tapDesc("「$gone」の操作"); advance(400)
+                tapNow("削除する"); advance(500)
+                repeat(4) { swipe(wDp / 2f, hDp * 0.5f, wDp / 2f, hDp * 0.2f, ms = 200) }
+                advance(800)
+                shot("end")
+                val copy = ui().onAllNodes(androidx.compose.ui.test.hasText("コピー")).fetchSemanticsNodes().maxBy { it.positionInWindow.y }
+                val told = node("を削除しました。").fetchSemanticsNode()
+                done++
+                verdict(long, failures, "last row whole above the message",
+                    copy.positionInWindow.y + copy.size.height <= told.boundsInWindow.top && copy.boundsInWindow.height > 0f)
+            }
         }
-        conclude("lib-undo-room", failures, done, threeSizes.size * 3)
+        conclude("lib-undo-room", failures, done, threeSizes.size * 4)
     }
 
     /**
