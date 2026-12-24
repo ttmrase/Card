@@ -192,13 +192,13 @@ fun LabeledSwitch(
 @Composable
 private fun ToggleTexts(text: String, supporting: String?, enabled: Boolean, modifier: Modifier) {
     Column(modifier) {
-        Text(
+        EvenText(
             text,
             style = MaterialTheme.typography.bodyLarge,
             color = if (enabled) OnSurface else Disabled
         )
         if (supporting != null) {
-            Text(
+            EvenText(
                 supporting,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (enabled) OnSurfaceVariant else Disabled
@@ -231,7 +231,7 @@ private fun FieldLabel(label: String, error: Boolean = false, enabled: Boolean =
 @Composable
 private fun FieldSupport(supporting: String?, error: String?) {
     val text = error ?: supporting ?: return
-    Text(
+    EvenText(
         text,
         style = MaterialTheme.typography.bodySmall,
         color = if (error != null) DangerText else OnSurfaceMuted,

@@ -530,12 +530,11 @@ fun DeckEditScreen(
                             color = if (summary.ready) GoldBright else DangerText
                         )
                         Spacer(Modifier.width(Space.md))
-                        Text(
+                        EvenText(
                             summary.status,
                             style = MaterialTheme.typography.bodySmall,
                             color = OnSurfaceVariant,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -811,20 +810,13 @@ private fun DeckCardRow(
             CardThumbButton(card, ThumbSize.S, onClick = onPreview)
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                Text(
+                EvenText(
                     card.name.ifBlank { "名前なし" },
                     style = MaterialTheme.typography.titleMedium,
                     color = OnSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2
                 )
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OnSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                CardSummaryText(summary)
                 if (sameName > count) {
                     // 同じ名前の別のカードが入っている（合わせて3枚まで、と数えられる）。
                     Tag("同名カード 計${sameName}枚")

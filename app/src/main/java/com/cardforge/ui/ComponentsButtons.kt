@@ -275,17 +275,22 @@ private fun ButtonBody(
                 Icon(icon, contentDescription = null, modifier = Modifier.size(Dimens.iconSmall))
                 Spacer(Modifier.width(Space.sm))
             }
-            Text(
-                text = text,
-                style = textStyle,
-                color = color,
-                textAlign = TextAlign.Center,
-                maxLines = maxLines,
-                softWrap = maxLines > 1,
-                // ラベルは行の最後の子で、weight は付けない。幅に上限があれば残りの幅で折り返し・省略され、
-                // 上限の無い行（横に送れる行）では文字の幅になる（weight を付けるとそこで幅が 0 になる）。
-                overflow = TextOverflow.Ellipsis
-            )
+            // ラベルは行の最後の子で、weight は付けない。幅に上限があれば残りの幅で折り返し・省略され、
+            // 上限の無い行（横に送れる行）では文字の幅になる（weight を付けるとそこで幅が 0 になる）。
+            if (maxLines > 1) {
+                // 2行に折り返すラベルは、言葉の切れ目で折る（「変更を捨てて前の画/面に戻る」にしない）。
+                EvenText(text, style = textStyle, color = color, textAlign = TextAlign.Center, maxLines = maxLines)
+            } else {
+                Text(
+                    text = text,
+                    style = textStyle,
+                    color = color,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

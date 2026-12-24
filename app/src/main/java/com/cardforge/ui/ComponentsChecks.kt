@@ -156,7 +156,7 @@ private fun CheckGroup(level: CheckLevel, title: String, items: List<CheckItem>)
         ) {
             Icon(look.icon, contentDescription = null, tint = look.text, modifier = Modifier.size(Dimens.iconSmall))
             Spacer(Modifier.width(Space.sm))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = look.text, modifier = Modifier.weight(1f))
+            EvenText(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = look.text)
             Spacer(Modifier.width(Space.sm))
             Text("${items.size}件", style = MaterialTheme.typography.labelMedium.tabular(), color = look.text)
         }

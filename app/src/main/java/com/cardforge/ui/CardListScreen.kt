@@ -589,7 +589,7 @@ private fun CardRow(
     ListRow(
         title = card.name.ifBlank { "名前なし" },
         modifier = modifier,
-        supporting = summary,
+        supportingContent = { CardSummaryText(summary) },
         leading = { CardThumbButton(card, onClick = onPreview) },
         tags = if (!hasTags) null else {
             {

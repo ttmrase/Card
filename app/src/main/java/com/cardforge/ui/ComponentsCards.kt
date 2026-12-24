@@ -307,6 +307,32 @@ fun CardDetailCompact(
     }
 }
 
+/**
+ * 一覧の行に出す、カードの1行の要約（[EffectTextRenderer.summary]。「★4 光/戦士族 ATK 1800 / DEF 1500」）。
+ *
+ * 幅に入りきらないときは、攻守をひとかたまりで次の行へ送る（1つの文のまま折り返すと「DEF」と数字の間で切れる）。
+ * それでも入らないほど狭ければ「/」の後ろで折り返す。「ATK」「DEF」と数字は、どの幅でも離れない。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CardSummaryText(summary: String, modifier: Modifier = Modifier, color: Color = OnSurfaceVariant) {
+    val parts = remember(summary) { splitSummary(summary) }
+    val style = MaterialTheme.typography.bodySmall
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+        Text(parts.first, style = style, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        parts.second?.let { Text(it, style = style, color = color) }
+    }
+}
+
+/** 要約を、攻守の前（種類・★・属性・種族）と攻守に分ける。攻守の無い要約（魔法・罠）は、後ろが null。 */
+internal fun splitSummary(summary: String): Pair<String, String?> {
+    val at = summary.indexOf(" ATK ")
+    if (at < 0) return summary to null
+    // 見出しと数字の間は、切れない空白にする。
+    val stats = summary.substring(at + 1).replace("ATK ", "ATK\u00A0").replace("DEF ", "DEF\u00A0").replace(" /", "\u00A0/")
+    return summary.substring(0, at) to stats
+}
+
 /** 属性・種族・カテゴリが見つからないときに MasterData が返す名前。 */
 private const val NoName = "－"
 

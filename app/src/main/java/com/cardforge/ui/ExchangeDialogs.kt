@@ -135,7 +135,8 @@ fun ExchangeSelectionDialog(
             items(cards, key = { rowKey("card", it.id) }) { card ->
                 ImportCheckRow(
                     title = card.name.ifBlank { "名前なし" },
-                    supporting = EffectTextRenderer.summary(card, master),
+                    supporting = null,
+                    supportingContent = { CardSummaryText(EffectTextRenderer.summary(card, master)) },
                     checked = card.id in selectedCards,
                     leading = { CardThumbButton(card, ThumbSize.S, master) { preview = card } },
                     onLabel = "書き出す",
@@ -326,8 +327,17 @@ fun ImportPreviewSheet(
                     ImportCheckRow(
                         title = item.incoming.name.ifBlank { "名前なし" },
                         // 同じ名前の別のカードが手元にあるときは、そう言う（同名カードは、デッキで合わせて3枚までと数える）。
-                        supporting = EffectTextRenderer.summary(item.incoming, names) +
-                            if (item.sameNameAs != null) "\n手元に、同じ名前の別のカードがあります。" else "",
+                        supporting = null,
+                        supportingContent = {
+                            CardSummaryText(EffectTextRenderer.summary(item.incoming, names))
+                            if (item.sameNameAs != null) {
+                                Text(
+                                    "手元に、同じ名前の別のカードがあります。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OnSurfaceVariant
+                                )
+                            }
+                        },
                         checked = taken,
                         leading = { CardThumbButton(item.incoming, ThumbSize.S, names) { preview = item.incoming } },
                         onToggle = { if (taken) skippedNewCards.add(id) else skippedNewCards.remove(id) }
@@ -461,18 +471,21 @@ internal fun ImportGroupTitle(
 @Composable
 internal fun ImportCheckRow(
     title: String,
-    supporting: String,
+    supporting: String?,
     checked: Boolean,
     leading: (@Composable () -> Unit)?,
     /** チェックが入っているとき・いないときの言い方（読み上げ用）。 */
     onLabel: String = "取り込む",
     offLabel: String = "取り込まない",
+    /** 補足に、文ではなく部品を置くとき（カードの要約）。 */
+    supportingContent: (@Composable () -> Unit)? = null,
     onToggle: () -> Unit
 ) {
     val tick = rememberTick()
     ListRow(
         title = title,
         supporting = supporting,
+        supportingContent = supportingContent,
         leading = leading,
         trailing = {
             // チェックの箱は見た目だけ。押す先は行ひとつにする（箱と行で別々に読み上げられないように）。
@@ -508,11 +521,7 @@ private fun ConflictCardRow(
                         style = MaterialTheme.typography.titleMedium,
                         color = OnSurface
                     )
-                    Text(
-                        EffectTextRenderer.summary(item.incoming, names),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OnSurfaceVariant
-                    )
+                    CardSummaryText(EffectTextRenderer.summary(item.incoming, names))
                 }
             }
             ChangeLines("上書きすると：", item.differences)

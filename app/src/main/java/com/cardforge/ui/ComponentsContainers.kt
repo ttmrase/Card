@@ -148,7 +148,7 @@ fun AppDialog(
             Column(Modifier.padding(start = Space.xl, end = Space.xl, top = Space.xl, bottom = Space.lg)) {
                 // 題が空なら、題の行ごと出さない（中身が自分で名乗る場合。カードの詳細など）。
                 if (title.isNotEmpty()) {
-                    Text(
+                    EvenText(
                         title,
                         style = MaterialTheme.typography.titleMedium,
                         color = OnSurface,
