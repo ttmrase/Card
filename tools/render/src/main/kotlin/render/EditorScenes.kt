@@ -110,6 +110,8 @@ object EditorScenes {
         // レビュー RX-5: 続けて2回取り込み、どちらの知らせも同じ文のとき、2回目の「元に戻す」が2回目の取り込みを戻す
         // （以前は、1回目の知らせが閉じるときに2回目の控えを捨てていて、「元に戻せませんでした」と出た）。
         "effects-undo-twice" to { effectsUndoTwice() },
+        // レビュー RX-7: 「自動生成し直す」は、書き直した文を消す前に確かめ、置き換えたあとに「元に戻す」を出す。
+        "editor-regenerate" to { editorRegenerate() },
     )
 
     private val json = Json { encodeDefaults = true }
@@ -2061,6 +2063,65 @@ object EditorScenes {
             total += c.close()
         }
         finish("effects-undo-twice", total, failures)
+    }
+
+    /**
+     * 手で書き直したカードの文があるときの「自動生成し直す」（RX-7）。押すと、消す前に確かめる。やめれば文は残る。
+     * 置き換えたあとは「元に戻す」で、書き直した文が戻る。書き直した文が組み立てた文と同じなら、聞かない。
+     */
+    private fun editorRegenerate() {
+        val failures = mutableListOf<String>()
+        var total = 0
+        val mine = "①：わたしが何行もかけて書き直した、この竜だけの特別な言い回しの文。\n②：もう1行、手で書いた文。"
+        for (size in threeSizes) {
+            val name = "editor-regenerate-${size.tag}"
+            val c = Checks(name, failures, out, expected = 8)
+            val repo = freshRepository()
+            val dragon = repo.library.cards.first { it.name == "アララギの守護竜" }
+            val master = repo.library.master
+            val card = dragon.withTextOverride(mine, master)
+            val generated = EffectTextRenderer.renderGenerated(dragon, master)
+            repo.upsertCard(card)
+            repo.forgetUndo()
+            sceneAt(name, size.w, size.h, size.fontScale, content = { CardEditScreen(repo, card.id, {}) }) {
+                // 入力欄の中身（カードの見本にも同じ文が出るので、欄そのものを読む）。
+                fun field(): String = compose().onAllNodes(
+                    androidx.compose.ui.test.hasText("表示する効果テキスト", substring = false) and androidx.compose.ui.test.hasSetTextAction()
+                ).fetchSemanticsNodes().firstOrNull()
+                    ?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.EditableText)?.text.orEmpty()
+                fun shown() = field() == mine
+                advance(300)
+                tapNow("テキスト"); advance(400)
+                bringIntoView("自動生成し直す")
+                shot("0-before")
+                c.check("the field holds the hand-written text", shown())
+                tapNow("自動生成し直す"); advance(500)
+                shot("1-asked")
+                c.check("one tap asks before anything is lost",
+                    exists("書き直した文を消して、いまの効果から組み立てた文に置き換えます。") && exists("置き換える") && shown())
+                tapNow("キャンセル"); advance(500)
+                c.check("cancel keeps the hand-written text", shown() && !exists("置き換える"))
+                tapNow("自動生成し直す"); advance(500)
+                tapNow("置き換える"); advance(600)
+                shot("2-replaced")
+                c.check("after confirming, the field holds the generated text", field() == generated)
+                c.check("and an undo is offered", exists("手直しした文を、組み立てた文に置き換えました。") && exists("元に戻す"))
+                tapNow("元に戻す"); advance(600)
+                shot("3-undone")
+                c.check("undo brings the hand-written text back", shown())
+                advance(4000)
+                // 書き直した文が、組み立てた文と同じなら、聞かない（消えるものが無い）。
+                tapNow("自動生成し直す"); advance(500)
+                tapNow("置き換える"); advance(700)
+                advance(6000)
+                tapNow("自動生成し直す"); advance(500)
+                c.check("when the text already is the generated one, nothing is asked", !exists("置き換える") && !exists("元に戻す"))
+                saveCard(); advance(400)
+                c.check("the generated text is what gets saved", repo.library.card(card.id)?.textOverride == generated)
+            }
+            total += c.close()
+        }
+        finish("editor-regenerate", total, failures)
     }
 
     // -----------------------------------------------------------------------

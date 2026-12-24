@@ -122,6 +122,7 @@ fun CardEditScreen(
     var pendingReplace by remember { mutableStateOf<EffectPreset?>(null) }
     var confirmingClearEffect by remember { mutableStateOf(false) }
     var confirmingDropOverride by remember { mutableStateOf(false) }
+    var confirmingRegenerate by remember { mutableStateOf(false) }
     var previewing by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
@@ -410,6 +411,14 @@ fun CardEditScreen(
                             master = master,
                             issues = issues,
                             onEdit = { edit(it) },
+                            onRegenerate = {
+                                // 書き直した文が残っているなら、置き換える前に確かめる（すぐ隣の「手直しをやめる」と同じ扱い。
+                                // どちらも書き直した文を消すので、押し間違えても、聞かれずに消えることが無いように）。
+                                val generated = EffectTextRenderer.renderGenerated(card, master)
+                                val mine = card.textOverride.orEmpty()
+                                if (mine.isNotBlank() && mine != generated) confirmingRegenerate = true
+                                else edit(card.withTextOverride(generated, master))
+                            },
                             onDropOverride = {
                                 // 書き直した文が残っているなら、捨てる前に確かめる。
                                 val generated = EffectTextRenderer.renderGenerated(card, master)
@@ -606,6 +615,25 @@ fun CardEditScreen(
                     confirmingDropOverride = false
                 },
                 onDismiss = { confirmingDropOverride = false }
+            )
+        }
+
+        if (confirmingRegenerate) {
+            ConfirmDialog(
+                title = "自動生成し直す",
+                message = "書き直した文を消して、いまの効果から組み立てた文に置き換えます。",
+                confirmLabel = "置き換える",
+                // 手応えは、下書きを書き換える所（edit）が返す。
+                confirmSound = null,
+                onConfirm = {
+                    // 置き換えたあとも「元に戻す」を出す（書き直した文は、ここにしか無い）。
+                    edit(
+                        card.withTextOverride(EffectTextRenderer.renderGenerated(card, master), master),
+                        "手直しした文を、組み立てた文に置き換えました。"
+                    )
+                    confirmingRegenerate = false
+                },
+                onDismiss = { confirmingRegenerate = false }
             )
         }
 
@@ -1371,6 +1399,8 @@ private fun ColumnScope.TextTab(
     master: MasterData,
     issues: EditorIssues,
     onEdit: (CardDef) -> Unit,
+    /** 「自動生成し直す」。書き直した文を、いまの効果から組み立てた文に置き換える（呼ぶ側が、先に確かめる）。 */
+    onRegenerate: () -> Unit,
     onDropOverride: () -> Unit
 ) {
     // ---- カードの見た目 -----------------------------------------
@@ -1433,9 +1463,7 @@ private fun ColumnScope.TextTab(
                 }
             }
             FlowRowSimple {
-                TextAction("自動生成し直す") {
-                    onEdit(card.withTextOverride(EffectTextRenderer.renderGenerated(card, master), master))
-                }
+                TextAction("自動生成し直す", onClick = onRegenerate)
                 TextAction("手直しをやめる", onClick = onDropOverride)
             }
         }
