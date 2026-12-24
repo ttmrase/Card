@@ -131,6 +131,8 @@ object DuelScenes {
         put("duel-fx-close-battle") { fxCloseBattle("duel-fx-close-battle") }
         put("duel-fx-close-life") { fxCloseLife("duel-fx-close-life") }
         put("duel-fx-close-bands") { fxCloseBands("duel-fx-close-bands") }
+        // いちばん大きい数字（6桁の攻撃力）：浮かぶ数字と、比べた数字の札が、小さい画面でも切れない。
+        put("duel-fx-close-numbers-s13") { fxCloseNumbers("duel-fx-close-numbers-s13", lookSizes[2]) }
         // 設定の「最速」での戦闘（32ms 刻み）。速くしても、宣言 → 当たり → 結果の順が追えること。
         put("duel-fx-battle-fastest") {
             fxBattle("duel-fx-battle-fastest", lookSizes[0], com.cardforge.data.FxSpeed.FASTEST)
@@ -3882,6 +3884,53 @@ object DuelScenes {
             advance(900)
             ui { hit(cpu, 500) }
             film(name, "5-lethal", 1024, step = 64, crop = Crop(0, 48, 400, 812), scale = 0.4f)
+            println("$name ok")
+        }
+    }
+
+    /** 6桁の攻撃力どうしの戦闘と、5桁・6桁のダメージ。攻撃されるのは、いちばん端の枠。 */
+    private fun fxCloseNumbers(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        s.phase = Phase.BATTLE
+        val k = com.cardforge.game.BoardSignalKind.entries.associateBy { it.name }
+        val dragon = me.monsterZones[1]!!
+        val edge = fixedCard(repo, "機械騎士アルマ", owner = 1)
+        cpu.monsterZones[0] = edge
+        fun hit(player: com.cardforge.game.PlayerState, amount: Int) {
+            val before = player.life
+            player.life = maxOf(0, before - amount)
+            s.signal(k.getValue("DAMAGE"), player.name, playerIndex = player.index, amount = amount, lifeBefore = before)
+        }
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            ui {
+                val battle = com.cardforge.game.BattleResult(
+                    outcome = com.cardforge.game.BattleOutcome.ATTACKER_WINS, attacker = dragon, defender = edge,
+                    attackerPlayer = 0, defenderPlayer = 1, attack = 999999, defense = 987654, destroyed = listOf(edge)
+                )
+                s.signal(k.getValue("ATTACK"), "「${dragon.card.name}」", card = dragon, playerIndex = 0, target = edge)
+                s.signal(k.getValue("STRIKE"), "", card = dragon, playerIndex = 0, target = edge, battle = battle)
+                hit(cpu, 12345)
+                cpu.monsterZones[0] = null
+                cpu.graveyard.add(edge)
+                s.signal(k.getValue("DESTROYED"), "「${edge.card.name}」", card = edge, playerIndex = 1)
+            }
+            advance(352)
+            shot("0-compare-5-digits")
+            advance(144)
+            shot("1-largest")
+            advance(200)
+            shot("2-settled")
+            advance(1500)
+            ui { hit(me, 999999) }
+            advance(170)
+            shot("3-6-digits-largest")
+            advance(300)
+            shot("4-6-digits-settled")
             println("$name ok")
         }
     }

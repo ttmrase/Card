@@ -26,12 +26,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cardforge.game.CardInstance
@@ -179,9 +183,12 @@ internal fun DrawScope.gathering(center: Offset, reach: Float, t: Float, color: 
 
 /**
  * 立ちのぼる光。[brush] は原点を中心に半径 1 の円に塗った筆で、それを足もと [feet] から、幅の半分 [half]・高さ [height] に
- * 伸ばして描く。筆が円の縁で透明になっているので、上も横も、どこにも切れ目が出ない。足もとから下へは、短く丸く収める。
+ * 伸ばして描く。筆が円の縁で透明になっているので、上も横も、どこにも切れ目が出ない。足もとから下へは、短く丸く収める
+ * （[below] は、下への長さの、幅の半分に対する割合。1 なら、上に伸びる前は丸い光になる）。
  */
-internal fun DrawScope.lightPillar(brush: Brush, feet: Offset, half: Float, height: Float, alpha: Float) {
+internal fun DrawScope.lightPillar(
+    brush: Brush, feet: Offset, half: Float, height: Float, alpha: Float, below: Float = 0.45f
+) {
     if (half < 1f || height < 1f || alpha <= 0f) return
     withTransform({
         translate(feet.x, feet.y)
@@ -191,7 +198,7 @@ internal fun DrawScope.lightPillar(brush: Brush, feet: Offset, half: Float, heig
     }
     withTransform({
         translate(feet.x, feet.y)
-        scale(half, min(height, half) * 0.45f, Offset.Zero)
+        scale(half, min(height, half) * below, Offset.Zero)
     }) {
         drawRect(brush, Offset(-1f, 0f), Size(2f, 1f), alpha = min(1f, alpha))
     }
@@ -395,6 +402,38 @@ internal fun AtPoint(
             .width(width)
             .then(modifier),
         contentAlignment = Alignment.TopCenter,
+        content = content
+    )
+}
+
+/**
+ * 数字の札を、点 [at] を横の中央・上端にして置く。札は、中身の幅いっぱいに取り（幅の決まった置き場に入れると、
+ * 5桁の数字の終わりが切れて、違う数に読める）、幅 [layerWidth] の画面からはみ出す分だけ内側へ寄せる。
+ * [grow] は、出てくるときにいちばん大きくなる倍率。大きくなっている間も、画面に収まるようにする。
+ */
+@Composable
+internal fun AtPointWithin(
+    at: Offset,
+    layerWidth: Float,
+    grow: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        Modifier
+            .layout { measurable, constraints ->
+                val plate = measurable.measure(Constraints())
+                val half = plate.width * grow / 2f + 4.dp.toPx()
+                val x = when {
+                    layerWidth <= 0f -> at.x
+                    layerWidth <= half * 2f -> layerWidth / 2f
+                    else -> at.x.coerceIn(half, layerWidth - half)
+                }
+                layout(constraints.constrainWidth(plate.width), constraints.constrainHeight(plate.height)) {
+                    plate.place((x - plate.width / 2f).roundToInt(), at.y.roundToInt())
+                }
+            }
+            .then(modifier),
         content = content
     )
 }

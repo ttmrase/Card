@@ -405,15 +405,12 @@ private fun StrikeFx(play: FxPlay, layerWidth: Float) {
         val at = remember(play) {
             val gap = with(density) { 6.dp.toPx() }
             val height = with(density) { 24.dp.toPx() }
-            Offset(
-                keepInside(mark.center.x, with(density) { 62.dp.toPx() }, layerWidth),
-                if (above) mark.top - gap - height else mark.bottom + gap
-            )
+            Offset(mark.center.x, if (above) mark.top - gap - height else mark.bottom + gap)
         }
         val attackerWon = battle.outcome == BattleOutcome.ATTACKER_WINS
         val tie = battle.outcome == BattleOutcome.BOTH_DESTROYED || battle.outcome == BattleOutcome.STANDOFF
-        AtPoint(
-            at, 160.dp,
+        AtPointWithin(
+            at, layerWidth, grow = 1.06f,
             Modifier.graphicsLayer {
                 val t = play.progress.value
                 val pop = easeOutBack(seg(t, 0f, 0.22f))
@@ -430,9 +427,9 @@ private fun StrikeFx(play: FxPlay, layerWidth: Float) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Text(battle.attack.toString(), style = readout(tie || attackerWon))
+                Text(battle.attack.toString(), style = readout(tie || attackerWon), maxLines = 1, softWrap = false)
                 Text("▶", fontSize = 11.sp, color = Danger)
-                Text(defense.toString(), style = readout(tie || !attackerWon))
+                Text(defense.toString(), style = readout(tie || !attackerWon), maxLines = 1, softWrap = false)
             }
         }
     }
@@ -494,7 +491,8 @@ private fun SummonFx(play: FxPlay) {
         if (source == null) {
             val gather = seg(t, 0f, land)
             if (gather < 1f) {
-                lightPillar(halo, feet, bounds.width * 0.75f, bounds.height * (0.4f + 0.5f * gather), 0.75f * easeOut(gather))
+                val glow = bounds.width * (0.6f + 0.25f * gather)
+                lightPillar(halo, feet, glow, glow * 1.15f, 0.75f * easeOut(gather), below = 1.15f)
                 gathering(feet, bounds.height * 0.95f, gather, tint, 14, play.signal.id)
             }
         }
@@ -1503,13 +1501,11 @@ private fun LifeFx(fx: DuelFx, play: FxPlay, damage: Boolean) {
         val downward = area.center.y < full.height / 2f
         val at = remember(play, full) {
             with(density) {
-                val shift = 64.dp.toPx() * play.lane
-                val x = (area.center.x + shift).coerceIn(70.dp.toPx(), full.width - 70.dp.toPx())
-                Offset(x, if (downward) area.bottom + 2.dp.toPx() else area.top - 46.dp.toPx())
+                Offset(area.center.x + 64.dp.toPx() * play.lane, if (downward) area.bottom + 2.dp.toPx() else area.top - 46.dp.toPx())
             }
         }
-        AtPoint(
-            at, 180.dp,
+        AtPointWithin(
+            at, full.width, grow = 1.3f,
             Modifier.graphicsLayer {
                 val t = play.progress.value
                 // 同じ欄に次の数字が出たら、こちらは小さくなりながら消える（薄く残すと、新しい数字の後ろに透けて読みにくい）。
