@@ -171,6 +171,21 @@ class LearnExperimentTest {
                     line(LearnEval.mirrored("$name variant-$label", lib.library, lib.trainDecks, seat, CpuSelfPlay.PLAIN, games, 200_001L).line())
                 }
             }
+            "evalmodel" -> for (name in libs) {
+                // 保存した学んだこと（LEARN_MODELS/<lib>-<LEARN_MODEL_TAG>.json）を、新しい種（LEARN_EVAL_SEED、既定 210001）で
+                // もう一度比べる（幅の広い結果を確かめる）。
+                val lib = LearnLibraries.byName(name)
+                val model = LearnedCpu.decode(File(env("LEARN_MODELS")!!, "$name-${env("LEARN_MODEL_TAG")}.json").readText())
+                val seat = CpuSelfPlay.tuned(model.tuningFor(lib.library))
+                val seed = env("LEARN_EVAL_SEED")?.toLong() ?: 210_001L
+                if (env("LEARN_OTHER") == "1") {
+                    // 合わない相手：学んだ CPU（または学ぶ前の CPU）は A・B、相手はいつも学ぶ前の CPU でデッキ C（同じ種）。
+                    line(LearnEval.mirrored("$name evalmodel mismatchC trained", lib.library, lib.trainDecks, seat, CpuSelfPlay.PLAIN, games, 300_001L, other = lib.otherDeck).line())
+                    line(LearnEval.mirrored("$name evalmodel mismatchC untrained", lib.library, lib.trainDecks, CpuSelfPlay.PLAIN, CpuSelfPlay.PLAIN, games, 300_001L, other = lib.otherDeck).line())
+                } else {
+                    line(LearnEval.mirrored("$name evalmodel ${env("LEARN_MODEL_TAG")} seed=$seed", lib.library, lib.trainDecks, seat, CpuSelfPlay.PLAIN, games, seed).line())
+                }
+            }
             "guess" -> for (name in libs) {
                 // デッキを知っている型だけ（学習なし）：見えないモンスターの攻守を、相手のデッキ（学習の2つ）の中身から見込む。
                 val lib = LearnLibraries.byName(name)
