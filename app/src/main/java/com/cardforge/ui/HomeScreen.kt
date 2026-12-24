@@ -164,7 +164,7 @@ fun HomeScreen(
 }
 
 /** 扇の高さ: 画面の高さに対する割合と、その上下の限り（いちばん高いとき、カードの上下に 8dp ほど空く）。 */
-private const val HeroShare = 0.187f
+private const val HeroShare = 0.17f
 private val HeroMinHeight = 120.dp
 private val HeroFullHeight = 168.dp
 

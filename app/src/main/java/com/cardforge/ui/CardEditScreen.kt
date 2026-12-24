@@ -914,15 +914,18 @@ private fun RowScope.EditorBottomBar(
         CardThumb(card, ThumbSize.S)
         Spacer(Modifier.width(Space.md))
         Column(Modifier.weight(1f)) {
-            Text(
-                card.name.ifBlank { NO_NAME },
-                style = MaterialTheme.typography.titleSmall,
-                color = if (card.name.isBlank()) OnSurfaceMuted else OnSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            // 攻守まで全部見せる（1行に入らなければ、攻守をひとかたまりで次の行へ送る）。
-            CardSummaryText(EffectTextRenderer.summary(card, master))
+            // タブと同じく、画面に貼り付いた枠なので、文字の拡大はここまで（2倍の設定で5行になり、編集する所を狭める）。
+            CappedFontScale(1.3f) {
+                Text(
+                    card.name.ifBlank { NO_NAME },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (card.name.isBlank()) OnSurfaceMuted else OnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // 攻守まで全部見せる（1行に入らなければ、攻守をひとかたまりで次の行へ送る）。
+                CardSummaryText(EffectTextRenderer.summary(card, master))
+            }
         }
     }
     PrimaryButton("保存", onClick = onSave)
