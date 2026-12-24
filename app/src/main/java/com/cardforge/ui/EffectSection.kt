@@ -476,7 +476,7 @@ private fun ClauseEditor(
 
     SectionCard(
         title = "効果 $number",
-        modifier = Modifier.editorAnchor(anchorOf(null)),
+        modifier = Modifier.editorAnchor(anchorOf(null), ring = 0.dp),
         // 畳んだ箱は、カードに出る文を2行まで見せる。
         subtitle = if (open) null else line ?: "（まだ【効果】がありません）",
         trailing = {
@@ -757,7 +757,7 @@ private fun BranchEditor(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .editorAnchor(anchorOf(EffectPart.BRANCH, branchIndex))
+                    .editorAnchor(anchorOf(EffectPart.BRANCH, branchIndex), ring = 0.dp, corner = ROW_CORNER)
                     .clip(MaterialTheme.shapes.small)
                     .background(Ink)
                     .padding(start = Space.md, end = Space.xs, bottom = Space.md),
@@ -887,7 +887,7 @@ private fun CommonEditor(
 
     SectionCard(
         title = "全ての効果に共通する指定",
-        modifier = Modifier.editorAnchor("common"),
+        modifier = Modifier.editorAnchor("common", ring = 0.dp),
         subtitle = if (open) null else effect.commonSummary(),
         trailing = { if (!open) EditorIssues.worst(all)?.let { IssueMark(it, all.size) } },
         collapsible = true,
@@ -1044,6 +1044,7 @@ private fun CommonEditor(
  * 【条件】【コスト】…の欄。見出しの右に追加のボタン、下に項目の行が並ぶ。空なら「なし」と出す。
  * [small] は「詳しい設定」や場合分けの中の欄（見出しを少し控えめにする）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Slot(
     tag: String,
@@ -1057,10 +1058,14 @@ private fun Slot(
     rows: @Composable ColumnScope.() -> Unit
 ) {
     Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 見出しが長いとき（「【制限】カード全体の発動回数」）や文字が大きいときは、見出しのほうを折り返す
-            // （追加のチップは、いつも全部見えて押せるように幅を譲らない）。
-            Column(Modifier.weight(1f)) {
+        // 見出しが長いとき（「【制限】カード全体の発動回数」）や文字が大きいときは、追加のチップごと次の段へ送る
+        // （見出しを狭い幅で折り返すと、言葉の途中で3行に切れる）。
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(
+                Modifier
+                    .align(Alignment.CenterVertically)
+                    .padding(end = Space.sm)
+            ) {
                 Text(
                     tag,
                     style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
@@ -1070,7 +1075,6 @@ private fun Slot(
                 )
                 if (empty) Text("なし", style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
             }
-            Spacer(Modifier.width(Space.sm))
             ActionChip(addLabel, onClick = onAdd)
         }
         rows()
@@ -1087,6 +1091,9 @@ private fun Slot(
  */
 private const val EFFECT_LINE_MAX_LINES = 40
 private const val ROW_MAX_LINES = 12
+
+/** 欄の中の1行の箱の角（shapes.small と同じ）。「その欄へ」で光らせる縁を、箱の角に合わせる。 */
+private val ROW_CORNER = 10.dp
 
 /**
  * コストの行に添える、種類の一言。「カードを動かす」で「この効果を持つカード自身」を対象にしたコストにだけ付ける。
@@ -1114,7 +1121,7 @@ private fun ItemRow(
     onRemove: () -> Unit,
     caption: String? = null
 ) {
-    Column(Modifier.editorAnchor(anchor), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+    Column(Modifier.editorAnchor(anchor, ring = 0.dp, corner = ROW_CORNER), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1211,7 +1218,7 @@ private fun StepSlot(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .editorAnchor(rowAnchor(index))
+                    .editorAnchor(rowAnchor(index), ring = 0.dp, corner = ROW_CORNER)
                     .clip(MaterialTheme.shapes.small)
                     .background(Surface2)
             ) {
@@ -1222,12 +1229,15 @@ private fun StepSlot(
                         .padding(start = Space.md),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 何番目の処理か。並べ替えたときに、どれが動いたか分かるように。
+                    // 何番目の処理か。並べ替えたときに、どれが動いたか分かるように。文が何行になっても、1行目の頭に置く。
                     Text(
                         "${index + 1}",
-                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                        fontWeight = FontWeight.Bold,
                         color = GoldBright,
-                        modifier = Modifier.padding(end = Space.sm)
+                        modifier = Modifier
+                            .align(Alignment.Top)
+                            .padding(top = Space.md, end = Space.sm)
                     )
                     Text(
                         texts[index],
@@ -1270,7 +1280,7 @@ private fun StepSlot(
                 }
                 val found = rowNotes(index)
                 if (found.isNotEmpty()) {
-                    IssueNotes(found, Modifier.padding(start = Space.sm, end = Space.sm, bottom = Space.sm))
+                    IssueNotes(found, Modifier.padding(start = Space.md, end = Space.md, bottom = Space.md))
                 }
             }
         }
