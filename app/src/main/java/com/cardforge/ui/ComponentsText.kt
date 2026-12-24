@@ -115,7 +115,7 @@ private class EvenLines(
     fun widthFor(max: Int): Int {
         if (max != lastMax) {
             lastMax = max
-            lastWidth = if (text.text.contains('\n')) max else choose(max)
+            lastWidth = if (maxLines < 2 || text.text.contains('\n')) max else choose(max)
         }
         return lastWidth
     }
@@ -143,7 +143,7 @@ private class EvenLines(
                 best = maxOf(first, second)
             }
         }
-        if (best > 0f && maxLines >= 2) return ceil(best).toInt().plus(1).coerceAtMost(max)
+        if (best > 0f) return ceil(best).toInt().plus(1).coerceAtMost(max)
 
         // ---- 3行以上になる文（か、よい切れ目の無い文）。最後の行が短すぎるときだけ、行の数を変えずに狭める。 ----
         fun lay(width: Int) = measurer.measure(text, style, constraints = Constraints(maxWidth = width))

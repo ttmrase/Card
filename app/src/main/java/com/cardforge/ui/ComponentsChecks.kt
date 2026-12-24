@@ -202,7 +202,7 @@ private fun CheckRow(item: CheckItem, look: CheckLook) {
     ) {
         if (item.place != null || action != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                EvenText(
                     item.place.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
                     color = look.text,
