@@ -39,7 +39,6 @@ import com.cardforge.ui.theme.Danger
 import com.cardforge.ui.theme.Ink0
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -214,15 +213,13 @@ internal fun DrawScope.corners(
 }
 
 /**
- * 刃の形：長さ 1（x が 0〜1）、いちばん太い所の幅 1 の、両端がとがった形。[blade] が伸ばして使う。
- * 1度だけ作って使い回す。
+ * [blade] の形を組み立てる場所。描くたびに空にして使い回す（描画は1つのスレッドからしか呼ばれず、描く命令は、
+ * そのときの形を写して持って行く）。
+ *
+ * 大きさ 1 の形を1度だけ作って伸ばす方が簡単だが、Android 8 の描画は、形を伸ばす前の大きさ（1px）で絵にしてから
+ * 引き伸ばすので、刃がぼやけた四角になる。いつも画面の px で組み立てる。
  */
-private val BladeShape = Path().apply {
-    moveTo(0f, 0f)
-    quadraticTo(0.55f, -1f, 1f, 0f)
-    quadraticTo(0.55f, 1f, 0f, 0f)
-    close()
-}
+private val bladePath = Path()
 
 /** 点 [a] から [b] へ走る、両端がとがった斬撃。いちばん太い所の幅が [width]。短すぎるときは描かない。 */
 internal fun DrawScope.blade(a: Offset, b: Offset, width: Float, color: Color, alpha: Float) {
@@ -230,13 +227,17 @@ internal fun DrawScope.blade(a: Offset, b: Offset, width: Float, color: Color, a
     val dy = b.y - a.y
     val length = sqrt(dx * dx + dy * dy)
     if (length < 1f || width <= 0f || alpha <= 0f) return
-    withTransform({
-        translate(a.x, a.y)
-        rotate(atan2(dy, dx) * 180f / PI.toFloat(), Offset.Zero)
-        scale(length, width, Offset.Zero)
-    }) {
-        drawPath(BladeShape, color, alpha = alpha)
-    }
+    // いちばん太い所（半ばを少し過ぎたあたり）の、線から外へ張り出す点。曲線は、この点までの半分だけ膨らむ。
+    val mx = a.x + dx * 0.55f
+    val my = a.y + dy * 0.55f
+    val nx = -dy / length * width
+    val ny = dx / length * width
+    bladePath.rewind()
+    bladePath.moveTo(a.x, a.y)
+    bladePath.quadraticTo(mx - nx, my - ny, b.x, b.y)
+    bladePath.quadraticTo(mx + nx, my + ny, a.x, a.y)
+    bladePath.close()
+    drawPath(bladePath, color, alpha = min(1f, alpha))
 }
 
 // ---------------------------------------------------------------------------

@@ -3825,6 +3825,18 @@ object DuelScenes {
             film(name, "4-saved", 1024, step = 64, crop = Crop(100, 260, 200, 170), scale = 1f)
             advance(600)
             shot("5-after")
+            // 伏せてあった罠で、攻撃を無効にされる：罠は、攻撃が飛び込んだあと、自分の発動の番に開く。
+            val trap = cpu.spellTrapZones[2]!!
+            ui {
+                trap.faceDown = false
+                s.signal(k.getValue("ATTACK"), "「${dragon.card.name}」", card = dragon, playerIndex = 0, target = vel)
+                s.signal(k.getValue("ACTIVATED"), "「${trap.card.name}」", card = trap, playerIndex = 1)
+                s.signal(
+                    k.getValue("NEGATED"), "「${dragon.card.name}」の攻撃", card = dragon, playerIndex = 0,
+                    negated = com.cardforge.game.NegatedAction.ATTACK, by = trap
+                )
+            }
+            film(name, "6-answered", 1536, step = 64, crop = Crop(0, 140, 400, 440), scale = 0.5f)
             println("$name ok")
         }
     }
