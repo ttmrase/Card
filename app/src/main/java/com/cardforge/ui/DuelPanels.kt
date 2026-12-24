@@ -1,5 +1,7 @@
 package com.cardforge.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,13 +10,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,12 +32,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -41,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -83,6 +94,8 @@ import com.cardforge.ui.theme.*
  * - [notices] は、この欄に添えるお知らせ（エンジンが「その組み合わせでは払えない。選び直してください。」と言って
  *   同じ問い合わせを出し直したとき、など）。見出しのすぐ下に、送れる中身の外へ出す。
  * - [titleLines] は見出しの行数の上限。低い画面のカードの欄では2行にして、読む所を残す。
+ * - [snap] は、あとこれだけで [maxHeight] に届くなら、いっそ届かせる高さ。盤面の上端近くまで伸びた欄が、相手の欄の
+ *   名前とライフを途中で切って残すのを避ける（余った分は、中身とボタンの間に空く）。
  */
 @Composable
 internal fun DuelPanel(
@@ -96,14 +109,29 @@ internal fun DuelPanel(
     scrollable: Boolean = true,
     notices: List<String> = emptyList(),
     titleLines: Int = 4,
+    snap: Dp = 0.dp,
     buttons: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = MaterialTheme.shapes.medium
+    // 下から少しせり上がりながら出る（決まりどおりの、入ってくるものの動き）。値は描くときにだけ読む。
+    val appear = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(Motion.Base, easing = Motion.Enter)) }
+    // 中身の高さは、いちど組んでみないと分からない。届かせると決まるのは最初のコマで、そのとき欄はまだ見えていない。
+    var full by remember(title, collapsed, maxHeight) { mutableStateOf(false) }
+    val density = LocalDensity.current
     Column(
         modifier
             .fillMaxWidth()
-            .heightIn(max = maxHeight)
+            .graphicsLayer {
+                alpha = appear.value
+                translationY = (1f - appear.value) * Space.sm.toPx()
+            }
+            .onSizeChanged { size ->
+                val short = with(density) { maxHeight.toPx() } - size.height
+                if (!collapsed && short >= 1f && short < with(density) { snap.toPx() }) full = true
+            }
+            .heightIn(min = if (full) maxHeight else 0.dp, max = maxHeight)
             .clip(shape)
             .background(Surface2)
             .border(Dimens.hairline, Outline.copy(alpha = 0.6f), shape)
@@ -136,13 +164,12 @@ internal fun DuelPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
+                EvenText(
                     title,
+                    Modifier.semantics { heading() },
                     style = MaterialTheme.typography.titleSmall,
                     color = OnSurface,
-                    maxLines = if (collapsed) 1 else titleLines,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() }
+                    maxLines = if (collapsed) 1 else titleLines
                 )
             }
             if (onToggleCollapsed != null) {
@@ -178,13 +205,13 @@ internal fun DuelPanel(
                 verticalArrangement = Arrangement.spacedBy(Space.xs)
             ) {
                 notices.forEach { line ->
-                    Text(line, style = MaterialTheme.typography.bodySmall, color = OnGoldContainer)
+                    EvenText(line, style = MaterialTheme.typography.bodySmall, color = OnGoldContainer)
                 }
             }
         }
 
         val body = Modifier
-            .weight(1f, fill = false)
+            .weight(1f, fill = full)
             .fillMaxWidth()
             .padding(end = Space.sm)
         if (scrollable) {
@@ -208,6 +235,28 @@ internal fun DuelPanel(
                 content = buttons
             )
         }
+    }
+}
+
+/**
+ * 横に並べる2つのボタンの行。[content] に渡す Modifier を、2つのボタンに付ける。
+ *
+ * 主役のボタン（52dp）と、隣の控えめなボタン（48dp）は高さが違う。そのまま並べると、上の端はそろうのに下の端が
+ * 4dp ずれる。文言が2行に折れたときも、低い方を高い方にそろえる。
+ */
+@Composable
+internal fun ButtonPair(content: @Composable (Modifier) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(Space.sm)
+    ) {
+        content(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        )
     }
 }
 
@@ -369,17 +418,17 @@ internal fun CardPanel(
                     val rest = possible.drop(1)
                     if (rest.size == 1 && best.button.length <= SHORT_LABEL && rest[0].button.length <= SHORT_LABEL) {
                         // 短い文言の操作が2つだけなら、横に並べて欄を低くする（主役は右）。
-                        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                            SecondaryButton(rest[0].button, Modifier.weight(1f), enabled = canOperate, onClick = rest[0].run)
-                            PrimaryButton(best.button, Modifier.weight(1f), enabled = canOperate, onClick = best.run)
+                        ButtonPair { half ->
+                            SecondaryButton(rest[0].button, half, enabled = canOperate, onClick = rest[0].run)
+                            PrimaryButton(best.button, half, enabled = canOperate, onClick = best.run)
                         }
                     } else {
                         // いちばん上の操作を主役のボタンに、残りは2つずつ並べる。
                         PrimaryButton(best.button, Modifier.fillMaxWidth(), enabled = canOperate, onClick = best.run)
                         rest.chunked(2).forEach { pair ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                            ButtonPair { half ->
                                 pair.forEach { action ->
-                                    SecondaryButton(action.button, Modifier.weight(1f), enabled = canOperate, onClick = action.run)
+                                    SecondaryButton(action.button, half, enabled = canOperate, onClick = action.run)
                                 }
                             }
                         }
@@ -441,7 +490,13 @@ internal fun CardPanel(
         // 隠れて、「ボタンが出ない理由」が送らないと読めなかった（360x640・文字1.3倍）。
         if (refused.isNotEmpty()) {
             PanelSection("いまはできないこと") {
-                refused.forEach { action -> RefusedLine(action.label, action.refusal!!) }
+                // 理由が同じ操作（もう通常召喚をしたあとの、召喚とセット）は、1つにまとめる。同じ文が続けて2度並ぶと、
+                // 低い画面では、それだけで欄が埋まった。
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    refused.groupBy { it.refusal!! }.forEach { (refusal, same) ->
+                        RefusedLine(same.joinToString("・") { it.label }, refusal)
+                    }
+                }
             }
         }
 
@@ -535,7 +590,8 @@ internal fun PanelSection(title: String, content: @Composable ColumnScope.() -> 
             .padding(horizontal = Space.sm, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(Space.xxs)
     ) {
-        Text(title, style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+        // 見出しは太く。中の文と大きさが同じなので、太さで分ける。
+        Text(title, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = OnSurfaceVariant)
         content()
     }
 }
@@ -544,7 +600,7 @@ internal fun PanelSection(title: String, content: @Composable ColumnScope.() -> 
 private fun Bullet(text: String, color: Color) {
     Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
         Text("・", style = MaterialTheme.typography.bodySmall, color = color)
-        Text(text, style = MaterialTheme.typography.bodySmall, color = color, modifier = Modifier.weight(1f))
+        EvenText(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = color)
     }
 }
 
@@ -558,8 +614,8 @@ private fun RefusedLine(label: String, refusal: ActionRefusal) {
         RefusalKind.NOT_NEEDED -> OnSurfaceVariant
     }
     Column(Modifier.semantics(mergeDescendants = true) { }) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
-        Text(refusal.text, style = MaterialTheme.typography.bodySmall, color = color)
+        EvenText(label, style = MaterialTheme.typography.labelSmall, color = OnSurfaceMuted)
+        EvenText(refusal.text, style = MaterialTheme.typography.bodySmall, color = color)
     }
 }
 
@@ -609,9 +665,9 @@ internal fun AttackPanel(
         maxHeight = maxHeight,
         eyebrow = "「${attacker.card.name}」 攻撃力 ${engine.atkOf(attacker)}",
         buttons = {
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                OutlineButton("やめる", Modifier.weight(1f), onClick = onCancel)
-                SecondaryButton("ほかの操作", Modifier.weight(1f), onClick = onOtherActions)
+            ButtonPair { half ->
+                OutlineButton("やめる", half, onClick = onCancel)
+                SecondaryButton("ほかの操作", half, onClick = onOtherActions)
             }
         }
     ) {
@@ -622,7 +678,8 @@ internal fun AttackPanel(
                 detail = null,
                 preview = preview,
                 enabled = canOperate,
-                leading = null,
+                // 攻撃の相手はプレイヤー本人。盤面の欄にある、名前の頭文字の丸を置く（カードの行と、左の端がそろう）。
+                leading = { PlayerInitial(state.players[1 - state.turnPlayerIndex].name, background = Surface1) },
                 onClick = { onAttack(null) }
             )
         }
@@ -660,7 +717,7 @@ private fun AttackRow(
     detail: String?,
     preview: AttackPreview,
     enabled: Boolean,
-    leading: (@Composable () -> Unit)?,
+    leading: @Composable () -> Unit,
     onClick: () -> Unit
 ) {
     val shape = MaterialTheme.shapes.small
@@ -676,7 +733,7 @@ private fun AttackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.sm)
     ) {
-        if (leading != null) leading() else Box(Modifier.size(width = ThumbSize.S.width, height = 1.dp))
+        Box(Modifier.width(ThumbSize.S.width), contentAlignment = Alignment.Center) { leading() }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
             // 名前は1行を丸ごと使う（表示形式と値を横に並べると、文字の大きい端末で名前が「機械…」まで削られる）。
             Text(
@@ -690,7 +747,7 @@ private fun AttackRow(
                 Text(detail, style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant, maxLines = 1)
             }
             // 見通しの文。決着がつくときは金色、攻撃できない・戦闘にならないときは沈めた色で出す。
-            Text(
+            EvenText(
                 preview.text,
                 style = MaterialTheme.typography.bodySmall,
                 color = when (preview) {
