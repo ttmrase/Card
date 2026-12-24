@@ -474,10 +474,13 @@ fun CardFace(
         val text = remember(unit, density, base) { FaceText(unit, density, base) }
         // 金の縁は太いので、そのままの余白では絵と数字が縁にくっつく。縁の内側に、細いすき間をいつも残す。
         val inset = if (premium) max(2.5f * unit, FacePremiumBorder.value + 0.75f) else 2.5f * unit
+        // 名前の行だけは、右をふつうの余白まで使う。小さな札では、ここで1文字減るだけで見分けにくくなる
+        // （「アララギの守…」と「アララギの巫女」）。
+        val endInset = Modifier.padding(end = (inset - 2.5f * unit).dp)
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(inset.dp),
+                .padding(start = inset.dp, top = inset.dp, end = (2.5f * unit).dp, bottom = inset.dp),
             verticalArrangement = Arrangement.spacedBy((1.5f * unit).dp)
         ) {
             Text(
@@ -492,7 +495,7 @@ fun CardFace(
                     .semantics { contentDescription = card.name }
             )
             Box(
-                Modifier
+                endInset
                     .fillMaxWidth()
                     .weight(1f)
             ) {
@@ -539,7 +542,7 @@ fun CardFace(
                 )
 
                 !showStats -> Row(
-                    Modifier.fillMaxWidth(),
+                    endInset.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -568,7 +571,7 @@ fun CardFace(
                                 modifier = Modifier.semantics { contentDescription = "攻撃力 $atkNow、守備力 $defNow" }
                             )
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = endInset.fillMaxWidth(),
                         measurePolicy = StatRowPolicy
                     )
                 }
