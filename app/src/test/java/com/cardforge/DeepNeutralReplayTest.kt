@@ -24,9 +24,13 @@ class DeepNeutralReplayTest {
         SelfPlaySeat(AiController(engine, seat, tuning = tuning), AiInteraction(state, seat, tuning))
     }
 
-    private fun replay(seat: SeatFactory): List<String> {
+    /** [GOLDEN] の行（ライブラリごとに先頭から [perLibrary] 局）。 */
+    private fun golden(perLibrary: Int = Int.MAX_VALUE): List<String> =
+        GOLDEN.trim().lines().map { it.trim() }.groupBy { it.substringBefore(' ') }.values.flatMap { it.take(perLibrary) }
+
+    private fun replay(seat: SeatFactory, perLibrary: Int = Int.MAX_VALUE): List<String> {
         val out = ArrayList<String>()
-        val byLib = GOLDEN.trim().lines().map { it.trim().split(" ") }.groupBy { it[0] }
+        val byLib = golden(perLibrary).map { it.split(" ") }.groupBy { it[0] }
         for ((name, rows) in byLib) {
             val lib = DeepLibraries.byName(name)
             for ((g, row) in rows.withIndex()) {
@@ -40,13 +44,15 @@ class DeepNeutralReplayTest {
 
     @Test
     fun `the default cpu plays exactly as the base commit`() {
-        assertEquals(GOLDEN.trim().lines().map { it.trim() }, replay(CpuSelfPlay.PLAIN))
+        assertEquals(golden(), replay(CpuSelfPlay.PLAIN))
     }
 
+    /** 深さ 0 のまま、ほかの深さの値を全部変えた CPU（ライブラリごとに 3 局：組の時間を抑える）。 */
     @Test
     fun `with plies 0 the depth settings change no game`() {
-        val odd = CpuTuning(depth = CpuDepth(plies = 0, width = 7, decisionSims = 3, turnSims = 9, margin = -500.0, policySims = 1, battle = false))
-        assertEquals(GOLDEN.trim().lines().map { it.trim() }, replay(seat(odd)))
+        val odd = CpuTuning(depth = CpuDepth(plies = 0, width = 7, decisionSims = 3, turnSims = 9, decisionWork = 1, turnWork = 1,
+            margin = -500.0, policySims = 1, battle = false, replySims = 5))
+        assertEquals(golden(3), replay(seat(odd), 3))
     }
 
     private companion object {

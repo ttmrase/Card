@@ -63,6 +63,8 @@ class CpuDepthTest {
 
     private val deep1 = CpuTuning(depth = CpuDepth(plies = 1))
     private val deep2 = CpuTuning(depth = CpuDepth(plies = 2))
+    private val light = CpuTuning(depth = CpuDepth.LIGHT)
+    private val strong = CpuTuning(depth = CpuDepth.STRONG)
 
     // -----------------------------------------------------------------------------------------------------------------
     // 1. 2回の攻撃で勝つには、先に弱いほうで壁を倒す
@@ -85,7 +87,7 @@ class CpuDepthTest {
         val today = blockerPosition()
         today.play(CpuTuning.NEUTRAL)
         assertTrue("today's CPU was expected to miss this (LP=${today.you.life})\n  ${today.log()}", today.you.life > 0)
-        for (t in listOf(deep1, deep2)) {
+        for (t in listOf(deep1, deep2, light, strong)) {
             val p = blockerPosition()
             p.play(t)
             assertTrue("plies=${t.depth.plies}: LP=${p.you.life}\n  ${p.log()}", p.you.life <= 0)
@@ -117,7 +119,7 @@ class CpuDepthTest {
         val today = revengePosition()
         today.play(CpuTuning.NEUTRAL)
         assertTrue("today's CPU was expected to attack and lose\n  ${today.log()}", today.state.finished && today.state.winnerIndex == 0)
-        for (t in listOf(deep1, deep2)) {
+        for (t in listOf(deep1, deep2, light, strong)) {
             val p = revengePosition()
             p.play(t)
             assertTrue("plies=${t.depth.plies}: the CPU attacked into the visible 2000 damage\n  ${p.log()}", !p.state.finished && p.cpu.life == 1500)
@@ -154,11 +156,15 @@ class CpuDepthTest {
         today.play(CpuTuning.NEUTRAL)
         assertTrue("today's CPU was expected to revive the 500 (strongest=${today.strongestOnField()})\n  ${today.log()}",
             today.strongestOnField() < 2500)
-        for (t in listOf(deep1, deep2)) {
+        for (t in listOf(deep1, deep2, strong)) {
             val p = orderPosition()
             p.play(t)
             assertEquals("plies=${t.depth.plies}\n  ${p.log()}", 2500, p.strongestOnField())
         }
+        // 軽い読み（[CpuDepth.LIGHT]）は、最初の手のあとメインフェイズの手を試さないので、この順番は見つけない（重さとの引き換え）。
+        val p = orderPosition()
+        p.play(light)
+        assertTrue("LIGHT was expected to miss the order\n  ${p.log()}", p.strongestOnField() < 2500)
     }
 
     // -----------------------------------------------------------------------------------------------------------------

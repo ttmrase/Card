@@ -68,6 +68,23 @@ class DeepExperimentTest {
                     }
                 }
             }
+            "repeat" -> {
+                // 同じ種・同じ設定の対戦を同じ JVM の中で2回打ち、ログの要約が同じかを数える（深い CPU は両方の席）。
+                val depth = parse(env("DEEP_SETTING") ?: "plies=1")
+                val seat = seatOf(CpuTuning(depth = depth), Probe())
+                for (name in libs) {
+                    val lib = DeepLibraries.byName(name)
+                    var differ = 0
+                    for (g in 0 until games) {
+                        val d = duel(lib, seed + g, g)
+                        val a = CpuSelfPlay.play(d, seat, seat)
+                        val b = CpuSelfPlay.play(d, seat, seat)
+                        if (a.digest != b.digest) differ++
+                        line("$name ${d.seed} ${a.digest} ${a.winner} ${a.turns}")
+                    }
+                    line("# $name repeat games=$games differ=$differ")
+                }
+            }
             "timing" -> for (name in libs) {
                 val lib = DeepLibraries.byName(name)
                 val probe = Probe()
