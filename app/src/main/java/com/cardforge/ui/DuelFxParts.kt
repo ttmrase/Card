@@ -97,6 +97,14 @@ internal fun strokeOf(widthPx: Float): Stroke {
     return strokeCache[i] ?: Stroke(width = i.toFloat()).also { strokeCache[i] = it }
 }
 
+/** [strokeOf] の、端を丸めたもの（弧の切れ端に使う）。 */
+private val roundStrokeCache = arrayOfNulls<Stroke>(49)
+
+internal fun roundStrokeOf(widthPx: Float): Stroke {
+    val i = widthPx.roundToInt().coerceIn(1, 48)
+    return roundStrokeCache[i] ?: Stroke(width = i.toFloat(), cap = StrokeCap.Round).also { roundStrokeCache[i] = it }
+}
+
 /**
  * 種 [seed] と番号から決まる 0〜1 の値。同じ出来事はいつも同じ散り方になる。
  * 乱数の道具を作らずに、数を混ぜるだけで出す（描画のたびに物を作らないため）。

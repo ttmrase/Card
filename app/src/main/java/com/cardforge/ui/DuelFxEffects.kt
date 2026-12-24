@@ -156,7 +156,7 @@ private fun FxView(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int,
         BoardSignalKind.ACTIVATED -> ActivateFx(fx, play, state, bottomIndex)
         BoardSignalKind.ATTACK -> AttackFx(fx, play)
         BoardSignalKind.STRIKE -> StrikeFx(play, fx.layerWidth)
-        BoardSignalKind.TARGETED -> TargetFx(play)
+        BoardSignalKind.TARGETED -> TargetFx(fx, play)
         BoardSignalKind.DESTROYED -> ShatterFx(play)
         BoardSignalKind.SENT_TO_GRAVEYARD -> SinkFx(play)
         BoardSignalKind.BANISHED -> BanishFx(play)
@@ -666,8 +666,8 @@ private fun FlipFx(play: FxPlay, color: Color) {
     ) { SlotCard(card, after) }
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
-        // 縁が立った瞬間の光の筋。
-        val edge = envelope(seg(t, half - 0.1f, half + 0.1f), 0.5f, 0.5f)
+        // 縁が立った瞬間の光の筋。開き始めた表の上に、線が残らないうちに消す。
+        val edge = envelope(seg(t, half - 0.1f, half + 0.05f), 0.6f, 0.7f)
         if (edge > 0f) {
             drawLine(
                 Color.White,
@@ -1062,14 +1062,16 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun TargetFx(play: FxPlay) {
+private fun TargetFx(fx: DuelFx, play: FxPlay) {
     val spot = play.from ?: return
     val bounds = remember(play) { spot.bounds() }
     val color = remember { Accent.lighten(0.3f) }
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
         val close = easeOut(seg(t, 0f, 0.55f))
-        val alpha = envelope(t, 0.15f, 0.7f)
+        // 狙われたカードが場を離れ始めたら、空いた枠に照準だけが残らないよう、すぐに引く。
+        val alpha = envelope(t, 0.15f, 0.7f) * (1f - fx.departFold(play))
+        if (alpha <= 0f) return@Canvas
         val pad = bounds.width * 0.55f * (1f - close) + at2x(4f)
         val arm = min(bounds.width, bounds.height) * 0.28f
         rotate((1f - close) * 45f, bounds.center) {
@@ -1305,27 +1307,43 @@ private fun BanishFx(play: FxPlay) {
     if (center != null) {
         val size = spot?.let { max(it.bounds().width, it.bounds().height) } ?: with(LocalDensity.current) { 40.dp.toPx() }
         val rim = remember { Accent.lighten(0.4f) }
-        val arcs = remember { arrayOf(Accent, Accent.lighten(0.2f), Accent.lighten(0.4f)) }
+        val arcs = remember { arrayOf(Accent.lighten(0.5f), Accent.lighten(0.2f), Accent) }
+        // 渦の光。カードの後ろに敷き、カードが吸い込まれるのに合わせて中心へ縮む。
+        val well = remember(play) {
+            Brush.radialGradient(
+                0f to Accent.lighten(0.5f).copy(alpha = 0.95f), 0.3f to Accent.copy(alpha = 0.6f),
+                0.65f to AccentDeep.copy(alpha = 0.35f), 1f to AccentDeep.copy(alpha = 0f),
+                center = Offset.Zero, radius = 1f
+            )
+        }
         Canvas(Modifier.fillMaxSize()) {
             val t = play.progress.value
-            val a = envelope(t, 0.15f, 0.7f)
-            val spin = t * 540f
+            val a = envelope(t, 0.18f, 0.72f)
+            val shrink = 1f - 0.75f * easeIn(seg(t, 0.1f, 0.85f))
+            withTransform({
+                translate(center.x, center.y)
+                scale(size * 1.05f * shrink, size * 1.05f * shrink, Offset.Zero)
+            }) {
+                drawRect(well, Offset(-1f, -1f), Size(2f, 2f), alpha = 0.85f * a)
+            }
+            // 吸い込みは、だんだん速く回る。内側ほど太く明るい。
+            val spin = 420f * t * (0.4f + t)
             for (i in 0..2) {
-                val r = size * (0.35f + i * 0.18f) * (1f - 0.5f * t)
-                rotate(spin * (if (i % 2 == 0) 1f else -1.4f), center) {
+                val r = size * (0.4f + i * 0.17f) * shrink
+                rotate(if (i % 2 == 0) spin else -spin * 1.3f, center) {
                     drawArc(
                         arcs[i],
-                        startAngle = i * 60f,
-                        sweepAngle = 200f,
+                        startAngle = i * 100f,
+                        sweepAngle = 210f - i * 30f,
                         useCenter = false,
                         topLeft = Offset(center.x - r, center.y - r),
                         size = Size(r * 2, r * 2),
-                        alpha = a * (0.9f - i * 0.2f),
-                        style = strokeOf(at2x(4f - i))
+                        alpha = a * (1f - i * 0.2f),
+                        style = roundStrokeOf(at2x(8f - i * 2f))
                     )
                 }
             }
-            rising(center, size, t, rim, 14, play.signal.id)
+            gathering(center, size * 1.1f, seg(t, 0f, 0.8f), rim, 16, play.signal.id)
         }
     }
     if (spot != null && card != null) {
@@ -1337,7 +1355,7 @@ private fun BanishFx(play: FxPlay) {
                 scaleX = 1f - go
                 scaleY = 1f - go
                 rotationZ = go * 200f
-                alpha = 1f - seg(t, 0.4f, 0.8f)
+                alpha = 1f - seg(t, 0.55f, 0.8f)
             }
         ) { SlotCard(card, spot) }
     }

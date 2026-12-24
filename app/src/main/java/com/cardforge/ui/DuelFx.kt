@@ -697,6 +697,19 @@ class DuelFx(private val state: GameState) {
     }
 
     /**
+     * 対象の照準 [play] を、そのカードが場を離れ始めたので引っ込める割合（0〜1）。描画の段階で読む。
+     */
+    fun departFold(play: FxPlay): Float {
+        for (i in playing.indices) {
+            val p = playing[i]
+            if (p.signal.kind.isLeaving && p.signal.card === play.signal.card && p.signal.id > play.signal.id) {
+                return (p.progress.value * p.durationMs / BAND_FOLD_MS).coerceIn(0f, 1f)
+            }
+        }
+        return 0f
+    }
+
+    /**
      * 攻撃が当たった瞬間に、当てられたカードを押し戻す量（px）。描画の段階で読む。
      * 盤面の枠も、演出の残像も、これで同じように押される。
      */
