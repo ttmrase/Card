@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -38,7 +39,8 @@ import kotlin.math.ceil
  *
  * - 1行に収まる文は、ふつうの [Text] と同じ。
  * - 2行になる文は、言葉の切れ目（[phraseBreaks]）で折り、1行目を2行目より短くしない。
- * - 3行以上になる文は、最後の行に2〜3文字しか残らないときだけ、行の数を変えずに幅を狭める。
+ * - 3〜5行になる文は、行の数を変えない範囲で幅を狭め、行が言葉の切れ目で終わる所を探す。最後の行に2〜3文字だけを残さない。
+ * - それより長い文は、そのまま組む。
  * - 改行を含む文と、[maxLines] に収まらず「…」で終わる文は、そのまま。
  *
  * 使うのは、題・補足・案内・ボタンのラベルまで。長い本文や効果の文には使わない（行ごとの右の空きが目立つ）。
@@ -145,24 +147,67 @@ private class EvenLines(
         }
         if (best > 0f) return ceil(best).toInt().plus(1).coerceAtMost(max)
 
-        // ---- 3行以上になる文（か、よい切れ目の無い文）。最後の行が短すぎるときだけ、行の数を変えずに狭める。 ----
+        // ---- 3行以上になる文（か、よい切れ目の無い文）。行の数を変えない幅の中から、行の終わりがいちばんよい幅を選ぶ。 ----
         fun lay(width: Int) = measurer.measure(text, style, constraints = Constraints(maxWidth = width))
         val full = lay(max)
         val lines = full.lineCount
-        if (lines < 2 || lines > maxLines) return max
-        if (full.getLineRight(lines - 1) - full.getLineLeft(lines - 1) >= em * ShortLine) return max
-        var width = max
+        if (lines < 2 || lines > minOf(maxLines, MostLines)) return max
+        // 行の数が変わらない、いちばん狭い幅。
+        var narrow = max
         var tooNarrow = max / 2
-        while (width - tooNarrow > em / 2f) {
-            val middle = (width + tooNarrow) / 2
-            if (lay(middle).lineCount <= lines) width = middle else tooNarrow = middle
+        while (narrow - tooNarrow > em / 2f) {
+            val middle = (narrow + tooNarrow) / 2
+            if (lay(middle).lineCount <= lines) narrow = middle else tooNarrow = middle
+        }
+        var width = max
+        var least = untidiness(full, breaks, em)
+        fun consider(candidate: Int) {
+            if (candidate !in narrow until max) return
+            val laid = lay(candidate)
+            if (laid.lineCount > lines) return
+            val cost = untidiness(laid, breaks, em)
+            if (cost < least - 0.01f) {
+                least = cost
+                width = candidate
+            }
+        }
+        consider(narrow)
+        // 1行目がよい切れ目で終わる幅だけを試す（どれも測り直しになるので、数を限る）。
+        var tries = 0
+        for (i in text.length - 1 downTo 1) {
+            if (breaks[i].isNaN()) continue
+            val end = ceil(line.getHorizontalPosition(i, usePrimaryDirection = true)).toInt() + 1
+            if (end >= max) continue
+            if (end < narrow || tries++ == MostTries) break
+            consider(end)
         }
         return width
+    }
+
+    /** 組んだ文の「折れ方の悪さ」。言葉の途中で折れた行と、短く取り残された最後の行があるほど大きい。 */
+    private fun untidiness(laid: TextLayoutResult, breaks: FloatArray, em: Float): Float {
+        val last = laid.lineCount - 1
+        var cost = 0f
+        for (i in 0 until last) {
+            val strength = breaks.getOrElse(laid.getLineEnd(i)) { 0f }
+            cost += if (strength.isNaN()) BrokenWord else strength
+        }
+        val tail = laid.getLineRight(last) - laid.getLineLeft(last)
+        if (tail < em * ShortLine) cost += 1f
+        // 同じくらいなら、最後の行が長いほう。
+        return cost + 0.2f * (1f - tail / laid.size.width.coerceAtLeast(1))
     }
 
     private companion object {
         /** 最後の行がこれより短ければ「文字が取り残された」とみなす（文字の数）。 */
         const val ShortLine = 3.5f
+
+        /** 言葉の途中で折れた行の「悪さ」。いちばん弱い切れ目（0.25）より、ずっと大きい。 */
+        const val BrokenWord = 0.6f
+
+        /** これより長い文は、幅を選ばずにそのまま組む（本文は、行がそろっているほうが読みやすい）。 */
+        const val MostLines = 5
+        const val MostTries = 8
     }
 }
 
