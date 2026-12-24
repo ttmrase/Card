@@ -18,7 +18,7 @@ import kotlin.math.sqrt
 /**
  * 深く読む CPU（d1）の大きな実験。ふだんの組では動かない（環境変数 DEEP_EXP で動かす）。
  *
- *   DEEP_EXP=eval   DEEP_LIBS=starter,traps DEEP_GAMES=1008 DEEP_SEED=6200001 DEEP_SETTING=plies=2,width=3
+ *   DEEP_EXP=eval   DEEP_LIBS=starter,traps DEEP_GAMES=1008 DEEP_SEED=6200001 DEEP_SETTING=BATTLE（または plies=2,width=3 など）
  *       … 深く読む CPU と、いまの CPU の鏡の対戦（[LearnEval.mirrored] と同じ 16 局の組）。強さと、1つの判断・1ターンの時間。
  *   DEEP_EXP=digest DEEP_LIBS=… DEEP_GAMES=40 DEEP_SEED=800001 [DEEP_SETTING=…]
  *       … CPU どうしの対戦のログの要約（既定の CPU が基のコミットと同じに打つことの確かめに使う）。
@@ -53,7 +53,10 @@ class DeepExperimentTest {
                     val t0 = System.nanoTime()
                     val r = mirrored(lib, depth, games, seed)
                     line(r.line("$name ${describe(depth)}") + " sec=${"%.0f".format((System.nanoTime() - t0) / 1e9)}")
-                    samplesOut?.let { f -> File(f).appendText(samples.joinToString("") { "$name " + it.joinToString(" ") + "\n" }); samples.clear() }
+                    samplesOut?.let { f ->
+                        File(f).appendText(samples.joinToString("") { "$name " + it.joinToString(" ") + "\n" }); samples.clear()
+                        File("$f.rollouts").appendText(rolloutSamples.joinToString("") { "$name " + it.joinToString(" ") + "\n" }); rolloutSamples.clear()
+                    }
                 }
             }
             "digest" -> {
@@ -85,6 +88,45 @@ class DeepExperimentTest {
                     line("# $name repeat games=$games differ=$differ")
                 }
             }
+            "difflog" -> {
+                // 調べもの：同じ対戦を、いまの CPU どうしと、DEEP_SETTING の CPU どうしで打ち、ログの最初の違いを書く。
+                val depth = parse(env("DEEP_SETTING") ?: "plies=1")
+                for (name in libs) {
+                    val lib = DeepLibraries.byName(name)
+                    for (g in 0 until games) {
+                        val d = duel(lib, seed + g, g)
+                        fun logOf(tuning: CpuTuning): List<String> {
+                            var st: GameState? = null
+                            val out = ArrayList<String>()
+                            val seat = SeatFactory { engine, state, seat, _ ->
+                                val inner = seatOf(tuning, Probe()).make(engine, state, seat) { error("unused") }
+                                inner.controller.onDecision = { what, cards ->
+                                    out += "T${state.turn} P$seat $what " + cards.joinToString(",") { c -> c?.let { "${it.uid}/${it.card.name}" } ?: "direct" }
+                                    out += "STATE " + dump(state)
+                                }
+                                inner
+                            }
+                            CpuSelfPlay.play(d, seat, seat, object : SelfPlayObserver {
+                                override fun started(state: GameState) { st = state }
+                                override fun turnEnded(state: GameState, turn: Int, player: Int) {}
+                            })
+                            return out + st!!.log.toList().map { "LOG $it" }
+                        }
+                        val a = logOf(CpuTuning.NEUTRAL)
+                        val b = logOf(CpuTuning(depth = depth))
+                        val i = a.indices.firstOrNull { it >= b.size || a[it] != b[it] } ?: if (b.size > a.size) a.size else -1
+                        line("$name ${d.seed} first difference at $i of ${a.size}/${b.size}")
+                        if (i >= 0) {
+                            for (k in maxOf(0, i - 12) until minOf(maxOf(a.size, b.size), i + 4)) line("  $k: ${a.getOrNull(k)?.take(300)}   ||   ${b.getOrNull(k)?.take(300)}")
+                            // 違いが盤面の記録なら、違う部分を出す。
+                            val x = a.getOrNull(i) ?: ""; val y = b.getOrNull(i) ?: ""
+                            val j = x.indices.firstOrNull { it >= y.length || x[it] != y[it] } ?: x.length
+                            line("  at char $j: ${x.substring(maxOf(0, j - 300), minOf(x.length, j + 300))}")
+                            line("  vs       : ${y.substring(maxOf(0, j - 300), minOf(y.length, j + 300))}")
+                        }
+                    }
+                }
+            }
             "timing" -> for (name in libs) {
                 val lib = DeepLibraries.byName(name)
                 val probe = Probe()
@@ -103,15 +145,36 @@ class DeepExperimentTest {
 
     }
 
+    /** 調べもの：盤面の見えない値も含めた全部（difflog が、違いの出た判断の前の盤面を比べる）。 */
+    private fun dump(state: GameState): String {
+        fun c(x: com.cardforge.game.CardInstance?) = x?.let {
+            "${it.uid}:${it.card.name}:${it.position}:${it.faceDown}:${it.atkMod}/${it.defMod}:${it.setOnTurn}:${it.summonedOnTurn}:${it.hasAttacked}:" +
+                "${it.positionChangedThisTurn}:${it.turnProtections.toList()}:${it.counters.toMap()}:${it.attackLockedThisTurn}:${it.statChanges.toList()}:" +
+                "${it.turnProtectionOrigins.toMap()}:${it.attackLockOrigin}:${it.summonedByUid}:${it.revealedUntilTurn}:${it.timesMoved}:${it.placedFaceUpOnTurn}:${it.ownerIndex}"
+        } ?: "-"
+        return "turn=${state.turn} phase=${state.phase} tp=${state.turnPlayerIndex} act=${state.activating.map { it.uid }} rev=${state.revealing.map { it.uid }} " +
+            "events=${state.eventsThisTurn.toList()} " + state.players.joinToString(" || ") { p ->
+                "P${p.index} life=${p.life} ns=${p.normalSummonsUsed}/${p.normalSummonLimit} extra=${p.extraSummonOrigins.toList()} acts=${p.activationsThisTurn.toList()} " +
+                    "res=${p.restrictions.toList()} perm=${p.permissions.toList()} hand=${p.hand.map(::c)} mz=${p.monsterZones.map(::c)} st=${p.spellTrapZones.map(::c)} " +
+                    "gy=${p.graveyard.map(::c)} ban=${p.banished.map(::c)} deck=${p.deck.map { it.uid }}"
+            }
+    }
+
     /** "plies=2,width=3,margin=50,dsims=240,tsims=1500,policy=8,battle=1" を読む。 */
     private fun parse(spec: String): CpuDepth {
         var d = CpuDepth()
         for (part in spec.split(",").map { it.trim() }.filter { it.isNotEmpty() }) {
+            // 決めた設定（[CpuDepth.LIGHT]・攻撃だけの [CpuDepth.BATTLE]・[CpuDepth.STRONG]）から始めて、続く値で変える。
+            when (part) {
+                "LIGHT" -> { d = CpuDepth.LIGHT; continue }
+                "BATTLE" -> { d = CpuDepth.BATTLE; continue }
+                "STRONG" -> { d = CpuDepth.STRONG; continue }
+            }
             val (k, v) = part.split("=").let { it[0] to it[1] }
             d = when (k) {
                 "plies" -> d.copy(plies = v.toInt())
                 "width" -> d.copy(width = v.toInt())
-                "margin" -> d.copy(margin = v.toDouble())
+                "margin" -> d.copy(margin = if (v == "inf") Double.POSITIVE_INFINITY else v.toDouble())
                 "dsims" -> d.copy(decisionSims = v.toInt())
                 "tsims" -> d.copy(turnSims = v.toInt())
                 "policy" -> d.copy(policySims = v.toInt())
@@ -141,8 +204,16 @@ class DeepExperimentTest {
         var failed = 0L
         var sims = 0L
         var slowestRollout = 0L
+        var heaviestRollout = 0L
         val deepSims = ArrayList<Long>()
         val deepWork = ArrayList<Long>()
+        /** ターンごとの、深い読みの時間（マイクロ秒）・手間・読みの本数（その席のターンだけ）。 */
+        val deepTurnMicros = ArrayList<Long>()
+        val deepTurnWork = ArrayList<Long>()
+        val deepTurnRollouts = ArrayList<Long>()
+        /** いちばん長かったターン（考えた時間）の場所。 */
+        var worstTurn = ""
+        var worstTurnMicros = 0L
         private val controllers = ArrayList<Pair<AiController, AiInteraction>>()
         private var turnStart = 0L
         private var seats: Set<Int> = emptySet()
@@ -161,20 +232,39 @@ class DeepExperimentTest {
                     // 席 [player] のターン：そのターンの時間と、そのターンの CPU の判断の時間の合計（その席の分だけ）。
                     if (player in seats) {
                         turnMicros += (now - turnStart) / 1000
-                        val think = thinkOf(player)
-                        thinkMicros += think - thinkAt[player]
+                        val think = thinkOf(player) - thinkAt[player]
+                        thinkMicros += think
+                        val deep = deepOf(player)
+                        deepTurnMicros += (deep[0] - deepAt[player][0]) / 1000
+                        deepTurnWork += deep[1] - deepAt[player][1]
+                        deepTurnRollouts += deep[2] - deepAt[player][2]
+                        if (think > worstTurnMicros) {
+                            worstTurnMicros = think
+                            worstTurn = "$tag T$turn thinkMs=${think / 1000} deepMs=${(deep[0] - deepAt[player][0]) / 1_000_000} deepWork=${deep[1] - deepAt[player][1]}"
+                        }
                     }
-                    for (p in 0..1) thinkAt[p] = thinkOf(p)
+                    for (p in 0..1) { thinkAt[p] = thinkOf(p); deepAt[p] = deepOf(p) }
                     turnStart = System.nanoTime()
                 }
             }
         }
 
         private val thinkAt = LongArray(2)
+        private val deepAt = Array(2) { LongArray(3) }
+        /** 記録の場所（いちばん長いターンを示すため）。 */
+        var tag = ""
         private val seatOfController = HashMap<AiController, Int>()
         fun seatOf(c: AiController, seat: Int) { seatOfController[c] = seat }
         private fun thinkOf(seat: Int): Long = controllers.filter { seatOfController[it.first] == seat }
             .sumOf { (c, a) -> c.work.perDecision.sumOf { it.micros } + a.work.perDecision.sumOf { it.micros } }
+        /** 席 [seat] の深い読みの [時間 ns, 手間, 読みの本数] の合計。 */
+        private fun deepOf(seat: Int): LongArray {
+            val out = LongArray(3)
+            for ((c, _) in controllers) if (seatOfController[c] == seat) {
+                out[0] += c.deepStats.nanos; out[1] += c.deepStats.work; out[2] += c.deepStats.rollouts
+            }
+            return out
+        }
 
         fun endGame() {
             for ((c, a) in controllers) {
@@ -185,10 +275,12 @@ class DeepExperimentTest {
                 rollouts += s.rollouts; deepDecisions += s.decisions; switched += s.switched
                 exhausted += s.exhausted; failed += s.failed; sims += s.sims
                 slowestRollout = maxOf(slowestRollout, s.slowestRolloutNanos / 1000)
+                heaviestRollout = maxOf(heaviestRollout, s.heaviestRolloutWork)
                 deepSims += s.simsPerDecision.map { it.toLong() }
                 deepWork += s.workPerDecision
             }
             thinkAt.fill(0)
+            for (a in deepAt) a.fill(0)
             seatOfController.keys.retainAll(controllers.map { it.first }.toSet())
         }
 
@@ -205,15 +297,23 @@ class DeepExperimentTest {
                 "turns=${turnMicros.size} turnMs[med=${pct(turnMicros, 50)} p90=${pct(turnMicros, 90)} p99=${pct(turnMicros, 99)} max=${mx(turnMicros)}] " +
                 "thinkMs[med=${pct(thinkMicros, 50)} p90=${pct(thinkMicros, 90)} p99=${pct(thinkMicros, 99)} max=${mx(thinkMicros)}] " +
                 "deep[decisions=$deepDecisions rollouts=$rollouts switched=$switched exhausted=$exhausted failed=$failed sims=$sims " +
-                "slowestRolloutMs=${"%.0f".format(slowestRollout / 1000.0)} " +
+                "slowestRolloutMs=${"%.0f".format(slowestRollout / 1000.0)} heaviestRolloutWork=$heaviestRollout " +
                 "simsPerDecision[med=${q(deepSims, 50)} p99=${q(deepSims, 99)} max=${deepSims.maxOrNull() ?: 0}] " +
-                "workPerDecision[med=${q(deepWork, 50)} p99=${q(deepWork, 99)} max=${deepWork.maxOrNull() ?: 0}]]"
+                "workPerDecision[med=${q(deepWork, 50)} p99=${q(deepWork, 99)} max=${deepWork.maxOrNull() ?: 0}] " +
+                "perTurn[deepMs med=${pct(deepTurnMicros, 50)} p99=${pct(deepTurnMicros, 99)} max=${mx(deepTurnMicros)} " +
+                "work p99=${q(deepTurnWork, 99)} max=${deepTurnWork.maxOrNull() ?: 0} rollouts p99=${q(deepTurnRollouts, 99)} max=${deepTurnRollouts.maxOrNull() ?: 0}]] " +
+                "worstTurn={$worstTurn}"
         }
     }
 
     /** DEEP_SAMPLES=<file>：深く読んだ判断ごとの時間・もしも・手間・盤面の重さを書き出す（手間の上限を決める調べもの用）。 */
     private val samplesOut = System.getenv("DEEP_SAMPLES")
     private val samples = ArrayList<LongArray>()
+    /** 読み1本ごとの [時間 ns, 手間, 上限に届いたか]（DEEP_SAMPLES に「.rollouts」を付けたファイルへ）。 */
+    private val rolloutSamples = ArrayList<LongArray>()
+
+    private val throwEvery = System.getenv("DEEP_THROW")?.toInt()
+    private var thrown = 0
 
     /** DEEP_TRACE=n：深い CPU が1手先読みと違う手にした判断を、最初の n 個まで書き出す（調べもの用）。 */
     private var traced = 0
@@ -221,7 +321,7 @@ class DeepExperimentTest {
 
     private fun seatOf(tuning: CpuTuning, probe: Probe): SeatFactory = SeatFactory { engine, state, seat, _ ->
         val c = AiController(engine, seat, tuning = tuning)
-        samplesOut?.let { c.deepStats.samples = samples }
+        samplesOut?.let { c.deepStats.samples = samples; c.deepStats.rolloutSamples = rolloutSamples }
         if (traceMax > 0 && tuning.depth.plies > 0) {
             val pending = ArrayList<String>()
             c.onDeep = { line ->
@@ -241,6 +341,8 @@ class DeepExperimentTest {
                 } else pending += line
             }
         }
+        // DEEP_THROW=k：読みの k 本に1本、点数を読むところで例外を出す（読みが使えないときの確かめ：いまの CPU と同じ対戦になる）。
+        throwEvery?.let { k -> c.onDeep = { line -> if (line.startsWith("    leaf:") && thrown++ % k == k - 1) throw IllegalStateException("forced") } }
         val a = AiInteraction(state, seat, tuning)
         probe.add(c, a)
         probe.seatOf(c, seat)
@@ -298,6 +400,7 @@ class DeepExperimentTest {
             val deepProbe = res.deep
             val plainProbe = res.plain
             deepProbe.beginGame(); plainProbe.beginGame()
+            deepProbe.tag = "${lib.name} seed=$seed j=$j"; plainProbe.tag = deepProbe.tag
             val deepSeatF = seatOf(CpuTuning(depth = depth), deepProbe)
             val plainSeatF = seatOf(CpuTuning.NEUTRAL, plainProbe)
             // 2つの記録の口を1つにまとめる（席ごとに、その席の記録へ）。
