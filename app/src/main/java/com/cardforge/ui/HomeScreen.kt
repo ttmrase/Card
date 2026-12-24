@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.cardforge.data.LastSetup
@@ -75,83 +77,96 @@ fun HomeScreen(
             }
         }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Space.lg, vertical = Space.md),
-            verticalArrangement = Arrangement.spacedBy(Space.md)
-        ) {
-            HomeHero(library)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            // 扇の高さは、画面の高さに合わせる。背の低い画面では小さくして、下の入口が最初の画面に多く入るようにする。
+            val heroHeight = (maxHeight * HeroShare).coerceIn(HeroMinHeight, HeroFullHeight)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Space.lg, vertical = Space.md),
+                verticalArrangement = Arrangement.spacedBy(Space.md)
+            ) {
+                HomeHero(library, heroHeight)
 
-            Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                EvenText("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
-                EvenText(
-                    "属性・種族・カテゴリから効果の文まで、すべて自分で決められます。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OnSurfaceVariant
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                    EvenText("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
+                    EvenText(
+                        "属性・種族・カテゴリから効果の文まで、すべて自分で決められます。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OnSurfaceVariant
+                    )
+                }
+
+                val ready = remember(library.decks, library.cards) { library.duelReadyDecks() }
+                DuelButton(
+                    subtitle = when {
+                        // 使えるデッキが無ければ、押した先（デュエル準備）でデッキごとの理由が出る。ここでは次にすることを言う。
+                        ready.isEmpty() -> "デュエルに使えるデッキがまだありません。20枚以上のデッキを組みましょう。"
+                        lastSetup != null -> lastDuelLine(library, lastSetup)
+                        else -> "ライフ8000。作ったデッキで対戦します。"
+                    },
+                    onClick = onStartDuel
                 )
-            }
 
-            val ready = remember(library.decks, library.cards) { library.duelReadyDecks() }
-            DuelButton(
-                subtitle = when {
-                    // 使えるデッキが無ければ、押した先（デュエル準備）でデッキごとの理由が出る。ここでは次にすることを言う。
-                    ready.isEmpty() -> "デュエルに使えるデッキがまだありません。20枚以上のデッキを組みましょう。"
-                    lastSetup != null -> lastDuelLine(library, lastSetup)
-                    else -> "ライフ8000。作ったデッキで対戦します。"
-                },
-                onClick = onStartDuel
-            )
+                val cards = library.cards.count { !it.isToken }
+                // 入口の並びは、ほかの一覧の行と同じ間隔で詰める。
+                Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    HomeRow(
+                        icon = Icons.Rounded.Style,
+                        title = "カードを作る",
+                        subtitle = "モンスター・魔法・罠を作る、直す。",
+                        count = "${cards}枚",
+                        onClick = onOpenCards
+                    )
+                    HomeRow(
+                        icon = Icons.Rounded.Layers,
+                        title = "デッキを組む",
+                        // デュエルに使えないデッキがあれば、ここで言う（デュエル準備で選べずに戸惑う前に気付ける）。
+                        subtitle = if (ready.size < library.decks.size) {
+                            "${library.decks.size}個のうち、デュエルに使えるのは${ready.size}個です。"
+                        } else "作ったカードからデッキを組む。",
+                        count = "${library.decks.size}個",
+                        onClick = onOpenDecks
+                    )
+                    HomeRow(
+                        icon = Icons.Rounded.Tune,
+                        title = "属性・種族・カテゴリ",
+                        subtitle = "カードに付ける属性・種族・カテゴリを作る、直す。",
+                        count = null,
+                        onClick = onOpenMaster
+                    )
+                    // 保存した効果は、カードやデッキと同じ「自分の持ち物」。人に渡す・人からもらう場所なので、
+                    // カードを開かなくても行けるよう、ここに入口を置く。
+                    HomeRow(
+                        icon = Icons.Rounded.Bookmarks,
+                        title = "保存した効果",
+                        subtitle = "とっておいた効果を見る、人に渡す、人からもらう。",
+                        count = "${library.effectPresets.size}個",
+                        onClick = onOpenEffects
+                    )
 
-            val cards = library.cards.count { !it.isToken }
-            HomeRow(
-                icon = Icons.Rounded.Style,
-                title = "カードを作る",
-                subtitle = "モンスター・魔法・罠を作る、直す。",
-                count = "${cards}枚",
-                onClick = onOpenCards
-            )
-            HomeRow(
-                icon = Icons.Rounded.Layers,
-                title = "デッキを組む",
-                // デュエルに使えないデッキがあれば、ここで言う（デュエル準備で選べずに戸惑う前に気付ける）。
-                subtitle = if (ready.size < library.decks.size) {
-                    "${library.decks.size}個のうち、デュエルに使えるのは${ready.size}個です。"
-                } else "作ったカードからデッキを組む。",
-                count = "${library.decks.size}個",
-                onClick = onOpenDecks
-            )
-            HomeRow(
-                icon = Icons.Rounded.Tune,
-                title = "属性・種族・カテゴリ",
-                subtitle = "カードに付ける属性・種族・カテゴリを作る、直す。",
-                count = null,
-                onClick = onOpenMaster
-            )
-            // 保存した効果は、カードやデッキと同じ「自分の持ち物」。人に渡す・人からもらう場所なので、
-            // カードを開かなくても行けるよう、ここに入口を置く。
-            HomeRow(
-                icon = Icons.Rounded.Bookmarks,
-                title = "保存した効果",
-                subtitle = "とっておいた効果を見る、人に渡す、人からもらう。",
-                count = "${library.effectPresets.size}個",
-                onClick = onOpenEffects
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
-                HomeTile(Icons.AutoMirrored.Rounded.MenuBook, "遊び方", "ルールと画面の見方", Modifier.weight(1f)) {
-                    nav.openHelp()
+                    // 説明が1行と2行に分かれても、2つの箱の高さはそろえる。
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                        val tile = Modifier.weight(1f).fillMaxHeight()
+                        HomeTile(Icons.AutoMirrored.Rounded.MenuBook, "遊び方", "ルールと画面の見方", tile) {
+                            nav.openHelp()
+                        }
+                        HomeTile(Icons.Rounded.Settings, "設定", "音・振動・演出の速さ", tile) {
+                            nav.openSettings()
+                        }
+                    }
                 }
-                HomeTile(Icons.Rounded.Settings, "設定", "音・振動・演出の速さ", Modifier.weight(1f)) {
-                    nav.openSettings()
-                }
+                Spacer(Modifier.height(Space.sm))
             }
-            Spacer(Modifier.height(Space.sm))
         }
     }
 }
+
+/** 扇の高さ: 画面の高さに対する割合と、その上下の限り（いちばん高いとき、カードの上下に 8dp ほど空く）。 */
+private const val HeroShare = 0.187f
+private val HeroMinHeight = 120.dp
+private val HeroFullHeight = 168.dp
 
 /** 「前回：スターターデッキ vs AI（スターターデッキ）」。前回のデッキが使えなくなっていれば、いま選ばれるデッキで言う。 */
 private fun lastDuelLine(library: Library, lastSetup: LastSetup): String {
@@ -162,9 +177,10 @@ private fun lastDuelLine(library: Library, lastSetup: LastSetup): String {
     else "前回：2人で交代（「$mine」と「$theirs」）"
 }
 
-/** 自分のカードを3枚、扇に広げて見せる。 */
+/** 自分のカードを3枚、扇に広げて見せる。[height] が [HeroFullHeight] より低ければ、カードも同じ割合で小さくする。 */
 @Composable
-private fun HomeHero(library: Library) {
+private fun HomeHero(library: Library, height: Dp) {
+    val k = height / HeroFullHeight
     val picks: List<CardDef> = remember(library.cards) {
         val cards = library.cards.filter { !it.isToken }
         listOfNotNull(
@@ -176,7 +192,7 @@ private fun HomeHero(library: Library) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(184.dp)
+            .height(height)
             .clip(MaterialTheme.shapes.large)
             .background(Brush.verticalGradient(listOf(Surface2, Ink))),
         contentAlignment = Alignment.Center
@@ -204,12 +220,12 @@ private fun HomeHero(library: Library) {
                 Modifier
                     // 真ん中のカード（いちばん攻撃力の高いモンスター）をいちばん手前に置く。属性の印も攻守も隠れない。
                     .zIndex(if (middle) 1f else 0f)
-                    .size(width = 86.dp, height = 120.dp)
+                    .size(width = 86.dp * k, height = 120.dp * k)
                     .graphicsLayer {
                         rotationZ = side * 13f
                         // 後ろの2枚は、名前がだいたい読めるところまで開く。
-                        translationX = side * 78.dp.toPx()
-                        translationY = if (middle) -6.dp.toPx() else 10.dp.toPx()
+                        translationX = side * 78.dp.toPx() * k
+                        translationY = (if (middle) -8.dp.toPx() else 8.dp.toPx()) * k
                         val s = if (middle) 1.12f else 1f
                         scaleX = s
                         scaleY = s
