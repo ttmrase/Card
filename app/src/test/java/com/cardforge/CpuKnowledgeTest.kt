@@ -189,6 +189,116 @@ class CpuKnowledgeTest {
         }
     }
 
+    // ---- 本物の対戦の局面で、CPU の答えが決まりどおりか（a2 のレビュー A2R-4） -------------------------------------------
+
+    /** 段階 [level] で席 [seat] の CPU が [c] を知ってよいと「決まりに書いてある」か：エンジンの決まりと、段階が足すと書いてあるもの。 */
+    private fun documented(state: GameState, c: CardInstance, seat: Int, level: CpuKnowledgeLevel): Boolean {
+        if (state.mayKnow(c, seat)) return true
+        val opp = state.players[1 - seat]
+        if (level >= CpuKnowledgeLevel.K2 && (opp.monsterZones.any { it === c } || opp.spellTrapZones.any { it === c })) return true
+        return level >= CpuKnowledgeLevel.K3 && opp.hand.any { it === c }
+    }
+
+    /** 問い合わせの前に [before] を呼んでから、[inner] に答えさせる。 */
+    private class Checked(val inner: Interaction, val before: () -> Unit) : Interaction {
+        override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int) =
+            chooseCards(playerIndex, prompt, candidates, min, max, PromptInfo())
+        override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int, info: PromptInfo): List<CardInstance> {
+            before(); return inner.chooseCards(playerIndex, prompt, candidates, min, max, info)
+        }
+        override suspend fun chooseZone(playerIndex: Int, prompt: String, freeZones: List<Int>): Int? { before(); return inner.chooseZone(playerIndex, prompt, freeZones) }
+        override suspend fun confirm(playerIndex: Int, prompt: String) = confirm(playerIndex, prompt, PromptInfo())
+        override suspend fun confirm(playerIndex: Int, prompt: String, info: PromptInfo): Boolean { before(); return inner.confirm(playerIndex, prompt, info) }
+        override suspend fun chooseOption(playerIndex: Int, prompt: String, options: List<String>) = chooseOption(playerIndex, prompt, options, PromptInfo())
+        override suspend fun chooseOption(playerIndex: Int, prompt: String, options: List<String>, info: PromptInfo): Int { before(); return inner.chooseOption(playerIndex, prompt, options, info) }
+        override suspend fun notify(playerIndex: Int, message: String) = inner.notify(playerIndex, message)
+        override fun skipsResponses(playerIndex: Int) = inner.skipsResponses(playerIndex)
+        override suspend fun noChoiceWindow(playerIndex: Int, prompt: String, info: PromptInfo) = inner.noChoiceWindow(playerIndex, prompt, info)
+    }
+
+    /**
+     * 本物の対戦（4つのライブラリ、席ごとに違う段階）の、CPU が考えるたび（メインフェイズの手・攻撃・伏せ・問い合わせ）と
+     * ログの1行ごとに、盤面の全部のカードについて [CpuSight.knows] を決まりと比べる。
+     * - K0 の席：いつも [GameState.mayKnow] とまったく同じ（ほかの席が K1〜K3 で、段階の口が動いているときも）。裏側の読み
+     *   （blindFaceDown）は裏側かどうかそのもの、攻撃の見通しの見る人（viewerFor）はいつも CPU の席。
+     * - K1〜K3 の席：決まりにあるカードは必ず知っている。決まりにないカードを知っているのは、前にこの席が決まりで知って
+     *   よかったカード（覚え）だけ。
+     * K0 がたとえば相手の伏せたカードを知ってしまうと、CPU の手が変わらない局面でも、ここで見つかる（入れ替えの確かめと、
+     * 対戦ログの打ち直しは、手が変わらなければ見つけられない）。
+     */
+    @Test
+    fun `on positions from real games the cpu knows exactly what its level allows`() {
+        val pairs = listOf(
+            CpuKnowledgeLevel.K0 to CpuKnowledgeLevel.K2, CpuKnowledgeLevel.K1 to CpuKnowledgeLevel.K0,
+            CpuKnowledgeLevel.K3 to CpuKnowledgeLevel.K1, CpuKnowledgeLevel.K2 to CpuKnowledgeLevel.K3
+        )
+        val checks = IntArray(4)
+        val granted = IntArray(4)
+        val remembered = IntArray(4)
+        val failures = ArrayList<String>()
+        var g = 0
+        for (name in listOf("starter", "traps", "summon", "effects")) {
+            val lib = LearnLibraries.byName(name)
+            for ((i, pair) in pairs.withIndex()) {
+                val levels = arrayOf(pair.first, pair.second)
+                val seed = 8_600_001L + g++
+                // 席ごとに、前に決まりで知ってよかったカード（同一性）。
+                val ever = Array(2) { java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>()) }
+                var board: GameState? = null
+                fun check(where: String) {
+                    val state = board ?: return
+                    val all = state.players.flatMap { p ->
+                        p.hand + p.deck + p.graveyard + p.banished + p.monsterZones.filterNotNull() + p.spellTrapZones.filterNotNull()
+                    }
+                    for (seat in 0..1) {
+                        val k = levels[seat]
+                        for (c in all) {
+                            val doc = documented(state, c, seat, k)
+                            val knows = CpuSight.knows(state, c, seat)
+                            if (k == CpuKnowledgeLevel.K0) {
+                                checks[0]++
+                                if (knows != state.mayKnow(c, seat) || CpuSight.blindFaceDown(state, c, seat) != c.faceDown ||
+                                    CpuSight.viewerFor(state, c, seat) != seat
+                                ) failures += "$name seed $seed turn ${state.turn} $where: K0 seat $seat on ${c.uid} ${c.card.name} knows=$knows mayKnow=${state.mayKnow(c, seat)}"
+                            } else {
+                                checks[k.ordinal]++
+                                if (doc && !state.mayKnow(c, seat)) granted[k.ordinal]++
+                                if (knows && !doc && c in ever[seat]) remembered[k.ordinal]++
+                                if (doc && !knows) failures += "$name seed $seed turn ${state.turn} $where: $k seat $seat does not know ${c.uid} ${c.card.name}"
+                                if (knows && !doc && c !in ever[seat]) failures += "$name seed $seed turn ${state.turn} $where: $k seat $seat knows ${c.uid} ${c.card.name} it never was allowed to"
+                            }
+                            if (doc) ever[seat].add(c)
+                        }
+                    }
+                }
+                val seats = Array(2) { s ->
+                    com.cardforge.learn.SeatFactory { engine, state, seat, _ ->
+                        val t = if (levels[s] == CpuKnowledgeLevel.K0) CpuTuning.NEUTRAL
+                        else CpuTuning.NEUTRAL.withKnowledge(CpuKnowledge.forDuel(levels[s], state, seat))
+                        val c = AiController(engine, seat, tuning = t)
+                        c.onDecision = { what, _ -> check("cpu $seat $what") }
+                        com.cardforge.learn.SelfPlaySeat(c, Checked(AiInteraction(state, seat, t)) { check("prompt to $seat") })
+                    }
+                }
+                val observer = object : com.cardforge.learn.SelfPlayObserver {
+                    override fun started(state: GameState) {
+                        board = state
+                        state.listener = object : GameStateListener { override fun logged(entry: LogEntry) = check("log") }
+                        check("start")
+                    }
+                }
+                val (dA, dB) = lib.trainDecks
+                CpuSelfPlay.play(SelfPlayDuel(lib.library, if (i % 2 == 0) dA else dB, if (i < 2) dB else dA, seed, i % 2), seats[0], seats[1], observer)
+            }
+        }
+        assertEquals(failures.take(20).joinToString("\n"), 0, failures.size)
+        // 確かめが空でないこと：K0 の席も K1〜K3 の席も十分に見て、K2・K3 は決まりで足すカードを、K1 は覚えを本当に使った。
+        assertTrue("checks ${checks.toList()}", checks.all { it > 5_000 })
+        assertTrue("granted ${granted.toList()}", granted[2] > 0 && granted[3] > granted[2] / 2)
+        assertTrue("remembered ${remembered.toList()}", remembered[1] > 0)
+        println("a2 sight check: checks=${checks.toList()} granted=${granted.toList()} remembered=${remembered.toList()}")
+    }
+
     @Test
     fun `K2 knows the set cards, K3 the hand too, no level the deck`() {
         for (k in CpuKnowledgeLevel.values()) {
