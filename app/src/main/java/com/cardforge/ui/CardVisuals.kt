@@ -472,10 +472,12 @@ fun CardFace(
         val density = LocalDensity.current
         val base = LocalTextStyle.current
         val text = remember(unit, density, base) { FaceText(unit, density, base) }
+        // 金の縁は太いので、そのままの余白では絵と数字が縁にくっつく。縁の内側に、細いすき間をいつも残す。
+        val inset = if (premium) max(2.5f * unit, FacePremiumBorder.value + 0.75f) else 2.5f * unit
         Column(
             Modifier
                 .fillMaxSize()
-                .padding((2.5f * unit).dp),
+                .padding(inset.dp),
             verticalArrangement = Arrangement.spacedBy((1.5f * unit).dp)
         ) {
             Text(
@@ -542,7 +544,7 @@ fun CardFace(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LevelText(card.level, text.stat)
-                    if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
+                    if (effectDot) EffectDot(unit, Modifier.padding(start = (1.1f * unit).dp))
                 }
 
                 else -> {
@@ -556,7 +558,7 @@ fun CardFace(
                             // レベルと「効果あり」の点はひと組。幅が足りなければ一緒に消える。
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 LevelText(card.level, text.stat)
-                                if (effectDot) EffectDot(unit, Modifier.padding(start = (1.5f * unit).dp))
+                                if (effectDot) EffectDot(unit, Modifier.padding(start = (1.1f * unit).dp))
                             }
                             Text(
                                 stats,
@@ -628,8 +630,8 @@ private object StatRowPolicy : MeasurePolicy {
         val stats = measurables[1].measure(free)
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else level.width + stats.width
         val height = max(level.height, stats.height).coerceIn(constraints.minHeight, constraints.maxHeight)
-        // レベルと攻守の間に最低限あける幅（文字の高さの 1/4）。
-        val gap = stats.height / 4
+        // レベルと攻守の間に最低限あける幅（文字の高さの 1/5）。
+        val gap = stats.height / 5
         val showLevel = level.width + gap + stats.width <= width
         return layout(width, height) {
             if (showLevel) level.place(0, (height - level.height) / 2)
