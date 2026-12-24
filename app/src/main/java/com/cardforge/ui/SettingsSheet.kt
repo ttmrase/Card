@@ -153,7 +153,7 @@ fun SettingsContent(
         item {
             Column(Modifier.padding(horizontal = RowInset, vertical = Space.sm)) {
                 Text("演出の速さ", style = MaterialTheme.typography.bodyLarge, color = OnSurface)
-                Text(
+                EvenText(
                     "召喚や攻撃などの演出と、CPU が次の手を打つまでの間が短くなります。",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant
@@ -214,7 +214,7 @@ fun SettingsContent(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("サウンドテスト", style = MaterialTheme.typography.bodyLarge, color = OnSurface)
-                    Text(
+                    EvenText(
                         "効果音を1つずつ鳴らして確かめます。",
                         style = MaterialTheme.typography.bodySmall,
                         color = OnSurfaceVariant
@@ -235,7 +235,7 @@ fun SettingsContent(
                     feedback.soundPreparing -> "音を用意しています。少し待つと鳴るようになります。"
                     else -> "タップすると鳴ります。気になる音があれば、右の英字の名前で伝えてください。"
                 }
-                Text(
+                EvenText(
                     note,
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant,
@@ -432,12 +432,12 @@ fun LoadProblemDialog(repository: LibraryRepository, onQuit: (() -> Unit)? = nul
                 tone = BannerTone.Danger
             )
         }
-        Text(
+        EvenText(
             "保存してあるカードとデッキを開けませんでした。" +
                 if (hasCopy) "元のファイルはそのまま残してあり、写しも取りました。"
                 else "元のファイルはそのまま残してありますが、写しは作れませんでした。"
         )
-        Text(
+        EvenText(
             "「初期データで始める」を押すと、元のファイルを初期データで置き換えます" +
                 (if (hasCopy) "（写しは残ります）。" else "。作ったカードとデッキは取り戻せなくなります。") +
                 if (onQuit != null) "置き換えたくなければ「アプリを閉じる」を押してください。" else ""

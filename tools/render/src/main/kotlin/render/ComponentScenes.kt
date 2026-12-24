@@ -2345,6 +2345,54 @@ object ComponentScenes {
                 }
             }
         },
+        // カードのIDで選ばれる形を全部並べる: 魔法と罠の紋章、種族の紋章、紋章の後ろの印。形の欠けや重なりを、大きな絵で確かめる。
+        "card-art-signs" to {
+            /** [pick] が [wanted] を順に返すような ID のカードを、番号を振って探す。 */
+            fun <T> cardsFor(kind: CardKind, wanted: List<T>, pick: (CardArtPlan) -> T): List<CardDef> = wanted.map { want ->
+                val id = generateSequence(0) { it + 1 }.map { "sign-$it" }.first { pick(CardArtPlan(kind, it, null, null)) == want }
+                CardDef(id = id, name = want.toString(), kind = kind, level = 4, atk = 1000, def = 1000)
+            }
+            val spells = cardsFor(CardKind.SPELL, SpellSign.entries.toList()) { it.spellSign }
+            val traps = cardsFor(CardKind.TRAP, TrapSign.entries.toList()) { it.trapSign }
+            val seals = cardsFor(CardKind.MONSTER, Seal.entries.toList()) { it.seal }
+            check((spells + traps + seals).size == SpellSign.entries.size + TrapSign.entries.size + Seal.entries.size)
+            val races = listOf(null, "ドラゴン族", "戦士族", "機械族", "魔法使い族", "獣族", "植物族", "炎族", "岩石族", "水族", "天使族", "悪魔族", "アンデット族", "雷族")
+            var page by mutableIntStateOf(0)
+            sceneAt("card-art-signs", 400, 860, 1f, content = {
+                Column(
+                    Modifier.fillMaxSize().background(Ink).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when (page) {
+                        0 -> {
+                            Caption("魔法の紋章")
+                            Faces(spells, 88)
+                            Wrap(6) { spells.forEach { CardThumb(it, ThumbSize.S) } }
+                            Caption("罠の紋章")
+                            Faces(traps, 88)
+                            Wrap(6) { traps.forEach { CardThumb(it, ThumbSize.S) } }
+                        }
+                        1 -> {
+                            Caption("紋章の後ろの印")
+                            Faces(seals, 88)
+                            Wrap(6) { seals.forEach { CardThumb(it, ThumbSize.S) } }
+                        }
+                        2 -> {
+                            Caption("種族の紋章")
+                            Wrap(6) {
+                                races.forEach { race ->
+                                    SigilArt(CardKind.MONSTER, "race-$race", Modifier.width(88.dp).aspectRatio(CARD_ASPECT), attribute = "闇", race = race)
+                                }
+                            }
+                        }
+                    }
+                }
+            }) {
+                shot("1-spells-traps")
+                page = 1; advance(200); shot("2-seals")
+                page = 2; advance(200); shot("3-races")
+            }
+        },
         // 属性も種族も同じモンスターの見分けと、レベル7以上の金の縁の見分け（R2-6・R2-7）。見本と数字の両方を出す。
         "card-art-alike" to {
             val a = artSamples()

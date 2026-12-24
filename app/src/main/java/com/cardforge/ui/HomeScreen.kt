@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.cardforge.data.LastSetup
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.data.resolveSetup
@@ -85,8 +86,8 @@ fun HomeScreen(
             HomeHero(library)
 
             Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                Text("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
-                Text(
+                EvenText("自分だけのカードを作って戦う", style = MaterialTheme.typography.headlineSmall)
+                EvenText(
                     "属性・種族・カテゴリから効果の文まで、すべて自分で決められます。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = OnSurfaceVariant
@@ -189,6 +190,8 @@ private fun HomeHero(library: Library) {
             )
             drawCircle(Gold.copy(alpha = 0.18f), size.height * 0.42f, center, style = Stroke(1.dp.toPx()))
             drawCircle(Accent.copy(alpha = 0.12f), size.height * 0.6f, center, style = Stroke(1.dp.toPx()))
+            // 光と輪が枠の下端で横一文字に切れないよう、下のほうを画面の地の色へ溶かす。
+            drawRect(Brush.verticalGradient(0.62f to Color.Transparent, 1f to Ink))
         }
         if (picks.isEmpty()) {
             Text("まだカードがありません", style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
@@ -199,10 +202,13 @@ private fun HomeHero(library: Library) {
             CardFace(
                 card,
                 Modifier
+                    // 真ん中のカード（いちばん攻撃力の高いモンスター）をいちばん手前に置く。属性の印も攻守も隠れない。
+                    .zIndex(if (middle) 1f else 0f)
                     .size(width = 86.dp, height = 120.dp)
                     .graphicsLayer {
                         rotationZ = side * 13f
-                        translationX = side * 66.dp.toPx()
+                        // 後ろの2枚は、名前がだいたい読めるところまで開く。
+                        translationX = side * 78.dp.toPx()
                         translationY = if (middle) -6.dp.toPx() else 10.dp.toPx()
                         val s = if (middle) 1.12f else 1f
                         scaleX = s
@@ -225,19 +231,24 @@ private fun DuelButton(subtitle: String, onClick: () -> Unit) {
             .background(BrushDuelCta)
             .border(1.dp, Gold.copy(alpha = 0.6f), shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = Space.lg, vertical = Space.lg),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.lg)
+            // 印・文字・矢印の縦の線は、下に並ぶ行（HomeRow）とそろえる。
+            .padding(start = Space.md, end = Space.sm, top = Space.lg, bottom = Space.lg),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = GoldBright, modifier = Modifier.size(30.dp))
+        // 場所は行のアイコンと同じ 24dp、絵だけ少し大きく見せる。
+        Box(Modifier.size(Dimens.icon), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = GoldBright, modifier = Modifier.requiredSize(32.dp))
+        }
+        Spacer(Modifier.width(Space.md))
         Column(Modifier.weight(1f)) {
-            Text("デュエルを始める", style = MaterialTheme.typography.titleLarge, color = Color.White)
-            Text(
+            EvenText("デュエルを始める", style = MaterialTheme.typography.titleLarge, color = Color.White)
+            EvenText(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.86f)
             )
         }
+        Spacer(Modifier.width(Space.md))
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = Color.White.copy(alpha = 0.86f))
     }
 }
@@ -262,7 +273,9 @@ private fun HomeRow(
                         count,
                         style = MaterialTheme.typography.labelMedium.tabular(),
                         color = GoldBright,
-                        maxLines = 1
+                        maxLines = 1,
+                        // 説明の文と、くっついて見えないようにする。
+                        modifier = Modifier.padding(start = Space.sm)
                     )
                 }
                 Icon(
@@ -294,12 +307,11 @@ private fun HomeTile(
             Spacer(Modifier.width(Space.md))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
+                EvenText(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2
                 )
             }
         }

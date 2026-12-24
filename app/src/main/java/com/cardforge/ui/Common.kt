@@ -47,7 +47,8 @@ import kotlinx.coroutines.withContext
 //   ComponentsContainers.kt … ダイアログ・下から出るシート・全画面のダイアログ（使い分けはそのファイルの先頭）。
 //                             確認・名前の入力・保存していない変更の確認も、ここ
 //   ComponentsLists.kt      … セクション・案内の帯・空の状態・一覧の行と行のメニュー
-//   ComponentsCards.kt      … カードの詳細（CardDetail・CardPreviewDialog・CardDetailSheet）
+//   ComponentsCards.kt      … カードの詳細（CardDetail・CardPreviewDialog・CardDetailSheet）と要約の行（CardSummaryText）
+//   ComponentsText.kt       … 折り返す短い文（EvenText）
 //   CardVisuals.kt          … カードの絵（CardFace・CardThumb・CardBack・CardArt）
 
 // ---------------------------------------------------------------------------
@@ -317,7 +318,7 @@ fun AppSnackbar(data: SnackbarData, modifier: Modifier = Modifier) {
         containerColor = Surface2,
         contentColor = OnSurface
     ) {
-        Text(data.visuals.message, style = MaterialTheme.typography.bodyMedium)
+        EvenText(data.visuals.message, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

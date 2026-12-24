@@ -148,7 +148,7 @@ fun AppDialog(
             Column(Modifier.padding(start = Space.xl, end = Space.xl, top = Space.xl, bottom = Space.lg)) {
                 // 題が空なら、題の行ごと出さない（中身が自分で名乗る場合。カードの詳細など）。
                 if (title.isNotEmpty()) {
-                    Text(
+                    EvenText(
                         title,
                         style = MaterialTheme.typography.titleMedium,
                         color = OnSurface,
@@ -265,7 +265,7 @@ fun ConfirmDialog(
         },
         danger = danger
     ) {
-        Text(message)
+        EvenText(message)
     }
 }
 
@@ -302,7 +302,7 @@ fun UnsavedChangesDialog(
             DangerTextAction(discardLabel, wide, onClick = onDiscard)
         }
     ) {
-        Text(message)
+        EvenText(message)
         if (!saveEnabled && saveBlockedReason != null) {
             InfoBanner(saveBlockedReason, tone = BannerTone.Notice)
         }
@@ -470,16 +470,15 @@ fun AppSheet(
                 ) {
                     Column(Modifier.weight(1f)) {
                         if (title != null) {
-                            Text(
+                            EvenText(
                                 title,
                                 style = MaterialTheme.typography.headlineSmall,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.semantics { heading() }
                             )
                         }
                         if (subtitle != null) {
-                            Text(
+                            EvenText(
                                 subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnSurfaceVariant

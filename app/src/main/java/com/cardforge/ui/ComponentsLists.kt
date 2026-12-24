@@ -155,12 +155,11 @@ fun SectionCard(
                     modifier = Modifier.semantics { heading() }
                 )
                 if (subtitle != null) {
-                    Text(
+                    EvenText(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = OnSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                 }
             }
@@ -272,7 +271,7 @@ fun InfoBanner(
                 modifier = Modifier.size(Dimens.iconSmall)
             )
             Spacer(Modifier.width(Space.sm))
-            Text(
+            EvenText(
                 text,
                 style = MaterialTheme.typography.bodySmall,
                 color = onFill,
@@ -356,7 +355,7 @@ fun EmptyState(
             if (kind != null) drawEmblem(kind, center, r, EmblemColor) else drawDeckEmblem(center, r, EmblemColor)
         }
         Spacer(Modifier.height(Space.md))
-        Text(
+        EvenText(
             title,
             style = MaterialTheme.typography.titleMedium,
             color = OnSurface,
@@ -365,7 +364,7 @@ fun EmptyState(
             modifier = Modifier.semantics { heading() }
         )
         Spacer(Modifier.height(Space.xs))
-        Text(
+        EvenText(
             body,
             style = MaterialTheme.typography.bodyMedium,
             color = OnSurfaceVariant,
@@ -492,7 +491,8 @@ fun ListCard(
 /**
  * ふつうの一覧の行。左に絵（[leading]。カードなら CardThumb）、題と補足、右に操作を1つ（[trailing]）。
  *
- * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで。[tags] には [Tag] を並べる
+ * - 題は1行（入りきらなければ「…」）、[supporting] は2行まで（文でなく部品を置くなら [supportingContent]。
+ *   カードの要約は [CardSummaryText]）。[tags] には [Tag] を並べる
  *   （幅に入りきらなければ次の段へ折り返す。1つで幅を超えるタグは「…」で省略される）。
  *   右の操作が幅を取る行（枚数の ± など）では [titleMaxLines] を 2 にして、名前が数文字で切れないようにする。
  * - [trailing] は1つだけ: 枚数の ± 、右向きの矢印、「その他」メニュー（[RowMenu]）のどれか。
@@ -517,6 +517,7 @@ fun ListRow(
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = if (onLongClick != null) "詳細を表示" else null,
     trailingInset: Dp = Space.xs,
+    supportingContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
     ListCard(
@@ -544,22 +545,21 @@ fun ListRow(
                 Spacer(Modifier.width(Space.md))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                Text(
+                EvenText(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     color = if (enabled) OnSurface else Disabled,
-                    maxLines = titleMaxLines,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = titleMaxLines
                 )
                 if (supporting != null) {
-                    Text(
+                    EvenText(
                         supporting,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (enabled) OnSurfaceVariant else Disabled,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                 }
+                supportingContent?.invoke()
                 if (tags != null) {
                     // 折り返す行に並べる。1行に並べると、幅が足りないときに後ろのタグが幅 0 になり、
                     // 「…」も出ないまま黙って消える（右に枚数の ± を置いた行で起きていた）。

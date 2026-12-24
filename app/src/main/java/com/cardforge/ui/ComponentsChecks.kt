@@ -156,7 +156,7 @@ private fun CheckGroup(level: CheckLevel, title: String, items: List<CheckItem>)
         ) {
             Icon(look.icon, contentDescription = null, tint = look.text, modifier = Modifier.size(Dimens.iconSmall))
             Spacer(Modifier.width(Space.sm))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = look.text, modifier = Modifier.weight(1f))
+            EvenText(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = look.text)
             Spacer(Modifier.width(Space.sm))
             Text("${items.size}件", style = MaterialTheme.typography.labelMedium.tabular(), color = look.text)
         }
@@ -202,7 +202,7 @@ private fun CheckRow(item: CheckItem, look: CheckLook) {
     ) {
         if (item.place != null || action != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                EvenText(
                     item.place.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
                     color = look.text,
@@ -223,7 +223,7 @@ private fun CheckRow(item: CheckItem, look: CheckLook) {
                 }
             }
         }
-        Text(item.message, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
+        EvenText(item.message, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
     }
 }
 

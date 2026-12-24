@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,10 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -78,17 +76,26 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cardforge.game.CardInstance
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
+import com.cardforge.model.MasterData
+import com.cardforge.model.NamedEntry
 import com.cardforge.ui.theme.Accent
+import com.cardforge.ui.theme.AccentBright
+import com.cardforge.ui.theme.CappedFontScale
 import com.cardforge.ui.theme.Danger
+import com.cardforge.ui.theme.Dimens
+import com.cardforge.ui.theme.DuelType
 import com.cardforge.ui.theme.Gold
+import com.cardforge.ui.theme.GoldBright
 import com.cardforge.ui.theme.Ink
+import com.cardforge.ui.theme.OnAccent
+import com.cardforge.ui.theme.Outline
+import com.cardforge.ui.theme.Pill
 import com.cardforge.ui.theme.Surface1
 import com.cardforge.ui.theme.Surface2
 import kotlinx.coroutines.launch
@@ -234,7 +241,8 @@ private fun HelpTabs(selected: HelpTopic, onSelect: (HelpTopic) -> Unit) {
                         // 3つ並べて1行に収めるため、大きくなりすぎないようにする。
                         fontSize = helpCappedSp(14f, 16f),
                         fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-                        color = if (on) Gold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        // 選んだタブの色は、カードを作る画面・属性などの画面のタブと同じ。
+                        color = if (on) GoldBright else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Clip
@@ -265,7 +273,8 @@ private fun HelpJumpRow(blocks: List<HelpBlock>, scroll: ScrollState, onJump: (I
             .fillMaxWidth()
             .background(Ink)
             .horizontalScroll(scroll)
-            .padding(horizontal = 12.dp),
+            // 左の端は、下に並ぶ説明の箱とそろえる。
+            .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         blocks.forEachIndexed { index, block ->
@@ -365,7 +374,7 @@ private fun HelpPoint(text: String) {
             // 読み上げでは点を読ませない。
             modifier = Modifier.clearAndSetSemantics { }
         )
-        Text(
+        EvenText(
             helpRich(text),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -391,7 +400,7 @@ private fun HelpSubhead(text: String) {
 /** 絵や例に添える、控えめな一言。 */
 @Composable
 private fun HelpNote(text: String, modifier: Modifier = Modifier) {
-    Text(
+    EvenText(
         helpRich(text),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -410,7 +419,7 @@ private fun HelpTerm(term: String, text: String, color: Color = Accent, chars: I
     if (density.fontScale > 1.15f && chars > 3) {
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(term, style = style, fontWeight = FontWeight.Bold, color = color)
-            Text(helpRich(text), style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            EvenText(helpRich(text), style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     } else {
         // 言葉の列の幅をそろえて、説明の左端を一直線にする。
@@ -423,7 +432,7 @@ private fun HelpTerm(term: String, text: String, color: Color = Accent, chars: I
                 color = color,
                 modifier = Modifier.width(termWidth)
             )
-            Text(
+            EvenText(
                 helpRich(text),
                 style = style,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -446,7 +455,7 @@ private fun HelpStep(number: Int, text: String) {
         ) {
             Text(number.toString(), style = helpTinyStyle(12f, 13f, Ink), maxLines = 1)
         }
-        Text(
+        EvenText(
             helpRich(text),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -507,86 +516,81 @@ private fun HelpLink(text: String, onClick: () -> Unit) {
 // 絵の部品
 // ---------------------------------------------------------------------------
 
-private val HelpPictureSize = 72.dp
+/** 絵の大きさ。盤面の1つの枠と同じ縦横比（枠の中で、よこ向きのカードは縮む）。 */
+private val HelpSlotWidth = 60.dp
+private val HelpSlotHeight = 84.dp
 
 // 絵に使うカード。最初から入っているカードと同じ名前と数字にしてある。
 private val HelpMonster = CardDef(
-    id = "help-monster", name = "岩石の門番", kind = CardKind.MONSTER, level = 4, atk = 1800, def = 1500
+    id = "help-monster", name = "岩石の門番", kind = CardKind.MONSTER, level = 4, atk = 1800, def = 1500,
+    attributeId = "help-earth", raceId = "help-rock"
 )
 private val HelpDragon = CardDef(
-    id = "help-dragon", name = "アララギの守護竜", kind = CardKind.MONSTER, level = 7, atk = 2500, def = 2000
+    id = "help-dragon", name = "アララギの守護竜", kind = CardKind.MONSTER, level = 7, atk = 2500, def = 2000,
+    attributeId = "help-dark", raceId = "help-dragon-race"
+)
+
+/** 絵のカードの属性と種族。手元の名前を変えたり消したりしていても、手引きの絵はいつも同じにする。 */
+private val HelpMaster = MasterData(
+    attributes = listOf(NamedEntry("help-earth", "地"), NamedEntry("help-dark", "闇")),
+    races = listOf(NamedEntry("help-rock", "岩石族"), NamedEntry("help-dragon-race", "ドラゴン族"))
 )
 private val HelpTrap = CardDef(id = "help-trap", name = "静寂の結界", kind = CardKind.TRAP)
 
 /**
- * 小さなカードの絵。盤面と同じ部品（[CardFace] と [CardBack]）で描く。
+ * 盤面のカードの絵。盤面と同じ部品（[BoardCard]）で描くので、攻守の札・「伏せ」・印・縁の見え方は、いつも盤面と同じになる。
  *
- * [sideways] は横向き（守備表示）、[faceDown] は裏面だけ、[veiled] は表の上に裏面を薄く重ねたもの
- * （自分の伏せカード）。[ring] を渡すと縁を光らせる。
+ * [sideways] は横向き（守備表示）、[hidden] は裏面だけ（相手から見た伏せカード）、[set] は自分の伏せカード。
+ * [ring] は枠の強調（使える・攻撃の相手・選んでいる）、[status] は左のふちの印、[counters] は右のふちの数。
  */
 @Composable
-private fun HelpCardPicture(
+private fun HelpBoardPicture(
     description: String,
     card: CardDef = HelpMonster,
     sideways: Boolean = false,
-    faceDown: Boolean = false,
-    veiled: Boolean = false,
-    ring: Color? = null,
-    ringWidth: Dp = 2.dp,
-    atk: Int? = null,
-    counters: Int = 0
+    hidden: Boolean = false,
+    set: Boolean = false,
+    ring: SlotMark? = null,
+    status: SlotStatus? = null,
+    counters: Int = 0,
+    atk: Int = card.atk,
+    faded: Boolean = false
 ) {
-    val density = LocalDensity.current
-    // 小さな絵なので、カードの中の文字は「文字の大きさ」の設定で大きくしない（はみ出してしまう）。
-    CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
-        Box(
-            Modifier
-                .size(HelpPictureSize)
-                .clearAndSetSemantics { contentDescription = description },
-            contentAlignment = Alignment.Center
-        ) {
+    val inst = remember(card) { CardInstance(card.id, card) }
+    // 小さな絵なので、カードの上の文字は「文字の大きさ」の設定で大きくしない（はみ出してしまう）。
+    CompositionLocalProvider(LocalMasterData provides HelpMaster) {
+        CappedFontScale(1f) {
             Box(
                 Modifier
-                    .height(HelpPictureSize - 6.dp)
-                    .aspectRatio(CARD_ASPECT)
-                    .graphicsLayer { rotationZ = if (sideways) 90f else 0f }
-                    .then(
-                        if (ring == null) Modifier else Modifier.drawWithContent {
-                            drawContent()
-                            val r = 5.dp.toPx()
-                            drawRoundRect(ring, cornerRadius = CornerRadius(r, r), style = Stroke(ringWidth.toPx()))
-                        }
-                    )
+                    // 縁と印は枠の外へ少しはみ出すので、その分の余白を持つ（左は、縁が文の左の端にそろうところまで詰める）。
+                    .padding(start = 2.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                    .size(HelpSlotWidth, HelpSlotHeight)
+                    .graphicsLayer { alpha = if (faded) 0.72f else 1f }
+                    .clearAndSetSemantics { contentDescription = description },
+                contentAlignment = Alignment.Center
             ) {
-                if (faceDown) {
-                    CardBack(Modifier.fillMaxSize())
-                } else {
-                    CardFace(card, Modifier.fillMaxSize(), atk = atk)
-                    if (veiled) {
-                        CardBack(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = 0.6f }
-                        )
-                    }
-                }
-                if (counters > 0) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(2.dp)
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Accent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(counters.toString(), style = helpTinyStyle(10f, 10f, Ink), maxLines = 1)
-                    }
-                }
+                BoardCard(
+                    inst = inst,
+                    faceUp = !hidden,
+                    set = set,
+                    rotated = sideways,
+                    sideways = if (sideways) HelpSideways else HelpUpright,
+                    atk = atk,
+                    def = card.def,
+                    status = status,
+                    counters = counters,
+                    ring = ring,
+                    // 盤面では脈打つ縁。ここでは、いちばん明るいところで止めて見せる。
+                    ringAlpha = if (ring == SlotMark.USABLE) HelpUsableAlpha else null
+                )
             }
         }
     }
 }
+
+private val HelpSideways: () -> Float = { 1f }
+private val HelpUpright: () -> Float = { 0f }
+private val HelpUsableAlpha: () -> Float = { 0.75f }
 
 /** 左に絵、右にその意味。 */
 @Composable
@@ -603,7 +607,7 @@ private fun HelpPictureRow(title: String, text: String, picture: @Composable () 
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Text(
+            EvenText(
                 helpRich(text),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -634,68 +638,88 @@ private fun HelpPictureTrio(vararg items: HelpPicture) {
 }
 
 private val HelpPhases = listOf(
-    Triple("DP", "ドロー", "デッキから1枚引く（自動）。"),
-    Triple("M1", "メイン1", "召喚・セット・カードの発動・表示形式の変更。"),
-    Triple("BP", "バトル", "モンスターで攻撃する。"),
-    Triple("M2", "メイン2", "メイン1と同じことができる。"),
-    Triple("EP", "エンド", "手札が**6枚**を超えていたら、6枚になるまで捨てる。")
+    "ドロー" to "デッキから1枚引く（自動）。",
+    "メイン1" to "召喚・セット・カードの発動・表示形式の変更。",
+    "バトル" to "モンスターで攻撃する。",
+    "メイン2" to "メイン1と同じことができる。",
+    "エンド" to "手札が**6枚**を超えていたら、6枚になるまで捨てる。"
 )
 
-/** フェイズの並び。盤面の中央の帯と同じ見た目で、[current] 番目を金色にする。 */
+/** 5つのフェイズのうち、[current] 番目にいることを示す小さな印の並び。盤面の中央の帯と同じ形。 */
 @Composable
-private fun HelpPhaseStrip(current: Int) {
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Surface2)
-            .border(0.5.dp, Gold.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .clearAndSetSemantics { contentDescription = "フェイズの並び。DP、M1、BP、M2、EP。" },
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        HelpPhases.forEachIndexed { index, (short, _, _) ->
-            HelpPhasePill(short, current = index == current, passed = index < current)
+private fun HelpPhaseMarks(current: Int, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        repeat(HelpPhases.size) { i ->
+            Box(
+                Modifier
+                    .size(width = 9.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        when {
+                            i == current -> Gold
+                            i < current -> Gold.copy(alpha = 0.35f)
+                            else -> Color.White.copy(alpha = 0.16f)
+                        }
+                    )
+            )
         }
     }
 }
 
+/**
+ * 盤面の中央の帯の絵。自分のメインフェイズ1のときの姿（PhaseStrip と同じ並び）。
+ * 絵なので押せない。ボタンの形をしているが、読み上げにはひとまとまりの説明だけを渡す。
+ */
 @Composable
-private fun HelpPhasePill(short: String, current: Boolean, passed: Boolean = false) {
-    Box(
-        Modifier
-            .size(width = 34.dp, height = 24.dp)
-            .clip(RoundedCornerShape(5.dp))
-            .background(
-                when {
-                    current -> Gold
-                    passed -> Color.White.copy(alpha = 0.06f)
-                    else -> Color.Transparent
-                }
-            )
-            .border(0.5.dp, if (current) Gold else Color.White.copy(alpha = 0.15f), RoundedCornerShape(5.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            short,
-            style = helpTinyStyle(
-                11f, 12f,
-                when {
-                    current -> Ink
-                    passed -> Color.White.copy(alpha = 0.35f)
-                    else -> Color.White.copy(alpha = 0.7f)
-                }
-            ),
-            maxLines = 1
-        )
+private fun HelpPhaseStrip() {
+    val shape = RoundedCornerShape(10.dp)
+    CappedFontScale(1.15f) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(Brush.horizontalGradient(listOf(Surface1, Surface2, Surface1)))
+                .border(1.dp, Gold.copy(alpha = 0.35f), shape)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .clearAndSetSemantics {
+                    contentDescription = "中央の帯の絵。左にフェイズの名前「メイン1」と5つの印、右に「バトルへ」と「ターン終了」のボタン。"
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("メイン1", style = DuelType.BoardTitle, color = GoldBright, maxLines = 1, softWrap = false)
+                HelpPhaseMarks(current = 1)
+            }
+            Spacer(Modifier.weight(1f))
+            HelpButtonPicture("バトルへ", filled = true)
+            HelpButtonPicture("ターン終了", filled = false)
+        }
     }
 }
 
-/** フェイズ1つの説明。左に帯と同じ札、右に名前とできること。 */
+/** 帯のボタンの絵（盤面の CompactButton と同じ大きさ・色）。 */
 @Composable
-private fun HelpPhaseRow(short: String, name: String, text: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-        HelpPhasePill(short, current = false)
-        Text(
+private fun HelpButtonPicture(label: String, filled: Boolean) {
+    Box(
+        Modifier
+            .defaultMinSize(minWidth = Dimens.buttonCompactMinWidth, minHeight = Dimens.buttonCompact)
+            .clip(Pill)
+            .then(if (filled) Modifier.background(Accent) else Modifier.border(1.dp, Outline, Pill))
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, style = DuelType.BoardTitle, color = if (filled) OnAccent else AccentBright, maxLines = 1, softWrap = false)
+    }
+}
+
+/** フェイズ1つの説明。左に帯と同じ印、右に名前とできること。 */
+@Composable
+private fun HelpPhaseRow(index: Int, name: String, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        // 印は、名前の行の高さの真ん中に置く。
+        HelpPhaseMarks(index, Modifier.padding(top = 9.dp).clearAndSetSemantics { })
+        EvenText(
             helpRich("**$name**　$text"),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -755,12 +779,12 @@ private fun HelpOutcome(case: String, result: String) {
     if (LocalDensity.current.fontScale > 1.15f) {
         Column(box, verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(case, style = style, fontWeight = FontWeight.Bold, color = strong)
-            Text(helpRich(result), style = style, color = soft)
+            EvenText(helpRich(result), style = style, color = soft)
         }
     } else {
         Row(box, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(case, style = style, fontWeight = FontWeight.Bold, color = strong, modifier = Modifier.weight(0.42f))
-            Text(helpRich(result), style = style, color = soft, modifier = Modifier.weight(0.58f))
+            EvenText(helpRich(result), style = style, color = soft, modifier = Modifier.weight(0.58f))
         }
     }
 }
@@ -785,7 +809,7 @@ private fun HelpMapRow(name: String, detail: String?, tint: Color, strong: Boole
             color = MaterialTheme.colorScheme.onSurface
         )
         if (detail != null) {
-            Text(
+            EvenText(
                 detail,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -809,7 +833,7 @@ private fun HelpIconRow(icon: ImageVector, name: String, text: String) {
         ) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
         }
-        Text(
+        EvenText(
             helpRich("**$name**　$text"),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -864,10 +888,11 @@ private val HelpRulesBlocks = listOf(
     },
 
     HelpBlock("1ターンの流れ", chip = "ターン") {
-        HelpPhaseStrip(current = 1)
-        HelpNote("盤面の中央にある並び。いまのフェイズが金色になる。")
-        HelpPhases.forEach { (short, name, text) -> HelpPhaseRow(short, name, text) }
-        HelpPoint("**「次のフェイズ」**で1つ先へ進む。")
+        HelpPhaseStrip()
+        HelpNote("盤面の中央の帯。いまのフェイズの名前が出て、その下の5つの印が、5つのうちのどこにいるかを示す。")
+        HelpPhases.forEachIndexed { index, (name, text) -> HelpPhaseRow(index, name, text) }
+        // ボタンの文言は行き先（DuelBoard の nextPhaseLabel）。先攻の最初のターンはバトルが無いので「メイン2へ」になる。
+        HelpPoint("中央の帯の紫のボタン（**「バトルへ」「メイン2へ」「エンドへ」**）で、次のフェイズへ進む。")
         HelpPoint("**「ターン終了」**を押すと、残りを飛ばして相手のターンになる。")
     },
 
@@ -883,14 +908,14 @@ private val HelpRulesBlocks = listOf(
 
     HelpBlock("表示形式", chip = "表示形式") {
         HelpPictureTrio(
-            HelpPicture("攻撃表示") { HelpCardPicture("たて向きの表のカード") },
-            HelpPicture("守備表示") { HelpCardPicture("よこ向きの表のカード", sideways = true) },
-            HelpPicture("裏側守備") { HelpCardPicture("よこ向きの裏のカード", sideways = true, faceDown = true) }
+            HelpPicture("攻撃表示") { HelpBoardPicture("たて向きの表のカード") },
+            HelpPicture("守備表示") { HelpBoardPicture("よこ向きの表のカード", sideways = true) },
+            HelpPicture("裏側守備") { HelpBoardPicture("よこ向きの裏のカード", sideways = true, hidden = true) }
         )
         HelpPoint("攻撃できるのは**攻撃表示**（たて向き）のモンスターだけ。")
-        HelpPoint("自分のメインフェイズに、モンスターをタップして**「表示形式を変更する」**。1体につき1ターンに1回。")
+        HelpPoint("自分のメインフェイズに、モンスターをタップして**「守備表示にする」「攻撃表示にする」**。1体につき1ターンに1回。")
         HelpPoint("**出したターン**と、**攻撃したあと**は変えられない。")
-        HelpPoint("裏側のモンスターは、変更すると表側攻撃表示になる。")
+        HelpPoint("裏側のモンスターは**「反転召喚する」**で、表側攻撃表示になる。")
     },
 
     HelpBlock("戦闘") {
@@ -958,7 +983,7 @@ private val HelpDuelBlocks = listOf(
     HelpBlock("画面のならび", chip = "ならび") {
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             HelpMapRow("相手の欄", "LP・デッキ・墓地・除外", Danger)
-            HelpMapRow("相手の手札", "裏向き", Danger)
+            HelpMapRow("相手の手札", "裏向き。右に直前の出来事", Danger)
             HelpMapRow("相手の魔法・罠", null, Danger)
             HelpMapRow("相手のモンスター", null, Danger)
             HelpMapRow("中央の帯", "フェイズとボタン", Gold, strong = true)
@@ -971,66 +996,96 @@ private val HelpDuelBlocks = listOf(
     },
 
     HelpBlock("カードの見た目", chip = "カード") {
-        HelpPictureRow("攻撃表示", "たて向き。攻撃できる。") {
-            HelpCardPicture("たて向きの表のカード")
+        HelpPictureRow("攻撃表示", "たて向き。攻撃できる。下の数字は、**攻撃力**のほうが大きい。") {
+            HelpBoardPicture("たて向きの表のカード")
         }
-        HelpPictureRow("守備表示", "よこ向き。攻撃はできない。") {
-            HelpCardPicture("よこ向きの表のカード", sideways = true)
+        HelpPictureRow("守備表示", "よこ向き。攻撃はできない。下の数字は、**守備力**のほうが大きい。") {
+            HelpBoardPicture("よこ向きの表のカード", sideways = true)
         }
         HelpPictureRow("裏側（相手のカード）", "中身は見えない。モンスターは、攻撃されると表になる。") {
-            HelpCardPicture("よこ向きの裏のカード", sideways = true, faceDown = true)
+            HelpBoardPicture("よこ向きの裏のカード", sideways = true, hidden = true)
         }
-        HelpPictureRow("裏側（自分のカード）", "自分には中身がうっすら見える。伏せた魔法・罠も同じ。") {
-            HelpCardPicture("裏が薄く重なった表のカード", card = HelpTrap, veiled = true)
+        HelpPictureRow("裏側（自分のカード）", "自分には、暗くなった表と**「伏せ」**の札が見える。相手には裏しか見えない。") {
+            HelpBoardPicture("暗い表に「伏せ」の札が付いたカード", card = HelpTrap, set = true)
         }
         HelpPictureRow("攻守の数字の色", "**緑**は効果で上がっている。**赤**は下がっている。") {
-            HelpCardPicture("攻撃力の数字が緑のカード", card = HelpDragon, atk = 3000)
+            HelpBoardPicture("攻撃力の数字が緑のカード", card = HelpDragon, atk = 3000)
         }
-        HelpPictureRow("右上の丸い数字", "そのカードに乗っているカウンターの数。") {
-            HelpCardPicture("右上に丸い数字が付いたカード", counters = 2)
+    },
+
+    // 印の意味は DuelSlots の StatusMarks（SlotStatus）と同じ。印を足したり変えたりしたら、ここも直す。
+    HelpBlock("カードのふちの印", chip = "印") {
+        HelpPictureRow("赤い剣に斜線", "**攻撃できない**。") {
+            HelpBoardPicture("左のふちに、斜線の入った赤い剣の印が付いたカード", status = HelpLocked)
         }
+        HelpPictureRow("紫の盾", "破壊や対象などから**守られている**。") {
+            HelpBoardPicture("左のふちに、紫の盾の印が付いたカード", status = HelpProtected)
+        }
+        HelpPictureRow("金のひし形", "そのほかの効果が掛かっている。印が並びきらないときは、最後が「…」になる。") {
+            HelpBoardPicture("左のふちに、金のひし形の印が付いたカード", status = HelpAffected)
+        }
+        HelpPictureRow("右の丸い数字", "乗っている**カウンター**の数。") {
+            HelpBoardPicture("右のふちに、丸い数字が付いたカード", counters = 2)
+        }
+        HelpPoint("カードをタップすると、掛かっている効果の中身が文で読める。")
     },
 
     HelpBlock("光る縁の意味", chip = "光る縁") {
         HelpPictureRow("金色にゆっくり光る", "いま**使える**カード。召喚・発動・攻撃などができる。") {
-            HelpCardPicture("金色の細い縁のカード", ring = Gold.copy(alpha = 0.75f), ringWidth = 1.5.dp)
+            HelpBoardPicture("金色の細い縁のカード", ring = SlotMark.USABLE)
         }
         HelpPictureRow("赤く点滅する", "**攻撃できる相手**。攻撃するモンスターを選んだあとに光る。") {
-            HelpCardPicture("赤い縁のカード", card = HelpDragon, ring = Danger, ringWidth = 2.5.dp)
+            HelpBoardPicture("赤い縁のカード", card = HelpDragon, ring = SlotMark.TARGET)
         }
-        HelpPictureRow("太い金色の縁", "攻撃するモンスターとして**選んでいる**カード。") {
-            HelpCardPicture("金色の太い縁のカード", ring = Gold, ringWidth = 2.5.dp)
+        HelpPictureRow("太い金色の縁", "いま**選んでいる**カード。") {
+            HelpBoardPicture("金色の太い縁のカード", ring = SlotMark.CHOSEN)
         }
-        HelpPoint("少し薄く見えるモンスターは、このターンもう攻撃した。")
+        HelpPictureRow("少し薄い", "このターン、もう**攻撃した**モンスター。") {
+            HelpBoardPicture("薄く見えるカード", faded = true)
+        }
     },
 
     HelpBlock("操作") {
-        HelpTerm("タップ", "そのカードでできることが出る（召喚・セット・発動・攻撃・表示形式の変更）。", color = Gold, chars = 3)
-        HelpTerm("長押し", "カードの詳細を見る。相手の表のカードも見られる。", color = Gold, chars = 3)
+        HelpTerm("タップ", "そのカードでできることが出る（召喚・セット・発動・攻撃・表示形式の変更）。**できないこと**は、理由と一緒に出る。", color = Gold, chars = 3)
+        HelpTerm("長押し", "カードを大きく見る。相手の表のカードも見られる。", color = Gold, chars = 3)
+        HelpPoint("出てきた欄は、同じカードをもう一度タップすると閉じる。欄の中の絵をタップしても、カードを大きく見られる。")
         HelpPoint("**墓地・除外**の数字をタップすると、中のカードを見られる。")
-        HelpPoint("**「次のフェイズ」「ターン終了」**は中央の帯にある。")
+        HelpPoint("**「〜へ」**（次のフェイズ）と**「ターン終了」**は中央の帯にある。")
     },
 
     HelpBlock("攻撃のしかた", chip = "攻撃") {
-        HelpStep(1, "「次のフェイズ」で**バトルフェイズ（BP）**にする。")
-        HelpStep(2, "自分のモンスターをタップして**「攻撃する」**。")
-        HelpStep(3, "**赤く光った相手のモンスター**をタップ。相手の場が空なら**「直接攻撃」**。")
+        HelpStep(1, "中央の帯の**「バトルへ」**で、バトルフェイズにする。")
+        HelpStep(2, "金色に光った自分のモンスターをタップ。攻撃できる相手が、**結果の見通し**と一緒に並ぶ。")
+        HelpStep(3, "並んだ相手か、**赤く光った相手のモンスター**をタップ。相手の場が空なら**「直接攻撃」**。")
         HelpPoint("「やめる」で、攻撃するモンスターを選び直せる。")
     },
 
     HelpBlock("選ぶ・答える", chip = "選ぶ") {
-        HelpPoint("効果の対象やコストを選ぶときは、カードをタップしてから**「決定」**。")
+        HelpPoint("効果の対象やコストを選ぶときは、カードをタップしてから**「決定」**。盤面のカードをタップしても選べる。")
         HelpPoint("**「やめる」**が出ているあいだは、発動や召喚を取りやめられる。")
-        HelpPoint("「発動しますか」は、相手の行動の演出を見たあとに出る。使わないなら「いいえ」や「発動しない」。")
+        HelpPoint("「発動しますか」は、相手の行動の演出を見たあとに出る。使わないなら「いいえ」や「発動しない」。**「このターンは応答しない」**を選ぶと、そのターンは応答を聞かれない。")
+        HelpPoint("問い合わせの欄は、右上の「∨」でたたむと、下の盤面が見える。")
+    },
+
+    // 覆いとスイッチの言い方は DuelHandover・DuelSheets・SettingsSheet と同じ。
+    HelpBlock("2人で1台", chip = "2人で1台") {
+        HelpPoint("ターンが替わるときや、相手が応答を選ぶときは、盤面と手札を隠して**「端末を渡してください」**と出る。")
+        HelpPoint("受け取った人が**「受け取りました」**を押すと、その人の手札だけが表で出る。")
+        HelpPoint("メニューの**「応答の機会ごとに、必ず渡す」**を入れると、相手に応答できるカードが無いときも渡す。渡す回数は増えるが、渡されたかどうかで伏せカードや手札を読まれない。")
     },
 
     HelpBlock("上のボタン", chip = "ボタン") {
-        HelpIconRow(Icons.AutoMirrored.Filled.ArrowBack, "終了", "デュエルをやめて戻る。押すと確認が出る。")
+        HelpIconRow(Icons.AutoMirrored.Filled.ArrowBack, "メニュー", "降参する、デュエルを終了する、遊び方を見る。")
         HelpIconRow(Icons.AutoMirrored.Filled.VolumeUp, "効果音", "音を出す・消すを切り替える。")
         HelpIconRow(Icons.Filled.Settings, "設定", "音量、振動、演出の速さなど。")
-        HelpIconRow(Icons.Filled.History, "デュエルログ", "これまでに起きたことを順に読める。")
+        HelpIconRow(Icons.Filled.History, "デュエルログ", "これまでに起きたことを順に読める。行の右の絵をタップすると、そのカードを見られる。")
     }
 )
+
+// 「カードのふちの印」の絵に使う印。文は読み上げの説明に使わないので、中身は印の種類が分かるだけでよい。
+private val HelpLocked = SlotStatus(attackLock = "攻撃できない")
+private val HelpProtected = SlotStatus(protections = listOf("戦闘では破壊されない"))
+private val HelpAffected = SlotStatus(others = listOf("効果が掛かっている"))
 
 // ===========================================================================
 // 章「効果の書き方」
@@ -1233,6 +1288,14 @@ private val HelpEffectBlocks = listOf(
         HelpNote("【発動後】を「そのまま残す」にする。上の「アララギの旗印」がこの形。")
         HelpSubhead("相手の発動を止める罠")
         HelpExampleBox(HelpExamples.BARRIER, note = "相手の発動に応答して使う。召喚や攻撃への応答に使えば、それも止める。")
+    },
+
+    // ボタンの言い方は CardEditScreen（「効果の保存・呼び出し」）・SavedEffectsScreen・EffectExchangeUi と同じ。
+    HelpBlock("効果をとっておく・人に渡す", chip = "保存・共有") {
+        HelpPoint("カードを作る画面の**「この効果を保存」**で、作った効果に名前を付けてとっておける。別のカードでは、「保存した効果」から呼び出せる。")
+        HelpPoint("人に渡すときは、ホームの**「保存した効果」**で、その効果の**「共有」**か**「コピー」**。まとめて渡すなら「書き出す」。")
+        HelpPoint("もらった文やファイルは、同じ画面の**「取り込む」**で入れる。入れる前に中身を確かめられる。")
+        HelpNote("カードやデッキを丸ごと渡すときは、カードの一覧の右上のメニューの「ファイルに書き出す」「ファイルから取り込む」。")
     },
 
     HelpBlock("発動できないときは", chip = "困ったら") {
