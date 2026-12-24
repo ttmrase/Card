@@ -2,6 +2,7 @@ package com.cardforge.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -419,6 +420,7 @@ private fun StrikeFx(play: FxPlay, layerWidth: Float) {
             Row(
                 Modifier
                     .background(Ink0.copy(alpha = 0.9f), MaterialShapeSmall)
+                    .border(1.dp, Outline.copy(alpha = 0.7f), MaterialShapeSmall)
                     .padding(horizontal = 8.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1416,6 +1418,9 @@ private fun DepartFx(play: FxPlay) {
 // ダメージ・回復：LP の欄が光り、数字が浮かぶ。
 // ---------------------------------------------------------------------------
 
+/** プレイヤーの欄の角の丸み（欄の形は MaterialTheme.shapes.small）。 */
+private val PANEL_CORNER = 10.dp
+
 /** 大きなダメージで、画面の縁だけを赤く染める筆（中央は透明のまま。盤面もカードも数字も読める）。 */
 private fun edgeVignette(size: Size): Brush = Brush.radialGradient(
     0f to Color.Transparent,
@@ -1429,29 +1434,42 @@ private fun edgeVignette(size: Size): Brush = Brush.radialGradient(
 private fun LifeFx(fx: DuelFx, play: FxPlay, damage: Boolean) {
     val area = play.to ?: return
     val color = if (damage) Danger else Boost
-    val big = damage && play.signal.amount >= DuelFx.BIG_HIT
+    // 数字は小さくても、とどめの一撃は重く見せる（音と振動と同じ決まり）。
+    val big = damage && isBigHit(play.signal)
     val bright = remember(damage) { color.lighten(if (damage) 0.2f else 0.3f) }
+    // 光らせるのは、プレイヤーの欄そのものの形。
+    val panel = remember(play) { play.signal.playerIndex?.let { fx.anchorOf(Anchor.panel(it)) } ?: area }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val full = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         val vignette = remember(full, big) { if (big) edgeVignette(full) else null }
         Canvas(Modifier.fillMaxSize()) {
             val t = play.progress.value
-            if (damage) {
-                val flash = envelope(t, 0.05f, 0.35f)
-                drawRoundRect(color, area.topLeft, area.size, CornerRadius(at2x(14f)), alpha = 0.45f * flash)
-                if (vignette != null) {
-                    // 当たった1〜2コマだけ全体を白く、そのあと縁だけを赤く。
-                    val pop = 1f - seg(t, 0f, 0.06f)
-                    if (pop > 0f) drawRect(Color.White, alpha = 0.12f * pop)
-                    drawRect(vignette, alpha = envelope(t, 0.05f, 0.3f) * 0.5f)
-                }
-                sparks(area.center, area.height * 1.6f, seg(t, 0f, 0.6f), bright, 10, play.signal.id)
-            } else {
-                val glow = envelope(t, 0.1f, 0.6f)
-                drawRoundRect(color, area.topLeft, area.size, CornerRadius(at2x(14f)), alpha = 0.3f * glow)
-                rising(area.center, area.width * 0.5f, t, bright, 18, play.signal.id)
+            if (vignette != null) {
+                // 当たった1〜2コマだけ全体を白く、そのあと縁だけを赤く。
+                val pop = 1f - seg(t, 0f, 0.06f)
+                if (pop > 0f) drawRect(Color.White, alpha = 0.12f * pop)
+                drawRect(vignette, alpha = envelope(t, 0.05f, 0.3f) * 0.5f)
             }
+            // 欄は一瞬だけ染めて、あとは縁の光で残す。塗ったままにすると、数えている最中のライフの数字まで染まって読みにくい。
+            // 欄が揺れている間は、光も一緒に揺らす。
+            val shake = play.signal.playerIndex?.let { fx.panelShake(it) * density * 0.5f } ?: 0f
+            val round = CornerRadius(PANEL_CORNER.toPx())
+            translate(left = shake) {
+                val fill = 1f - easeOut(seg(t, 0f, if (damage) 0.26f else 0.4f))
+                if (fill > 0f) drawRoundRect(color, panel.topLeft, panel.size, round, alpha = (if (damage) 0.6f else 0.4f) * fill)
+                val rim = 1f - easeInOut(seg(t, 0.15f, 0.85f))
+                if (rim > 0f) {
+                    val wide = 5.dp.toPx()
+                    drawRoundRect(
+                        color, Offset(panel.left - wide / 2, panel.top - wide / 2), Size(panel.width + wide, panel.height + wide),
+                        CornerRadius(round.x + wide / 2), alpha = 0.4f * rim, style = strokeOf(wide)
+                    )
+                    drawRoundRect(bright, panel.topLeft, panel.size, round, alpha = rim, style = strokeOf(2.dp.toPx()))
+                }
+            }
+            if (damage) sparks(area.center, area.height * 1.6f, seg(t, 0f, 0.6f), bright, if (big) 18 else 10, play.signal.id)
+            else rising(area.center, area.width * 0.5f, t, bright, 18, play.signal.id)
         }
 
         // 浮かぶ数字。上の欄なら盤面の側（下）へ、下の欄なら上へ浮かせて、画面の外に出さない。
@@ -1469,15 +1487,16 @@ private fun LifeFx(fx: DuelFx, play: FxPlay, damage: Boolean) {
             at, 180.dp,
             Modifier.graphicsLayer {
                 val t = play.progress.value
-                val pop = easeOut(seg(t, 0f, 0.18f))
-                // 同じ欄に次の数字が出たら、こちらは小さく薄くして、新しい数字を読めるようにする。
+                // 同じ欄に次の数字が出たら、こちらは小さくなりながら消える（薄く残すと、新しい数字の後ろに透けて読みにくい）。
                 val fold = fx.numberFold(play)
-                val s = (if (t < 0.18f) 0.4f + 0.9f * pop else 1.3f - 0.3f * seg(t, 0.18f, 0.4f)) * (1f - 0.2f * fold)
+                // ふくらんでから、ゆっくり元の大きさに落ち着く。
+                val pop = if (t < 0.12f) 0.55f + 0.75f * easeOut(t / 0.12f) else 1.3f - 0.3f * easeInOut(seg(t, 0.12f, 0.4f))
+                val s = pop * (1f - 0.2f * fold)
                 scaleX = s
                 scaleY = s
                 val drift = 22.dp.toPx() * easeOut(seg(t, 0.1f, 1f))
                 translationY = if (downward) drift else -drift
-                alpha = (1f - seg(t, 0.74f, 1f)) * (1f - 0.8f * fold)
+                alpha = min(1f, 0.35f + seg(t, 0f, 0.05f)) * (1f - seg(t, 0.74f, 1f)) * (1f - fold)
                 transformOrigin = TransformOrigin(0.5f, 0.5f)
             }
         ) {
@@ -1492,7 +1511,8 @@ private fun LifeFx(fx: DuelFx, play: FxPlay, damage: Boolean) {
                 softWrap = false,
                 style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 2f), 6f)),
                 modifier = Modifier
-                    .background(Ink0.copy(alpha = 0.82f), MaterialShapeSmall)
+                    .background(Ink0.copy(alpha = 0.86f), MaterialShapeSmall)
+                    .border(1.dp, bright.copy(alpha = 0.6f), MaterialShapeSmall)
                     .padding(horizontal = 10.dp)
             )
         }

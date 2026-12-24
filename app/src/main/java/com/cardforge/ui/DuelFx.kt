@@ -646,12 +646,12 @@ class DuelFx(private val state: GameState) {
         return 0f
     }
 
-    /** 大きなダメージのときに盤面ごと揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。 */
+    /** 大きなダメージ（[isBigHit]）のときに盤面ごと揺らす量（密度 2 の画面での px。使う側が画面の細かさに合わせる）。 */
     fun boardShake(): Float {
         if (reducedMotion) return 0f
         for (i in playing.indices) {
             val signal = playing[i].signal
-            if (signal.kind == BoardSignalKind.DAMAGE && signal.amount >= BIG_HIT) {
+            if (signal.kind == BoardSignalKind.DAMAGE && isBigHit(signal)) {
                 val t = playing[i].progress.value
                 if (t > 0.4f) return 0f
                 return (sin(t * PI * 20).toFloat() * (1f - t / 0.4f)) * 10f
