@@ -384,29 +384,35 @@ class CpuFairnessSwapTest {
     /**
      * 深く読む CPU（d1）。ターンの残りと人の次のターンを「もしも」の盤面で打って比べるが、その盤面では人の見えないカードは中身の
      * 無い代わりのカードで、人の手も、人の見えているカードと決まった見込みでしか打たない。見えないカードを入れ替えても、CPU の
-     * 判断は変わらない。深く読む CPU はいまの CPU より重いので、既定の局面の数は少ない（CPU_SWAP_DEEP_N で増やす）。
+     * 判断は変わらない。確かめるのは決めた設定の3つ（[CpuDepth.LIGHT]・攻撃だけの [CpuDepth.BATTLE]・[CpuDepth.STRONG]）と、
+     * 人の次のターンまで読むもの（plies 2：人の手を、見えているカードと見込みのモンスターで打つ道）（レビュー d1 の D1-R7）。
+     * 深く読む CPU はいまの CPU より重いので、既定の局面の数は少ない（CPU_SWAP_DEEP_N で増やす）。
      * 人のターンの CPU は問い合わせに答えるだけで、答え方は深さで変わらない（[AiInteraction] は深く読まない）ので、ここでは見ない。
      */
     @org.junit.Test
     fun `the deep cpu's own decisions do not depend on the human's hidden cards`() {
         val n = System.getenv("CPU_SWAP_DEEP_N")?.toIntOrNull() ?: 60
-        for (depth in listOf(CpuDepth(plies = 1), CpuDepth(plies = 2))) {
+        val depths = listOf(
+            "LIGHT" to CpuDepth.LIGHT, "BATTLE" to CpuDepth.BATTLE, "STRONG" to CpuDepth.STRONG,
+            "plies2" to CpuDepth.LIGHT.copy(plies = 2)
+        )
+        for ((name, depth) in depths) {
             val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = { CpuTuning(depth = depth) })
-            val text = "deep plies=${depth.plies}: positions=${t.compared} same=${t.same} differences: engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
+            val text = "deep $name: positions=${t.compared} same=${t.same} differences: engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed}) " +
                 "(truncated by a legit reveal: ${t.truncated})\n" + t.reports.joinToString("\n")
-            System.getenv("CPU_SWAP_OUT")?.let { File("$it.deep${depth.plies}").writeText(text) }
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.deep-$name").writeText(text) }
             assertEquals(text, 0, t.aiDiff)
         }
     }
 
     /**
-     * 対照（d1）：深い読みの写しで人の見えないカードを代わりにしない（人の本当の手札・伏せカードで読む）、ずるい深い CPU。
-     * 読みの中の人は本当の手札を出し、伏せカードで答えるので、見えないカードを入れ替えると判断が変わることがある。それを CPU の
-     * 違いとして見つける（深い読みの中のずるも、この確かめで見つかる）。
+     * 対照（d1）：深い読みの写しで人の見えないカードを代わりにしない（人の本当の手札・伏せカードで読む）、ずるい深い CPU
+     * （[CpuDepth.LIGHT]）。読みの中の人は本当の手札を出し、伏せカードで答えるので、見えないカードを入れ替えると判断が変わることが
+     * ある。それを CPU の違いとして見つける（深い読みの中のずるも、この確かめで見つかる）。
      */
     @org.junit.Test
     fun `control - a deep cpu that reads the hidden cards in its look-ahead is counted as the cpu's difference`() {
-        val t = runSwap(CONTROL_N, 300001L, tuningFor = { CpuTuning(depth = CpuDepth(plies = 2)) }, peek = true)
+        val t = runSwap(CONTROL_N, 300001L, tuningFor = { CpuTuning(depth = CpuDepth.LIGHT) }, peek = true)
         val text = "control deep peek: positions=${t.compared} same=${t.same} engine-answer=${t.engineDiff} ai-only=${t.aiDiff} (mixed=${t.mixed})\n" +
             t.reports.joinToString("\n")
         println(text)
