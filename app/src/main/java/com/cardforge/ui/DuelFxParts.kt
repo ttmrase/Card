@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
@@ -146,6 +147,46 @@ internal fun DrawScope.rising(center: Offset, spread: Float, t: Float, color: Co
         val y = center.y + spread * 0.4f - spread * 1.4f * easeOut(local)
         val r = at2x(2f + scatter(seed, i, 6) * 3f) * (1f - local * 0.6f)
         drawCircle(color, r, Offset(x, y), alpha = 1f - local)
+    }
+}
+
+/** まわりから中心へ集まる光の粒（[sparks] の逆）。近付くほど速く、明るくなり、着いたら消える。 */
+internal fun DrawScope.gathering(center: Offset, reach: Float, t: Float, color: Color, count: Int, seed: Long) {
+    if (t <= 0f || t >= 1f) return
+    for (i in 0 until count) {
+        // 粒ごとに少しずつ遅れて出て、そろって着く。
+        val local = seg(t, scatter(seed, i, 21) * 0.45f, 1f)
+        if (local <= 0f || local >= 1f) continue
+        val angle = scatter(seed, i, 22) * 2f * PI.toFloat()
+        val far = reach * (0.6f + scatter(seed, i, 23) * 0.55f)
+        val d = far * (1f - local * local)
+        val tail = far * (1f - max(0f, local - 0.12f).let { it * it })
+        val x = cos(angle)
+        val y = sin(angle)
+        drawLine(
+            color, Offset(center.x + x * tail, center.y + y * tail), Offset(center.x + x * d, center.y + y * d),
+            at2x(2f + scatter(seed, i, 24) * 3f), StrokeCap.Round, alpha = min(1f, local * 2f)
+        )
+    }
+}
+
+/**
+ * 立ちのぼる光。[brush] は原点を中心に半径 1 の円に塗った筆で、それを足もと [feet] から、幅の半分 [half]・高さ [height] に
+ * 伸ばして描く。筆が円の縁で透明になっているので、上も横も、どこにも切れ目が出ない。足もとから下へは、短く丸く収める。
+ */
+internal fun DrawScope.lightPillar(brush: Brush, feet: Offset, half: Float, height: Float, alpha: Float) {
+    if (half < 1f || height < 1f || alpha <= 0f) return
+    withTransform({
+        translate(feet.x, feet.y)
+        scale(half, height, Offset.Zero)
+    }) {
+        drawRect(brush, Offset(-1f, -1f), Size(2f, 1f), alpha = min(1f, alpha))
+    }
+    withTransform({
+        translate(feet.x, feet.y)
+        scale(half, min(height, half) * 0.45f, Offset.Zero)
+    }) {
+        drawRect(brush, Offset(-1f, 0f), Size(2f, 1f), alpha = min(1f, alpha))
     }
 }
 

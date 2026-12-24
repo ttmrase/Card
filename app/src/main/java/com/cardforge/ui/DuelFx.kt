@@ -565,6 +565,8 @@ class DuelFx(private val state: GameState) {
      * - 場を離れたカード：離れる演出の番が来るまで。
      * - 発動したカード・無効にしたカード：発動を終えた魔法・罠は、合図を出さずに墓地へ行く。発動の帯や、
      *   無効にする光が出ている間に枠が空になっていると、どのカードの発動か分からないので、その演出が済むまで表で残す。
+     * - 手札から出るカード（召喚・セット）：次に始まる演出がそれなら、飛び始めるまで手札のあった所に。盤面の並べ直しを
+     *   待つ2コマの間、手札からも盤面からも消えて、ちらつくのを防ぐ。
      */
     fun ghosts(): List<Pair<CardInstance, Spot>> {
         val out = ArrayList<Pair<CardInstance, Spot>>()
@@ -582,8 +584,18 @@ class DuelFx(private val state: GameState) {
         for (i in playing.indices) {
             actingCard(playing[i].signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
         }
+        val next = state.signals.firstOrNull()
+        if (next != null && isLeavingHand(next)) {
+            val card = next.card
+            val spot = card?.let { held[it.uid] ?: spots[it.uid] }?.let(::localSpot)
+            if (card != null && spot != null && isInHand(spot.rect)) out += card to spot
+        }
         return out
     }
+
+    /** 手札から場に出る合図か（召喚・セット。その場で裏にするセットは除く）。 */
+    private fun isLeavingHand(signal: BoardSignal): Boolean =
+        signal.kind == BoardSignalKind.SUMMONED || (signal.kind == BoardSignalKind.SET && signal.from != signal.to)
 
     /** その合図で「働いている」カード：発動したカード、無効にしたカード。どちらも、その間は誰が見てもよい。 */
     private fun actingCard(signal: BoardSignal): CardInstance? = when (signal.kind) {
@@ -597,8 +609,10 @@ class DuelFx(private val state: GameState) {
      * 描画の段階で読む。
      */
     fun ghostAlpha(card: CardInstance): Float {
-        if (isHidden(card)) return 0f
         val queue = state.signals
+        // 手札のあった所で、飛び始めるのを待っているカード（枠の方は、着くまで隠れている）。
+        if (queue.isNotEmpty() && queue[0].card === card && isLeavingHand(queue[0])) return 1f
+        if (isHidden(card)) return 0f
         for (i in queue.indices) {
             val s = queue[i]
             if (s.card === card || s.by === card) return 1f

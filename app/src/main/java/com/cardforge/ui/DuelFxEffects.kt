@@ -46,6 +46,7 @@ import com.cardforge.game.CardInstance
 import com.cardforge.game.GameState
 import com.cardforge.game.NegatedAction
 import com.cardforge.model.CardKind
+import com.cardforge.model.ZoneType
 import com.cardforge.ui.theme.*
 import kotlin.math.PI
 import kotlin.math.max
@@ -459,41 +460,51 @@ private fun SummonFx(play: FxPlay) {
     val spot = play.from ?: return
     val card = play.signal.card ?: return
     // 色は「モンスター」の色。裏側で出されたカードは裏のまま描くので、中身は見ない。
-    val tint = remember(play) { kindColor(CardKind.MONSTER).lighten(0.25f) }
+    val tint = MonsterText
     val rect = spot.rect
     val bounds = remember(play) { spot.bounds() }
     val source = play.source
     val land = DuelFx.cueOf(BoardSignalKind.SUMMONED)
-    // 光の柱。横の縁をぼかす（硬い板に見えないように）。
-    val beam = remember(play) {
-        Brush.horizontalGradient(
-            0f to Color.Transparent, 0.32f to tint, 0.5f to Color.White, 0.68f to tint, 1f to Color.Transparent,
-            startX = bounds.center.x - bounds.width * 0.75f, endX = bounds.center.x + bounds.width * 0.75f
+    // 光は、半径 1 の円に塗った筆を、柱の形に伸ばして描く（[lightPillar]）。
+    val halo = remember(play) {
+        Brush.radialGradient(
+            0f to tint.copy(alpha = 0.9f), 0.4f to tint.copy(alpha = 0.5f), 0.72f to tint.copy(alpha = 0.15f),
+            1f to tint.copy(alpha = 0f), center = Offset.Zero, radius = 1f
+        )
+    }
+    val core = remember(play) {
+        Brush.radialGradient(
+            0f to Color.White, 0.42f to Color.White.copy(alpha = 0.8f), 0.74f to tint.copy(alpha = 0.3f),
+            1f to tint.copy(alpha = 0f), center = Offset.Zero, radius = 1f
         )
     }
 
     Canvas(Modifier.fillMaxSize()) {
         val t = play.progress.value
-        // 柱は、カードが降りる瞬間に立ち上がり、細くなって消える。
-        val rise = easeOut(seg(t, land - 0.1f, land + 0.14f))
-        val fade = 1f - seg(t, land + 0.12f, 0.8f)
-        if (rise > 0f && fade > 0f) {
-            val top = max(0f, bounds.bottom - bounds.height * 3.2f * rise)
-            val squeeze = 0.35f + 0.65f * fade
-            withTransform({ scale(squeeze, 1f, Offset(bounds.center.x, bounds.bottom)) }) {
-                drawRect(
-                    beam,
-                    topLeft = Offset(bounds.center.x - bounds.width * 0.75f, top),
-                    size = Size(bounds.width * 1.5f, bounds.bottom - top),
-                    alpha = 0.8f * fade
-                )
+        // いちばん明るい所は、カードの真ん中の後ろ（カードの縁から光がこぼれて見える）。
+        val feet = bounds.center
+        // 手札から飛んで来ないとき（デッキ・墓地から）は、カードが現れるまで、枠に光を集める（何も起きない間を作らない）。
+        if (source == null) {
+            val gather = seg(t, 0f, land)
+            if (gather < 1f) {
+                lightPillar(halo, feet, bounds.width * 0.75f, bounds.height * (0.4f + 0.5f * gather), 0.75f * easeOut(gather))
+                gathering(feet, bounds.height * 0.95f, gather, tint, 14, play.signal.id)
             }
         }
+        // 柱は、カードが降りる瞬間に立ち上がり、細くなって消える。上へ行くほど薄れる（上の縁を切らない）。
+        val rise = easeOut(seg(t, land - 0.1f, land + 0.14f))
+        val fade = 1f - easeInOut(seg(t, land + 0.1f, 0.85f))
+        if (rise > 0f && fade > 0f) {
+            val squeeze = 0.45f + 0.55f * fade
+            lightPillar(halo, feet, bounds.width * 1.15f * squeeze, bounds.height * 2.5f * rise, fade)
+            // 白い芯は、色の光より先に引く（薄くなった白は、暗い盤面では灰色に濁る）。
+            lightPillar(core, feet, bounds.width * 0.55f * squeeze, bounds.height * 2.1f * rise, 0.95f * fade * fade)
+        }
         // 足もとから広がる輪。
-        val ring = seg(t, land, 0.95f)
+        val ring = seg(t, land, 0.85f)
         if (ring > 0f && ring < 1f) {
             drawCircle(
-                tint, max(bounds.width, bounds.height) * (0.45f + ring * 0.8f), bounds.center,
+                tint, max(bounds.width, bounds.height) * (0.45f + 0.6f * easeOut(ring)), bounds.center,
                 alpha = (1f - ring) * 0.9f, style = strokeOf(at2x(6f * (1f - ring) + 1f))
             )
         }
@@ -509,12 +520,13 @@ private fun SummonFx(play: FxPlay) {
                 translationX = (source.center.x - rect.center.x) * (1f - fly)
                 translationY = (source.center.y - rect.center.y) * (1f - fly)
                 val small = (source.height / bounds.height).coerceIn(0.3f, 1f)
-                // 着く直前に少し大きくして、降りる勢いを付ける。
-                val scale = lerp(small, 1f, fly) + 0.16f * sin(fly * PI.toFloat())
-                val settle = 1f + 0.1f * (1f - easeOut(seg(t, land, land + 0.2f))) * (if (t >= land) 1f else 0f)
-                scaleX = scale * settle
-                scaleY = scale * settle
-                alpha = min(1f, seg(t, 0f, 0.08f) * 4f)
+                // 途中で少し大きくして（手前に持ち上げ）、枠に降りたら、はずみで1度だけ小さく跳ねる。
+                val rebound = seg(t, land, land + 0.24f)
+                val scale = lerp(small, 1f, fly) + 0.16f * sin(fly * PI.toFloat()) +
+                    0.07f * sin(rebound * PI.toFloat()) * (1f - rebound)
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = 12.dp.toPx() * sin(fly * PI.toFloat())
             } else {
                 // 出どころが分からない（デッキ・墓地から）ときは、光の中から現れる。
                 val appear = easeOut(seg(t, land - 0.1f, land + 0.3f))
@@ -545,16 +557,24 @@ private fun SetFx(play: FxPlay) {
     // 横向き（モンスターのセット）は、回して枠に収まる大きさまで縮める。
     val fit = if (spot.rotated) min(1f, min(rect.width / upright.height, rect.height / upright.width)) else 1f
     val land = DuelFx.SET_LAND
-
-    // 飛んだ跡。置く動きは速い（置く音に合わせて 0.1 秒ほど）ので、どこから置かれたか（だれの手札からか）が、
-    // 着いたあとも少しの間、線で残るようにする。カードより先に描いて、カードの下に敷く。
+    // 着く側の端は、カードの縁まで（着いたカードの上には重ねない）。
+    val rim = remember(play) {
+        if (source == null) bounds.center
+        else {
+            val back = source.center - bounds.center
+            lerp(bounds.center, source.center, (reachWithin(bounds, back.x, back.y) / dist(bounds.center, source.center)).coerceIn(0f, 1f))
+        }
+    }
+    // 飛んだ跡。置く動きは速い（置く音に合わせて 0.1 秒ほど）ので、どこから置かれたか（だれの手札からか）を目で追えるよう、
+    // 光の筋を残す。両端がとがった筋で、着いたあとは、尾の方からカードへ吸い込まれて消える（目がカードの方へ運ばれる。
+    // 長さの変わらない線を薄れさせるだけだと、盤面に引いた線が残って見える）。カードより先に描いて、カードの下に敷く。
     if (source != null) {
         Canvas(Modifier.fillMaxSize()) {
             val t = play.progress.value
-            val tail = 1f - seg(t, land * 0.5f, 0.8f)
-            if (tail > 0f) {
-                val head = lerp(source.center, bounds.center, easeInOut(seg(t, 0f, land)))
-                drawLine(AccentBright, source.center, head, 3.dp.toPx(), StrokeCap.Round, alpha = 0.5f * tail)
+            val tail = easeInOut(seg(t, land * 0.7f, 0.85f))
+            if (tail < 1f) {
+                val head = lerp(source.center, rim, easeInOut(seg(t, 0f, land)))
+                blade(lerp(source.center, rim, tail), head, 13.dp.toPx() * (1f - 0.5f * tail), AccentBright, 0.5f * (1f - 0.4f * tail))
             }
         }
     }
@@ -573,8 +593,9 @@ private fun SetFx(play: FxPlay) {
             scaleX = scale
             scaleY = scale
             if (spot.rotated) rotationZ = 90f * fly
-            // 着いたら、盤面の枠のカードに替わる。
-            alpha = if (t >= land) 0f else min(1f, seg(t, 0f, 0.1f) * 3f)
+            // 着いたら、盤面の枠のカードに替わる。自分の伏せカードは表を暗くして見せるので、裏面からぱっと変わらないよう、
+            // 少しの間、重ねたまま薄れる。
+            alpha = 1f - seg(t, land, land + 0.2f)
             shadowElevation = 10.dp.toPx() * (1f - fly)
         }
     ) { CardBack(Modifier.fillMaxSize()) }
@@ -807,12 +828,6 @@ private fun ArriveFx(play: FxPlay) {
                 drawRoundRect(Boost, source.topLeft, source.size, CornerRadius(6.dp.toPx()), alpha = 0.35f * glow)
             }
         }
-        // 飛んだ跡。
-        val fly = easeInOut(seg(t, 0f, land))
-        val tail = 1f - seg(t, land * 0.6f, land)
-        if (fly > 0f && tail > 0f) {
-            drawLine(Boost, start, lerp(start, dest.center, fly), 3.dp.toPx(), StrokeCap.Round, alpha = 0.45f * tail)
-        }
         // 着いた瞬間、手札のカードの縁が光る。
         val ring = seg(t, land, 1f)
         if (ring > 0f && ring < 1f) {
@@ -839,7 +854,8 @@ private fun ArriveFx(play: FxPlay) {
             val scale = lerp(small, 1f, fly) + 0.2f * sin(fly * PI.toFloat())
             scaleX = scale
             scaleY = scale
-            alpha = if (t >= land) 0f else min(1f, seg(t, 0f, 0.1f) * 3f)
+            // 着いたら、手札のカードに替わる（重ねたまま薄れるので、継ぎ目が見えない）。
+            alpha = min(1f, seg(t, 0f, 0.1f) * 3f) * (1f - seg(t, land, 1f))
             shadowElevation = 10.dp.toPx() * sin(fly * PI.toFloat())
         }
     ) {
@@ -883,7 +899,10 @@ private fun DrawFx(play: FxPlay) {
                     scaleX = scale
                     scaleY = scale
                     rotationZ = (1f - fly) * -18f
-                    alpha = if (t <= from || t >= land) 0f else min(1f, seg(t, from, from + 0.08f) * 3f)
+                    // 着いたら、手札のカードに替わる。自分の手札では表になるので、裏面からぱっと変わらないよう、
+                    // 重ねたまま薄れる。
+                    alpha = if (t <= from) 0f else min(1f, seg(t, from, from + 0.08f) * 3f) * (1f - seg(t, land, land + (1f - land) * 0.95f + 0.01f))
+                    shadowElevation = 8.dp.toPx() * (1f - fly)
                 }
             ) { CardBack(Modifier.fillMaxSize()) }
         }
@@ -1199,7 +1218,7 @@ private fun SinkFx(play: FxPlay) {
         spot.rect,
         Modifier.graphicsLayer {
             val t = play.progress.value
-            val go = easeIn(seg(t, 0.15f, 0.92f))
+            val go = seg(t, 0.12f, 0.9f).let { it * it }
             if (to != null) {
                 translationX = (to.center.x - spot.rect.center.x) * go
                 translationY = (to.center.y - spot.rect.center.y) * go
@@ -1209,8 +1228,9 @@ private fun SinkFx(play: FxPlay) {
             val s = 1f - 0.72f * go
             scaleX = s
             scaleY = s
-            // 墓地の札に着くところで消える（着く前に消えない）。
-            alpha = 1f - seg(t, 0.78f, 0.95f)
+            // 墓地の札に着くところで消える。時間ではなく、進んだ道のりで薄める（だんだん速くなる動きなので、時間で
+            // 薄めると、まだ道のりの半分ほどの所で消えてしまう）。
+            alpha = 1f - seg(go, 0.8f, 1f)
         }
     ) {
         SlotCard(card, spot)
@@ -1232,7 +1252,7 @@ private fun SinkFx(play: FxPlay) {
     if (to != null) {
         Canvas(Modifier.fillMaxSize()) {
             // 着いた瞬間、墓地の札がひと光りする。
-            val glow = envelope(seg(play.progress.value, 0.8f, 1f), 0.3f, 0.3f)
+            val glow = envelope(seg(play.progress.value, 0.82f, 1f), 0.35f, 0.35f)
             if (glow > 0f) drawRoundRect(Ash, to.topLeft, to.size, CornerRadius(6.dp.toPx()), alpha = 0.45f * glow)
         }
     }
@@ -1322,51 +1342,64 @@ private fun DepartFx(play: FxPlay) {
     val spot = play.from ?: return
     val card = play.signal.card ?: return
     val to = play.to
-    val vanish = play.signal.kind == BoardSignalKind.VANISHED
     val bounds = remember(play) { spot.bounds() }
-    AtRect(
-        spot.rect,
-        Modifier.graphicsLayer {
-            val t = play.progress.value
-            if (to != null && !vanish) {
-                // 行き先（手札の中のその場所、またはデッキの札）まで飛んで、着くところで消える。
-                val go = easeInOut(seg(t, 0f, DuelFx.RETURN_LAND))
-                translationX = (to.center.x - spot.rect.center.x) * go
-                translationY = (to.center.y - spot.rect.center.y) * go
-                val small = (to.height / bounds.height).coerceIn(0.3f, 1.1f)
-                val scale = lerp(1f, small, go)
+    if (play.signal.kind == BoardSignalKind.VANISHED || to == null) {
+        // 消える：カードが薄れていくのと一緒に、光の粒が立ちのぼる。
+        AtRect(
+            spot.rect,
+            Modifier.graphicsLayer {
+                val t = play.progress.value
+                val scale = 1f + 0.08f * easeOut(t)
                 scaleX = scale
                 scaleY = scale
-                // 横向き（守備表示）だったカードは、飛びながら縦に戻る（手札でもデッキでも縦向きなので）。
-                if (spot.rotated) rotationZ = -90f * go
-                alpha = 1f - seg(t, DuelFx.RETURN_LAND - 0.1f, DuelFx.RETURN_LAND)
-            } else {
-                val go = easeInOut(t)
-                scaleX = 1f + 0.2f * go
-                scaleY = 1f + 0.2f * go
-                alpha = 1f - seg(t, 0.45f, 1f)
+                alpha = 1f - easeInOut(seg(t, 0.1f, 0.85f))
             }
-        }
-    ) { SlotCard(card, spot) }
-    if (vanish) {
+        ) { SlotCard(card, spot) }
         Canvas(Modifier.fillMaxSize()) {
-            sparks(bounds.center, max(bounds.width, bounds.height), play.progress.value, Glint, 12, play.signal.id)
+            rising(bounds.center, bounds.width * 0.55f, play.progress.value, Glint, 16, play.signal.id)
         }
-    } else if (to != null) {
-        Canvas(Modifier.fillMaxSize()) {
-            // 着いた所がひと光りする（手札のそのカード、またはデッキの札）。
-            val ring = seg(play.progress.value, DuelFx.RETURN_LAND, 1f)
-            if (ring > 0f && ring < 1f) {
-                val pad = 8.dp.toPx() * easeOut(ring)
-                drawRoundRect(
-                    Glint,
-                    Offset(to.left - pad, to.top - pad),
-                    Size(to.width + pad * 2, to.height + pad * 2),
-                    CornerRadius(6.dp.toPx()),
-                    style = strokeOf(3.dp.toPx() * (1f - ring) + 1f),
-                    alpha = 1f - ring
-                )
-            }
+        return
+    }
+    // 行き先（手札の中のその場所、またはデッキの札）まで飛ぶ。飛んでいる間は、盤面の札（攻守）を付けない縦向きのカードで
+    // 描く。札ごと回すと数字が縦に立ってしまうし、手札のカードにも札は無い。
+    val upright = remember(play) { cardBounds(spot.rect, false) }
+    val fit = remember(play) { if (spot.rotated) bounds.height / upright.width else 1f }
+    val hand = play.signal.to == ZoneType.HAND
+    val land = DuelFx.RETURN_LAND
+    AtRect(
+        upright,
+        Modifier.graphicsLayer {
+            val t = play.progress.value
+            val go = easeInOut(seg(t, 0f, land))
+            translationX = (to.center.x - upright.center.x) * go
+            translationY = (to.center.y - upright.center.y) * go
+            val small = (to.height / upright.height).coerceIn(0.3f, 1.1f)
+            val scale = lerp(fit, small, go) + 0.1f * sin(go * PI.toFloat())
+            scaleX = scale
+            scaleY = scale
+            // 横向き（守備表示）だったカードは、飛びながら縦に戻る（手札でもデッキでも縦向きなので）。
+            if (spot.rotated) rotationZ = 90f * (1f - go)
+            // 手札へは、着いてから、手札のカードに重ねたまま薄れる（先に消すと、着く所で1度見えなくなる）。
+            // デッキの札へは、着くところで吸い込まれる。
+            alpha = if (hand) 1f - seg(t, land, land + 0.18f) else 1f - seg(go, 0.85f, 1f)
+            shadowElevation = 10.dp.toPx() * sin(go * PI.toFloat())
+        }
+    ) {
+        if (spot.faceUp) CardFace(card.card, Modifier.fillMaxSize()) else CardBack(Modifier.fillMaxSize())
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        // 着いた所がひと光りする（手札のそのカード、またはデッキの札）。
+        val ring = seg(play.progress.value, land, 1f)
+        if (ring > 0f && ring < 1f) {
+            val pad = 8.dp.toPx() * easeOut(ring)
+            drawRoundRect(
+                Glint,
+                Offset(to.left - pad, to.top - pad),
+                Size(to.width + pad * 2, to.height + pad * 2),
+                CornerRadius(6.dp.toPx()),
+                style = strokeOf(3.dp.toPx() * (1f - ring) + 1f),
+                alpha = 1f - ring
+            )
         }
     }
 }
