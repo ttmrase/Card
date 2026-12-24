@@ -43,7 +43,8 @@ fun GameState.ownerIndexOf(inst: CardInstance): Int? {
 //   応答は、答えないと困るときだけ（致命の攻撃、強いモンスターの召喚、自分のカードを壊す発動）。「無効にする」の最後の
 //   1枚は、もっと重いときのために残す。
 //
-// 公平さ：決めるのに使うのは、CPU の席が知ってよいことだけ（Visibility.kt の mayKnow）。エンジンの一覧の問い合わせ
+// 公平さ：決めるのに使うのは、CPU の席が知ってよいことだけ（Visibility.kt の mayKnow。尋ねるのは CpuKnowledge.kt の
+// CpuSight.knows：既定の K0 では mayKnow そのもの。a2 の実験の段階 K1〜K3 は画面からは選べない）。エンジンの一覧の問い合わせ
 // （発動できるカード・召喚できるか・攻撃の見通し（見る人を CPU にして））と、相手の見えないカードを代わりのカードにした
 // 「もしも」の盤面だけを読む。相手の手札・裏側のカード・デッキの並びは読まない（自分のデッキの並びも読まない）。
 //
@@ -205,6 +206,10 @@ class AiInteraction internal constructor(
     /** 調整値（a1：学んだこと）を使う CPU。[tuning] が [CpuTuning.NEUTRAL] なら、上の作り方と同じ。 */
     constructor(state: GameState, aiIndex: Int, tuning: CpuTuning) : this(state, aiIndex, false, null, null, tuning)
 
+    init {
+        CpuSight.register(state, aiIndex, tuning.knowledge)
+    }
+
     /** 読むための「もしも」の盤面（攻撃力の読み・「発動する内容を選択」の試し）。 */
     internal val sandbox = CpuSandbox(state, aiIndex)
 
@@ -245,6 +250,7 @@ class AiInteraction internal constructor(
         info: PromptInfo
     ): List<CardInstance> {
         seatOf(playerIndex)?.let { return it.chooseCards(playerIndex, prompt, candidates, min, max, info) }
+        if (!nested) CpuSight.observe(state, aiIndex)
         if (candidates.isEmpty()) return emptyList()
         work.begin(sandbox)
         try {
@@ -266,7 +272,7 @@ class AiInteraction internal constructor(
 
     /** CPU から見た値（見えないカードは決まった値）。 */
     private fun worth(card: CardInstance, info: PromptInfo): Double =
-        if (tuning.noCards || info.hides(card)) CpuEffectSense.cardWorth(card, state, aiIndex, info.hides(card))
+        if (tuning.noCards || CpuSight.hides(state, card, aiIndex, info)) CpuEffectSense.cardWorth(card, state, aiIndex, CpuSight.hides(state, card, aiIndex, info))
         else CpuEffectSense.cardWorth(card, state, aiIndex) + learnedWorth(card)
 
     /** 学んだカードの値（a1）：手札にあれば手札の値、ほかは場の値。知ってはいけないカードは 0（[CpuTuning.fieldValue]）。 */
@@ -407,7 +413,7 @@ class AiInteraction internal constructor(
             }
 
             PromptTriggerKind.SUMMON -> {
-                if (!state.mayKnow(card, aiIndex)) return 0.0
+                if (!CpuSight.knows(state, card, aiIndex)) return 0.0
                 val atk = card.atkValue
                 val myBest = me.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue }
                 var t = CpuEffectSense.monsterWorth(atk, card.defValue)
@@ -477,6 +483,7 @@ class AiInteraction internal constructor(
      */
     override suspend fun confirm(playerIndex: Int, prompt: String, info: PromptInfo): Boolean {
         seatOf(playerIndex)?.let { return it.confirm(playerIndex, prompt, info) }
+        if (!nested) CpuSight.observe(state, aiIndex)
         val value = when (info.purpose) {
             PromptPurpose.OPTIONAL_TRIGGER -> {
                 val effect = info.subject?.card?.effect
@@ -506,6 +513,7 @@ class AiInteraction internal constructor(
         info: PromptInfo
     ): Int {
         seatOf(playerIndex)?.let { return it.chooseOption(playerIndex, prompt, options, info) }
+        if (!nested) CpuSight.observe(state, aiIndex)
         if (options.isEmpty()) return 0
         work.begin(sandbox)
         try {
@@ -568,7 +576,7 @@ class AiInteraction internal constructor(
         val def = subject.defValue
         val opp = state.players[1 - aiIndex]
         // 守備表示の相手モンスターも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
-        val threat = opp.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue }
+        val threat = opp.monsters.filter { !CpuSight.blindFaceDown(state, it, aiIndex) }.maxOfOrNull { it.atkValue }
         val canStrike = state.turnPlayerIndex == aiIndex && state.turn > 1 &&
             (state.phase == Phase.DRAW || state.phase == Phase.MAIN1 || state.phase == Phase.BATTLE)
         val strikes = canStrike && atk > 0 && (!opp.hasMonsters || threat == null || atk >= threat)
@@ -624,6 +632,10 @@ class AiController(
     private val state get() = engine.state
     private val me get() = state.players[aiIndex]
     private val opponent get() = state.players[1 - aiIndex]
+
+    init {
+        CpuSight.register(engine.state, aiIndex, tuning.knowledge)
+    }
 
     /** メインフェイズの手を試す「もしも」の盤面。 */
     internal val sandbox = CpuSandbox(engine.state, aiIndex)
@@ -692,6 +704,7 @@ class AiController(
     suspend fun playTurn() {
         if (state.finished || state.turnPlayerIndex != aiIndex) return
         myTurn = state.turn
+        CpuSight.observe(state, aiIndex)
         // 同じ効果を、このターンに何回打ったか（メインフェイズ1と2を通して。[playMainPhase]）。
         val played = HashMap<Any, Int>()
 
@@ -818,6 +831,7 @@ class AiController(
             if (pending.isEmpty()) break
             // このターンの残りの手数：メインフェイズ1なら、このあとのメインフェイズ2の分も。
             val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
+            CpuSight.observe(state, aiIndex)
             val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves + later)
             if (decision.aborted) return
             // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
@@ -986,7 +1000,7 @@ class AiController(
         }
 
         // 相手の表のモンスターのいちばん高い攻撃力。守備表示でも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
-        val threat = opponent.monsters.filter { !it.faceDown }.maxOfOrNull { ask { atkOf(it) } }
+        val threat = opponent.monsters.filter { !CpuSight.blindFaceDown(state, it, aiIndex) }.maxOfOrNull { ask { atkOf(it) } }
         val monsters = me.hand.filter { it.card.kind == CardKind.MONSTER }
             .filter { it.card.tributesRequired == 0 || tributeWorthIt(it) }
         val faceUp = monsters.filter { ask { canNormalSummon(it, me, false) } }
@@ -1079,6 +1093,7 @@ class AiController(
         // 攻撃したモンスターとして薄く描かれ、「このターンは、もう攻撃した。」と読めてしまう（本当は攻撃していない）。
         val heldBack = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
         while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
+            CpuSight.observe(state, aiIndex)
             work.begin(sandbox)
             val chosen = try {
                 chooseStrike(heldBack)
@@ -1130,7 +1145,7 @@ class AiController(
         val mine = board.players[aiIndex]
         val theirs = board.players[1 - aiIndex]
         asked()
-        return when (val preview = engine.previewAttack(attacker, target, viewer = aiIndex)) {
+        return when (val preview = engine.previewAttack(attacker, target, viewer = CpuSight.viewerFor(board, target, aiIndex))) {
             is AttackPreview.Battle -> {
                 val result = preview.result
                 if (preview.lethal && result.damagedPlayer == theirs.index) return CpuJudge.WIN
@@ -1148,7 +1163,8 @@ class AiController(
                 value
             }
             // 中身の見えない裏側のモンスター。そこそこの打点なら攻撃して表にする（これまでどおり）。
-            is AttackPreview.Unknown -> if (preview.attack >= FACE_DOWN_ATTACK_AT) UNKNOWN_TARGET_VALUE else -1.0
+            is AttackPreview.Unknown -> CpuSight.unseenStrikeValue(board, aiIndex, preview.attack, tuning.cards)
+                ?: if (preview.attack >= FACE_DOWN_ATTACK_AT) UNKNOWN_TARGET_VALUE else -1.0
             is AttackPreview.CannotAttack, is AttackPreview.NoBattle -> null
         }
     }

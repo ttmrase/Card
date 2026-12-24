@@ -14,6 +14,7 @@ import com.cardforge.model.CardDef
 //
 // 公平さ：カードの値を使うのは、CPU の席がそのカードを知ってよいとき（[GameState.mayKnow]：自分のカード、相手の表側・
 // 見せたカード）だけ。「もしも」の盤面では、知らないカードは中身の無い代わりのカード（CpuStandIns）になっていて、値は付かない。
+// 知ってよいかは [CpuSight.knows] で尋ねる（a2：知ってよいことの段階 [knowledge]。既定の K0 では mayKnow そのもの）。
 // ===========================================================================
 
 /**
@@ -86,25 +87,46 @@ class CpuTuning(
      */
     val lookAhead: Int = MAX_SIMS_PER_DECISION,
     val activationSims: Int = 5,
-    val workScale: Long = 1L
+    val workScale: Long = 1L,
+    /**
+     * CPU が知ってよいことの段階（a2。[CpuKnowledge]）。既定は K0（いまのまま）。K1〜K3 は実験のためのもので、対戦ごと・席ごとに
+     * 作って渡す（[CpuKnowledge.forDuel]）。画面からは選べない。
+     */
+    val knowledge: CpuKnowledge = CpuKnowledge.STRICT,
+    /** K1 以上で、点数を打つ盤面の数え上げ（[CpuSight.onBoard] が入れる）。ふだんは null。 */
+    val unseen: CpuUnseen? = null
 ) {
     /** カードの値が1つも無い（点数にカードごとの上乗せをしない）。 */
     val noCards: Boolean = cards.isEmpty()
 
+    /** [knowledge] だけを替えたもの（a2）。 */
+    fun withKnowledge(k: CpuKnowledge): CpuTuning =
+        CpuTuning(weights, cards, guess, lookAhead, activationSims, workScale, k, unseen)
+
+    /** 盤面の数え上げ [u] を入れたもの（a2。見込みの値 [guess] も、数え上げのものに替える）。 */
+    internal fun seeing(u: CpuUnseen): CpuTuning =
+        CpuTuning(weights, cards, u.guess, lookAhead, activationSims, workScale, knowledge, u)
+
     /**
      * [viewer] の席から見た、場の [card] の上乗せ。知ってはいけないカード・代わりのカード・学んでいないカードは 0。
+     * K1 以上で数え上げがあれば（[unseen]）、代わりのカード（見えない裏側）は、山の学んだ値の見込み。
      */
     fun fieldValue(card: CardInstance, state: GameState, viewer: Int): Double {
-        if (noCards || CpuStandIns.isStandIn(card)) return 0.0
+        if (noCards) return 0.0
+        if (CpuStandIns.isStandIn(card)) return unseen?.let {
+            if (card.card === CpuStandIns.faceDownMonster) it.monsterValue
+            else if (card.card === CpuStandIns.setCard) it.setValue
+            else 0.0
+        } ?: 0.0
         val v = cards[card.card.id] ?: return 0.0
-        return if (state.mayKnow(card, viewer)) v.field else 0.0
+        return if (CpuSight.knows(state, card, viewer)) v.field else 0.0
     }
 
     /** [viewer] の席の手札の [card] の上乗せ（自分の手札だけ。知ってはいけないカードは 0）。 */
     fun handValue(card: CardInstance, state: GameState, viewer: Int): Double {
         if (noCards || CpuStandIns.isStandIn(card)) return 0.0
         val v = cards[card.card.id] ?: return 0.0
-        return if (state.mayKnow(card, viewer)) v.hand else 0.0
+        return if (CpuSight.knows(state, card, viewer)) v.hand else 0.0
     }
 
     companion object {
