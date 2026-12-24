@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -106,7 +107,7 @@ enum class SlotKind { MONSTER, SPELL_TRAP }
 /**
  * プレイヤー1人の欄：名前・ライフ・デッキ／墓地／除外の枚数。
  *
- * - 名前は入りきらなければ「…」で切る（黙って途中で消えると、2人対戦でどちらの欄か分からなくなる）。
+ * - 名前は、1行に入らなければ小さい字で2行に分けて、最後まで出す（[PlayerName]）。
  * - 墓地と除外は押すと中身が開く（[onOpenZone]）。押せる範囲は 44dp 以上を取る。
  * - [summonsLeft] は通常召喚の残り回数。その人の番のときだけ渡す（null なら出さない）。
  * - [statusCount] は、その人にいま掛かっている効果（「〜できない」など）の数。1つ以上あれば印を出し、
@@ -198,12 +199,9 @@ fun PlayerPanel(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
+                    PlayerName(
                         player.name,
-                        style = DuelType.BoardTitle,
                         color = if (isTurnPlayer) GoldBright else OnSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
@@ -269,6 +267,84 @@ fun PlayerPanel(
             onClick = { onOpenZone(player, ZoneType.BANISHED) }
         )
     }
+}
+
+/** 名前を小さく出すときの字。盤面でいちばん小さい段を、名前らしく太くしたもの。 */
+private val NameSmall = DuelType.BoardLabel.copy(fontWeight = FontWeight.Bold)
+
+/**
+ * プレイヤーの名前。欄の中の、ライフの数字の左に置く。
+ *
+ * 1行に入ればふつうの大きさで出す。入らなければ字を小さくし、それでも入らなければ2行に分ける（[fitName]）。
+ * 幅 360dp の画面では、ライフと3つの札の左に残る名前の場所は4文字ぶんほどしか無い。名前は8文字まで付けられる
+ * ので、「…」で切ると「もう…」「なが…」になり、頭の文字が同じ2人では欄の見分けが付かなかった（レビュー RY-5）。
+ * ライフが5桁になって場所がさらに狭いときは3行まで使い、それでも入らないときだけ「…」で切る。
+ * 読み上げと画面の文字として見える名前は、分ける前のまま。
+ */
+@Composable
+private fun PlayerName(name: String, color: Color, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier) {
+        val width = constraints.maxWidth
+        val fit = remember(name, width, density) {
+            fitName(name, width) { text, small ->
+                measurer.measure(
+                    text, if (small) NameSmall else DuelType.BoardTitle, maxLines = 1, softWrap = false, density = density
+                ).size.width
+            }
+        }
+        Text(
+            fit.text,
+            style = if (fit.small) NameSmall else DuelType.BoardTitle,
+            color = color,
+            maxLines = fit.lines,
+            overflow = TextOverflow.Ellipsis,
+            // 外側に付けた値が残るので、画面の文字（読み上げ・検索）は、行を分ける前の名前になる。
+            modifier = Modifier.semantics { text = AnnotatedString(name) }
+        )
+    }
+}
+
+/** [fitName] が決めた、名前の出し方：出す文字（2行に分けたなら改行入り）、小さい字か、行数の上限。 */
+internal data class NameFit(val text: String, val small: Boolean, val lines: Int)
+
+/**
+ * 名前 [name] を、幅 [maxWidth] の場所に収める出し方を決める。[widthOf] は、文字列を1行で置いたときの幅
+ * （2つ目の引数が真なら、小さい字で）。幅の単位は [maxWidth] と同じ。
+ *
+ * 1. ふつうの字で1行に入れば、そのまま。
+ * 2. 小さい字で1行に入れば、小さい字で1行。
+ * 3. 入らなければ、小さい字で2行に分ける。分ける所は、2行のうち長い方がいちばん短くなる所
+ *    （「ながいなまえの人」→「ながいな／まえの人」）。同じなら、1行目を長くする。
+ * 4. 2行でも入らなければ、分けずに3行まで使う（幅で折り返す。入らない分は、呼ぶ側が「…」で切る）。
+ */
+internal fun fitName(name: String, maxWidth: Int, widthOf: (String, Boolean) -> Int): NameFit {
+    if (widthOf(name, false) <= maxWidth) return NameFit(name, small = false, lines = 1)
+    if (widthOf(name, true) <= maxWidth) return NameFit(name, small = true, lines = 1)
+    // 分けられる所。文字の途中（サロゲートペアの間）では分けない。
+    val cuts = ArrayList<Int>()
+    var at = 0
+    while (at < name.length) {
+        at = name.offsetByCodePoints(at, 1)
+        if (at < name.length) cuts += at
+    }
+    var best = -1
+    var bestWidth = Int.MAX_VALUE
+    for (cut in cuts) {
+        val first = name.substring(0, cut).trimEnd()
+        val second = name.substring(cut).trimStart()
+        if (first.isEmpty() || second.isEmpty()) continue
+        val widest = maxOf(widthOf(first, true), widthOf(second, true))
+        // 同じ幅なら、あとの方（1行目が長くなる方）を取る。
+        if (widest <= bestWidth) {
+            bestWidth = widest
+            best = cut
+        }
+    }
+    if (best < 0) return NameFit(name, small = true, lines = 1)
+    if (bestWidth > maxWidth) return NameFit(name, small = true, lines = 3)
+    return NameFit(name.substring(0, best).trimEnd() + "\n" + name.substring(best).trimStart(), small = true, lines = 2)
 }
 
 /** ライフの残量の棒の塗り（多い・半分以下・4分の1以下）と、その右端の色。 */

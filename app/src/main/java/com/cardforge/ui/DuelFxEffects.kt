@@ -3,6 +3,7 @@ package com.cardforge.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -34,6 +35,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1390,6 +1392,9 @@ private fun LifeFx(fx: DuelFx, play: FxPlay, damage: Boolean) {
 // ターンの始まり：帯が盤面を横切る。
 // ---------------------------------------------------------------------------
 
+/** ターンの帯の「〇〇のターン」の、いつもの字の大きさ（sp）。 */
+private const val TURN_TITLE_SP = 30f
+
 @Composable
 private fun TurnBanner(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: Int, hotseat: Boolean) {
     val playerIndex = play.signal.playerIndex ?: return
@@ -1421,6 +1426,26 @@ private fun TurnBanner(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
     }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val width = constraints.maxWidth.toFloat()
+        // 「〇〇のターン」は、画面の幅に入る大きさで出す。名前は8文字まで付けられ、いつもの大きさ（30sp）のままだと、
+        // 幅 360dp の画面では「もうひとりの名前の…」と、肝心の「ターン」が切れた（レビュー RY-5）。
+        // 大きさは帯が出るときに1度だけ決める（流れている間は測り直さない）。
+        val title = "${name}のターン"
+        val titleStyle = LocalTextStyle.current.merge(
+            TextStyle(
+                color = Color.White,
+                fontSize = TURN_TITLE_SP.sp,
+                fontWeight = FontWeight.Black,
+                shadow = Shadow(color, Offset.Zero, 18f)
+            )
+        )
+        val measurer = rememberTextMeasurer(cacheSize = 0)
+        val density = LocalDensity.current
+        val titleSize = remember(title, constraints.maxWidth, density, titleStyle) {
+            val natural = measurer.measure(title, titleStyle, maxLines = 1, softWrap = false, density = density).size.width
+            // 両端に 16dp ずつ空ける。字の幅は大きさに比例するので、入る割合まで縮める（読める下限は 16sp）。
+            val room = width - with(density) { 32.dp.toPx() }
+            if (natural <= room) TURN_TITLE_SP else (TURN_TITLE_SP * room / natural * 0.98f).coerceAtLeast(16f)
+        }
         Box(
             Modifier
                 .fillMaxWidth()
@@ -1449,13 +1474,10 @@ private fun TurnBanner(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
                     letterSpacing = 4.sp
                 )
                 Text(
-                    "${name}のターン",
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White,
+                    title,
+                    style = titleStyle.copy(fontSize = titleSize.sp),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(shadow = Shadow(color, Offset.Zero, 18f))
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

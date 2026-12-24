@@ -137,6 +137,8 @@ object DuelScenes {
         for (size in lookSizes.drop(1)) {
             // RY-1：問い合わせの欄が出ている間のお知らせは、欄の下敷きにならず、欄の中に出る。
             put("duel-notice-prompt${size.suffix}") { noticeInPrompt("duel-notice-prompt${size.suffix}", size) }
+            // RY-4・RY-5：いちばん長い名前（8文字）の2人でも、覆い・盤面の欄・ターンの帯で名前とライフが切れない。
+            put("duel-names${size.suffix}") { longNames("duel-names${size.suffix}", size) }
         }
         // RY-2：決着の音・振動・出てくる動きは、盤面を見て戻ってきても繰り返さない。
         put("duel-result-once") { resultOnce("duel-result-once") }
@@ -3706,6 +3708,85 @@ object DuelScenes {
             println("$name ok")
         }
         note(name, notes)
+    }
+
+    /**
+     * RY-4・RY-5：名前の長さの上限（8文字）の2人で、2人対戦（受け渡しあり）を始める。
+     * - 端末を渡す覆い：2人のライフが、どちらも出ている（横に並べていたときは、2人目のライフが画面の外へ切れた）。
+     * - 盤面の欄：2人の名前が、どちらも最後まで出ている（「もう…」「なが…」と切れていた）。
+     * - ターンの帯：「〇〇のターン」が最後まで出ている（「もうひとりの名前の…」と切れていた）。
+     * - ライフが5桁（12000）になっても、盤面の欄の名前は最後まで出ている。
+     */
+    private fun longNames(name: String, size: Size) {
+        val repo = freshRepository()
+        val deck = repo.library.decks.first()
+        val a = "ながいなまえの人"
+        val b = "もうひとりの名前"
+        val c = DuelController(repo.library, com.cardforge.ui.DuelConfig(deck.id, deck.id, a, b, false, firstPlayer = 0))
+        val settings = com.cardforge.data.AppSettings(confirmEndTurn = false, hotseatHandover = true)
+        val notes = mutableListOf<String>()
+        val problems = mutableListOf<String>()
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}, settings = settings) }) {
+            /** 覆い：ライフが2人ぶん出ていて、ライフや名前の行が切れていない。 */
+            fun cover(step: String) {
+                val nodes = nodesAround("に端末を渡してください")
+                val lifeLines = nodes.filter { n -> n.texts().any { it.contains("LP 8000") } }
+                val cut = lifeLines.filter { it.isCut() }.map { it.texts().joinToString("｜") }
+                notes += "$step: life lines=${lifeLines.map { it.texts().joinToString("｜") }} cut=$cut"
+                if (lifeLines.sumOf { n -> n.texts().count { it.contains("LP 8000") } } != 2) problems += "$step: not two life values on the cover"
+                if (cut.isNotEmpty()) problems += "$step: cut on the cover: $cut"
+            }
+            /** 盤面の欄：2人の名前が、切れずに出ている。 */
+            fun board(step: String) {
+                val named = nodesAround("ターン終了").filter { n -> n.texts().any { it == a || it == b } }
+                val cut = named.filter { it.isCut() }.flatMap { it.texts() }
+                val lines = named.associate { it.texts().first() to (it.textLayout()?.lineCount ?: 0) }
+                notes += "$step: names in the panels=${named.flatMap { it.texts() }} lines=$lines cut=$cut"
+                if (named.flatMap { it.texts() }.toSet() != setOf(a, b)) problems += "$step: a name is missing from the panels"
+                if (cut.isNotEmpty()) problems += "$step: cut in a player panel: $cut"
+            }
+            advance(1500)
+            shot("0-cover")
+            cover("first cover")
+            takePhone()
+            advance(900)
+            shot("1-board")
+            board("1P's board")
+            tapNow("ターン終了")
+            // 相手のターンの帯は、覆いの前に流れる。真ん中あたりのコマで見る。
+            var t = 0
+            var seen = false
+            while (t < 2000 && !coverUp()) {
+                advance(48)
+                t += 48
+                if (!seen && t >= 380 && exists("TURN 2")) {
+                    seen = true
+                    shot("2-banner")
+                    val banner = nodesAround("TURN 2").filter { n -> n.texts().any { it == "${b}のターン" } }
+                    val cut = banner.filter { it.isCut() }.flatMap { it.texts() }
+                    notes += "banner at $t ms: ${banner.size} texts say 「${b}のターン」, cut=$cut"
+                    if (cut.isNotEmpty()) problems += "the turn banner is cut: $cut"
+                }
+            }
+            if (!seen) problems += "the turn banner was not caught"
+            waitFor("the cover for the second player") { coverUp() }
+            shot("3-cover-2")
+            cover("second cover")
+            takePhone()
+            advance(1200)
+            shot("4-board-2")
+            board("2P's board")
+            // ライフが5桁になると、名前の場所はさらに狭い。それでも最後まで出る（3行まで使う）。
+            ui { c.state.players.forEach { it.life = 12000 } }
+            advance(1200)
+            shot("5-five-digit-life")
+            board("five-digit life")
+            note(name, notes + problems.map { "PROBLEM: $it" })
+            check(problems.isEmpty()) { "$name: ${problems.joinToString("; ")}" }
+            println("$name ok")
+        }
+        note(name, notes + problems.map { "PROBLEM: $it" })
     }
 
     /**

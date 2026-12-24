@@ -8,12 +8,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -121,14 +123,38 @@ internal fun HandoverCover(
                     color = OnSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.lg)) {
+                // お互いのライフ。1人に1行ずつ、名前を左、ライフを右にそろえて置く。2人ぶんを横1行に並べていたときは、
+                // 名前が長い（8文字まで付けられる）と、2人目のライフが画面の外へ切れた（レビュー RY-4）。
+                Column(
+                    Modifier.width(IntrinsicSize.Max),
+                    verticalArrangement = Arrangement.spacedBy(Space.xxs)
+                ) {
                     state.players.forEach { player ->
-                        Text(
-                            "${player.name}　LP ${player.life}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (player === to) GoldBright else OnSurfaceVariant,
-                            maxLines = 1
-                        )
+                        val color = if (player === to) GoldBright else OnSurfaceVariant
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                // 名前とライフを、ひと続きで読み上げる。
+                                .semantics(mergeDescendants = true) { },
+                            horizontalArrangement = Arrangement.spacedBy(Space.lg)
+                        ) {
+                            Text(
+                                player.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = color,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            // ライフは切らない（幅が足りなければ、名前の方を「…」で詰める）。
+                            Text(
+                                "LP ${player.life}",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                color = color,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
                 if (recap.isNotEmpty()) {
