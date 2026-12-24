@@ -99,25 +99,27 @@ internal fun HandoverCover(
             verticalArrangement = Arrangement.spacedBy(Space.md)
         ) {
             // デュエルをやめる入口（端末の「戻る」と同じ）。渡している途中でも、やめることはできる。
-            TextAction("メニュー", Modifier.align(Alignment.Start), onClick = onMenu)
+            TextAction("メニュー", Modifier.align(Alignment.Start).flushStart(), onClick = onMenu)
             // 上の、送れる部分。文字が大きい端末や低い画面でも、下のボタンが押し出されないようにする。
+            val scroll = rememberScrollState()
             Column(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFade(scroll, Ink)
+                    .verticalScroll(scroll),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Space.md, Alignment.CenterVertically)
             ) {
                 PassMark(state.players[1 - to.index], to)
-                Text(
+                EvenText(
                     "${to.name} に端末を渡してください",
                     style = MaterialTheme.typography.headlineSmall,
                     color = OnSurface,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { heading() }
                 )
-                Text(
+                EvenText(
                     "ターン${state.turn}　${state.turnPlayer.name}のターン（${state.phase.label}）",
                     style = MaterialTheme.typography.bodyMedium,
                     color = OnSurfaceVariant,
@@ -172,18 +174,12 @@ internal fun HandoverCover(
                             color = OnSurfaceMuted
                         )
                         recap.takeLast(RECAP_LINES).forEach { line ->
-                            Text(
-                                line,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OnSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            EvenText(line, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant, maxLines = 2)
                         }
                     }
                 }
             }
-            Text(
+            EvenText(
                 "${to.name} が受け取ってから押してください。",
                 style = MaterialTheme.typography.bodySmall,
                 color = OnSurfaceMuted,
