@@ -8,6 +8,7 @@ import com.cardforge.learn.CpuSelfPlay
 import com.cardforge.learn.SeatFactory
 import com.cardforge.learn.SelfPlaySeat
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -16,21 +17,28 @@ import org.junit.Test
  * 下の表（[GOLDEN]）は、基のコミットの本体のクラスで [DeepGoldenDigest] を動かして書き出した、CPU どうしの対戦のログの要約
  * （ライブラリ8つ × 6 局、種 6,900,001〜）。同じ対戦を、いまの本体の既定の CPU と、深さ 0 のままほかの深さの値を変えた CPU で
  * 打ち、要約（ログの全部の行の文・種類・席と、決着・ライフ・手札・デッキの枚数）が1局も違わないことを確かめる。
- * 大きな確かめ（ライブラリ8つ × 160 局）は、手引き（plan/handoff/d1-cpu-depth.md）に。
+ * 大きな確かめ（ライブラリ8つ × 64 局）は、手引き（plan/handoff/d1-cpu-depth.md）に。
+ *
+ * 同じ表で、深く読む CPU も確かめる（レビュー d1）：決して手を替えない深い CPU は、いまの CPU と同じ対戦になる（読みの中の
+ * ことが本物の対戦に漏れない）。読みが例外で終わっても、いまの CPU の手になる。同じ対戦は同じに打つ。
  */
 class DeepNeutralReplayTest {
 
-    private fun seat(tuning: CpuTuning) = SeatFactory { engine, state, seat, _ ->
-        SelfPlaySeat(AiController(engine, seat, tuning = tuning), AiInteraction(state, seat, tuning))
-    }
+    /** [tuning] の CPU の席。作った CPU は [made] に入れ、[setUp] を呼ぶ（深い読みの記録を読む・調べものの口を付ける）。 */
+    private fun seat(tuning: CpuTuning, made: MutableList<AiController>? = null, setUp: (AiController) -> Unit = {}) =
+        SeatFactory { engine, state, seat, _ ->
+            val c = AiController(engine, seat, tuning = tuning).also { setUp(it); made?.add(it) }
+            SelfPlaySeat(c, AiInteraction(state, seat, tuning))
+        }
 
-    /** [GOLDEN] の行（ライブラリごとに先頭から [perLibrary] 局）。 */
-    private fun golden(perLibrary: Int = Int.MAX_VALUE): List<String> =
-        GOLDEN.trim().lines().map { it.trim() }.groupBy { it.substringBefore(' ') }.values.flatMap { it.take(perLibrary) }
+    /** [GOLDEN] の行（ライブラリごとに先頭から [perLibrary] 局。[libs] があれば、そのライブラリだけ）。 */
+    private fun golden(perLibrary: Int = Int.MAX_VALUE, libs: Set<String>? = null): List<String> =
+        GOLDEN.trim().lines().map { it.trim() }.groupBy { it.substringBefore(' ') }
+            .filterKeys { libs == null || it in libs }.values.flatMap { it.take(perLibrary) }
 
-    private fun replay(seat: SeatFactory, perLibrary: Int = Int.MAX_VALUE): List<String> {
+    private fun replay(seat: SeatFactory, perLibrary: Int = Int.MAX_VALUE, libs: Set<String>? = null): List<String> {
         val out = ArrayList<String>()
-        val byLib = golden(perLibrary).map { it.split(" ") }.groupBy { it[0] }
+        val byLib = golden(perLibrary, libs).map { it.split(" ") }.groupBy { it[0] }
         for ((name, rows) in byLib) {
             val lib = DeepLibraries.byName(name)
             for ((g, row) in rows.withIndex()) {
@@ -47,15 +55,92 @@ class DeepNeutralReplayTest {
         assertEquals(golden(), replay(CpuSelfPlay.PLAIN))
     }
 
-    /** 深さ 0 のまま、ほかの深さの値を全部変えた CPU（ライブラリごとに 3 局：組の時間を抑える）。 */
+    /**
+     * 深さ 0 のまま、ほかの深さの値を、深く読めば対戦が変わる値にした CPU（ライブラリごとに 3 局：組の時間を抑える）。
+     * メインフェイズも攻撃も読み（main・battle）、上限は広く、点数が下がっても手を替える（margin −10⁹）：深い読みが1つでも
+     * 動けば手が変わる。深く読んだ判断が1つも無いことも確かめる（レビュー d1 の D1-R3：前の値は main と battle を切っていたので、
+     * 深さ 0 を見ずに読む誤りがあっても通った）。
+     */
     @Test
     fun `with plies 0 the depth settings change no game`() {
-        val odd = CpuTuning(depth = CpuDepth(plies = 0, width = 7, decisionSims = 3, turnSims = 9, decisionWork = 1, turnWork = 1,
-            margin = -500.0, policySims = 1, battle = false, main = false, replySims = 5))
-        assertEquals(golden(3), replay(seat(odd), 3))
+        val odd = CpuTuning(depth = CpuDepth(plies = 0, width = 7, decisionSims = 500, turnSims = 5000, margin = -1e9,
+            policySims = 1, battle = true, main = true, replySims = 5))
+        val made = ArrayList<AiController>()
+        assertEquals(golden(3), replay(seat(odd, made), 3))
+        assertEquals(0L, made.sumOf { it.deepStats.decisions + it.deepStats.rollouts })
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // 深く読む CPU を、いまの CPU の対戦で確かめる（レビュー d1 の D1-R4・R5・R6）。安いライブラリ4つ、ライブラリごとに先頭の局。
+    // -----------------------------------------------------------------------------------------------------------------
+
+    /** 読む設定：決めた3つと、相手の次のターンまで読むもの。 */
+    private val depths = listOf(
+        "LIGHT" to CpuDepth.LIGHT, "BATTLE" to CpuDepth.BATTLE, "STRONG" to CpuDepth.STRONG,
+        "plies2" to CpuDepth(plies = 2, policySims = 2, replySims = 2, decisionSims = 40, turnSims = 160, decisionWork = 4000, turnWork = 16000)
+    )
+
+    /**
+     * 決して手を替えない深い CPU（margin +∞）は、読みをすべて打ってから、いまの CPU の手を打つ：読みの中のことが本物の対戦に
+     * 漏れなければ（このターンに打った回数・カード・ログ・乱数など）、いまの CPU とまったく同じ対戦になる（D1-R4：読みが本物の
+     * ターンの「打った回数」を書き換える誤りを、前の組のテストは見つけなかった）。両方の席が深い CPU。
+     */
+    @Test
+    fun `a deep cpu that never switches plays exactly as today's cpu`() {
+        for ((name, d) in depths) {
+            val made = ArrayList<AiController>()
+            val games = if (name == "plies2") 1 else 2
+            assertEquals(name, golden(games, CHEAP), replay(seat(CpuTuning(depth = d.copy(margin = Double.POSITIVE_INFINITY)), made), games, CHEAP))
+            assertTrue("$name: no look-ahead ran", made.sumOf { it.deepStats.rollouts } > 0)
+        }
+    }
+
+    /**
+     * 読みが例外で終わったら、その判断はいまの CPU の手になり、対戦は止まらない（D1-R5：例外のあとに読みを続けず、いまの CPU の
+     * 手に戻ることを、前の組のテストは確かめていなかった）。点数を読むところ（[AiController.onDeep] の leaf の行）で例外を出す。
+     * (a) どの読みも例外：深く読んだ判断は、どれも最初の読み（「やめる」）で、いまの CPU の手になる。いまの CPU と同じ対戦。
+     * (b) 読み3本に1本だけ例外（数えて決めるので、判断の中のどの読みでも起こる）：例外の出た判断はいまの CPU の手になる。
+     * ほかの判断も手を替えない（margin +∞）ので、いまの CPU と同じ対戦になる。
+     */
+    @Test
+    fun `a look-ahead that throws falls back to today's move`() {
+        fun fail(): Nothing = throw IllegalStateException("forced failure inside a look-ahead")
+        for ((name, d) in depths.take(3)) {
+            val every = ArrayList<AiController>()
+            val throwing = seat(CpuTuning(depth = d), every) { c -> c.onDeep = { line -> if (line.startsWith("    leaf:")) fail() } }
+            assertEquals("$name, every look-ahead throws", golden(2, CHEAP), replay(throwing, 2, CHEAP))
+            val decisions = every.sumOf { it.deepStats.decisions }
+            val failed = every.sumOf { it.deepStats.failed }
+            assertTrue("$name: no look-ahead failed", failed > 0)
+            assertEquals("$name: every deep decision fell back", decisions, failed + every.sumOf { it.deepStats.exhausted })
+
+            val some = ArrayList<AiController>()
+            var leaves = 0
+            val third = seat(CpuTuning(depth = d.copy(margin = Double.POSITIVE_INFINITY)), some) { c ->
+                c.onDeep = { line -> if (line.startsWith("    leaf:") && leaves++ % 3 == 2) fail() }
+            }
+            assertEquals("$name, one look-ahead in three throws", golden(2, CHEAP), replay(third, 2, CHEAP))
+            assertTrue("$name: no look-ahead failed", some.sumOf { it.deepStats.failed } > 0)
+        }
+    }
+
+    /**
+     * 深く読む CPU は、同じ対戦を同じに打つ（D1-R6：前のテストは小さな局面3つだけで、読む手の並びが時計で変わる誤りを見つけ
+     * なかった）。新しい CPU で、同じ対戦を2回打って、ログの要約を比べる。両方の席が深い CPU。
+     */
+    @Test
+    fun `the deep cpu plays the same full games the same way`() {
+        for ((name, d) in depths.take(3)) {
+            val first = replay(seat(CpuTuning(depth = d)), 1, CHEAP)
+            val again = replay(seat(CpuTuning(depth = d)), 1, CHEAP)
+            assertEquals(name, first, again)
+        }
     }
 
     private companion object {
+        /** 深い CPU の確かめに使う、対戦の速いライブラリ。 */
+        val CHEAP = setOf("starter", "beatdown", "tokens", "summon")
+
         /** 基のコミット cf31ac7 の本体で書き出したもの（[DeepGoldenDigest]、DEEP_GOLDEN_GAMES=6、DEEP_GOLDEN_SEED=6900001）。 */
         const val GOLDEN = """
 starter 6900001 2594203365638066344 1 10
