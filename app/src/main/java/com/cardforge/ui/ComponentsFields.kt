@@ -194,13 +194,13 @@ fun LabeledSwitch(
 }
 
 /** 行全体を押せる部品（チェック・スイッチ）の、押した跡が文字の左右にはみ出す幅。 */
-private val PressMargin: Dp = 8.dp
+internal val PressMargin: Dp = 8.dp
 
 /**
  * 置く場所の幅はそのままに、中身だけを左右へ [PressMargin] ずつ広げる。
  * 押した跡の端が文字の端とぴったり重なると、切れているように見えるため。文字の位置は、中の余白で元へ戻す。
  */
-private fun Modifier.pressMargin(): Modifier = layout { measurable, constraints ->
+internal fun Modifier.pressMargin(): Modifier = layout { measurable, constraints ->
     val margin = PressMargin.roundToPx()
     val placeable = measurable.measure(constraints.offset(horizontal = margin * 2))
     layout(placeable.width - margin * 2, placeable.height) { placeable.place(-margin, 0) }
@@ -272,8 +272,12 @@ private fun Modifier.fieldBorder(focused: Boolean, error: Boolean, enabled: Bool
     )
 }
 
-private val FieldPaddingHorizontal: Dp = 14.dp
-private val FieldPaddingVertical: Dp = 10.dp
+/** 入力欄の中の左右の余白。選択欄（SelectField）と同じにして、縦に並んだ欄の値の頭をそろえる。 */
+private val FieldPaddingHorizontal: Dp = Space.md
+internal val FieldPaddingVertical: Dp = 10.dp
+
+/** 両端が半円の検索欄は、丸みの分だけ余白を広く取る。 */
+private val SearchPaddingHorizontal: Dp = 14.dp
 
 // ---------------------------------------------------------------------------
 // 文字の入力欄
@@ -471,7 +475,7 @@ fun SearchField(
                     .clip(Pill)
                     .background(Surface3)
                     .then(if (focused) Modifier.border(2.dp, Accent, Pill) else Modifier)
-                    .padding(start = FieldPaddingHorizontal),
+                    .padding(start = SearchPaddingHorizontal),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -515,7 +519,7 @@ fun SearchField(
                         )
                     }
                 } else {
-                    Spacer(Modifier.width(FieldPaddingHorizontal))
+                    Spacer(Modifier.width(SearchPaddingHorizontal))
                 }
             }
         }
@@ -591,7 +595,7 @@ private fun SelectFieldLayout(
                     .clip(MaterialTheme.shapes.small)
                     .fieldBorder(focused = expanded, error = error != null, enabled = enabled)
                     .indication(interaction, LocalIndication.current)
-                    // 横の余白は入力欄より少し詰める。属性と種族を1行に並べるような狭い欄で、
+                    // 右の余白は矢印の分だけ詰める。属性と種族を1行に並べるような狭い欄で、
                     // 値の文字に使える幅を少しでも残すため。
                     .padding(start = Space.md, end = Space.sm, top = FieldPaddingVertical, bottom = FieldPaddingVertical),
                 verticalAlignment = Alignment.CenterVertically
