@@ -55,7 +55,7 @@ fun EvenText(
     maxLines: Int = Int.MAX_VALUE
 ) = Text(
     text,
-    modifier = modifier.evenLines(remember(text) { AnnotatedString(text) }, style, maxLines),
+    modifier = modifier.evenLines(remember(text) { AnnotatedString(text) }, style, textAlign ?: style.textAlign, maxLines),
     style = style,
     color = color,
     textAlign = textAlign,
@@ -74,7 +74,7 @@ fun EvenText(
     maxLines: Int = Int.MAX_VALUE
 ) = Text(
     text,
-    modifier = modifier.evenLines(text, style, maxLines),
+    modifier = modifier.evenLines(text, style, textAlign ?: style.textAlign, maxLines),
     style = style,
     color = color,
     textAlign = textAlign,
@@ -84,7 +84,7 @@ fun EvenText(
 
 /** Text に付ける、文を組む幅を決める修飾子。 */
 @Composable
-private fun Modifier.evenLines(text: AnnotatedString, style: TextStyle, maxLines: Int): Modifier {
+private fun Modifier.evenLines(text: AnnotatedString, style: TextStyle, align: TextAlign, maxLines: Int): Modifier {
     val fonts = LocalFontFamilyResolver.current
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
@@ -97,7 +97,15 @@ private fun Modifier.evenLines(text: AnnotatedString, style: TextStyle, maxLines
         val placeable = measurable.measure(
             constraints.copy(minWidth = minOf(constraints.minWidth, width), maxWidth = width)
         )
-        layout(constraints.constrainWidth(placeable.width), placeable.height) { placeable.placeRelative(0, 0) }
+        val own = constraints.constrainWidth(placeable.width)
+        // 幅いっぱいに広げて使われたとき（weight・fillMaxWidth）は、狭めて組んだ文を、そろえる側へ寄せる。
+        val spare = own - placeable.width
+        val start = when (align) {
+            TextAlign.End, TextAlign.Right -> spare
+            TextAlign.Center -> spare / 2
+            else -> 0
+        }
+        layout(own, placeable.height) { placeable.placeRelative(start, 0) }
     }
 }
 
@@ -171,8 +179,7 @@ private class EvenLines(
                 width = candidate
             }
         }
-        consider(narrow)
-        // 1行目がよい切れ目で終わる幅だけを試す（どれも測り直しになるので、数を限る）。
+        // 1行目がよい切れ目で終わる幅だけを、広いほうから試す（どれも測り直しになるので、数を限る）。
         var tries = 0
         for (i in text.length - 1 downTo 1) {
             if (breaks[i].isNaN()) continue
@@ -181,6 +188,7 @@ private class EvenLines(
             if (end < narrow || tries++ == MostTries) break
             consider(end)
         }
+        consider(narrow)
         return width
     }
 
@@ -192,10 +200,10 @@ private class EvenLines(
             val strength = breaks.getOrElse(laid.getLineEnd(i)) { 0f }
             cost += if (strength.isNaN()) BrokenWord else strength
         }
-        val tail = laid.getLineRight(last) - laid.getLineLeft(last)
-        if (tail < em * ShortLine) cost += 1f
-        // 同じくらいなら、最後の行が長いほう。
-        return cost + 0.2f * (1f - tail / laid.size.width.coerceAtLeast(1))
+        // 最後の行の長さは、短すぎないかどうかだけを見る。長いほうをよいとすると、どの幅でも言葉の途中で折れる文が、
+        // 折れる所を移すためだけに狭くなる（「確かめておき/たいこと」が「確/かめておきたいこと」になる）。
+        if (laid.getLineRight(last) - laid.getLineLeft(last) < em * ShortLine) cost += 1f
+        return cost
     }
 
     private companion object {

@@ -809,7 +809,7 @@ private fun HelpMapRow(name: String, detail: String?, tint: Color, strong: Boole
             color = MaterialTheme.colorScheme.onSurface
         )
         if (detail != null) {
-            Text(
+            EvenText(
                 detail,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

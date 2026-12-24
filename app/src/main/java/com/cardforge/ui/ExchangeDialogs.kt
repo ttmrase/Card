@@ -162,7 +162,7 @@ fun ExchangeSelectionDialog(
             if (added.isNotEmpty()) {
                 // 理由は、書き出す中身を決める側の文（「「石ころ遊び」の効果で出すトークン」など）。
                 val first = added.first()
-                Text(
+                EvenText(
                     "ほかに${added.size}枚が自動で入ります（「${first.card.name}」：${first.reason}" +
                         (if (added.size > 1) " など" else "") + "）。",
                     style = MaterialTheme.typography.bodySmall,
@@ -170,7 +170,7 @@ fun ExchangeSelectionDialog(
                 )
             }
             if (carriedEffects > 0) {
-                Text(
+                EvenText(
                     "全部を選んでいるので、保存した効果${carriedEffects}個も入ります。",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant
@@ -267,7 +267,7 @@ fun ImportPreviewSheet(
         ) {
             item(key = "#summary") {
                 // ファイルの中身のまとめ（下見の側が作った文）。
-                Text(
+                EvenText(
                     "このファイルには：${plan.summary}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = OnSurface
@@ -331,7 +331,7 @@ fun ImportPreviewSheet(
                         supportingContent = {
                             CardSummaryText(EffectTextRenderer.summary(item.incoming, names))
                             if (item.sameNameAs != null) {
-                                Text(
+                                EvenText(
                                     "手元に、同じ名前の別のカードがあります。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = OnSurfaceVariant
@@ -392,7 +392,7 @@ fun ImportPreviewSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                         ImportGroupTitle("属性・種族など", masterLines.size, null)
                         masterLines.forEach { line ->
-                            Text("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                            EvenText("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                         }
                     }
                 }
@@ -420,13 +420,13 @@ fun ImportPreviewSheet(
                 .padding(horizontal = Space.lg, vertical = Space.sm),
             verticalArrangement = Arrangement.spacedBy(Space.xs)
         ) {
-            Text(
+            EvenText(
                 outcome.line,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (outcome.changesSomething) GoldBright else OnSurfaceVariant
             )
             outcome.deckNotes.forEach { note ->
-                Text(note, style = MaterialTheme.typography.bodySmall, color = DangerText)
+                EvenText(note, style = MaterialTheme.typography.bodySmall, color = DangerText)
             }
         }
     }
@@ -462,7 +462,7 @@ internal fun ImportGroupTitle(
             trailing?.invoke()
         }
         if (explanation != null) {
-            Text(explanation, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+            EvenText(explanation, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
         }
     }
 }
@@ -567,7 +567,7 @@ private fun ChangeLines(lead: String, lines: List<String>) {
     Column {
         Text(lead, style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
         lines.forEach { line ->
-            Text("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurface)
+            EvenText("・$line", style = MaterialTheme.typography.bodySmall, color = OnSurface)
         }
     }
 }
@@ -596,9 +596,9 @@ fun ImportResultDialog(
             }
         }
     ) {
-        Text(lines.firstOrNull().orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OnSurface)
+        EvenText(lines.firstOrNull().orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OnSurface)
         lines.drop(1).forEach { note ->
-            Text("・$note", style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
+            EvenText("・$note", style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
         }
     }
 }
