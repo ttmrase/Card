@@ -138,6 +138,8 @@ object DuelScenes {
             // RY-1：問い合わせの欄が出ている間のお知らせは、欄の下敷きにならず、欄の中に出る。
             put("duel-notice-prompt${size.suffix}") { noticeInPrompt("duel-notice-prompt${size.suffix}", size) }
         }
+        // RY-2：決着の音・振動・出てくる動きは、盤面を見て戻ってきても繰り返さない。
+        put("duel-result-once") { resultOnce("duel-result-once") }
         // RY-3：見せ終えたお知らせは、端末を渡したあと、次に受け取ったときに蒸し返さない。
         put("duel-handover-notice") { passedNotice("duel-handover-notice") }
     }
@@ -3701,6 +3703,48 @@ object DuelScenes {
             check(gone) { "$name: the notice outlived its prompt" }
             check(told) { "$name: the notice after the cancel is not on screen" }
             check(c.toasts.none { it.text == notice }) { "$name: the shown notice is still queued: ${c.toasts}" }
+            println("$name ok")
+        }
+        note(name, notes)
+    }
+
+    /**
+     * RY-2：決着の音と振動は1度だけ。「盤面を見る」→「結果に戻る」を3回くり返しても、ログを開いて閉じても、鳴り直さない
+     * （前は、戻るたびに敗北の音が鳴った）。戻ったとき、出てくる動きも最初からやり直さない（すぐに押せる）。
+     */
+    private fun resultOnce(name: String) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val notes = mutableListOf<String>()
+        sceneAt(name, 400, 860, 1f, content = { Recorded(repo) { DuelTable(c, repo.library.master, {}, {}) } }) {
+            advance(1800)
+            android.media.SfxLog.reset()
+            fun resultSounds() = android.media.SfxLog.snapshot().filter { it.contains("VICTORY") || it.contains("DEFEAT") }
+            fun resultHaptics() = android.media.SfxLog.snapshot().filter { it.contains("haptic REJECT") || it.contains("haptic CONFIRM") }
+            ui { c.concede(0) }
+            advance(3000)
+            check(exists("敗北")) { "$name: no result" }
+            notes += "after the result appeared: ${resultSounds()}"
+            shot("0-result")
+            repeat(3) { round ->
+                tapNow("盤面を見る")
+                advance(800)
+                check(exists("結果に戻る")) { "$name: no peek bar" }
+                tapNow("結果に戻る")
+                advance(100)
+                if (round == 0) shot("1-back-after-100ms")
+                advance(2300)
+                notes += "after peek+back #${round + 1}: ${resultSounds().size} result sounds, ${resultHaptics().size} haptics"
+            }
+            tapNow("ログを見る")
+            advance(800)
+            tapNow("閉じる")
+            advance(800)
+            notes += "after the log sheet: ${resultSounds().size} result sounds"
+            notes += "all asks: ${android.media.SfxLog.snapshot()}"
+            note(name, notes)
+            check(resultSounds().size == 1) { "$name: the result sound was asked ${resultSounds().size} times: ${resultSounds()}" }
+            check(resultHaptics().size == 1) { "$name: the result haptic was asked ${resultHaptics().size} times" }
             println("$name ok")
         }
         note(name, notes)

@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -332,8 +333,28 @@ internal fun DuelMenuDialog(
 // ---------------------------------------------------------------------------
 
 /**
+ * 決着の画面の「出かた」：決着の音と振動をもう出したか、出てくる動きがどこまで進んだか。
+ *
+ * 決着の画面は、「盤面を見る」の間は画面から外れ、「結果に戻る」で作り直される。出かたを画面の中で持っていると、
+ * 戻るたびに決着の音と振動が鳴り、出てくる動き（1.4秒）も最初からになった（最後の盤面を3回見ると、敗北の音を
+ * 4回聞く：レビュー RY-2）。デュエルごとに1つ作って [DuelResult] に渡す。
+ */
+@Stable
+internal class ResultEntrance {
+    /** 出てくる動きの進み（0〜1）。 */
+    val progress = Animatable(0f)
+
+    /** 決着の音と振動を、もう出したか。 */
+    var announced: Boolean = false
+}
+
+/** 決着の画面が出てくる動きの長さ（ミリ秒）。 */
+private const val RESULT_ENTRANCE_MS = 1400
+
+/**
  * 決着の画面。勝ち負けと理由、何ターンかかったかを出す。
  * 「盤面を見る」で最後の盤面を、「ログを見る」で経過を確かめられる（[onPeek]・[onShowLog]）。
+ * [entrance] は出かたの進み具合。同じものを渡し続ければ、画面を作り直しても、音・振動・出てくる動きは1度だけ。
  */
 @Composable
 internal fun DuelResult(
@@ -343,7 +364,8 @@ internal fun DuelResult(
     onRematch: () -> Unit,
     onExit: () -> Unit,
     onPeek: () -> Unit,
-    onShowLog: () -> Unit
+    onShowLog: () -> Unit,
+    entrance: ResultEntrance = remember { ResultEntrance() }
 ) {
     val winner = state.winnerIndex
     val won = winner == bottomIndex
@@ -358,13 +380,18 @@ internal fun DuelResult(
         !versusAi || won -> Gold
         else -> Danger
     }
-    val progress = remember { Animatable(0f) }
+    val progress = entrance.progress
     val feedback = LocalFeedback.current
-    LaunchedEffect(Unit) {
-        // 決着の音。2人で遊ぶときは、どちらが勝っても勝利の音にする。引き分けは敗北の側。
-        if (winner != null && (!versusAi || won)) feedback.both(Sfx.VICTORY, Haptic.CONFIRM)
-        else feedback.both(Sfx.DEFEAT, Haptic.REJECT)
-        progress.animateTo(1f, tween(1400))
+    LaunchedEffect(entrance) {
+        if (!entrance.announced) {
+            entrance.announced = true
+            // 決着の音。2人で遊ぶときは、どちらが勝っても勝利の音にする。引き分けは敗北の側。
+            if (winner != null && (!versusAi || won)) feedback.both(Sfx.VICTORY, Haptic.CONFIRM)
+            else feedback.both(Sfx.DEFEAT, Haptic.REJECT)
+        }
+        // 出てくる途中で盤面を見に行っていたら、残りの分だけ続ける（出きっていれば、何も動かさない）。
+        val left = 1f - progress.value
+        if (left > 0f) progress.animateTo(1f, tween((RESULT_ENTRANCE_MS * left).toInt().coerceAtLeast(1)))
     }
     // 理由はエンジンが決着のときに書いたもの（「CPUのライフが0になった」「あなたが降参した」）。
     // 無ければ、ログの「〜。勝者: 〜」の前半を使う。

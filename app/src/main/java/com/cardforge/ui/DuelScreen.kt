@@ -271,6 +271,9 @@ fun DuelTable(
     var endTurnWarning by remember { mutableStateOf<String?>(null) }
     // 決着のあと、結果の画面をどけて盤面を見ているか。
     var peekBoard by remember { mutableStateOf(false) }
+    // 決着の画面の出かた（音・振動を出したか、出てくる動きの進み）。デュエルごとに1つ。盤面を見て戻るたびに
+    // 決着の画面は作り直されるので、ここで持っておかないと、戻るたびに決着の音が鳴る（レビュー RY-2）。
+    val resultEntrance = remember(controller) { ResultEntrance() }
     // 画面からの短いお知らせ（「裏側のカードは確認できません」など）。
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -754,7 +757,8 @@ fun DuelTable(
                     onRematch = onRematch,
                     onExit = onExit,
                     onPeek = { peekBoard = true },
-                    onShowLog = { showLog = true }
+                    onShowLog = { showLog = true },
+                    entrance = resultEntrance
                 )
             }
         }
