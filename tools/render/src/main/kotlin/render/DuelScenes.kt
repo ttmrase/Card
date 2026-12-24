@@ -125,6 +125,12 @@ object DuelScenes {
         // 当たってから破壊までに別の効果が割り込む戦闘：その間、当てられたモンスターにひびが入っている。
         put("duel-fx-wound") { fxWound("duel-fx-wound", lookSizes[0]) }
         put("duel-fx-wound-s13") { fxWound("duel-fx-wound-s13", lookSizes[2]) }
+        // 演出の絵そのものを確かめる、寄りのコマ送り。カードも盤面もいつも同じなので、直す前と後の絵をそのまま比べられる。
+        put("duel-fx-close-moves") { fxCloseMoves("duel-fx-close-moves") }
+        put("duel-fx-close-leave") { fxCloseLeave("duel-fx-close-leave") }
+        put("duel-fx-close-battle") { fxCloseBattle("duel-fx-close-battle") }
+        put("duel-fx-close-life") { fxCloseLife("duel-fx-close-life") }
+        put("duel-fx-close-bands") { fxCloseBands("duel-fx-close-bands") }
         // 設定の「最速」での戦闘（32ms 刻み）。速くしても、宣言 → 当たり → 結果の順が追えること。
         put("duel-fx-battle-fastest") {
             fxBattle("duel-fx-battle-fastest", lookSizes[0], com.cardforge.data.FxSpeed.FASTEST)
@@ -3568,6 +3574,339 @@ object DuelScenes {
             shot("5-after")
             check(p2.monsterZones.none { it === alma }) { "$name: the attack did not go through" }
             println("$name ok: $checks leak checks")
+        }
+    }
+
+    // ---- 演出の絵を寄りで見る ------------------------------------------------
+
+    /**
+     * いつも同じ絵になる盤面。[stagedDuel] は手札とデッキが毎回混ざり、カードの絵も毎回変わる（ID から描くので）。
+     * ここでは手札・場のカードと ID を決めておき、直す前と後を、コマごとに同じ絵で比べられるようにする。
+     */
+    private fun fixedTable(repo: com.cardforge.data.LibraryRepository): DuelController {
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        for (p in s.players) {
+            for (i in p.monsterZones.indices) p.monsterZones[i] = null
+            for (i in p.spellTrapZones.indices) p.spellTrapZones[i] = null
+            p.deck.addAll(p.hand)
+            p.hand.clear()
+        }
+        listOf("嘆きの巫子", "先読みの書", "巡りの祈り", "崩落の罠").forEach { me.hand.add(fixedCard(repo, it)) }
+        listOf("知識の巻物", "宵の帰還", "岩石の門番", "先読みの書").forEach { cpu.hand.add(fixedCard(repo, it, owner = 1)) }
+        me.monsterZones[1] = fixedCard(repo, "アララギの守護竜")
+        me.monsterZones[2] = fixedCard(repo, "岩石の門番").also { it.position = com.cardforge.model.Position.DEFENSE }
+        me.spellTrapZones[1] = fixedCard(repo, "アララギの旗印")
+        cpu.monsterZones[1] = fixedCard(repo, "機械騎士アルマ", owner = 1)
+        cpu.monsterZones[2] = fixedCard(repo, "機械騎士ヴェル", owner = 1)
+        cpu.spellTrapZones[2] = fixedCard(repo, "静寂の結界", owner = 1).also { it.faceDown = true }
+        return c
+    }
+
+    private fun fixedCard(repo: com.cardforge.data.LibraryRepository, name: String, owner: Int = 0): CardInstance =
+        CardInstance(newId(), repo.library.cards.first { it.name == name }.copy(id = "fixed-$name")).also {
+            it.ownerIndex = owner
+            it.summonedOnTurn = 1
+        }
+
+    /** 寄りのコマ送りで撮る場所（400×860dp の画面で）。 */
+    private val closeOwn = Crop(0, 230, 240, 580)
+    private val closeTop = Crop(0, 48, 400, 270)
+    private val closeMiddle = Crop(0, 270, 240, 340)
+
+    /** 召喚・セット・反転・ドロー。 */
+    private fun fxCloseMoves(name: String) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val kinds = com.cardforge.game.BoardSignalKind.entries.associateBy { it.name }
+        fun kind(k: String) = kinds.getValue(k)
+        val hand = com.cardforge.model.ZoneType.HAND
+        val monsters = com.cardforge.model.ZoneType.MONSTER_ZONE
+        val summoned = fixedCard(repo, "警告の妖精")
+        val setOne = fixedCard(repo, "岩石の門番")
+        me.hand.add(2, summoned)
+        me.hand.add(0, setOne)
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            // 1) 手札から召喚。
+            ui {
+                me.hand.remove(summoned)
+                me.monsterZones[0] = summoned
+                s.signal(kind("SUMMONED"), "「${summoned.card.name}」", card = summoned, playerIndex = 0)
+            }
+            film(name, "1-summon", 768, crop = closeOwn, scale = 0.8f)
+            advance(700)
+            // 2) デッキから特殊召喚（出どころの位置が無い）。
+            ui {
+                val card = fixedCard(repo, "残響の巨神", owner = 1)
+                cpu.monsterZones[0] = card
+                s.signal(kind("SUMMONED"), "「${card.card.name}」", card = card, playerIndex = 1)
+            }
+            film(name, "2-special", 768, crop = Crop(0, 48, 240, 370), scale = 0.8f)
+            advance(700)
+            // 3) 自分のセット（モンスター）。
+            ui {
+                me.hand.remove(setOne)
+                setOne.faceDown = true
+                setOne.position = com.cardforge.model.Position.DEFENSE
+                me.monsterZones[3] = setOne
+                s.signal(kind("SET"), me.name, card = setOne, playerIndex = 0, from = hand, to = monsters)
+            }
+            film(name, "3-set", 512, step = 32, crop = Crop(0, 400, 400, 460), scale = 0.5f)
+            advance(700)
+            // 4) 相手のセット（魔法・罠）。
+            ui {
+                val card = cpu.hand[0]
+                cpu.hand.remove(card)
+                card.faceDown = true
+                cpu.spellTrapZones[4] = card
+                s.signal(kind("SET"), cpu.name, card = card, playerIndex = 1, from = hand, to = com.cardforge.model.ZoneType.SPELL_TRAP_ZONE)
+            }
+            film(name, "4-their-set", 384, step = 32, crop = closeTop, scale = 0.5f)
+            advance(700)
+            // 5) 反転召喚。
+            ui {
+                setOne.faceDown = false
+                setOne.position = com.cardforge.model.Position.ATTACK
+                s.signal(
+                    kind("FLIPPED"), "「${setOne.card.name}」", card = setOne, playerIndex = 0,
+                    flip = com.cardforge.game.FlipCause.FLIP_SUMMON
+                )
+            }
+            film(name, "5-flip", 512, step = 32, crop = Crop(200, 430, 160, 160), scale = 1f)
+            advance(700)
+            // 6) ドロー（裏で飛んで来て、手札で表になる）。
+            ui {
+                val card = fixedCard(repo, "巡りの祈り")
+                me.hand.add(card)
+                s.signal(kind("DRAW"), me.name, playerIndex = 0, cards = listOf(card))
+            }
+            film(name, "6-draw", 512, step = 32, crop = Crop(160, 690, 240, 170), scale = 0.8f)
+            println("$name ok")
+        }
+    }
+
+    /** 場を離れる演出：破壊・墓地へ・除外・手札に戻る・消滅。 */
+    private fun fxCloseLeave(name: String) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val k = com.cardforge.game.BoardSignalKind.entries.associateBy { it.name }
+        val dragon = me.monsterZones[1]!!
+        val gate = me.monsterZones[2]!!
+        val alma = cpu.monsterZones[1]!!
+        val vel = cpu.monsterZones[2]!!
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            ui {
+                cpu.monsterZones[1] = null
+                cpu.graveyard.add(alma)
+                s.signal(k.getValue("DESTROYED"), "「${alma.card.name}」", card = alma, playerIndex = 1)
+            }
+            film(name, "1-destroyed", 768, crop = Crop(0, 210, 260, 290), scale = 0.75f)
+            advance(700)
+            ui {
+                me.monsterZones[1] = null
+                me.graveyard.add(dragon)
+                s.signal(k.getValue("SENT_TO_GRAVEYARD"), "「${dragon.card.name}」", card = dragon, playerIndex = 0)
+            }
+            film(name, "2-graveyard", 576, crop = Crop(60, 430, 300, 330), scale = 0.65f)
+            advance(700)
+            ui {
+                cpu.monsterZones[2] = null
+                cpu.banished.add(vel)
+                s.signal(k.getValue("BANISHED"), "「${vel.card.name}」", card = vel, playerIndex = 1)
+            }
+            film(name, "3-banished", 768, step = 64, crop = Crop(100, 230, 200, 200), scale = 1f)
+            advance(700)
+            ui {
+                me.monsterZones[2] = null
+                me.hand.add(gate)
+                s.signal(
+                    k.getValue("RETURNED"), "「${gate.card.name}」（手札へ）", card = gate, playerIndex = 0,
+                    to = com.cardforge.model.ZoneType.HAND
+                )
+            }
+            film(name, "4-returned", 512, step = 32, crop = Crop(140, 430, 260, 430), scale = 0.6f)
+            advance(700)
+            val token = ui {
+                CardInstance(
+                    newId(), CardDef(id = "fixed-token", name = "羊トークン", kind = CardKind.MONSTER, level = 1, atk = 0, def = 0, isToken = true)
+                ).also {
+                    it.summonedOnTurn = 1
+                    me.monsterZones[1] = it
+                }
+            }
+            advance(500)
+            ui {
+                me.monsterZones[1] = null
+                s.signal(k.getValue("VANISHED"), "「${token.card.name}」", card = token, playerIndex = 0)
+            }
+            film(name, "5-vanished", 512, crop = Crop(42, 420, 160, 180), scale = 1f)
+            // 効果の対象に取られて、そのまま破壊される。
+            advance(700)
+            val victim = ui { fixedCard(repo, "機械騎士アルマ", owner = 1).also { cpu.monsterZones[1] = it } }
+            advance(500)
+            ui {
+                cpu.monsterZones[1] = null
+                cpu.graveyard.add(victim)
+                s.signal(k.getValue("TARGETED"), "「${victim.card.name}」", card = victim, playerIndex = 1)
+                s.signal(k.getValue("DESTROYED"), "「${victim.card.name}」", card = victim, playerIndex = 1)
+            }
+            film(name, "6-targeted", 768, crop = Crop(0, 210, 260, 290), scale = 0.75f)
+            println("$name ok")
+        }
+    }
+
+    /**
+     * 戦闘の演出：攻撃した側が勝つ、直接攻撃、守られる、当たったのに破壊が来ない（ひびが閉じる）。
+     * エンジンが積むのと同じ並びの合図を、盤面を書き換えたあとに積む。
+     */
+    private fun fxCloseBattle(name: String) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val s = c.state
+        val cpu = s.players[1]
+        s.phase = Phase.BATTLE
+        val k = com.cardforge.game.BoardSignalKind.entries.associateBy { it.name }
+        val dragon = s.players[0].monsterZones[1]!!
+        val alma = cpu.monsterZones[1]!!
+        val vel = cpu.monsterZones[2]!!
+        fun battle(
+            outcome: com.cardforge.game.BattleOutcome, target: CardInstance?, def: Int?, dead: List<CardInstance>, damage: Int = 0
+        ) = com.cardforge.game.BattleResult(
+            outcome = outcome, attacker = dragon, defender = target, attackerPlayer = 0, defenderPlayer = 1,
+            attack = 2500, defense = def, destroyed = dead, damage = damage, damagedPlayer = if (damage > 0) 1 else null
+        )
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            ui {
+                val hit = battle(com.cardforge.game.BattleOutcome.ATTACKER_WINS, alma, 2100, listOf(alma), 400)
+                s.signal(k.getValue("ATTACK"), "「${dragon.card.name}」", card = dragon, playerIndex = 0, target = alma)
+                s.signal(k.getValue("STRIKE"), "", card = dragon, playerIndex = 0, target = alma, battle = hit)
+                cpu.life -= 400
+                s.signal(k.getValue("DAMAGE"), cpu.name, playerIndex = 1, amount = 400, lifeBefore = cpu.life + 400)
+                cpu.monsterZones[1] = null
+                cpu.graveyard.add(alma)
+                s.signal(k.getValue("DESTROYED"), "「${alma.card.name}」", card = alma, playerIndex = 1)
+            }
+            film(name, "1-win", 1152, crop = closeMiddle, scale = 0.8f)
+            advance(900)
+            ui {
+                val hit = battle(com.cardforge.game.BattleOutcome.DIRECT, null, null, emptyList(), 2500)
+                s.signal(k.getValue("ATTACK"), "「${dragon.card.name}」", card = dragon, playerIndex = 0)
+                s.signal(k.getValue("STRIKE"), "", card = dragon, playerIndex = 0, battle = hit)
+                cpu.life -= 2500
+                s.signal(k.getValue("DAMAGE"), cpu.name, playerIndex = 1, amount = 2500, lifeBefore = cpu.life + 2500)
+            }
+            film(name, "2-direct", 1152, crop = Crop(0, 48, 400, 380), scale = 0.5f)
+            advance(1200)
+            ui {
+                val hit = battle(com.cardforge.game.BattleOutcome.BLOCKED, vel, 2800, emptyList())
+                s.signal(k.getValue("ATTACK"), "「${dragon.card.name}」", card = dragon, playerIndex = 0, target = vel)
+                s.signal(k.getValue("STRIKE"), "", card = dragon, playerIndex = 0, target = vel, battle = hit)
+            }
+            film(name, "3-blocked", 768, crop = Crop(60, 270, 240, 340), scale = 0.8f)
+            advance(900)
+            // 破壊されるはずだったのに、破壊の合図が来ない（割り込んだ効果が守った）：ひびが閉じる。
+            ui {
+                val hit = battle(com.cardforge.game.BattleOutcome.ATTACKER_WINS, vel, 1700, listOf(vel))
+                s.signal(k.getValue("ATTACK"), "「${dragon.card.name}」", card = dragon, playerIndex = 0, target = vel)
+                s.signal(k.getValue("STRIKE"), "", card = dragon, playerIndex = 0, target = vel, battle = hit)
+            }
+            advance(560)
+            film(name, "4-saved", 1024, step = 64, crop = Crop(100, 260, 200, 170), scale = 1f)
+            advance(600)
+            shot("5-after")
+            println("$name ok")
+        }
+    }
+
+    /** ライフの演出：小さいダメージ、大きいダメージ、回復、続けて2回、少ない数字のとどめ。 */
+    private fun fxCloseLife(name: String) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val damage = com.cardforge.game.BoardSignalKind.DAMAGE
+        val recover = com.cardforge.game.BoardSignalKind.RECOVER
+        val bottom = Crop(0, 590, 400, 270)
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            fun hit(player: com.cardforge.game.PlayerState, amount: Int) {
+                player.life = maxOf(0, player.life - amount)
+                s.signal(damage, player.name, playerIndex = player.index, amount = amount, lifeBefore = player.life + amount)
+            }
+            advance(1800)
+            ui { hit(me, 800) }
+            film(name, "1-damage", 1024, step = 64, crop = bottom, scale = 0.5f)
+            advance(700)
+            ui { hit(cpu, 3000) }
+            film(name, "2-big", 1024, step = 64, crop = Crop(0, 48, 400, 812), scale = 0.4f)
+            advance(700)
+            ui {
+                me.life += 1000
+                s.signal(recover, me.name, playerIndex = 0, amount = 1000, lifeBefore = me.life - 1000)
+            }
+            film(name, "3-recover", 1024, step = 64, crop = bottom, scale = 0.5f)
+            advance(700)
+            ui {
+                hit(cpu, 800)
+                hit(cpu, 1200)
+            }
+            film(name, "4-twice", 1024, step = 64, crop = closeTop, scale = 0.5f)
+            advance(900)
+            // とどめ：数字は小さくても、いちばん重い出来事。
+            ui {
+                cpu.life = 500
+            }
+            advance(900)
+            ui { hit(cpu, 500) }
+            film(name, "5-lethal", 1024, step = 64, crop = Crop(0, 48, 400, 812), scale = 0.4f)
+            println("$name ok")
+        }
+    }
+
+    /** 盤面を横切る帯：自分の発動、相手の発動、それぞれのターンの始まり。 */
+    private fun fxCloseBands(name: String) {
+        val repo = freshRepository()
+        val c = fixedTable(repo)
+        val s = c.state
+        val me = s.players[0]
+        val cpu = s.players[1]
+        val activated = com.cardforge.game.BoardSignalKind.ACTIVATED
+        val turn = com.cardforge.game.BoardSignalKind.TURN_START
+        val band = Crop(0, 330, 400, 200)
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            ui { s.signal(activated, "「アララギの旗印」", card = me.spellTrapZones[1]!!, playerIndex = 0) }
+            film(name, "1-mine", 1088, step = 68, crop = band, scale = 0.5f)
+            advance(600)
+            ui { s.signal(activated, "「機械騎士アルマ」", card = cpu.monsterZones[1]!!, playerIndex = 1) }
+            film(name, "2-theirs", 1088, step = 68, crop = band, scale = 0.5f)
+            advance(600)
+            ui { s.signal(turn, cpu.name, playerIndex = 1, amount = 4) }
+            film(name, "3-their-turn", 1088, step = 68, crop = band, scale = 0.5f)
+            advance(600)
+            ui { s.signal(turn, me.name, playerIndex = 0, amount = 5) }
+            film(name, "4-my-turn", 1088, step = 68, crop = band, scale = 0.5f)
+            advance(600)
+            // 1枚で大きさどおりに見る。
+            ui { s.signal(activated, "「機械騎士アルマ」", card = cpu.monsterZones[1]!!, playerIndex = 1) }
+            advance(500)
+            shot("5-band")
+            advance(1200)
+            ui { s.signal(turn, cpu.name, playerIndex = 1, amount = 6) }
+            advance(450)
+            shot("6-turn")
+            println("$name ok")
         }
     }
 
