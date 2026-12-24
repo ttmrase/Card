@@ -9,6 +9,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -239,10 +240,14 @@ fun EffectExportSheet(
             }
         }
     ) { close ->
+        val listState = rememberLazyListState()
         LazyColumn(
             Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                // 題の下・固定した行の上で、箱が横一文字に切れて見えないように。
+                .scrollEdgeFade(listState, Surface1),
+            state = listState,
             contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.md),
             verticalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
@@ -251,7 +256,7 @@ fun EffectExportSheet(
                     "保存した効果", presets.size,
                     "効果が使っている属性・種族・カテゴリ・カウンターの名前も、一緒に入ります。"
                 ) {
-                    TextAction(if (all) "すべて外す" else "すべて選ぶ") {
+                    TextAction(if (all) "すべて外す" else "すべて選ぶ", Modifier.flushEnd()) {
                         selected.clear()
                         if (!all) selected.addAll(presets.map { it.id })
                     }
@@ -563,15 +568,19 @@ fun EffectImportPreviewSheet(
             PrimaryButton("取り込む", Modifier.weight(1f), enabled = outcome.changedLibrary) { onConfirm(choices) }
         }
     ) { _ ->
+        val listState = rememberLazyListState()
         LazyColumn(
             Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                // 題の下・固定した行の上で、箱が横一文字に切れて見えないように。
+                .scrollEdgeFade(listState, Surface1),
+            state = listState,
             contentPadding = PaddingValues(start = Space.lg, end = Space.lg, bottom = Space.md),
             verticalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
             item(key = "#summary") {
-                Text("この文には：${plan.summary}", style = MaterialTheme.typography.bodyMedium, color = OnSurface)
+                EvenText("この文には：${plan.summary}", style = MaterialTheme.typography.bodyMedium, color = OnSurface)
             }
             items(plan.notes.size, key = { "#note-$it" }) { i ->
                 InfoBanner(plan.notes[i], tone = BannerTone.Notice)
@@ -614,7 +623,7 @@ fun EffectImportPreviewSheet(
                 item(key = "#new-head") {
                     ImportGroupTitle("新しい効果", fresh.size, "手元に無い効果です。取り込まないものは、チェックを外します。") {
                         val allIn = fresh.all(::isTaken)
-                        TextAction(if (allIn) "すべて外す" else "すべて選ぶ") {
+                        TextAction(if (allIn) "すべて外す" else "すべて選ぶ", Modifier.flushEnd()) {
                             val now = choices.selected ?: plan.effects.map { it.index }.toSet()
                             val ids = fresh.map { it.index }.toSet()
                             choices = choices.copy(selected = if (allIn) now - ids else now + ids)
@@ -667,7 +676,7 @@ fun EffectImportPreviewSheet(
 
         // これから起きること。一覧を送っても見えるよう、ボタンのすぐ上に固定する。
         HorizontalDivider(thickness = Dimens.hairline, color = OutlineVariant)
-        Text(
+        EvenText(
             outcomeLine,
             style = MaterialTheme.typography.labelMedium,
             color = if (outcome.changedLibrary) GoldBright else OnSurfaceVariant,
@@ -693,7 +702,7 @@ private fun EffectImportCard(
         Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
             Column {
                 Text(item.incoming.name, style = MaterialTheme.typography.titleMedium, color = OnSurface)
-                Text(
+                EvenText(
                     item.statusText,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (item.status == ImportStatus.CONFLICT) GoldBright else OnSurfaceVariant
@@ -728,7 +737,7 @@ internal fun FoldedEffectText(text: String, modifier: Modifier = Modifier, lines
         // 開いても、行数には上限を置く（よその人の文は、いくらでも長くできる）。
         EffectTextView(text, maxLines = if (open) 60 else lines, onCut = { if (!open) cut = it })
         if (cut || open) {
-            TextAction(if (open) "たたむ" else "全文を見る") { open = !open }
+            TextAction(if (open) "たたむ" else "全文を見る", Modifier.flushStart()) { open = !open }
         }
     }
 }

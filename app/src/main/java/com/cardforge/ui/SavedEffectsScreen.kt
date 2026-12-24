@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.cardforge.audio.Sfx
 import com.cardforge.data.LibraryRepository
 import com.cardforge.model.EffectPreset
@@ -83,7 +84,7 @@ fun SavedEffectsScreen(repository: LibraryRepository, onBack: () -> Unit) {
 
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = Space.lg, vertical = Space.md),
+                contentPadding = PaddingValues(start = Space.lg, end = Space.lg, top = Space.md, bottom = Space.xs),
                 verticalArrangement = Arrangement.spacedBy(Space.sm)
             ) {
                 item(key = "#intro") {
@@ -106,6 +107,7 @@ fun SavedEffectsScreen(repository: LibraryRepository, onBack: () -> Unit) {
                         modifier = Modifier.animateItem()
                     )
                 }
+                item(key = "#end") { ListEnd(snack, base = 0.dp) }
             }
         }
     }
@@ -155,9 +157,9 @@ private fun SavedEffectRow(
     ListCard(
         onClick = null,
         modifier = modifier,
-        contentPadding = PaddingValues(start = Space.md, end = Space.xs, top = Space.xs, bottom = Space.md)
+        contentPadding = PaddingValues(start = Space.md, end = Space.xs, top = Space.xs, bottom = Space.xs)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        Column {
             Row(
                 Modifier.defaultMinSize(minHeight = Dimens.touchMin),
                 verticalAlignment = Alignment.CenterVertically
@@ -165,7 +167,7 @@ private fun SavedEffectRow(
                 Text(
                     preset.name,
                     style = MaterialTheme.typography.titleMedium,
-                    color = GoldBright,
+                    color = OnSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -179,11 +181,13 @@ private fun SavedEffectRow(
                     description = "「${preset.name}」の操作"
                 )
             }
-            Column(Modifier.padding(end = Space.sm), verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+            Column(Modifier.padding(end = Space.sm)) {
                 FoldedEffectText(remember(preset, master) { presetText(preset, master) }, lines = 2)
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    SecondaryButton("共有", Modifier.weight(1f), icon = Icons.Rounded.Share, onClick = onShare)
-                    SecondaryButton("コピー", Modifier.weight(1f), icon = Icons.Rounded.ContentCopy, onClick = onCopy)
+                // 行の操作は文字だけにする。行ごとに塗りのボタンを並べると、名前と効果の文より、
+                // 画面の主役（下の「取り込む」「書き出す」）よりも目立つ。
+                Row(Modifier.flushStart()) {
+                    TextAction("共有", icon = Icons.Rounded.Share, onClick = onShare)
+                    TextAction("コピー", icon = Icons.Rounded.ContentCopy, onClick = onCopy)
                 }
             }
         }
