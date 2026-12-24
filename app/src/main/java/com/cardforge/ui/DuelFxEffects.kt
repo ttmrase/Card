@@ -1032,21 +1032,25 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
             Row(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 10.dp),
+                    .padding(horizontal = 28.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 CardFace(card.card, Modifier.size(width = 60.dp, height = 84.dp))
+                // 行の高さを決めておく。決めないと、どの行も本文の高さ（26sp）になり、文字を大きくする設定では
+                // 3行が帯に収まらず、いちばん下の、誰の発動かの行が切れる。
                 Column(Modifier.weight(1f)) {
                     Text(
                         if (card.card.kind == CardKind.MONSTER) "効果発動" else "${card.card.kind.label}カード発動",
                         fontSize = 12.sp,
+                        lineHeight = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = tint.lighten(0.5f)
                     )
                     Text(
                         card.card.name,
                         fontSize = 22.sp,
+                        lineHeight = 32.sp,
                         fontWeight = FontWeight.Black,
                         color = Color.White,
                         maxLines = 1,
@@ -1054,7 +1058,7 @@ private fun ActivateFx(fx: DuelFx, play: FxPlay, state: GameState, bottomIndex: 
                         style = TextStyle(shadow = Shadow(tint, Offset(0f, 0f), 12f))
                     )
                     if (who.isNotEmpty()) {
-                        Text(who, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = side.lighten(0.35f))
+                        Text(who, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, fontWeight = FontWeight.Bold, color = side.lighten(0.35f))
                     }
                 }
             }

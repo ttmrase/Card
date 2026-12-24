@@ -131,6 +131,12 @@ object DuelScenes {
         put("duel-fx-close-battle") { fxCloseBattle("duel-fx-close-battle") }
         put("duel-fx-close-life") { fxCloseLife("duel-fx-close-life") }
         put("duel-fx-close-bands") { fxCloseBands("duel-fx-close-bands") }
+        // 同じ演出を、設定の「最速」で（16ms 刻み）。速くしても、何が起きたかが読めること。
+        val fastest = com.cardforge.data.FxSpeed.FASTEST
+        put("duel-fx-close-moves-fastest") { fxCloseMoves("duel-fx-close-moves-fastest", fastest) }
+        put("duel-fx-close-leave-fastest") { fxCloseLeave("duel-fx-close-leave-fastest", fastest) }
+        put("duel-fx-close-life-fastest") { fxCloseLife("duel-fx-close-life-fastest", fastest) }
+        put("duel-fx-close-bands-fastest") { fxCloseBands("duel-fx-close-bands-fastest", fastest) }
         // いちばん大きい数字（6桁の攻撃力）：浮かぶ数字と、比べた数字の札が、小さい画面でも切れない。
         put("duel-fx-close-numbers-s13") { fxCloseNumbers("duel-fx-close-numbers-s13", lookSizes[2]) }
         // 設定の「最速」での戦闘（32ms 刻み）。速くしても、宣言 → 当たり → 結果の順が追えること。
@@ -3618,8 +3624,16 @@ object DuelScenes {
     private val closeTop = Crop(0, 48, 400, 270)
     private val closeMiddle = Crop(0, 270, 240, 340)
 
+    /** 標準の速さでの長さ [ms] と刻み [step] で撮る。標準より速いときは、その分だけ短く、1コマ（16ms）ずつ撮る。 */
+    private fun Scene.closeFilm(
+        speed: com.cardforge.data.FxSpeed, scene: String, label: String, ms: Int, step: Int = 48, crop: Crop, scale: Float
+    ) {
+        if (speed == com.cardforge.data.FxSpeed.NORMAL) film(scene, label, ms, step, crop, scale)
+        else film(scene, label, (ms / speed.factor).toInt() / 16 * 16 + 32, 16, crop, scale)
+    }
+
     /** 召喚・セット・反転・ドロー。 */
-    private fun fxCloseMoves(name: String) {
+    private fun fxCloseMoves(name: String, speed: com.cardforge.data.FxSpeed = com.cardforge.data.FxSpeed.NORMAL) {
         val repo = freshRepository()
         val c = fixedTable(repo)
         val s = c.state
@@ -3633,7 +3647,7 @@ object DuelScenes {
         val setOne = fixedCard(repo, "岩石の門番")
         me.hand.add(2, summoned)
         me.hand.add(0, setOne)
-        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = com.cardforge.data.AppSettings(fxSpeed = speed)) }) {
             advance(1800)
             // 1) 手札から召喚。
             ui {
@@ -3641,7 +3655,7 @@ object DuelScenes {
                 me.monsterZones[0] = summoned
                 s.signal(kind("SUMMONED"), "「${summoned.card.name}」", card = summoned, playerIndex = 0)
             }
-            film(name, "1-summon", 768, crop = closeOwn, scale = 0.8f)
+            closeFilm(speed, name, "1-summon", 768, crop = closeOwn, scale = 0.8f)
             advance(700)
             // 2) デッキから特殊召喚（出どころの位置が無い）。
             ui {
@@ -3649,7 +3663,7 @@ object DuelScenes {
                 cpu.monsterZones[0] = card
                 s.signal(kind("SUMMONED"), "「${card.card.name}」", card = card, playerIndex = 1)
             }
-            film(name, "2-special", 768, crop = Crop(0, 48, 240, 370), scale = 0.8f)
+            closeFilm(speed, name, "2-special", 768, crop = Crop(0, 48, 240, 370), scale = 0.8f)
             advance(700)
             // 3) 自分のセット（モンスター）。
             ui {
@@ -3659,7 +3673,7 @@ object DuelScenes {
                 me.monsterZones[3] = setOne
                 s.signal(kind("SET"), me.name, card = setOne, playerIndex = 0, from = hand, to = monsters)
             }
-            film(name, "3-set", 512, step = 32, crop = Crop(0, 400, 400, 460), scale = 0.5f)
+            closeFilm(speed, name, "3-set", 512, step = 32, crop = Crop(0, 400, 400, 460), scale = 0.5f)
             advance(700)
             // 4) 相手のセット（魔法・罠）。
             ui {
@@ -3669,7 +3683,7 @@ object DuelScenes {
                 cpu.spellTrapZones[4] = card
                 s.signal(kind("SET"), cpu.name, card = card, playerIndex = 1, from = hand, to = com.cardforge.model.ZoneType.SPELL_TRAP_ZONE)
             }
-            film(name, "4-their-set", 384, step = 32, crop = closeTop, scale = 0.5f)
+            closeFilm(speed, name, "4-their-set", 384, step = 32, crop = closeTop, scale = 0.5f)
             advance(700)
             // 5) 反転召喚。
             ui {
@@ -3680,7 +3694,7 @@ object DuelScenes {
                     flip = com.cardforge.game.FlipCause.FLIP_SUMMON
                 )
             }
-            film(name, "5-flip", 512, step = 32, crop = Crop(200, 430, 160, 160), scale = 1f)
+            closeFilm(speed, name, "5-flip", 512, step = 32, crop = Crop(200, 430, 160, 160), scale = 1f)
             advance(700)
             // 6) ドロー（裏で飛んで来て、手札で表になる）。
             ui {
@@ -3688,13 +3702,13 @@ object DuelScenes {
                 me.hand.add(card)
                 s.signal(kind("DRAW"), me.name, playerIndex = 0, cards = listOf(card))
             }
-            film(name, "6-draw", 512, step = 32, crop = Crop(160, 690, 240, 170), scale = 0.8f)
+            closeFilm(speed, name, "6-draw", 512, step = 32, crop = Crop(160, 690, 240, 170), scale = 0.8f)
             println("$name ok")
         }
     }
 
     /** 場を離れる演出：破壊・墓地へ・除外・手札に戻る・消滅。 */
-    private fun fxCloseLeave(name: String) {
+    private fun fxCloseLeave(name: String, speed: com.cardforge.data.FxSpeed = com.cardforge.data.FxSpeed.NORMAL) {
         val repo = freshRepository()
         val c = fixedTable(repo)
         val s = c.state
@@ -3705,28 +3719,28 @@ object DuelScenes {
         val gate = me.monsterZones[2]!!
         val alma = cpu.monsterZones[1]!!
         val vel = cpu.monsterZones[2]!!
-        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = com.cardforge.data.AppSettings(fxSpeed = speed)) }) {
             advance(1800)
             ui {
                 cpu.monsterZones[1] = null
                 cpu.graveyard.add(alma)
                 s.signal(k.getValue("DESTROYED"), "「${alma.card.name}」", card = alma, playerIndex = 1)
             }
-            film(name, "1-destroyed", 768, crop = Crop(0, 210, 260, 290), scale = 0.75f)
+            closeFilm(speed, name, "1-destroyed", 768, crop = Crop(0, 210, 260, 290), scale = 0.75f)
             advance(700)
             ui {
                 me.monsterZones[1] = null
                 me.graveyard.add(dragon)
                 s.signal(k.getValue("SENT_TO_GRAVEYARD"), "「${dragon.card.name}」", card = dragon, playerIndex = 0)
             }
-            film(name, "2-graveyard", 576, crop = Crop(60, 430, 300, 330), scale = 0.65f)
+            closeFilm(speed, name, "2-graveyard", 576, crop = Crop(60, 430, 300, 330), scale = 0.65f)
             advance(700)
             ui {
                 cpu.monsterZones[2] = null
                 cpu.banished.add(vel)
                 s.signal(k.getValue("BANISHED"), "「${vel.card.name}」", card = vel, playerIndex = 1)
             }
-            film(name, "3-banished", 768, step = 64, crop = Crop(100, 230, 200, 200), scale = 1f)
+            closeFilm(speed, name, "3-banished", 768, step = 64, crop = Crop(100, 230, 200, 200), scale = 1f)
             advance(700)
             ui {
                 me.monsterZones[2] = null
@@ -3736,7 +3750,7 @@ object DuelScenes {
                     to = com.cardforge.model.ZoneType.HAND
                 )
             }
-            film(name, "4-returned", 512, step = 32, crop = Crop(140, 430, 260, 430), scale = 0.6f)
+            closeFilm(speed, name, "4-returned", 512, step = 32, crop = Crop(140, 430, 260, 430), scale = 0.6f)
             advance(700)
             val token = ui {
                 CardInstance(
@@ -3751,7 +3765,7 @@ object DuelScenes {
                 me.monsterZones[1] = null
                 s.signal(k.getValue("VANISHED"), "「${token.card.name}」", card = token, playerIndex = 0)
             }
-            film(name, "5-vanished", 512, crop = Crop(42, 420, 160, 180), scale = 1f)
+            closeFilm(speed, name, "5-vanished", 512, crop = Crop(42, 420, 160, 180), scale = 1f)
             // 効果の対象に取られて、そのまま破壊される。
             advance(700)
             val victim = ui { fixedCard(repo, "機械騎士アルマ", owner = 1).also { cpu.monsterZones[1] = it } }
@@ -3762,7 +3776,7 @@ object DuelScenes {
                 s.signal(k.getValue("TARGETED"), "「${victim.card.name}」", card = victim, playerIndex = 1)
                 s.signal(k.getValue("DESTROYED"), "「${victim.card.name}」", card = victim, playerIndex = 1)
             }
-            film(name, "6-targeted", 768, crop = Crop(0, 210, 260, 290), scale = 0.75f)
+            closeFilm(speed, name, "6-targeted", 768, crop = Crop(0, 210, 260, 290), scale = 0.75f)
             println("$name ok")
         }
     }
@@ -3844,7 +3858,7 @@ object DuelScenes {
     }
 
     /** ライフの演出：小さいダメージ、大きいダメージ、回復、続けて2回、少ない数字のとどめ。 */
-    private fun fxCloseLife(name: String) {
+    private fun fxCloseLife(name: String, speed: com.cardforge.data.FxSpeed = com.cardforge.data.FxSpeed.NORMAL) {
         val repo = freshRepository()
         val c = fixedTable(repo)
         val s = c.state
@@ -3853,29 +3867,29 @@ object DuelScenes {
         val damage = com.cardforge.game.BoardSignalKind.DAMAGE
         val recover = com.cardforge.game.BoardSignalKind.RECOVER
         val bottom = Crop(0, 590, 400, 270)
-        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = com.cardforge.data.AppSettings(fxSpeed = speed)) }) {
             fun hit(player: com.cardforge.game.PlayerState, amount: Int) {
                 player.life = maxOf(0, player.life - amount)
                 s.signal(damage, player.name, playerIndex = player.index, amount = amount, lifeBefore = player.life + amount)
             }
             advance(1800)
             ui { hit(me, 800) }
-            film(name, "1-damage", 1024, step = 64, crop = bottom, scale = 0.5f)
+            closeFilm(speed, name, "1-damage", 1024, step = 64, crop = bottom, scale = 0.5f)
             advance(700)
             ui { hit(cpu, 3000) }
-            film(name, "2-big", 1024, step = 64, crop = Crop(0, 48, 400, 812), scale = 0.4f)
+            closeFilm(speed, name, "2-big", 1024, step = 64, crop = Crop(0, 48, 400, 812), scale = 0.4f)
             advance(700)
             ui {
                 me.life += 1000
                 s.signal(recover, me.name, playerIndex = 0, amount = 1000, lifeBefore = me.life - 1000)
             }
-            film(name, "3-recover", 1024, step = 64, crop = bottom, scale = 0.5f)
+            closeFilm(speed, name, "3-recover", 1024, step = 64, crop = bottom, scale = 0.5f)
             advance(700)
             ui {
                 hit(cpu, 800)
                 hit(cpu, 1200)
             }
-            film(name, "4-twice", 1024, step = 64, crop = closeTop, scale = 0.5f)
+            closeFilm(speed, name, "4-twice", 1024, step = 64, crop = closeTop, scale = 0.5f)
             advance(900)
             // とどめ：数字は小さくても、いちばん重い出来事。
             ui {
@@ -3883,7 +3897,7 @@ object DuelScenes {
             }
             advance(900)
             ui { hit(cpu, 500) }
-            film(name, "5-lethal", 1024, step = 64, crop = Crop(0, 48, 400, 812), scale = 0.4f)
+            closeFilm(speed, name, "5-lethal", 1024, step = 64, crop = Crop(0, 48, 400, 812), scale = 0.4f)
             println("$name ok")
         }
     }
@@ -3931,12 +3945,17 @@ object DuelScenes {
             shot("3-6-digits-largest")
             advance(300)
             shot("4-6-digits-settled")
+            advance(1500)
+            // 文字を大きくする設定でも、発動の帯の3行（種類・名前・誰の）が切れない。
+            ui { s.signal(k.getValue("ACTIVATED"), "「${dragon.card.name}」", card = dragon, playerIndex = 0) }
+            advance(450)
+            shot("5-band")
             println("$name ok")
         }
     }
 
     /** 盤面を横切る帯：自分の発動、相手の発動、それぞれのターンの始まり。 */
-    private fun fxCloseBands(name: String) {
+    private fun fxCloseBands(name: String, speed: com.cardforge.data.FxSpeed = com.cardforge.data.FxSpeed.NORMAL) {
         val repo = freshRepository()
         val c = fixedTable(repo)
         val s = c.state
@@ -3945,19 +3964,19 @@ object DuelScenes {
         val activated = com.cardforge.game.BoardSignalKind.ACTIVATED
         val turn = com.cardforge.game.BoardSignalKind.TURN_START
         val band = Crop(0, 330, 400, 200)
-        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = com.cardforge.data.AppSettings(fxSpeed = speed)) }) {
             advance(1800)
             ui { s.signal(activated, "「アララギの旗印」", card = me.spellTrapZones[1]!!, playerIndex = 0) }
-            film(name, "1-mine", 1088, step = 68, crop = band, scale = 0.5f)
+            closeFilm(speed, name, "1-mine", 1088, step = 68, crop = band, scale = 0.5f)
             advance(600)
             ui { s.signal(activated, "「機械騎士アルマ」", card = cpu.monsterZones[1]!!, playerIndex = 1) }
-            film(name, "2-theirs", 1088, step = 68, crop = band, scale = 0.5f)
+            closeFilm(speed, name, "2-theirs", 1088, step = 68, crop = band, scale = 0.5f)
             advance(600)
             ui { s.signal(turn, cpu.name, playerIndex = 1, amount = 4) }
-            film(name, "3-their-turn", 1088, step = 68, crop = band, scale = 0.5f)
+            closeFilm(speed, name, "3-their-turn", 1088, step = 68, crop = band, scale = 0.5f)
             advance(600)
             ui { s.signal(turn, me.name, playerIndex = 0, amount = 5) }
-            film(name, "4-my-turn", 1088, step = 68, crop = band, scale = 0.5f)
+            closeFilm(speed, name, "4-my-turn", 1088, step = 68, crop = band, scale = 0.5f)
             advance(600)
             // 1枚で大きさどおりに見る。
             ui { s.signal(activated, "「機械騎士アルマ」", card = cpu.monsterZones[1]!!, playerIndex = 1) }
@@ -3975,7 +3994,7 @@ object DuelScenes {
                 me.graveyard.add(spell)
                 s.signal(activated, "「${spell.card.name}」", card = spell, playerIndex = 0)
             }
-            film(name, "7-from-hand", 1152, step = 96, crop = Crop(0, 330, 400, 530), scale = 0.5f)
+            closeFilm(speed, name, "7-from-hand", 1152, step = 96, crop = Crop(0, 330, 400, 530), scale = 0.5f)
             println("$name ok")
         }
     }
