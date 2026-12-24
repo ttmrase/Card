@@ -51,15 +51,9 @@ fun MasterEntryManagerDialog(
         dismissLabel = "閉じる"
     ) {
         OutlineButton("${kind.label}を追加", Modifier.fillMaxWidth(), icon = Icons.Rounded.Add) { adding = true }
-        Text(
-            "名前を変えると、その${kind.label}を使っている全てのカードの表示も変わります。",
-            style = MaterialTheme.typography.bodySmall,
-            color = OnSurfaceVariant
-        )
+        HelpLine("名前を変えると、その${kind.label}を使っている全てのカードの表示も変わります。")
 
-        if (entries.isEmpty()) {
-            Text("まだ${kind.label}がありません。", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
-        }
+        if (entries.isEmpty()) HelpLine("まだ${kind.label}がありません。")
 
         Column {
             entries.forEachIndexed { index, entry ->
@@ -74,7 +68,7 @@ fun MasterEntryManagerDialog(
                             Text(entry.name, style = MaterialTheme.typography.bodyLarge, color = OnSurface)
                             // 「12枚で使用中」「使っているカードはありません」（数える側の文）。
                             usage[entry.id]?.let {
-                                Text(it.label, style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
+                                EvenText(it.label, style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
                             }
                         }
                         IconButton(onClick = { editing = entry }) {
