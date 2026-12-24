@@ -44,9 +44,31 @@ internal object CpuStandIns {
     /** 見えない裏側のモンスターの攻撃力・守備力とみなす値。 */
     const val GUESSED_STAT = 1500
 
+    /**
+     * 深い読み（d1）で、相手が次のターンに出しそうなモンスター（[CpuJudge.incoming] の見込みと同じ攻撃力 [GUESSED_STAT]、
+     * 効果なし）。相手の手札の代わりのカード1枚を、これとみなす。中身は決まった値なので、相手の本当の手札で変わらない。
+     */
+    val guessedMonster = CardDef(
+        id = "cpu-guessed-monster", name = "（相手が出しそうなモンスター）", kind = CardKind.MONSTER,
+        level = 4, atk = GUESSED_STAT, def = GUESSED_STAT
+    )
+
     /** 代わりのカードか。 */
     fun isStandIn(card: CardInstance): Boolean =
-        card.card === faceDownMonster || card.card === setCard || card.card === hiddenCard
+        card.card === faceDownMonster || card.card === setCard || card.card === hiddenCard || card.card === guessedMonster
+
+    /**
+     * 写しの盤面（深い読み）で、[opponent] の手札の代わりのカードの最初の1枚を [guessedMonster] にする（相手の次のターンの
+     * 召喚の見込み）。代わりのカードが無ければ何もしない。写しの中だけで呼ぶ。
+     */
+    fun guessSummon(opponent: PlayerState): CardInstance? {
+        val i = opponent.hand.indexOfFirst { it.card === hiddenCard }
+        if (i < 0) return null
+        val blind = opponent.hand[i]
+        val guess = CardInstance("cpu-guessed-${blind.uid}", guessedMonster).also { it.ownerIndex = blind.ownerIndex }
+        opponent.hand[i] = guess
+        return guess
+    }
 }
 
 /**
@@ -81,9 +103,19 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
     fun <R> look(
         cpu: (GameState) -> Interaction,
         act: suspend GameEngine.() -> Unit,
+        /**
+         * 相手の席の答え手（深い読み：d1）。null なら [CpuSandboxOpponent]（何もしない）。写しの中の相手の見えないカードは
+         * 代わりのカードなので、どんな答え手でも、答えに使えるのは相手の見えているカードだけ。
+         */
+        opponent: ((GameState) -> Interaction)? = null,
+        /**
+         * false なら、相手の見えないカードを代わりのカードにしない（[AiController.peekInRollouts]：わざと不公平にした CPU を、
+         * 入れ替えの確かめが見つけることを確かめる対照のためだけのもの）。
+         */
+        blind: Boolean = true,
         read: GameEngine.() -> R
-    ): R? = sandboxed {
-        val engine = GameEngine(state, Seats(cpu(state), me), kotlin.random.Random(SEED))
+    ): R? = sandboxed(blind) {
+        val engine = GameEngine(state, Seats(cpu(state), me, opponent?.invoke(state) ?: CpuSandboxOpponent), kotlin.random.Random(SEED))
         fun deckOf(p: PlayerState) =
             java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>()).also { it.addAll(p.deck) }
         val mineBefore = deckOf(state.players[me])
@@ -117,9 +149,9 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
     var flow = DeckFlow.NONE
         private set
 
-    /** 写しの中の答え手の振り分け：CPU の席は [cpu]、相手の席は [CpuSandboxOpponent]。 */
-    private class Seats(private val cpu: Interaction, private val me: Int) : Interaction {
-        private fun of(playerIndex: Int): Interaction = if (playerIndex == me) cpu else CpuSandboxOpponent
+    /** 写しの中の答え手の振り分け：CPU の席は [cpu]、相手の席は [other]（ふつうは [CpuSandboxOpponent]）。 */
+    private class Seats(private val cpu: Interaction, private val me: Int, private val other: Interaction) : Interaction {
+        private fun of(playerIndex: Int): Interaction = if (playerIndex == me) cpu else other
         override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int) =
             of(playerIndex).chooseCards(playerIndex, prompt, candidates, min, max)
         override suspend fun chooseCards(
@@ -142,8 +174,8 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         GameEngine(state, Passive, kotlin.random.Random(SEED)).read()
     }
 
-    private fun <R> sandboxed(block: () -> R?): R? {
-        if (Snapshot.current.readOnly) return Snapshot.global { sandboxed(block) }
+    private fun <R> sandboxed(blind: Boolean = true, block: () -> R?): R? {
+        if (Snapshot.current.readOnly) return Snapshot.global { sandboxed(blind, block) }
         runs++
         val listener = state.listener
         val activating = state.activating.toList()
@@ -154,7 +186,7 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         state.listener = null
         try {
             return sandbox.enter {
-                blindOut()
+                if (blind) blindOut()
                 try {
                     block()
                 } finally {

@@ -86,10 +86,15 @@ class CpuTuning(
      */
     val lookAhead: Int = MAX_SIMS_PER_DECISION,
     val activationSims: Int = 5,
-    val workScale: Long = 1L
+    val workScale: Long = 1L,
+    /** 読みの深さ（d1：ターンの残りと相手の次のターンまで読む）。既定 [CpuDepth.OFF] は、いまの1手先読みの CPU そのもの。 */
+    val depth: CpuDepth = CpuDepth.OFF
 ) {
     /** カードの値が1つも無い（点数にカードごとの上乗せをしない）。 */
     val noCards: Boolean = cards.isEmpty()
+
+    /** 同じ重み・カードの値で、深く読まない CPU（深い読みの中で、残りの手を打つ CPU。[lookAhead] は [CpuDepth.policySims]）。 */
+    fun shallow(): CpuTuning = CpuTuning(weights, cards, guess, depth.policySims, activationSims, workScale, CpuDepth.OFF)
 
     /**
      * [viewer] の席から見た、場の [card] の上乗せ。知ってはいけないカード・代わりのカード・学んでいないカードは 0。
@@ -110,6 +115,42 @@ class CpuTuning(
     companion object {
         /** 学んだことの無い CPU（いまの定数、カードの値なし）。 */
         val NEUTRAL = CpuTuning()
+    }
+}
+
+/**
+ * 読みの深さ（d1）。いまの CPU は1手ごとに「もしも」で1手だけ試して点数を比べる。深く読む CPU は、そのうち点数の高い
+ * [width] 手と「この段階はここでやめる」を、それぞれ「もしも」の盤面で打ってから、ターンの残りをいまの CPU のやり方で最後まで
+ * 打ち（[plies] が 2 なら、続けて相手の次のターンを、相手の見えているカードだけで、いまの CPU のやり方で打ち）、その先の
+ * 盤面の点数で比べる。メインフェイズの1手と、バトルフェイズの攻撃1回に使う。
+ *
+ * 公平さ：読むのは「もしも」の盤面（相手の見えないカードは中身の無い代わりのカード）だけ。相手の手は、相手の見えている
+ * カードと、どのカードにも当てはまる決まった見込み（次のターンに出しそうな攻撃力 1500 のモンスター1体）でしか打たない。
+ *
+ * 重さ：1つの判断で深い読みに使う「もしも」の数は [decisionSims]、1ターンでは [turnSims] まで（時間ではなく数）。読みの途中で
+ * 上限に届いた・エンジンが例外を出した・答え手が待った読みは使わず、その判断はいまの CPU の手にする。
+ *
+ * [plies] が 0（既定）なら、深く読まない：いまの CPU とまったく同じに打つ（同じ種なら同じ対戦）。
+ */
+data class CpuDepth(
+    /** 0：深く読まない。1：自分のターンの終わりまで。2：相手の次のターンの終わり（自分の次のドロー）まで。 */
+    val plies: Int = 0,
+    /** 1つの判断で深く読む手の数（1手先読みの点数の高いものから。「やめる」は別に読む）。 */
+    val width: Int = 3,
+    /** 1つの判断で、深い読み（その中の CPU の「もしも」も含む）に使ってよい「もしも」の数。 */
+    val decisionSims: Int = 240,
+    /** 1ターンで、深い読みに使ってよい「もしも」の数。使い切ったら、そのターンの残りはいまの CPU の打ち方。 */
+    val turnSims: Int = 1500,
+    /** 深い読みの点数が、いまの CPU の選ぶ手の点数をこれだけ上回らなければ、手を替えない（ライフのポイントと同じ単位）。 */
+    val margin: Double = 50.0,
+    /** 深い読みの中で、残りの手を打つ CPU が1つの判断で試す手の数（いまの CPU は [MAX_SIMS_PER_DECISION]）。 */
+    val policySims: Int = MAX_SIMS_PER_DECISION,
+    /** バトルフェイズの攻撃も深く読むか。 */
+    val battle: Boolean = true
+) {
+    companion object {
+        /** 深く読まない（いまの CPU）。 */
+        val OFF = CpuDepth()
     }
 }
 
