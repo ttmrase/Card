@@ -73,7 +73,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
@@ -139,8 +138,8 @@ fun PlayerPanel(
     // 数えている間の値は、数字（[LifeNumber]）と残量の棒が、描画の段階でだけ読む（数えている間、何も組み立て直さない）。
     val life = animateIntAsState(fx.shownLife(index), tween((700 / fx.pace).toInt()), label = "life")
     val shape = MaterialTheme.shapes.small
-    // 注記（「召喚 あと1」「考え中…」）の場所。注記が無いときも空けておく（下の、残量の棒の説明）。
-    val noteRoom = rememberNoteRoom()
+    // 注記の1行の高さ。
+    val noteHeight = with(LocalDensity.current) { DuelType.BoardLabel.lineHeight.toDp() }
 
     Row(
         modifier
@@ -193,49 +192,26 @@ fun PlayerPanel(
                 Modifier
                     .weight(1f)
                     .onGloballyPositioned { fx.anchor(Anchor.lp(index), it.windowRect()) },
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayerName(
-                        player.name,
-                        color = if (isTurnPlayer) GoldBright else OnSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
-                    LifeNumber(life, fx.shownLife(index))
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // LP の残り。長さは、注記が出ていてもいなくても、2人とも同じにする。注記の分だけ棒を縮めていたときは、
-                    // 同じ 8000 でも番の側の棒が半分ほどの長さになり、番が替わるたび、CPU が考え始めるたびに伸び縮みして、
-                    // ライフが減ったように見えた。
-                    Canvas(
-                        Modifier
-                            .weight(1f)
-                            .height(5.dp)
-                            .clip(Pill)
-                    ) {
-                        val round = CornerRadius(size.height, size.height)
-                        drawRoundRect(Color.White, cornerRadius = round, alpha = 0.08f)
-                        // 残量は、棒いっぱいの塗りを、残りの割合まで左へずらして見せる（数えている間、塗りを作り直さない）。
-                        // 右の端はいつも塗りの明るい側の丸い端で、左へ出た分は棒の形で切れる。割合の所で切って丸を足して
-                        // いたときは、丸だけ色が明るく、棒の先に玉が付いて見えた。
-                        val fraction = (life.value.toFloat() / DeckRules.STARTING_LIFE).coerceIn(0f, 1f)
-                        val level = when {
-                            fraction > 0.5f -> 0
-                            fraction > 0.25f -> 1
-                            else -> 2
-                        }
-                        val end = size.width * fraction
-                        if (end > 0f) {
-                            translate(left = end - size.width) { drawRoundRect(LifeBrushes[level], cornerRadius = round) }
-                        }
+                // 名前とライフの行と、注記の行。数字の行には上下に字のすき間があるので、その分だけ詰める。
+                Column(verticalArrangement = Arrangement.spacedBy((-3).dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PlayerName(
+                            player.name,
+                            color = if (isTurnPlayer) GoldBright else OnSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("LP ", style = DuelType.BoardLabel, color = OnSurfaceMuted, maxLines = 1)
+                        LifeNumber(life, fx.shownLife(index))
                     }
+                    // 注記は、残量の棒の隣ではなく、数字の下に置く。隣に置いて棒を縮めていたときは、同じ 8000 でも番の側の
+                    // 棒が半分ほどの長さになり、番が替わるたび、CPU が考え始めるたびに伸び縮みして、ライフが減ったように
+                    // 見えた。注記が無いときも行は空けておく（欄の高さが変わると、盤面全体が動く）。
                     Row(
-                        // 高さも空けておく（CPU が考え始めると欄が 2dp 高くなり、盤面全体がそのたびに動いた）。
-                        Modifier.defaultMinSize(minWidth = noteRoom.width, minHeight = noteRoom.height),
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = noteHeight),
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                     ) {
                         when {
@@ -249,6 +225,29 @@ fun PlayerPanel(
                                 if (summonsLeft > 0) GoldBright else OnSurfaceMuted
                             )
                         }
+                    }
+                }
+                // LP の残り。
+                Canvas(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(Pill)
+                ) {
+                    val round = CornerRadius(size.height, size.height)
+                    drawRoundRect(Color.White, cornerRadius = round, alpha = 0.08f)
+                    // 残量は、棒いっぱいの塗りを、残りの割合まで左へずらして見せる（数えている間、塗りを作り直さない）。
+                    // 右の端はいつも塗りの明るい側の丸い端で、左へ出た分は棒の形で切れる。割合の所で切って丸を足して
+                    // いたときは、丸だけ色が明るく、棒の先に玉が付いて見えた。
+                    val fraction = (life.value.toFloat() / DeckRules.STARTING_LIFE).coerceIn(0f, 1f)
+                    val level = when {
+                        fraction > 0.5f -> 0
+                        fraction > 0.25f -> 1
+                        else -> 2
+                    }
+                    val end = size.width * fraction
+                    if (end > 0f) {
+                        translate(left = end - size.width) { drawRoundRect(LifeBrushes[level], cornerRadius = round) }
                     }
                 }
             }
@@ -431,17 +430,6 @@ private fun digitCount(value: Int): Int {
         n++
     }
     return n
-}
-
-/** 注記の場所の大きさ。いつもの注記のうち、いちばん長いもの（「召喚 あと1」）が入る幅と、1行の高さ。 */
-@Composable
-private fun rememberNoteRoom(): DpSize {
-    val measurer = rememberTextMeasurer(cacheSize = 0)
-    val density = LocalDensity.current
-    return remember(measurer, density) {
-        val note = measurer.measure("召喚 あと1", DuelType.BoardLabel, maxLines = 1, softWrap = false, density = density)
-        with(density) { DpSize(note.size.width.toDp(), note.size.height.toDp()) }
-    }
 }
 
 /** 欄の中の小さな注記（「考え中…」「召喚 あと1」）。 */

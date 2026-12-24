@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -612,10 +613,11 @@ private fun CandidateTile(
             }
         }
         if (picked) {
-            // 札の角に置く。カードの角に重ねると、属性の印と名前の終わりが隠れた。
+            // 札の角いっぱいに置く。カードの角に重ねると、属性の印と名前の終わりが隠れた。
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
+                    .offset(x = 3.dp, y = (-3).dp)
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(Accent)
