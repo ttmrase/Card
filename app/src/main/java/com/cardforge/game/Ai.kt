@@ -140,6 +140,106 @@ internal class CpuWork {
     }
 }
 
+/**
+ * 深い読み（d1）の1つの判断で使ってよい「もしも」の数（[limit]）と手間（[workLimit]）、使った数（[used]）と手間（[work]）。
+ * 読みの1本ごと・読みの中の CPU の「もしも」ごとに1つ使う（[take]）。使い切ったら [exhausted]：読みの中の CPU は残りの手を
+ * 打たず、その判断の深い読みは使われない（いまの CPU の手になる）。
+ *
+ * 手間は、読みの中で盤面の状態を読んだ回数（Compose の状態の読み1回が1。読みの中の「もしも」の中の読みも入る）。時間ではなく
+ * 回数なので、同じ盤面なら同じ値になる。読みの時間のほとんどは、この読み（入れ子のスナップショットの記録をたどること）に
+ * かかる（d1 の調べ：スナップショットの番号の数よりも、読みの時間とよく揃う）。
+ *
+ * 手間は、読みの1本の途中でも数える（[begin] から [end] まで、[read] で）。読みの中の CPU は、手を打つ前・攻撃の前・段階を
+ * 進める前に [hasRoom] で確かめ、手間が上限に届いていれば、そこで打つのをやめる。だから読み1本も1つの判断も、上限を超えても、
+ * エンジンの1つの処理（攻撃1回・発動1回と、その連鎖。「もしも」1回）の分しか超えない（レビュー d1 の D1-R2：数だけを数えて
+ * いたので、重い盤面では読み1本が数秒になっていた）。
+ */
+internal class DeepBudget(val limit: Int, val workLimit: Long = Long.MAX_VALUE) {
+    var used = 0
+        private set
+    var exhausted = false
+        private set
+
+    /** 終わった読みの手間（状態を読んだ回数）。 */
+    var work = 0L
+        private set
+
+    /** いま読んでいる読みの、ここまでの手間。 */
+    private var live = 0L
+
+    /** 読み1本を始める。 */
+    fun begin() {
+        live = 0L
+    }
+
+    /** 読みの中で、状態を1回読んだ（写しのスナップショットの読みの見張りが呼ぶ）。 */
+    fun read() {
+        live++
+    }
+
+    /** 読み1本を終える（その読みの手間を足す）。その読みの手間を返す。 */
+    fun end(): Long {
+        val n = live
+        work += n
+        live = 0L
+        return n
+    }
+
+    /** これまでの手間（いま読んでいる読みの、ここまでの分も）。 */
+    fun spentNow(): Long = work + live
+
+    /** 1つ使う。もう無ければ（数か手間が上限に届いていれば）false（[exhausted] になる）。 */
+    fun take(): Boolean {
+        if (used >= limit || spentNow() >= workLimit) {
+            exhausted = true
+            return false
+        }
+        used++
+        return true
+    }
+
+    /** まだ打ってよいか（手間が上限に届いていないか）。届いていれば false（[exhausted] になる）。 */
+    fun hasRoom(): Boolean {
+        if (exhausted) return false
+        if (spentNow() >= workLimit) exhausted = true
+        return !exhausted
+    }
+}
+
+/** 深い読み（d1）の記録：深く読んだ判断、読みの本数、1手先読みと違う手にした数、読みが使えなかった数（上限・例外）、時間。 */
+internal class CpuDeepStats {
+    var decisions = 0L
+    var rollouts = 0L
+    var switched = 0L
+    var exhausted = 0L
+    var failed = 0L
+    var sims = 0L
+    var work = 0L
+    var nanos = 0L
+    var slowestRolloutNanos = 0L
+    /** 深く読んだ判断ごとの「もしも」の数と手間（古いものから捨てる）。 */
+    val simsPerDecision = ArrayDeque<Int>()
+    val workPerDecision = ArrayDeque<Long>()
+
+    /** 調べもの用（判断には使わない）：深く読んだ判断ごとの [時間 ns, もしも, 手間, 盤面の重さ, 読みの本数]。null なら残さない。 */
+    var samples: MutableList<LongArray>? = null
+
+    /** 調べもの用（判断には使わない）：読み1本ごとの [時間 ns, スナップショットの番号の数, 上限に届いたか 0/1, 手間（読んだ回数）]。null なら残さない。 */
+    var rolloutSamples: MutableList<LongArray>? = null
+
+    /** いちばん重かった読み1本の手間（状態を読んだ回数。計測用）。 */
+    var heaviestRolloutWork = 0L
+
+    fun record(budget: DeepBudget) {
+        sims += budget.used
+        work += budget.work
+        simsPerDecision.addLast(budget.used)
+        workPerDecision.addLast(budget.work)
+        while (simsPerDecision.size > 10_000) simsPerDecision.removeFirst()
+        while (workPerDecision.size > 10_000) workPerDecision.removeFirst()
+    }
+}
+
 /** 写しの中で、「発動する内容を選択」にこの答えを返す（そのカードのその選択肢を試すため）。 */
 internal class ForcedEffect(val card: CardInstance, val label: String)
 
@@ -195,10 +295,15 @@ class AiInteraction internal constructor(
     /** 写しの中で、決めた選択肢を答える「発動する内容を選択」。 */
     private val forced: ForcedEffect?,
     /** 写しの中で、このカードの「発動する内容を選択」を聞かれたら、選択肢と答えを残す。 */
-    private val choices: EffectChoiceLog? = null
+    private val choices: EffectChoiceLog? = null,
+    /** 重み・判断の境目と学んだカードの値（a1）。既定はいまの定数そのまま。 */
+    private val tuning: CpuTuning = CpuTuning.NEUTRAL
 ) : Interaction {
 
     constructor(state: GameState, aiIndex: Int) : this(state, aiIndex, false, null)
+
+    /** 調整値（a1：学んだこと）を使う CPU。[tuning] が [CpuTuning.NEUTRAL] なら、上の作り方と同じ。 */
+    constructor(state: GameState, aiIndex: Int, tuning: CpuTuning) : this(state, aiIndex, false, null, null, tuning)
 
     /** 読むための「もしも」の盤面（攻撃力の読み・「発動する内容を選択」の試し）。 */
     internal val sandbox = CpuSandbox(state, aiIndex)
@@ -261,7 +366,13 @@ class AiInteraction internal constructor(
 
     /** CPU から見た値（見えないカードは決まった値）。 */
     private fun worth(card: CardInstance, info: PromptInfo): Double =
-        CpuEffectSense.cardWorth(card, state, aiIndex, info.hides(card))
+        if (tuning.noCards || info.hides(card)) CpuEffectSense.cardWorth(card, state, aiIndex, info.hides(card))
+        else CpuEffectSense.cardWorth(card, state, aiIndex) + learnedWorth(card)
+
+    /** 学んだカードの値（a1）：手札にあれば手札の値、ほかは場の値。知ってはいけないカードは 0（[CpuTuning.fieldValue]）。 */
+    private fun learnedWorth(card: CardInstance): Double =
+        if (state.locationOf(card)?.zone == com.cardforge.model.ZoneType.HAND) tuning.handValue(card, state, aiIndex)
+        else tuning.fieldValue(card, state, aiIndex)
 
     /**
      * 手放すカードを選ぶときの、自分のカードの値。手札のカードは、手札に残しておく値（[CpuHandRules.keepWorth]：出せない
@@ -350,14 +461,14 @@ class AiInteraction internal constructor(
         val keepForLethal = threat < CpuEffectSense.DECISIVE && inDanger()
         val best = candidates.map { card ->
             card to if (CpuEffectSense.negates(card)) {
-                val need = if (negators <= 1) LAST_NEGATE_AT else NEGATE_AT
+                val need = if (negators <= 1) tuning.weights.lastNegateAt else tuning.weights.negateAt
                 if (threat >= need && !keepForLethal) threat else 0.0
             } else {
                 val effect = card.card.effect
                 val value = effect?.clauses?.indices?.maxOfOrNull {
                     CpuEffectSense.clauseValue(effect, it, aiIndex, aiIndex, state)
                 } ?: 0.0
-                if (value >= OTHER_RESPONSE_AT) value else 0.0
+                if (value >= tuning.weights.otherResponseAt) value else 0.0
             }
         }.filter { it.second > 0.0 }.maxByOrNull { it.second }
         return best?.let { listOf(it.first) } ?: emptyList()
@@ -400,6 +511,7 @@ class AiInteraction internal constructor(
                 val atk = card.atkValue
                 val myBest = me.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue }
                 var t = CpuEffectSense.monsterWorth(atk, card.defValue)
+                if (!tuning.noCards) t += tuning.fieldValue(card, state, aiIndex)
                 if (card.card.effect?.isEmpty == false) t += 300.0
                 if (myBest != null && atk > myBest) t += 0.5 * (atk - myBest)
                 t
@@ -418,7 +530,7 @@ class AiInteraction internal constructor(
             if (damage >= life) CpuEffectSense.DECISIVE else CpuJudge.lifeValue(life) - CpuJudge.lifeValue(life - damage) + 200.0
         if (target == null) return if (direct) hit(atk) else 0.0
         if (state.ownerIndexOf(target) != aiIndex) return 0.0
-        val value = CpuJudge.worth(this, target)
+        val value = CpuJudge.worth(this, target, tuning, aiIndex)
         return if (!target.faceDown && target.position == Position.ATTACK) {
             val mine = atkOf(target)
             if (atk > mine) value + (if (atk - mine >= life) CpuEffectSense.DECISIVE else hit(atk - mine) - 200.0) else 0.0
@@ -442,7 +554,7 @@ class AiInteraction internal constructor(
                     ?.filter { state.phase in effect.phasesFor(it) }
                     ?.maxOfOrNull { CpuEffectSense.clauseValue(effect, it, aiIndex, aiIndex, state) } ?: 0.0)
             }
-            .filter { it.second >= PHASE_ACTIVATION_AT }
+            .filter { it.second >= tuning.weights.phaseActivationAt }
             .maxByOrNull { it.second }
         return best?.let { listOf(it.first) } ?: emptyList()
     }
@@ -601,7 +713,12 @@ class AiController(
      */
     private val whatIfWorkPerDecision: Long = WHAT_IF_WORK_PER_DECISION,
     /** 1つの判断で、点数がエンジンに尋ねてよい手間。既定は [SCORE_WORK_PER_DECISION]（テストが小さくして渡す）。 */
-    private val scoreWorkPerDecision: Long = SCORE_WORK_PER_DECISION
+    private val scoreWorkPerDecision: Long = SCORE_WORK_PER_DECISION,
+    /**
+     * 重み・判断の境目と学んだカードの値（a1：CPU の学習）。既定はいまの定数そのまま（学んだことが無い CPU と同じ手）。
+     * 問い合わせに答える側（[AiInteraction]）にも同じものを渡す。
+     */
+    private val tuning: CpuTuning = CpuTuning.NEUTRAL
 ) {
 
     private val state get() = engine.state
@@ -628,6 +745,35 @@ class AiController(
 
     /** いま打っているターンの番号。 */
     private var myTurn = -1
+
+    /**
+     * 深い読み（d1）の中で打つ CPU の「もしも」の上限（読みの外の CPU が渡す）。null なら上限なし（ふつうの CPU）。
+     * 使い切ったら、残りの手は打たずにターンを進める（その読みは使われない）。
+     */
+    internal var budget: DeepBudget? = null
+
+    /** 深い読み（d1）の記録（テストと計測が読む。判断には使わない）。 */
+    internal val deepStats = CpuDeepStats()
+
+    /** このターンに同じ効果を打った回数（[playTurn] の数え。深い読みの写しに渡す）。 */
+    private var turnPlayed: MutableMap<Any, Int> = HashMap()
+
+    /** このターンに深い読みに使った「もしも」の数と手間（[CpuDepth.turnSims]・[CpuDepth.turnWork] まで）。 */
+    private var deepUsedThisTurn = 0
+    private var deepWorkThisTurn = 0L
+
+    /**
+     * 対照のためだけのずる（テスト用。既定 false）：true なら、深い読みの写しの盤面で、相手の見えないカードを代わりのカードに
+     * しない（相手の本当の手札・伏せカードで読む）。入れ替えの確かめ（CpuFairnessSwapTest）が、深い読みの中のずるも見つける
+     * ことを確かめる。画面の CPU は使わない。
+     */
+    internal var peekInRollouts = false
+
+    /** 深い読み（d1）の中身を受け取る口（テストと調べもの用。判断には使わない）：候補ごとの読みの点数。 */
+    internal var onDeep: ((String) -> Unit)? = null
+
+    /** 深く読むか（d1）。読みの中の CPU（[budget] がある）は深く読まない。 */
+    private val deepOn: Boolean get() = tuning.depth.plies > 0 && budget == null
 
     /**
      * まだ自分のターンの続きか。
@@ -677,6 +823,9 @@ class AiController(
         myTurn = state.turn
         // 同じ効果を、このターンに何回打ったか（メインフェイズ1と2を通して。[playMainPhase]）。
         val played = HashMap<Any, Int>()
+        turnPlayed = played
+        deepUsedThisTurn = 0
+        deepWorkThisTurn = 0L
 
         // メインフェイズ1。ターンの帯とドローは、この手番が回ってきたときに出ている。まずそれを見届ける。
         if (state.phase == Phase.DRAW) engine.advancePhase()
@@ -712,6 +861,47 @@ class AiController(
             if (stillMine()) setSpellsAndTraps()
         }
         if (stillMine()) engine.endTurnImmediately()
+    }
+
+    /**
+     * 深い読み（d1）の中（写しの盤面）で、自分のターンの残りを、いまの CPU のやり方で最後まで打つ（[playTurn] と同じ流れを、
+     * いまの段階から）。[skip] なら、いまの段階（メインフェイズ・バトルフェイズ）の手はもう打たずに次へ進む。[endTurn] なら
+     * ターンを終える（相手のターンが始まったところで戻る）。写しの中なので、間も画面への譲りも無い。
+     */
+    internal suspend fun finishTurn(played: MutableMap<Any, Int>, skip: Boolean, endTurn: Boolean) {
+        if (state.finished || state.turnPlayerIndex != aiIndex) return
+        myTurn = state.turn
+        turnPlayed = played
+        var skipNow = skip
+        // 読みの手間が上限に届いたら、そこでやめる（その読みは使われない。[DeepBudget.hasRoom]）。
+        fun go(): Boolean = stillMine() && budget?.hasRoom() != false
+        if (state.phase == Phase.DRAW) {
+            engine.advancePhase()
+            skipNow = false
+        }
+        if (!go()) return
+        if (state.phase == Phase.MAIN1) {
+            if (!skipNow) playMainPhase(played)
+            skipNow = false
+        }
+        if (!go()) return
+        if (state.turn > 1) {
+            while (state.phase != Phase.BATTLE && go()) {
+                if (state.phase == Phase.MAIN2 || state.phase == Phase.END) break
+                engine.advancePhase()
+            }
+            if (go() && state.phase == Phase.BATTLE) {
+                if (!skipNow) playBattlePhase()
+                skipNow = false
+            }
+            if (!go()) return
+            if (state.phase == Phase.BATTLE) engine.advancePhase()
+            if (go() && state.phase == Phase.MAIN2 && !skipNow) playMainPhase(played)
+        }
+        if (!go()) return
+        if (state.phase == Phase.BATTLE) engine.advancePhase()
+        if (go()) setSpellsAndTraps()
+        if (endTurn && go()) engine.endTurnImmediately()
     }
 
     /**
@@ -764,8 +954,13 @@ class AiController(
         val label: String? = null,
         val tried: List<String> = emptyList(),
         val discovered: List<Move> = emptyList(),
-        val aborted: Boolean = false
+        val aborted: Boolean = false,
+        /** 深い読み（d1）が、このメインフェイズではもう打たないほうがよいと読んだ。 */
+        val stop: Boolean = false
     )
+
+    /** 1手先読みで試した手と、その点数の上がり幅（[gain]）・打つのに要る上がり幅（[need]）。深い読み（d1）の候補になる。 */
+    private class Scored(val move: Move, val label: String?, val gain: Double, val need: Double)
 
     /**
      * 同じ手を何回打ったかを数える鍵（レビュー b7 の F・H）。発動は、カードの効果の中身で数える：同じ効果のカードが2枚
@@ -789,6 +984,8 @@ class AiController(
      *   残りの手数で見る）。
      */
     private suspend fun playMainPhase(played: MutableMap<Any, Int>) {
+        // 深い読みの中で、メインフェイズの手を試さない打ち方（[CpuDepth.policySims] が 0：攻撃と伏せだけを読む。d1）。
+        if (budget != null && tuning.lookAhead <= 0) return
         val phase = state.phase
         val spent = HashSet<String>()
         val tried = HashSet<String>()
@@ -796,6 +993,8 @@ class AiController(
         var moves = 0
         var decisions = 0
         while (stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions++ < MAX_MAIN_DECISIONS) {
+            // 深い読みの中で、読みの「もしも」か手間を使い切った（d1）。残りの手は打たない（その読みは使われない）。
+            if (budget?.hasRoom() == false) break
             val all = candidates ?: mainMoves(spent).toMutableList().also { candidates = it }
             val pending = all.filter { it.key !in spent && it.key !in tried }
             if (pending.isEmpty()) break
@@ -803,6 +1002,10 @@ class AiController(
             val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
             val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves + later)
             if (decision.aborted) return
+            if (decision.stop) {
+                onDecision?.invoke("main stop", emptyList())
+                break
+            }
             // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
             for (found in decision.discovered) if (all.none { it.key == found.key }) all += found
             val move = decision.move
@@ -862,7 +1065,9 @@ class AiController(
                 if (!stillMine()) return MainDecision(null, aborted = true)
             }
             val unitsAtStart = meter.units
-            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter) to opponentLife() } ?: return MainDecision(null)
+            // 深い読みの中では、「もしも」1つを読みの上限に数える（d1。手間は読み1本が数える：[DeepBudget.spentNow]）。
+            if (budget?.take() == false) return MainDecision(null)
+            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning) to opponentLife() } ?: return MainDecision(null)
             val (baseScore, baseLife) = baseline
             val tried = ArrayList<String>()
             val discovered = ArrayList<Move>()
@@ -870,11 +1075,14 @@ class AiController(
             var best: Move? = null
             var bestLabel: String? = null
             var bestGain = 0.0
+            // 深く読むときだけ、試した手を全部覚える（d1）。
+            val scored = if (deepOn && tuning.depth.main) ArrayList<Scored>() else null
             val workAtStart = sandbox.work
             while (queue.isNotEmpty()) {
-                if (tried.size >= MAX_SIMS_PER_DECISION || sandbox.work - workAtStart >= whatIfWorkPerDecision ||
-                    meter.units - unitsAtStart >= scoreWorkPerDecision
+                if (tried.size >= tuning.lookAhead || sandbox.work - workAtStart >= whatIfWorkPerDecision * tuning.workScale ||
+                    meter.units - unitsAtStart >= scoreWorkPerDecision * tuning.workScale
                 ) break
+                if (budget?.take() == false) break
                 val move = queue.removeFirst()
                 if (pauseMillis > 0) {
                     yield()
@@ -884,11 +1092,11 @@ class AiController(
                 val log = move.card?.takeIf { move.label == null }?.let { EffectChoiceLog(it) }
                 val toAttack = move.turns?.takeIf { state.phase == Phase.MAIN1 }
                 val result = sandbox.look(
-                    { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log) },
+                    { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log, tuning = tuning) },
                     { move.act(this, state.players[aiIndex]) }
                 ) {
                     val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
-                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter) to opponentLife()
+                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter, tuning) to opponentLife()
                 }
                 if (log != null && log.options.size > 1) {
                     // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。
@@ -907,6 +1115,7 @@ class AiController(
                     val finishes = drop > 0 && ceil(baseLife.toDouble() / drop) <= movesLeft
                     if (!finishes) need = if (times >= REPEAT_MAX) Double.POSITIVE_INFINITY else max(need, REPEAT_GAIN)
                 }
+                scored?.add(Scored(move, label, gain, need))
                 if (gain < need) continue
                 val better = best == null || gain > bestGain + TIE ||
                     (gain >= bestGain - TIE && move.winsTies && !best.winsTies)
@@ -916,10 +1125,168 @@ class AiController(
                     bestGain = gain
                 }
             }
-            return MainDecision(best, bestLabel, tried, discovered)
+            val oneMove = MainDecision(best, bestLabel, tried, discovered)
+            return if (scored != null) deepMain(oneMove, scored) else oneMove
         } finally {
             work.end(sandbox)
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 深い読み（d1）
+    // -----------------------------------------------------------------------
+
+    /**
+     * メインフェイズの深い読み（d1）。1手先読み（[decideMainMove]）で試した手のうち、点数の上がり幅の大きい
+     * [CpuDepth.width] 手と「このメインフェイズはここでやめる」を、それぞれ写しの盤面で打ち、ターンの残りを打って
+     * （[rollout]）、その先の点数で比べる。1手先読みが選んだ手（打つ手が無ければ「やめる」）より [CpuDepth.margin] 以上
+     * 良い手があれば、その手にする。読みが1本でも使えなければ（例外・答え手が待った・上限に届いた）、1手先読みの手のまま。
+     *
+     * 候補にしない手：同じ効果を [REPEAT_MAX] 回打った手（もう打たない）、繰り返しの上がり幅が足りない手、
+     * 罠（自分のメインフェイズに使う上がり幅 [CpuWeights.trapHold] に届かないもの）。ほかの手は、上がり幅が [CpuWeights.minGain]
+     * に届かなくても読む（次の手の支度になる手）。
+     */
+    private suspend fun deepMain(oneMove: MainDecision, scored: List<Scored>): MainDecision {
+        val d = tuning.depth
+        val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
+        val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
+        if (left <= 0 || workLeft <= 0) return oneMove
+        val eligible = scored.filter { s ->
+            s.gain >= s.need || (s.need == s.move.minGain && s.move.minGain == tuning.weights.minGain)
+        }
+        val pool = eligible.sortedByDescending { it.gain }.take(d.width).toMutableList()
+        oneMove.move?.let { chosen -> if (pool.none { it.move === chosen }) scored.firstOrNull { it.move === chosen }?.let { pool += it } }
+        // 1手先読みに打つ手が無く、読む手も無い：読まない。
+        if (pool.isEmpty()) return oneMove
+        deepStats.decisions++
+        val budget = DeepBudget(left, workLeft)
+        val startedAt = System.nanoTime()
+        try {
+            if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
+            val stop = rollout(budget) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+                ?: return fallBack(oneMove, budget)
+            var bestScore = stop
+            var bestPick: Scored? = null
+            var baseScore = if (oneMove.move == null) stop else Double.NaN
+            for (s in pool) {
+                if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
+                val forced = s.move.card?.let { c -> s.label?.let { ForcedEffect(c, it) } }
+                val played = HashMap(turnPlayed).also { m -> val k = repeatKey(s.move); m[k] = (m[k] ?: 0) + 1 }
+                val value = rollout(budget, forced) { inner, end ->
+                    s.move.act(this, state.players[aiIndex])
+                    inner.finishTurn(played, skip = false, endTurn = end)
+                } ?: return fallBack(oneMove, budget)
+                if (s.move === oneMove.move) baseScore = value
+                onDeep?.invoke("  rollout ${s.move.key} -> ${"%.0f".format(value)}")
+                if (value > bestScore + TIE) {
+                    bestScore = value
+                    bestPick = s
+                }
+            }
+            onDeep?.invoke("main ${state.phase} one=${oneMove.move?.key} stop=${"%.0f".format(stop)} " +
+                pool.joinToString(" ") { "${it.move.key}(gain=${"%.0f".format(it.gain)})" } + " best=${bestPick?.move?.key} ${"%.0f".format(bestScore)} base=${"%.0f".format(baseScore)} used=${budget.used}")
+            if (budget.exhausted) return fallBack(oneMove, budget)
+            val base = if (baseScore.isNaN()) return fallBack(oneMove, budget) else baseScore
+            val pickScore = bestScore
+            if (pickScore <= base + d.margin) return oneMove
+            val pick = bestPick
+            if (pick == null) {
+                // 「やめる」がいちばん良い。1手先読みが打つ手を選んでいたときだけ、このメインフェイズを終える。
+                if (oneMove.move == null) return oneMove
+                deepStats.switched++
+                return MainDecision(null, tried = oneMove.tried, discovered = oneMove.discovered, stop = true)
+            }
+            if (pick.move === oneMove.move) return oneMove
+            deepStats.switched++
+            return MainDecision(pick.move, pick.label, oneMove.tried, oneMove.discovered)
+        } finally {
+            deepUsedThisTurn += budget.used
+            deepWorkThisTurn += budget.work
+            deepStats.record(budget)
+            deepStats.nanos += System.nanoTime() - startedAt
+            deepStats.samples?.add(longArrayOf(System.nanoTime() - startedAt, budget.used.toLong(), budget.work, CpuJudge.boardWeight(state).toLong(), deepStats.rollouts))
+        }
+    }
+
+    /** 深い読みを使わず、1手先読みの手のままにする（読みが使えなかった）。 */
+    private fun fallBack(oneMove: MainDecision, budget: DeepBudget): MainDecision {
+        if (budget.exhausted) deepStats.exhausted++ else deepStats.failed++
+        return oneMove
+    }
+
+    /** 画面で打つときは、読みの1本ごとに画面へ順番を譲る。譲っている間に自分の番でなくなったら false。 */
+    private suspend fun breatheBeforeRollout(): Boolean {
+        if (pauseMillis > 0) yield()
+        return stillMine()
+    }
+
+    /**
+     * 深い読みの1本（d1）：写しの盤面で [first]（最初の手と、ターンの残り）を打ち、[CpuDepth.plies] が 2 なら相手の次のターンを
+     * 打って、自分の点数（[CpuJudge.score]）を返す。[first] は、ターンの残りを打つ CPU（いまの CPU のやり方、深く読まない）と、
+     * ターンを終えるか（相手のターンまで読むか）を受け取る。
+     *
+     * 写しの中の相手の席は、いまの CPU のやり方で答え、打つ（相手の見えないカードは中身の無い代わりのカード）。相手の次のターンには、
+     * 相手の手札の代わりのカード1枚を、出しそうなモンスター（[CpuStandIns.guessedMonster]：攻撃力 1500、効果なし）とみなす
+     * （[CpuJudge.incoming] の見込みと同じ）。読めなかった（例外・答え手が待った）なら null。読みの途中で手間か「もしも」の上限に
+     * 届いた（[DeepBudget.hasRoom]：読みの中の CPU はそこで打つのをやめる）ときも null。
+     */
+    private fun rollout(
+        budget: DeepBudget,
+        forced: ForcedEffect? = null,
+        first: suspend GameEngine.(inner: AiController, endTurn: Boolean) -> Unit
+    ): Double? {
+        val d = tuning.depth
+        val shallow = tuning.shallow()
+        val reply = CpuTuning(lookAhead = d.replySims)
+        val replies = d.plies >= 2
+        if (!budget.take()) return null
+        val startedAt = System.nanoTime()
+        val workBefore = sandbox.work
+        // 調べものの行には、読みの中で増えたログだけを出す（読みの前のログは見ない。D1-R8）。
+        var logFrom = 0
+        var rolloutWork = 0L
+        budget.begin()
+        val value = try {
+            sandbox.look(
+                { st -> AiInteraction(st, aiIndex, false, forced, null, shallow) },
+                {
+                    logFrom = state.log.size
+                    val inner = AiController(this, aiIndex, tuning = shallow).also { it.budget = budget }
+                    first(inner, replies)
+                    if (replies && !state.finished && state.turnPlayerIndex != aiIndex && budget.hasRoom()) {
+                        val opp = state.players[1 - aiIndex]
+                        val guess = CpuStandIns.guessSummon(opp)
+                        // メインフェイズの手を試さない相手（[CpuDepth.replySims] が 0）は、見込みのモンスターをそのまま出す。
+                        if (d.replySims <= 0 && guess != null) {
+                            if (state.phase == Phase.DRAW) advancePhase()
+                            if (state.phase == Phase.MAIN1 && state.turnPlayerIndex == opp.index && canNormalSummon(guess, opp, false)) {
+                                normalSummon(guess, opp, false)
+                            }
+                        }
+                        AiController(this, 1 - aiIndex, tuning = reply).also { it.budget = budget }.playTurn()
+                    }
+                },
+                opponent = { st -> AiInteraction(st, 1 - aiIndex, false, null, null, reply) },
+                blind = !peekInRollouts,
+                reads = { budget.read() }
+            ) {
+                // 手間の上限に届いて途中でやめた読みは、点数を読まない（使わない）。
+                if (budget.exhausted) null else {
+                    onDeep?.let { it("    leaf: " + state.log.drop(logFrom).takeLast(14).joinToString(" | ")) }
+                    CpuJudge.score(this, aiIndex, tuning = tuning)
+                }
+            }
+        } finally {
+            // 読み1本の手間の全部（読みの中の CPU の「もしも」の中の読みも、見張りが数えている）。
+            rolloutWork = budget.end()
+        }
+        val nanos = System.nanoTime() - startedAt
+        deepStats.rollouts++
+        deepStats.slowestRolloutNanos = max(deepStats.slowestRolloutNanos, nanos)
+        deepStats.heaviestRolloutWork = max(deepStats.heaviestRolloutWork, rolloutWork)
+        deepStats.rolloutSamples?.add(longArrayOf(nanos, sandbox.work - workBefore, if (budget.exhausted) 1L else 0L, rolloutWork))
+        // 手間の上限に届いた読み（途中でやめた読み）は使わない。
+        return if (budget.exhausted) null else value
     }
 
     /**
@@ -964,8 +1331,8 @@ class AiController(
         }
         val activatable = ask { activatableCards(me) }
         val (traps, others) = activatable.partition { it.card.kind == CardKind.TRAP }
-        for (card in others.sortedByDescending { staticValue(it) }.take(MAX_ACTIVATION_SIMS)) {
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, MIN_GAIN, card = card) { p -> activateCard(card, p) })
+        for (card in others.sortedByDescending { staticValue(it) }.take(tuning.activationSims)) {
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.minGain, card = card) { p -> activateCard(card, p) })
         }
 
         // 相手の表のモンスターのいちばん高い攻撃力。守備表示でも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
@@ -979,14 +1346,14 @@ class AiController(
         val chosen = plain.sortedByDescending { it.card.atk }.take(2) +
             tributed.sortedByDescending { it.card.atk }.take(1) + faceUp.filter { summonTrigger(it) }
         for (monster in chosen) {
-            add(Move("summon:${monster.uid}", AiStep.SUMMON, MIN_GAIN, summons = monster) { p -> normalSummon(monster, p, false) })
+            add(Move("summon:${monster.uid}", AiStep.SUMMON, tuning.weights.minGain, summons = monster) { p -> normalSummon(monster, p, false) })
         }
         monsters
             .filter { it.card.def > it.card.atk || (threat != null && threat > it.card.atk) || !ask { canNormalSummon(it, me, false) } }
             .filter { ask { canNormalSummon(it, me, true) } }
             .maxByOrNull { max(it.card.def, it.card.atk) }
             ?.let { monster ->
-                add(Move("set:${monster.uid}", AiStep.SUMMON, MIN_GAIN, winsTies = monster.card.def > monster.card.atk, summons = monster) { p ->
+                add(Move("set:${monster.uid}", AiStep.SUMMON, tuning.weights.minGain, winsTies = monster.card.def > monster.card.atk, summons = monster) { p ->
                     normalSummon(monster, p, true)
                 })
             }
@@ -1001,13 +1368,13 @@ class AiController(
             }
             if (useful && ask { canChangePosition(monster, me) }) {
                 // 表示形式の変更（裏側からは反転召喚）。見せ方は召喚と同じ種類の手。
-                add(Move("position:${monster.uid}", AiStep.SUMMON, MIN_GAIN, turns = monster) { p -> changePosition(monster, p) })
+                add(Move("position:${monster.uid}", AiStep.SUMMON, tuning.weights.minGain, turns = monster) { p -> changePosition(monster, p) })
             }
         }
 
         // 罠は相手のターンの応答に残しておく価値があるので、自分のメインフェイズにはよほど得なときだけ。
         traps.maxByOrNull { staticValue(it) }?.let { card ->
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, TRAP_HOLD, card = card) { p -> activateCard(card, p) })
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.trapHold, card = card) { p -> activateCard(card, p) })
         }
         return moves
     }
@@ -1062,9 +1429,12 @@ class AiController(
         // 攻撃したモンスターとして薄く描かれ、「このターンは、もう攻撃した。」と読めてしまう（本当は攻撃していない）。
         val heldBack = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
         while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
+            // 深い読みの中で、読みの「もしも」か手間を使い切った（d1）。残りの攻撃はしない（その読みは使われない）。
+            if (budget?.hasRoom() == false) break
             work.begin(sandbox)
             val chosen = try {
-                chooseStrike(heldBack)
+                val one = chooseStrike(heldBack)
+                if (deepOn && tuning.depth.battle) (deepStrike(one, heldBack) ?: return).strike else one
             } finally {
                 work.end(sandbox)
             }
@@ -1099,6 +1469,102 @@ class AiController(
         return best?.takeIf { it.value > 0.0 }
     }
 
+    /** 深い読み（d1）で決めた攻撃（null なら、もう攻撃しない）。 */
+    private class StrikePick(val strike: Strike?)
+
+    /** 攻撃できるモンスターと相手の組の全部と、その値（[chooseStrike] と同じ値。深い読みの候補）。 */
+    private fun allStrikes(heldBack: Set<CardInstance>): List<Strike> {
+        val attackers = me.monsters.filter { it !in heldBack && ask { canStartAttack(it) } }
+        if (attackers.isEmpty()) return emptyList()
+        val targets = ask { attackTargets() }
+        val all = ArrayList<Strike>()
+        for (attacker in attackers) {
+            val options = buildList {
+                if (ask { canAttackDirectlyWith(attacker) }) add(null)
+                addAll(targets)
+            }
+            for (target in options) all += Strike(attacker, target, strikeValue(attacker, target) ?: continue)
+        }
+        return all
+    }
+
+    /**
+     * バトルフェイズの深い読み（d1）。攻撃の値（[chooseStrike]）の大きい [CpuDepth.width] 組と「もう攻撃しない」を、それぞれ
+     * 写しの盤面で打ち、ターンの残りを打って（[rollout]）、その先の点数で比べる。1手先読みの選んだ攻撃（無ければ「もう攻撃
+     * しない」）より [CpuDepth.margin] 以上良ければ、それにする。相手のライフを0にできる攻撃はそのまま打つ。読みが使えなければ
+     * 1手先読みのまま。画面に順番を譲っている間に自分の番でなくなったら null。
+     */
+    private suspend fun deepStrike(oneMove: Strike?, heldBack: Set<CardInstance>): StrikePick? {
+        if (oneMove != null && oneMove.value >= CpuJudge.WIN) return StrikePick(oneMove)
+        val d = tuning.depth
+        val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
+        val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
+        if (left <= 0 || workLeft <= 0) return StrikePick(oneMove)
+        val all = allStrikes(heldBack)
+        val pool = all.sortedByDescending { it.value }.take(d.width).toMutableList()
+        if (oneMove != null && pool.none { it.attacker === oneMove.attacker && it.target === oneMove.target }) pool += oneMove
+        if (pool.isEmpty()) return StrikePick(oneMove)
+        deepStats.decisions++
+        val budget = DeepBudget(left, workLeft)
+        val startedAt = System.nanoTime()
+        try {
+            if (!breatheBeforeRollout()) return null
+            val stop = rollout(budget) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+                ?: return StrikePick(fallBackStrike(oneMove, budget))
+            var bestScore = stop
+            var bestPick: Strike? = null
+            var baseScore = if (oneMove == null) stop else Double.NaN
+            // 相手の裏側のモンスターは、写しの中では代わりのカード：同じモンスターゾーンのカードを攻撃する。
+            val opp = 1 - aiIndex
+            for (s in pool) {
+                if (!breatheBeforeRollout()) return null
+                val zone = s.target?.let { t -> opponent.monsterZones.indexOfFirst { it === t } }
+                val value = rollout(budget) { inner, end ->
+                    val target = zone?.let { z -> if (z >= 0) state.players[opp].monsterZones[z] else s.target }
+                    declareAttack(s.attacker, target)
+                    inner.finishTurn(HashMap(turnPlayed), skip = false, endTurn = end)
+                } ?: return StrikePick(fallBackStrike(oneMove, budget))
+                if (oneMove != null && s.attacker === oneMove.attacker && s.target === oneMove.target) baseScore = value
+                onDeep?.invoke("  rollout ${traceName(s.attacker)}->${traceName(s.target)}(value=${"%.0f".format(s.value)}) -> ${"%.0f".format(value)}")
+                if (value > bestScore + TIE) {
+                    bestScore = value
+                    bestPick = s
+                }
+            }
+            onDeep?.invoke("strike one=${oneMove?.let { "${traceName(it.attacker)}->${traceName(it.target)}" }} stop=${"%.0f".format(stop)} " +
+                "best=${bestPick?.let { "${traceName(it.attacker)}->${traceName(it.target)}" }} ${"%.0f".format(bestScore)} base=${"%.0f".format(baseScore)}")
+            if (budget.exhausted || baseScore.isNaN()) return StrikePick(fallBackStrike(oneMove, budget))
+            if (bestScore <= baseScore + d.margin) return StrikePick(oneMove)
+            if (bestPick === oneMove || (bestPick != null && oneMove != null && bestPick.attacker === oneMove.attacker && bestPick.target === oneMove.target)) {
+                return StrikePick(oneMove)
+            }
+            deepStats.switched++
+            return StrikePick(bestPick)
+        } finally {
+            deepUsedThisTurn += budget.used
+            deepWorkThisTurn += budget.work
+            deepStats.record(budget)
+            deepStats.nanos += System.nanoTime() - startedAt
+            deepStats.samples?.add(longArrayOf(System.nanoTime() - startedAt, budget.used.toLong(), budget.work, CpuJudge.boardWeight(state).toLong(), deepStats.rollouts))
+        }
+    }
+
+    /**
+     * 調べものの行（[onDeep]）に出すカードの名前。CPU が知ってよいカードだけ名前を出し、知ってはいけないカード（相手の裏側の
+     * モンスターなど）はゾーンの番号にする（レビュー d1 の D1-R8：裏側の攻撃の相手の本当の名前を出していた）。null は直接攻撃。
+     */
+    private fun traceName(card: CardInstance?): String = when {
+        card == null -> "direct"
+        state.mayKnow(card, aiIndex) -> card.card.name
+        else -> "face-down#" + opponent.monsterZones.indexOfFirst { it === card }
+    }
+
+    /** 深い読みを使わず、1手先読みの攻撃のままにする（読みが使えなかった）。 */
+    private fun fallBackStrike(oneMove: Strike?, budget: DeepBudget): Strike? {
+        if (budget.exhausted) deepStats.exhausted++ else deepStats.failed++
+        return oneMove
+    }
+
     /** 1回の攻撃の値。戦闘にならない（攻撃できない相手など）なら null。 */
     private fun strikeValue(attacker: CardInstance, target: CardInstance?): Double? =
         strikeValueOn(engine, attacker, target) { work.query() }
@@ -1124,7 +1590,8 @@ class AiController(
                 }
                 for (gone in result.destroyed) {
                     asked(); asked()
-                    val worth = CpuEffectSense.monsterWorth(engine.atkOf(gone), engine.defOf(gone))
+                    val worth = CpuEffectSense.monsterWorth(engine.atkOf(gone), engine.defOf(gone)) +
+                        (if (tuning.noCards) 0.0 else tuning.fieldValue(gone, board, aiIndex))
                     value += if (board.ownerIndexOf(gone) == aiIndex) -worth else worth
                 }
                 value
