@@ -72,15 +72,22 @@ import kotlin.math.sin
 private val HairLine = 0.5.dp
 private val EmblemLine = 0.6.dp
 
-/** カードの表と裏の角の丸み。 */
-private val FaceShape = RoundedCornerShape(5.dp)
+/**
+ * カードの表と裏の角の丸み。
+ *
+ * カードを押せる枠に入れるときも、枠はこの形で切り抜く。これより丸い形で切ると、カードの縁が四隅だけ欠ける。
+ */
+internal val FaceShape = RoundedCornerShape(5.dp)
 
-/** イラスト枠の角の丸み。 */
-private val ArtCorner = 6.dp
-private val ArtShape = RoundedCornerShape(ArtCorner)
+/** イラスト枠の角の丸み（[CardArt] をそのまま置いたとき）。 */
+private val ArtShape = RoundedCornerShape(6.dp)
 
-/** 小さな絵札（[CardThumb] の S・M）の角と、その中のイラスト枠の角。 */
-private val ThumbShape = RoundedCornerShape(4.dp)
+/** カードの表の中の、イラスト枠の角。外側の角から余白を引いた丸み（内側のほうが丸いと、四隅の余白だけが太く見える）。 */
+private val FaceArtCorner = 3.dp
+private val FaceArtShape = RoundedCornerShape(FaceArtCorner)
+
+/** 小さな絵札（[CardThumb] の S・M）の角と、その中のイラスト枠の角。押せる枠の形は [FaceShape] と同じ決まり。 */
+internal val ThumbShape = RoundedCornerShape(4.dp)
 private val ThumbArtShape = RoundedCornerShape(2.5.dp)
 
 /**
@@ -491,6 +498,7 @@ fun CardFace(
                     imagePath = card.imagePath,
                     kind = card.kind,
                     seed = card.id,
+                    shape = FaceArtShape,
                     maxImagePx = artPx,
                     attribute = names.attribute,
                     race = names.race,
@@ -500,7 +508,7 @@ fun CardFace(
                     if (card.isToken) {
                         TokenMark(
                             side = (15f * unit).dp,
-                            corner = ArtCorner,
+                            corner = FaceArtCorner,
                             modifier = Modifier.align(Alignment.TopStart)
                         )
                     }

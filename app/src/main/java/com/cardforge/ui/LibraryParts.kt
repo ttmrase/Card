@@ -258,7 +258,8 @@ internal fun CardThumbButton(
 ) {
     Box(
         Modifier
-            .clip(MaterialTheme.shapes.extraSmall)
+            // 絵札と同じ角で切り抜く（これより丸いと、絵札の縁が四隅だけ欠ける）。
+            .clip(ThumbShape)
             .clickable(role = Role.Button, onClickLabel = "内容を見る", onClick = onClick)
             .semantics { contentDescription = "「${card.name}」の内容を見る" }
     ) {
