@@ -3,6 +3,7 @@ package com.cardforge.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.cardforge.model.*
 import com.cardforge.text.EffectTextRenderer
@@ -120,7 +121,8 @@ private fun MultiplierRow(
     onMultiplier: (Int) -> Unit,
     onBase: (Int) -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+    // 2つの欄の箱を、下でそろえる（ラベルの行の高さは、数字が混じるかどうかで少し変わる）。
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.md), verticalAlignment = Alignment.Bottom) {
         BoundedNumberField(perLabel, multiplier, Modifier.weight(1f), allowNegative = true, onValueChange = onMultiplier)
         BoundedNumberField("固定で足す", base, Modifier.weight(1f), allowNegative = true, onValueChange = onBase)
     }
