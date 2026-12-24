@@ -293,6 +293,12 @@ class DuelFx(private val state: GameState) {
     private var stanceJob: Job? = null
 
     /**
+     * 始めた演出の、次を始めるまでの間を待っているか。真なら、待ち行列の先頭は、前の演出が済むのを待っている。
+     * 偽なら、すぐ始まる（盤面の並べ直しを待つ2コマのあと）。
+     */
+    private var spacing: Boolean by mutableStateOf(false)
+
+    /**
      * 戦闘で破壊されると決まったカード。攻撃が当たった瞬間（STRIKE）から、そのカードが場を離れる演出が始まるまで。
      * 盤面の枠・残像・構えが、ひびの入った見た目で描く（[woundOf]）。
      */
@@ -573,8 +579,9 @@ class DuelFx(private val state: GameState) {
      * - 場を離れたカード：離れる演出の番が来るまで。
      * - 発動したカード・無効にしたカード：発動を終えた魔法・罠は、合図を出さずに墓地へ行く。発動の帯や、
      *   無効にする光が出ている間に枠が空になっていると、どのカードの発動か分からないので、その演出が済むまで表で残す。
-     * - 手札から出るカード（召喚・セット）：次に始まる演出がそれなら、飛び始めるまで手札のあった所に。盤面の並べ直しを
-     *   待つ2コマの間、手札からも盤面からも消えて、ちらつくのを防ぐ。
+     * - 手札から出るカード（召喚・セット）：すぐ飛び始めるなら、それまで手札のあった所に。盤面の並べ直しを待つ2コマの間、
+     *   手札からも盤面からも消えて、ちらつくのを防ぐ。前の演出（リリース、発動の帯）が済むのを待つときは出さない。
+     *   手札はもう詰めて並べ直しているので、隣の2枚の上に1枚だけ重なって居座って見える。
      */
     fun ghosts(): List<Pair<CardInstance, Spot>> {
         val out = ArrayList<Pair<CardInstance, Spot>>()
@@ -593,7 +600,7 @@ class DuelFx(private val state: GameState) {
         for (i in playing.indices) {
             actingCard(playing[i].signal)?.let { if (!isPlaced(it)) add(it, faceUp = true) }
         }
-        val next = state.signals.firstOrNull()
+        val next = if (spacing) null else state.signals.firstOrNull()
         if (next != null && isLeavingHand(next)) {
             val card = next.card
             val spot = card?.let { held[it.uid] ?: spots[it.uid] }?.let(::localSpot)
@@ -911,6 +918,7 @@ class DuelFx(private val state: GameState) {
         // ここまでの合図は、盤面がその状態で並べ直されたあと、と分かっている番号。
         var laidOutUpTo = Long.MIN_VALUE
         var previous: BoardSignalKind? = null
+        spacing = false
         while (isActive) {
             val next = snapshotFlow { state.signals.firstOrNull() }.filterNotNull().first()
             if (next.id > laidOutUpTo) {
@@ -929,6 +937,7 @@ class DuelFx(private val state: GameState) {
             Snapshot.withMutableSnapshot {
                 state.signals.remove(next)
                 playing.add(play)
+                spacing = true
                 when (next.kind) {
                     BoardSignalKind.ATTACK -> beginStance(play)
                     BoardSignalKind.STRIKE -> {
@@ -986,6 +995,8 @@ class DuelFx(private val state: GameState) {
                 cueJob.join()
                 withFrameMillis { }
             }
+            // もう積まれている合図は、このまま続けて始まる。次に積まれるものから、すぐ始まる。
+            if (state.signals.isEmpty()) spacing = false
         }
     }
 

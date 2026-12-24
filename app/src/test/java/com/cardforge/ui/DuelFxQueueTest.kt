@@ -307,6 +307,34 @@ class DuelFxQueueTest {
     }
 
     @Test
+    fun `a card that waits for an earlier effect does not lie on the hand`() {
+        val s = state()
+        val fx = DuelFx(s)
+        val tribute = card("tribute")
+        val c = card("summoned")
+        fx.anchor(Anchor.hand(0), Rect(0f, 700f, 400f, 820f))
+        fx.place(tribute, rect(200f, 500f), faceUp = true, rotated = false)
+        fx.place(c, rect(50f, 710f), faceUp = true, rotated = false)
+        s.players[0].monsterZones[0] = c
+        // リリースと召喚は、1つの処理で続けて積まれる。手札はすぐに詰めて並べ直す。
+        s.signal(BoardSignalKind.SENT_TO_GRAVEYARD, "「tribute」", card = tribute, playerIndex = 0)
+        s.signal(BoardSignalKind.SUMMONED, "「summoned」", card = c, playerIndex = 0)
+        fx.place(c, rect(100f, 500f), faceUp = true, rotated = false)
+        var over = 0
+        val run = play(s, fx) { if (fx.ghosts().any { it.first === c }) over++ }
+        assertEquals("both played", 2, run.starts.size)
+        assertEquals("frames in which the card lay on the closed-up hand", 0, over)
+
+        // 前の演出が済んでいれば、次の召喚は、また飛び始めるまで手札に見えている。
+        val next = card("next")
+        fx.place(next, rect(50f, 710f), faceUp = true, rotated = false)
+        s.players[0].monsterZones[1] = next
+        s.signal(BoardSignalKind.SUMMONED, "「next」", card = next, playerIndex = 0)
+        fx.place(next, rect(200f, 500f), faceUp = true, rotated = false)
+        assertTrue("in sight again", fx.ghosts().any { it.first === next })
+    }
+
+    @Test
     fun `a spell played from the hand leaves the hand while its band enters`() {
         val s = state()
         val fx = DuelFx(s)
