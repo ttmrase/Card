@@ -21,6 +21,9 @@ import com.cardforge.model.ZoneType
 // 段階は CPU の調整値（[CpuTuning.knowledge]）に入れて AiController・AiInteraction に渡す。2つは作られたときに、盤面と席ごとに
 // 段階を覚えさせる（[CpuSight.register]）ので、調整値を受け取らない読み（CpuEffectSense・「もしも」の盤面）も同じ段階で読む。
 // K1〜K3 は実験のためのもので、画面からは選べない。
+//
+// 深い読み（d1：CpuTuning.kt の CpuDepth）も、同じ問いで読む。写しの盤面で本物のまま残る相手のカードは、その段階が知ってよい
+// カード（CpuSandbox の blindOut）。写しの盤面の中では、どの席の段階も覚えも変えない（[CpuSight.register]・[CpuSight.observe]）。
 // ===========================================================================
 
 /** CPU が知ってよいことの段階。上はこのファイルの頭の表。 */
@@ -129,9 +132,11 @@ internal object CpuSight {
     /**
      * 盤面 [state] の席 [seat] の CPU の段階を [knowledge] にする（AiController・AiInteraction が作られたときに呼ぶ）。K0 は何も
      * しない：同じ盤面・同じ席で、すでに入っている段階を消さない（ほかの席の問い合わせに答える K0 の答え手が作られても変わらない）。
+     * 「もしも」の盤面の中（[CpuSandbox.inside]：深い読みの中の CPU と答え手が作られるところ）でも何もしない：写しの盤面は本物と
+     * 同じ物なので、ここで入れると写しを捨てたあとも残る。段階は、写しの外で入れたものをそのまま使う。
      */
     fun register(state: GameState, seat: Int, knowledge: CpuKnowledge) {
-        if (knowledge.level == CpuKnowledgeLevel.K0 || seat !in 0..1) return
+        if (knowledge.level == CpuKnowledgeLevel.K0 || seat !in 0..1 || CpuSandbox.inside) return
         synchronized(seats) {
             seats.getOrPut(state) { arrayOfNulls(2) }[seat] = knowledge
             any = true
@@ -192,9 +197,16 @@ internal object CpuSight {
     fun viewerFor(state: GameState, target: CardInstance?, seat: Int): Int? =
         if (target != null && any && !state.mayKnow(target, seat) && knows(state, target, seat)) null else seat
 
-    /** 覚えを改める（K1 以上。[CpuKnowledge.observe]）。 */
+    /**
+     * 覚えを改める（K1 以上。[CpuKnowledge.observe]）。「もしも」の盤面の中（[CpuSandbox.inside]）では何もしない：深い読み（d1）は
+     * 写しの盤面で CPU にターンの残り（と相手の次のターン）を打たせ、その CPU も手の前に覚えを改めようとする。写しの中で
+     * 動いたカードは写しを捨てると元に戻るが、覚え（動いた回数）はスナップショットの外なので、写しの動きを覚えたままになる
+     * （たとえば、写しで手札に戻ったカードが、本物ではデッキに戻ったときに、デッキのどこにあるかを覚えてしまう）。
+     * 写しの中の相手の席の覚えも、同じわけで変えない。そのため写しの中では、写しの中で動いたカードの覚えは使えない（K1 の
+     * 「動くまで覚えている」が写しの中の動きで切れる。知ってよいことが増えることはなく、減るだけ）。
+     */
     fun observe(state: GameState, seat: Int) {
-        if (!any) return
+        if (!any || CpuSandbox.inside) return
         of(state, seat).observe(state, seat)
     }
 

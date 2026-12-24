@@ -191,6 +191,8 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         val sandbox = Snapshot.takeMutableSnapshot(readObserver = reads)
         val firstId = sandbox.id
         state.listener = null
+        val outer = nesting.get()
+        nesting.set(outer + 1)
         try {
             return sandbox.enter {
                 if (blind) blindOut()
@@ -206,6 +208,7 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
             // 写しの中のエンジンの不具合で、CPU の番を止めない。その手は試せなかったことにする。
             return null
         } finally {
+            nesting.set(outer)
             sandbox.dispose()
             state.listener = listener
             state.activating.clear(); state.activating.addAll(activating)
@@ -298,6 +301,15 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
     companion object {
         /** 写しのエンジンの乱数の種。決めておくので、同じ盤面なら試した結果も同じ。 */
         const val SEED = 20261213L
+
+        /** この糸（スレッド）で、いま入っている「もしも」の盤面の数（入れ子なら2以上）。写しは呼んだ糸の上で最後まで動く。 */
+        private val nesting: ThreadLocal<Int> = ThreadLocal.withInitial { 0 }
+
+        /**
+         * いま「もしも」の盤面の中か（この糸で）。写しの盤面で、席ごとの知ってよいことの段階と覚え（CpuKnowledge.kt）を
+         * 変えないために [CpuSight] が尋ねる：写しの中のカードの動きは、写しを捨てると元に戻るが、覚えはスナップショットの外にある。
+         */
+        val inside: Boolean get() = nesting.get() > 0
     }
 }
 

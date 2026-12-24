@@ -160,6 +160,9 @@ class CpuFairnessSwapTest {
      */
     private enum class Cheat { SKIP_MAIN1, SKIP_BATTLE }
 
+    /** これまでに打った局面で、CPU が深く読んだ判断の数（d1。深い読みが本当に動いたかの確かめに使う）。 */
+    private var deepDecisions = 0L
+
     private fun play(
         lib: Library, lay: Layout, hidden: List<List<CardDef>>, seed: Long, oppTurn: Boolean = false, cheat: Cheat? = null,
         tuning: CpuTuning = CpuTuning.NEUTRAL,
@@ -230,7 +233,11 @@ class CpuFairnessSwapTest {
                 ai.onDecision = { what, cards ->
                     rec.add("cpu $what " + cards.joinToString(",") { c -> c?.let { if (it.card.isToken) "token:" + it.card.name else it.uid } ?: "direct" })
                 }
-                ai.playTurn()
+                try {
+                    ai.playTurn()
+                } finally {
+                    deepDecisions += ai.deepStats.decisions
+                }
             } catch (t: Throwable) {
                 trace += "exception ${t::class.simpleName}"
             }
@@ -546,6 +553,34 @@ class CpuFairnessSwapTest {
             t.reports.joinToString("\n")
         println(text)
         assertTrue(text, t.aiDiff >= DEEP_CONTROL_CAUGHT)
+    }
+
+    /**
+     * 深く読む CPU（d1）に、知ってよいことの段階（a2。実験だけのもので、画面からは選べない）を足したもの（2系統を1つにしたときの
+     * 確かめ）。深い読みの写しの盤面も、CPU のほかのところと同じ問い（CpuSight.knows）で、その段階が知ってよいカードだけを本物の
+     * まま残す。だから K1 は人の見えないカードどうしを入れ替えても、K2 は手札とデッキのカードを入れ替えても、K3 はデッキの並びを
+     * 替えても、CPU の判断は変わらず、知ってよくないカードを知ることもない。攻撃だけを読む [CpuDepth.BATTLE] と、メインフェイズも
+     * 読む [CpuDepth.LIGHT]。どの組でも、深い読みが本当に動いたこと（深く読んだ判断の数）も確かめる。
+     */
+    @org.junit.Test
+    fun `the deep cpu with a knowledge level depends on nothing its level may not know`() {
+        val n = System.getenv("CPU_SWAP_DEEP_N")?.toIntOrNull() ?: 30
+        val texts = ArrayList<String>()
+        val diffs = ArrayList<Int>()
+        val decided = ArrayList<Long>()
+        for ((name, depth) in listOf("BATTLE" to CpuDepth.BATTLE, "LIGHT" to CpuDepth.LIGHT)) {
+            for ((level, exchange) in listOf(CpuKnowledgeLevel.K1 to Exchange.ALL, CpuKnowledgeLevel.K2 to Exchange.HAND_DECK, CpuKnowledgeLevel.K3 to Exchange.DECK)) {
+                val before = deepDecisions
+                val t = runSwap(n, 300001L, tuningFor = { CpuTuning(depth = depth) }, level = level, exchange = exchange)
+                decided += deepDecisions - before
+                texts += swapText("deep $name $level exchange=$exchange deepDecisions=${deepDecisions - before}", t)
+                diffs += t.aiDiff; diffs += t.leaks
+            }
+        }
+        val text = texts.joinToString("\n")
+        System.getenv("CPU_SWAP_OUT")?.let { File("$it.deep-knowledge").writeText(text) }
+        assertEquals(text, List(diffs.size) { 0 }, diffs)
+        assertTrue(text, decided.all { it > 0 })
     }
 
     /**

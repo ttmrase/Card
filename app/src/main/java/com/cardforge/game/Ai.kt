@@ -1565,12 +1565,13 @@ class AiController(
     }
 
     /**
-     * 調べものの行（[onDeep]）に出すカードの名前。CPU が知ってよいカードだけ名前を出し、知ってはいけないカード（相手の裏側の
-     * モンスターなど）はゾーンの番号にする（レビュー d1 の D1-R8：裏側の攻撃の相手の本当の名前を出していた）。null は直接攻撃。
+     * 調べものの行（[onDeep]）に出すカードの名前。CPU が知ってよいカード（[CpuSight.knows]：K0 では mayKnow そのもの）だけ名前を
+     * 出し、知ってはいけないカード（相手の裏側のモンスターなど）はゾーンの番号にする（レビュー d1 の D1-R8：裏側の攻撃の相手の
+     * 本当の名前を出していた）。null は直接攻撃。
      */
     private fun traceName(card: CardInstance?): String = when {
         card == null -> "direct"
-        state.mayKnow(card, aiIndex) -> card.card.name
+        CpuSight.knows(state, card, aiIndex) -> card.card.name
         else -> "face-down#" + opponent.monsterZones.indexOfFirst { it === card }
     }
 
