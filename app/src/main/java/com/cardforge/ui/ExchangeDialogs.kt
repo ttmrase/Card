@@ -35,6 +35,8 @@ data class ExchangeSelection(val cardIds: Set<String>, val deckIds: Set<String>)
  *
  * [autoAdded] は、選んだもののほかに自動で入るカード（効果で出すトークンなど）を調べる関数
  * （`{ cards, decks -> repository.exportContents(cards, decks).added }`）。渡すと、その枚数と理由をボタンの上に出す。
+ * [effectsCarried] は、その選び方で一緒に入る保存した効果の数を調べる関数
+ * （`{ cards, decks -> repository.effectsInExport(cards, decks).size }`。全部を選んだときだけ入る）。渡すと、その数も出す。
  */
 @Composable
 fun ExchangeSelectionDialog(
@@ -45,7 +47,8 @@ fun ExchangeSelectionDialog(
     master: MasterData,
     onDismiss: () -> Unit,
     onConfirm: (ExchangeSelection) -> Unit,
-    autoAdded: ((List<CardDef>, List<Deck>) -> List<AddedForExport>)? = null
+    autoAdded: ((List<CardDef>, List<Deck>) -> List<AddedForExport>)? = null,
+    effectsCarried: ((List<CardDef>, List<Deck>) -> Int)? = null
 ) {
     val selectedCards = remember { mutableStateListOf<String>().apply { addAll(cards.map { it.id }) } }
     val selectedDecks = remember { mutableStateListOf<String>().apply { addAll(decks.map { it.id }) } }
@@ -71,6 +74,12 @@ fun ExchangeSelectionDialog(
         val chosenCards = cards.filter { it.id in selectedCards }
         val chosenDecks = decks.filter { it.id in selectedDecks }
         autoAdded?.invoke(chosenCards, chosenDecks).orEmpty()
+    }
+    // 一緒に入る保存した効果の数（カードとデッキを全部選んだときだけ）。
+    val carriedEffects = remember(effectsCarried, selectedCards.toList(), selectedDecks.toList()) {
+        val chosenCards = cards.filter { it.id in selectedCards }
+        val chosenDecks = decks.filter { it.id in selectedDecks }
+        effectsCarried?.invoke(chosenCards, chosenDecks) ?: 0
     }
 
     AppSheet(
@@ -99,7 +108,7 @@ fun ExchangeSelectionDialog(
                 item(key = "#decks") {
                     ImportGroupTitle("デッキ", decks.size, "デッキを選ぶと、入っているカードも選ばれます。")
                 }
-                items(decks, key = { "deck-" + it.id }) { deck ->
+                items(decks, key = { rowKey("deck", it.id) }) { deck ->
                     ImportCheckRow(
                         title = deck.name.ifBlank { "名前なし" },
                         supporting = "${deck.size}枚",
@@ -123,7 +132,7 @@ fun ExchangeSelectionDialog(
                     }
                 }
             }
-            items(cards, key = { "card-" + it.id }) { card ->
+            items(cards, key = { rowKey("card", it.id) }) { card ->
                 ImportCheckRow(
                     title = card.name.ifBlank { "名前なし" },
                     supporting = EffectTextRenderer.summary(card, master),
@@ -155,6 +164,13 @@ fun ExchangeSelectionDialog(
                 Text(
                     "ほかに${added.size}枚が自動で入ります（「${first.card.name}」：${first.reason}" +
                         (if (added.size > 1) " など" else "") + "）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OnSurfaceVariant
+                )
+            }
+            if (carriedEffects > 0) {
+                Text(
+                    "全部を選んでいるので、保存した効果${carriedEffects}個も入ります。",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant
                 )
@@ -211,6 +227,9 @@ fun ImportPreviewSheet(
         plan.master.filter { it.existing == null || it.existing.name != it.incoming.name }.map { it.text }
     }
 
+    // ファイルに入っている保存した効果のうち、取り込むと足されるもの（手元と同じものは除く）。
+    val effectNames = remember(plan) { plan.effects.filter { it.status != ImportStatus.SAME }.map { it.incoming.name } }
+
     // 選んだ内容。新しいものは「取り込む」、上書きになるものは「上書き」から始める（これまでの取り込みと同じ動き）。
     val skippedNewCards = remember(plan) { mutableStateListOf<String>() }
     val skippedNewDecks = remember(plan) { mutableStateListOf<String>() }
@@ -253,8 +272,10 @@ fun ImportPreviewSheet(
                     color = OnSurface
                 )
             }
-            items(plan.notes, key = { "#note-$it" }) { note ->
-                InfoBanner(note, tone = BannerTone.Notice)
+            // 鍵は番号にする。知らせの文は、同じものが2つあることがある（同じ名前のデッキが2つあり、どちらにも無いカードが
+            // 入っている、など。文そのものを鍵にすると、同じ鍵が2つになって一覧が例外を投げる。レビュー RX-2）。
+            items(plan.notes.size, key = { "#note-$it" }) { i ->
+                InfoBanner(plan.notes[i], tone = BannerTone.Notice)
             }
 
             if (conflictCards.isNotEmpty()) {
@@ -278,7 +299,7 @@ fun ImportPreviewSheet(
                         }
                     }
                 }
-                items(conflictCards, key = { "card-" + it.incoming.id }) { item ->
+                items(conflictCards, key = { rowKey("card", it.incoming.id) }) { item ->
                     ConflictCardRow(
                         item = item,
                         names = names,
@@ -299,7 +320,7 @@ fun ImportPreviewSheet(
                         }
                     }
                 }
-                items(newCards, key = { "card-" + it.incoming.id }) { item ->
+                items(newCards, key = { rowKey("card", it.incoming.id) }) { item ->
                     val id = item.incoming.id
                     val taken = id !in skippedNewCards
                     ImportCheckRow(
@@ -318,7 +339,7 @@ fun ImportPreviewSheet(
                 item(key = "#deck-conflict-head") {
                     ImportGroupTitle("上書きになるデッキ", conflictDecks.size, "手元に同じデッキがあり、中身が違います。")
                 }
-                items(conflictDecks, key = { "deck-" + it.incoming.id }) { item ->
+                items(conflictDecks, key = { rowKey("deck", it.incoming.id) }) { item ->
                     ConflictDeckRow(
                         item = item,
                         choice = deckChoices[item.incoming.id] ?: ConflictChoice.OVERWRITE,
@@ -329,7 +350,7 @@ fun ImportPreviewSheet(
 
             if (newDecks.isNotEmpty()) {
                 item(key = "#deck-new-head") { ImportGroupTitle("新しいデッキ", newDecks.size, null) }
-                items(newDecks, key = { "deck-" + it.incoming.id }) { item ->
+                items(newDecks, key = { rowKey("deck", it.incoming.id) }) { item ->
                     val id = item.incoming.id
                     val taken = id !in skippedNewDecks
                     ImportCheckRow(
@@ -339,6 +360,20 @@ fun ImportPreviewSheet(
                         leading = null,
                         onToggle = { if (taken) skippedNewDecks.add(id) else skippedNewDecks.remove(id) }
                     )
+                }
+            }
+
+            if (effectNames.isNotEmpty()) {
+                // 全部を書き出したファイルには、保存した効果も入っている。ここでは1つずつは選ばせず、決まった扱いを言う
+                // （1つずつ選ぶなら、「保存した効果」の画面の取り込みに、同じファイルを渡せる）。
+                item(key = "#effects") {
+                    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        ImportGroupTitle(
+                            "保存した効果", effectNames.size,
+                            "新しい効果は足します。同じ名前で中身の違う効果は、手元を残して別の名前で足します。手元と同じ効果は、何もしません。"
+                        )
+                        Text(sameNames(effectNames), style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                    }
                 }
             }
 
@@ -396,9 +431,9 @@ private fun sameNames(names: List<String>, max: Int = 6): String =
     names.take(max).joinToString("、") { if (it.startsWith("デッキ")) it else "「$it」" } +
         if (names.size > max) " ほか${names.size - max}件" else ""
 
-/** まとまりの見出し（金）と件数、その下の説明。右に操作を1つ置ける。 */
+/** まとまりの見出し（金）と件数、その下の説明。右に操作を1つ置ける。保存した効果の書き出し・取り込みでも使う。 */
 @Composable
-private fun ImportGroupTitle(
+internal fun ImportGroupTitle(
     title: String,
     count: Int,
     explanation: String?,
@@ -422,9 +457,9 @@ private fun ImportGroupTitle(
     }
 }
 
-/** チェックで選ぶ行（取り込む新しいカード・デッキ、書き出すカード・デッキ）。行のどこを押しても切り替わる。 */
+/** チェックで選ぶ行（取り込む新しいカード・デッキ、書き出すカード・デッキ・保存した効果）。行のどこを押しても切り替わる。 */
 @Composable
-private fun ImportCheckRow(
+internal fun ImportCheckRow(
     title: String,
     supporting: String,
     checked: Boolean,

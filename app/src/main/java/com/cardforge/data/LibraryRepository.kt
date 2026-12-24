@@ -17,6 +17,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -318,6 +321,17 @@ class LibraryRepository internal constructor(
     val undoMessage: String? get() = liveUndo?.message
 
     /**
+     * いま元に戻せる操作の控えの札。戻せるものが無ければ null。中身は見せない: 同じ操作の控えかどうかを、[undo]・
+     * [forgetUndo] に渡して確かめてもらうためのもの。
+     *
+     * 「元に戻す」付きの知らせを出す画面は、操作のすぐあとにこれを取っておき、知らせが閉じたら `forgetUndo(札)`、
+     * 押されたら `undo(札)` を呼ぶ。文（[undoMessage]）で見分けると、同じ文になる操作が続いたとき（効果を1つずつ
+     * 2回取り込む、など）に、前の知らせが後の操作の控えを捨ててしまい、出ている「元に戻す」が効かなくなる（レビュー RX-5）。
+     * 例: `val mine = repository.undoToken` … `if (pressed) repository.undo(mine) else repository.forgetUndo(mine)`
+     */
+    val undoToken: Any? get() = liveUndo
+
+    /**
      * 直前の消す操作を元に戻し、保存する（library.json も操作の前の中身に戻る）。戻せなければ false。
      * 戻した後の保存が書けなければ [saveFailed] が立つ（ほかの保存と同じ。[retrySave] で書き直せる）。
      */
@@ -333,6 +347,12 @@ class LibraryRepository internal constructor(
         return true
     }
 
+    /**
+     * 札 [token]（[undoToken]）の操作を元に戻す。いま戻せる操作がそれでなければ（そのあとに、ほかの変更が入った）、
+     * 何も変えずに false（知らせの「元に戻す」が、知らせに書いてあるのとは別の操作を戻してしまわないように）。
+     */
+    fun undo(token: Any?): Boolean = token != null && liveUndo === token && undo()
+
     /** 戻すための控えを捨てる（知らせを閉じたときなど）。控えだけが使っていた絵は、ここで片付けてよくなる。 */
     fun forgetUndo() {
         synchronized(releasedImages) {
@@ -340,6 +360,16 @@ class LibraryRepository internal constructor(
             guardUndo = null
         }
         if (hasReleasedImages()) persist()
+    }
+
+    /**
+     * 札 [token]（[undoToken]）の控えを捨てる。いまの控えがそれでなければ（ほかの操作の控えに替わっている）、
+     * 何もしない。捨てたら true。
+     */
+    fun forgetUndo(token: Any?): Boolean {
+        if (token == null || undoRecord !== token) return false
+        forgetUndo()
+        return true
     }
 
     /**
@@ -637,29 +667,115 @@ class LibraryRepository internal constructor(
     /**
      * [cards] と [decks] を、参照しているマスターデータ・トークン・イラストごと
      * 1つの JSON にまとめる（中身は [exportContents]）。
+     *
+     * 保存した効果は [effects] を入れる。null（既定）なら、ライブラリの全部のカードと全部のデッキを選んだとき
+     * （機種変更などで丸ごと移すとき）だけ、全部の保存した効果を入れる（[effectsInExport]）。以前は入らず、
+     * 全部を書き出して別の端末へ移すと、保存した効果が無くなっていた。
+     *
+     * 保存した効果を入れるときだけ "effectPresets" の欄を足し、版（formatVersion）を 2 にする。属性などは、カードが
+     * 使うものに保存した効果が使うものを加える。入れないときは、前と同じファイル（版 1、欄も同じ）。
+     * 前の版のアプリで版 2 のファイルを取り込むと、カード・デッキはそのまま入り、保存した効果だけが読み飛ばされる
+     * （どの版も知らない欄を読み飛ばす。b6 以降の版は「新しい版のアプリで書き出したファイルです」とも言う）。
      */
-    fun buildExport(cards: List<CardDef>, decks: List<Deck>): String {
-        val contents = exportContents(cards, decks)
-        val payload = CardExchange(
-            master = contents.master,
-            cards = contents.cards,
-            decks = contents.decks,
-            images = contents.cards.mapNotNull { card ->
-                val path = card.imagePath ?: return@mapNotNull null
-                val bytes = runCatching { File(path).readBytes() }.getOrNull()
-                    ?: return@mapNotNull null
-                path to encodeImage(bytes)
-            }.toMap()
-        )
-        return json.encodeToString(CardExchange.serializer(), payload)
+    fun buildExport(cards: List<CardDef>, decks: List<Deck>, effects: List<EffectPreset>? = null): String {
+        val lib = library
+        val contents = exportContents(lib, cards, decks)
+        val presets = effects ?: effectsInExport(cards, decks)
+        if (presets.isEmpty()) return json.encodeToString(CardExchange.serializer(), exchangeOf(contents))
+        val used = contents.master.let { m -> (m.attributes + m.races + m.categories + m.counters).mapTo(HashSet()) { it.id } }
+        val wanted = presets.flatMapTo(used) { preset ->
+            CardReferences.of(CardDef(id = "", name = "", kind = CardKind.SPELL, effect = preset.effect)).masterIds
+        }
+        val master = lib.master.let { m ->
+            MasterData(
+                attributes = m.attributes.filter { it.id in wanted },
+                races = m.races.filter { it.id in wanted },
+                categories = m.categories.filter { it.id in wanted },
+                counters = m.counters.filter { it.id in wanted }
+            )
+        }
+        val tree = json.encodeToJsonElement(CardExchange.serializer(), exchangeOf(contents, master)).jsonObject.toMutableMap()
+        tree["formatVersion"] = JsonPrimitive(CURRENT_EXCHANGE_VERSION)
+        tree["effectPresets"] = presetsToJson(json, presets)
+        return json.encodeToString(JsonObject.serializer(), JsonObject(tree))
     }
 
+    /**
+     * [buildExport] が、選んだ [cards] と [decks] と一緒に書き出す保存した効果。全部のカードと全部のデッキを選んだときは
+     * 全部の保存した効果、それ以外は無し。書き出しの画面で「保存した効果n個も入ります」と見せるのに使える。
+     * 例: `val effects = repository.effectsInExport(chosenCards, chosenDecks)`
+     */
+    fun effectsInExport(cards: List<CardDef>, decks: List<Deck>): List<EffectPreset> {
+        val lib = library
+        val cardIds = cards.mapTo(HashSet()) { it.id }
+        val deckIds = decks.mapTo(HashSet()) { it.id }
+        val everything = lib.cards.all { it.id in cardIds } && lib.decks.all { it.id in deckIds }
+        return if (everything) lib.effectPresets else emptyList()
+    }
+
+    private fun exchangeOf(contents: ExportContents, master: MasterData = contents.master): CardExchange = CardExchange(
+        master = master,
+        cards = contents.cards,
+        decks = contents.decks,
+        images = contents.cards.mapNotNull { card ->
+            val path = card.imagePath ?: return@mapNotNull null
+            val bytes = runCatching { File(path).readBytes() }.getOrNull()
+                ?: return@mapNotNull null
+            path to encodeImage(bytes)
+        }.toMap()
+    )
+
+    /** ライブラリを丸ごと書き出す（機種変更などで、別の端末へ移すため）。保存した効果も入る（[buildExport]）。 */
     fun exportAll(): String = buildExport(library.cards, library.decks)
 
-    /** デッキと、そのデッキが使っているカードだけを書き出す。 */
+    /** デッキと、そのデッキが使っているカードだけを書き出す（保存した効果は入れない）。 */
     fun exportDeck(deck: Deck): String {
         val used = deck.cardIds.toSet()
-        return buildExport(library.cards.filter { it.id in used }, listOf(deck))
+        return buildExport(library.cards.filter { it.id in used }, listOf(deck), effects = emptyList())
+    }
+
+    // -- 保存した効果の書き出しと取り込み（EffectExchange.kt）-------------------
+
+    /**
+     * 保存した効果を書き出す。[ids] の効果（ライブラリの順）、null なら全部。[date] はファイル名に入れる日。
+     * 文は改行の無い1行なので、そのままチャットに貼れる。
+     * 例: `val out = repository.exportEffects(listOf(preset.id), LocalDate.now())` → `copy(out.text)` / `createDocument(out.fileName)`
+     */
+    fun exportEffects(ids: Collection<String>? = null, date: java.time.LocalDate): EffectExport {
+        val lib = library
+        val wanted = ids?.toHashSet()
+        val presets = if (wanted == null) lib.effectPresets else lib.effectPresets.filter { it.id in wanted }
+        return exportEffects(lib, presets, date)
+    }
+
+    /**
+     * 貼り付けた文・ファイルの中身を読み、いまのライブラリに取り込むと何が起きるかを調べる（何も書かない）。決して例外を投げない。
+     * 例: `repository.planEffectImport(text).fold({ plan -> show(plan) }, { error -> show(error.message) })`
+     * 失敗の message は画面にそのまま出せる文（EffectImportMessages）。
+     */
+    fun planEffectImport(text: String): Result<EffectImportPlan> = runCatching {
+        readEffectFile(text).map { planEffectImport(library, it) }.getOrThrow()
+    }.recoverCatching { error ->
+        throw (error as? ImportReadError ?: ImportReadError(EffectImportMessages.UNEXPECTED))
+    }
+
+    /**
+     * 下見 [plan] を、扱い [choices] で取り込む。1回の変更として保存し、「元に戻す」（[undo]）で取り込む前に戻せる。
+     * 下見の後にライブラリが変わっていたら、いまのライブラリで下見をやり直してから取り込む（扱いは同じ番号の効果に使う）。
+     * 例: `val result = repository.applyEffectImport(plan, choices)` → `snackbar(result.message, "元に戻す") { repository.undo() }`
+     */
+    fun applyEffectImport(plan: EffectImportPlan, choices: EffectImportChoices = EffectImportChoices()): EffectImportResult {
+        val before = library
+        val current = if (plan.base === before) plan else planEffectImport(before, plan.file)
+        val merged = mergeEffectImport(before, current, choices)
+        if (merged.library !== before) {
+            commit(merged.library, merged.result.message)
+            persist()
+        } else if (saveFailed) {
+            // 何も変わらなくても、前に書けなかった変更があれば書き直す（カードの取り込みと同じ）。
+            persist()
+        }
+        return merged.result
     }
 
     /**

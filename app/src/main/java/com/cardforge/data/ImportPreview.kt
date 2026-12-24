@@ -36,6 +36,9 @@ data class ImportOutcome(
             if (summary.addedDecks > 0) parts += "新しいデッキ${summary.addedDecks}個"
             if (summary.overwrittenDecks > 0) parts += "上書きするデッキ${summary.overwrittenDecks}個"
             if (summary.addedMasterEntries > 0) parts += "新しい属性・種族など${summary.addedMasterEntries}個"
+            if (summary.addedEffects > 0) parts += "新しい保存した効果${summary.addedEffects}個"
+            if (summary.overwrittenEffects > 0) parts += "上書きする保存した効果${summary.overwrittenEffects}個"
+            if (summary.keptBothEffects > 0) parts += "別の名前で足す保存した効果${summary.keptBothEffects}個"
             return if (parts.isEmpty()) "この内容では、何も変わりません。" else parts.joinToString("・") + "を取り込みます。"
         }
 }
@@ -72,13 +75,4 @@ fun ImportPlan.outcome(choices: ImportChoices): ImportOutcome {
  * 下見の画面で、ファイルのカード（[CardImport.incoming]。ID は貼り替え済み）の絵や要約を出すときの名前の引き先にする。
  */
 val ImportPlan.masterAfter: MasterData
-    get() {
-        fun added(kind: MasterKind) = master.filter { it.kind == kind }.mapNotNull { it.addedAs }
-        val m = base.master
-        return MasterData(
-            attributes = m.attributes + added(MasterKind.ATTRIBUTE),
-            races = m.races + added(MasterKind.RACE),
-            categories = m.categories + added(MasterKind.CATEGORY),
-            counters = m.counters + added(MasterKind.COUNTER)
-        )
-    }
+    get() = base.master.plusAdded(master)

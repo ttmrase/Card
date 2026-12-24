@@ -117,15 +117,20 @@ fun CardEditScreen(
     var savingPreset by remember { mutableStateOf(false) }
     var loadingPreset by remember { mutableStateOf(false) }
     var copyingFromCards by remember { mutableStateOf(false) }
+    // 人からもらった効果の取り込み（文を貼っている途中で画面を作り直されても、開いたままにする）。
+    var importingEffects by rememberSaveable { mutableStateOf(false) }
     var pendingReplace by remember { mutableStateOf<EffectPreset?>(null) }
     var confirmingClearEffect by remember { mutableStateOf(false) }
     var confirmingDropOverride by remember { mutableStateOf(false) }
+    var confirmingRegenerate by remember { mutableStateOf(false) }
     var previewing by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val feedback = LocalFeedback.current
     val nav = LocalAppNav.current
     val snack = remember { SnackbarHostState() }
+    // 保存した効果を1つ、文にして人に渡す係（コピー・共有）。
+    val effectSharer = rememberEffectSharer(repository, snack)
     val anchors = remember { EditorAnchors() }
     val effectState = remember { EffectEditorState() }
     val nameFocus = remember { FocusRequester() }
@@ -373,7 +378,15 @@ fun CardEditScreen(
                             issues = issues,
                             state = effectState,
                             lines = lines,
-                            onEdit = { next, undo -> edit(next, undo) },
+                            onEdit = { next, undo ->
+                                val created = card.effect == null && next.effect != null
+                                edit(next, undo)
+                                // 効果を作ったら、できた効果①の箱まで送る。作ったとたんに読みかたの案内が上に出るので、
+                                // 小さな画面・大きな文字では、できた箱が画面の下に隠れて、何も起きなかったように見える。
+                                if (created && EFFECT_LEGEND_HINT !in repository.settings.seenHints) {
+                                    jumpTo(IssueTarget.Clause(0))
+                                }
+                            },
                             // 効果の文の読みかたの案内は、閉じるまで出す（閉じたことは設定に覚える）。
                             showLegend = EFFECT_LEGEND_HINT !in repository.settings.seenHints,
                             onCloseLegend = {
@@ -383,6 +396,7 @@ fun CardEditScreen(
                             onSavePreset = { savingPreset = true },
                             onLoadPreset = { loadingPreset = true },
                             onCopyFromCards = { copyingFromCards = true },
+                            onImportEffects = { importingEffects = true },
                             onClearEffect = {
                                 // 中身のある効果を消すときだけ、先に確かめる（どちらも「元に戻す」は出る）。
                                 if (card.effect?.isEmpty == false) confirmingClearEffect = true
@@ -397,6 +411,14 @@ fun CardEditScreen(
                             master = master,
                             issues = issues,
                             onEdit = { edit(it) },
+                            onRegenerate = {
+                                // 書き直した文が残っているなら、置き換える前に確かめる（すぐ隣の「手直しをやめる」と同じ扱い。
+                                // どちらも書き直した文を消すので、押し間違えても、聞かれずに消えることが無いように）。
+                                val generated = EffectTextRenderer.renderGenerated(card, master)
+                                val mine = card.textOverride.orEmpty()
+                                if (mine.isNotBlank() && mine != generated) confirmingRegenerate = true
+                                else edit(card.withTextOverride(generated, master))
+                            },
                             onDropOverride = {
                                 // 書き直した文が残っているなら、捨てる前に確かめる。
                                 val generated = EffectTextRenderer.renderGenerated(card, master)
@@ -493,8 +515,12 @@ fun CardEditScreen(
             }
         }
         // 足すとこのカードで働かなくなる効果（魔法の「発動時」の効果をモンスターに、など）は、理由を出して足させない。
-        val appendBlocked: (EffectPreset) -> String? =
-            { preset -> card.issueAfterAppending(preset.effect, master, library)?.text }
+        // 足したカードの確かめをまるごと通す問い合わせなので、シートは行ごとに1回だけ呼び、同じ関数の間は答えを覚えている
+        // （EffectPresetDialog）。下書き・属性など・ライブラリが変わったら、関数を作り直して、聞き直させる。
+        val appendBlocked: (EffectPreset) -> String? = remember(card, master, library) {
+            val draft = card
+            { preset -> draft.issueAfterAppending(preset.effect, master, library)?.text }
+        }
 
         if (loadingPreset) {
             EffectPresetDialog(
@@ -506,7 +532,18 @@ fun CardEditScreen(
                 onReplace = replaceWith,
                 onAppend = appendFrom,
                 onDelete = { repository.deleteEffectPreset(it.id) },
-                onRename = { preset, name -> repository.renameEffectPreset(preset.id, name) }
+                onRename = { preset, name -> repository.renameEffectPreset(preset.id, name) },
+                onShare = { effectSharer.share(listOf(it.id)) },
+                onCopy = { effectSharer.copy(listOf(it.id)) }
+            )
+        }
+
+        if (importingEffects) {
+            // 取り込むのは「保存した効果」の一覧。いま編集しているカードは変わらない（使うなら、取り込んだあと呼び出す）。
+            EffectImportFlow(
+                repository = repository,
+                onClose = { importingEffects = false },
+                onImported = { result -> scope.announceEffectImport(repository, snack, feedback, result) }
             )
         }
 
@@ -578,6 +615,25 @@ fun CardEditScreen(
                     confirmingDropOverride = false
                 },
                 onDismiss = { confirmingDropOverride = false }
+            )
+        }
+
+        if (confirmingRegenerate) {
+            ConfirmDialog(
+                title = "自動生成し直す",
+                message = "書き直した文を消して、いまの効果から組み立てた文に置き換えます。",
+                confirmLabel = "置き換える",
+                // 手応えは、下書きを書き換える所（edit）が返す。
+                confirmSound = null,
+                onConfirm = {
+                    // 置き換えたあとも「元に戻す」を出す（書き直した文は、ここにしか無い）。
+                    edit(
+                        card.withTextOverride(EffectTextRenderer.renderGenerated(card, master), master),
+                        "手直しした文を、組み立てた文に置き換えました。"
+                    )
+                    confirmingRegenerate = false
+                },
+                onDismiss = { confirmingRegenerate = false }
             )
         }
 
@@ -1231,6 +1287,7 @@ private fun ColumnScope.EffectTab(
     onSavePreset: () -> Unit,
     onLoadPreset: () -> Unit,
     onCopyFromCards: () -> Unit,
+    onImportEffects: () -> Unit,
     onClearEffect: () -> Unit
 ) {
     val effect = card.effect
@@ -1287,6 +1344,8 @@ private fun ColumnScope.EffectTab(
         OutlineButton("保存した効果 ($presets)", Modifier.fillMaxWidth(), enabled = presets > 0, onClick = onLoadPreset)
         // ほかのカードの効果も、見本や材料として写せる（置き換える・後ろに足す）。
         OutlineButton("ほかのカードの効果を写す", Modifier.fillMaxWidth(), enabled = canCopy, onClick = onCopyFromCards)
+        // 人が書き出した効果の文・ファイルを、保存した効果に入れる。人に渡すのは「保存した効果」の行のメニューから。
+        OutlineButton("もらった効果を取り込む", Modifier.fillMaxWidth(), onClick = onImportEffects)
     }
 
     DangerTextAction("このカードの効果をすべて消す", Modifier.align(Alignment.CenterHorizontally), onClick = onClearEffect)
@@ -1340,6 +1399,8 @@ private fun ColumnScope.TextTab(
     master: MasterData,
     issues: EditorIssues,
     onEdit: (CardDef) -> Unit,
+    /** 「自動生成し直す」。書き直した文を、いまの効果から組み立てた文に置き換える（呼ぶ側が、先に確かめる）。 */
+    onRegenerate: () -> Unit,
     onDropOverride: () -> Unit
 ) {
     // ---- カードの見た目 -----------------------------------------
@@ -1402,9 +1463,7 @@ private fun ColumnScope.TextTab(
                 }
             }
             FlowRowSimple {
-                TextAction("自動生成し直す") {
-                    onEdit(card.withTextOverride(EffectTextRenderer.renderGenerated(card, master), master))
-                }
+                TextAction("自動生成し直す", onClick = onRegenerate)
                 TextAction("手直しをやめる", onClick = onDropOverride)
             }
         }

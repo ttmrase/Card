@@ -212,7 +212,7 @@ fun DeckListScreen(
                 contentPadding = PaddingValues(start = Space.lg, end = Space.lg, top = Space.md),
                 verticalArrangement = Arrangement.spacedBy(Space.sm)
             ) {
-                items(library.decks, key = { it.id }) { deck ->
+                items(library.decks, key = { rowKey("deck", it.id) }) { deck ->
                     DeckRow(
                         deck = deck,
                         library = library,
@@ -612,7 +612,7 @@ fun DeckEditScreen(
                     }
                 }
             }
-            items(visible, key = { it.id }, contentType = { "card" }) { card ->
+            items(visible, key = { rowKey("card", it.id) }, contentType = { "card" }) { card ->
                 val count = counts[card.id] ?: 0
                 val named = namedCounts[card.name] ?: 0
                 DeckCardRow(

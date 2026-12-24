@@ -69,6 +69,9 @@ sealed interface Screen {
     data object CardList : Screen
     data class CardEdit(val cardId: String?) : Screen
     data object MasterData : Screen
+
+    /** 保存した効果の一覧（書き出し・取り込みの場所）。 */
+    data object SavedEffects : Screen
     data object DeckList : Screen
     data class DeckEdit(val deckId: String?) : Screen
     data object DuelSetup : Screen
@@ -238,6 +241,7 @@ internal fun encodeScreen(screen: Screen): String = when (screen) {
     Screen.CardList -> "cards"
     is Screen.CardEdit -> screen.cardId?.let { CODE_CARD + it } ?: "card-new"
     Screen.MasterData -> "master"
+    Screen.SavedEffects -> "effects"
     Screen.DeckList -> "decks"
     is Screen.DeckEdit -> screen.deckId?.let { CODE_DECK + it } ?: "deck-new"
     Screen.DuelSetup -> "setup"
@@ -253,6 +257,7 @@ internal fun decodeScreen(code: String): Screen? = when {
     code == "card-new" -> Screen.CardEdit(null)
     code.startsWith(CODE_CARD) -> Screen.CardEdit(code.removePrefix(CODE_CARD))
     code == "master" -> Screen.MasterData
+    code == "effects" -> Screen.SavedEffects
     code == "decks" -> Screen.DeckList
     code == "deck-new" -> Screen.DeckEdit(null)
     code.startsWith(CODE_DECK) -> Screen.DeckEdit(code.removePrefix(CODE_DECK))
@@ -645,14 +650,16 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
             onOpenDecks = { push(Screen.DeckList) },
             onOpenMaster = { push(Screen.MasterData) },
             onStartDuel = { push(Screen.DuelSetup) },
-            lastSetup = repository.settings.lastSetup
+            lastSetup = repository.settings.lastSetup,
+            onOpenEffects = { push(Screen.SavedEffects) }
         )
 
         Screen.CardList -> CardListScreen(
             repository = repository,
             onBack = ::pop,
             onEdit = { cardId -> push(Screen.CardEdit(cardId)) },
-            onCreate = { push(Screen.CardEdit(null)) }
+            onCreate = { push(Screen.CardEdit(null)) },
+            onOpenEffects = { push(Screen.SavedEffects) }
         )
 
         is Screen.CardEdit -> CardEditScreen(
@@ -662,6 +669,8 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
         )
 
         Screen.MasterData -> MasterDataScreen(repository = repository, onBack = ::pop)
+
+        Screen.SavedEffects -> SavedEffectsScreen(repository = repository, onBack = ::pop)
 
         Screen.DeckList -> DeckListScreen(
             repository = repository,
