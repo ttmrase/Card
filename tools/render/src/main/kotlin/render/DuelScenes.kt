@@ -1,5 +1,6 @@
 package render
 
+import androidx.compose.ui.semantics.getOrNull
 import com.cardforge.game.CardInstance
 import com.cardforge.game.PromptPurpose
 import com.cardforge.game.hiddenLabel
@@ -131,6 +132,14 @@ object DuelScenes {
         // 2つのコストで同じカードを見せたあと「直前に扱ったカード」から選ぶ（レビュー b4 第4回 F4-11：一覧に同じカードが
         // 2度並び、画面が落ちていた）。振る舞いの確認なので1つだけ。
         put("duel-reveal-twice") { revealTwiceSelect("duel-reveal-twice", sizes.first()) }
+        // ---- レビュー（wave 2・RY）で見つかったことの見張り ----
+        // 小さい画面、小さい画面で文字を大きく、ふつうの画面で文字を大きく、の3つで見る。
+        for (size in lookSizes.drop(1)) {
+            // RY-1：問い合わせの欄が出ている間のお知らせは、欄の下敷きにならず、欄の中に出る。
+            put("duel-notice-prompt${size.suffix}") { noticeInPrompt("duel-notice-prompt${size.suffix}", size) }
+        }
+        // RY-3：見せ終えたお知らせは、端末を渡したあと、次に受け取ったときに蒸し返さない。
+        put("duel-handover-notice") { passedNotice("duel-handover-notice") }
     }
 
     /**
@@ -337,7 +346,9 @@ object DuelScenes {
         val line = Regex("""\[.{5}] (\d+)x(\d+) at\((-?\d+),(-?\d+)\) role=(\S+) long=(true|false) text=(.*?) cd=(.*)""")
         val inPanel = rows.drop(from + 1).mapNotNull { line.find(it)?.destructured }
         // 欄の下に固定されたボタンの上端。そこより下にはみ出す段は、ボタンの下に隠れている。
-        val buttonsTop = inPanel.filter { (_, _, _, _, role) -> role == "Button" }
+        // 候補より上にある押せる行（問い合わせのもとになったカードの行）は、固定のボタンではない。
+        val firstTile = inPanel.filter { (_, _, _, _, _, long) -> long == "true" }.minOfOrNull { (_, _, _, y) -> y.toFloat() } ?: 0f
+        val buttonsTop = inPanel.filter { (_, _, _, y, role) -> role == "Button" && y.toFloat() > firstTile }
             .minOfOrNull { (_, _, _, y) -> y.toFloat() } ?: hDp.toFloat()
         return inPanel
             .filter { (_, _, _, _, _, long) -> long == "true" }
@@ -3541,5 +3552,246 @@ object DuelScenes {
             check(p2.monsterZones.none { it === alma }) { "$name: the attack did not go through" }
             println("$name ok: $checks leak checks")
         }
+    }
+
+    // =======================================================================
+    // レビュー（wave 2・RY）で見つかったことの見張り
+    // =======================================================================
+
+    /**
+     * いちばん手前でない窓も含めず、[anchor] の文字を持つ要素と同じ窓の、すべての要素。
+     * 意味の木を根までたどって、そこから下を集める（文字の無い要素の説明や、文字の置かれ方を調べるため）。
+     */
+    private fun Scene.nodesAround(anchor: String): List<androidx.compose.ui.semantics.SemanticsNode> {
+        var root = node(anchor).fetchSemanticsNode()
+        while (true) root = root.parent ?: break
+        val out = mutableListOf<androidx.compose.ui.semantics.SemanticsNode>()
+        fun walk(n: androidx.compose.ui.semantics.SemanticsNode) {
+            out += n
+            n.children.forEach(::walk)
+        }
+        walk(root)
+        return out
+    }
+
+    private fun androidx.compose.ui.semantics.SemanticsNode.texts(): List<String> =
+        config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.map { it.text }.orEmpty()
+
+    /** 読み上げ用の説明（contentDescription）。 */
+    private fun androidx.compose.ui.semantics.SemanticsNode.spoken(): List<String> =
+        config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty()
+
+    /** その要素の文字の置かれ方（文字を持たない要素では null）。 */
+    private fun androidx.compose.ui.semantics.SemanticsNode.textLayout(): androidx.compose.ui.text.TextLayoutResult? {
+        val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+        return results.firstOrNull()
+    }
+
+    /**
+     * 文字が入りきらずに切れている（「…」になっている、行が足りずに途中で終わっている、枠の外へはみ出している）か。
+     * `hasVisualOverflow` は使わない：ここで受け取る置かれ方は、段落を「使える最大の幅」で置いたもので、文字の幅しか
+     * 取らない要素（ボタンの文言など）では、入りきっていても「幅が足りない」になる。
+     */
+    private fun androidx.compose.ui.semantics.SemanticsNode.isCut(): Boolean {
+        val layout = textLayout() ?: return false
+        if (layout.multiParagraph.didExceedMaxLines || layout.didOverflowHeight) return true
+        return (0 until layout.lineCount).any { line ->
+            // 行の幅で比べる（中央寄せの行は、段落の幅の真ん中に置かれているので、右端の位置では比べられない）。
+            layout.isLineEllipsized(line) || layout.getLineRight(line) - layout.getLineLeft(line) > layout.size.width + 0.5f
+        }
+    }
+
+    /** dp での、要素の上端と下端（窓の中での位置）。 */
+    private fun Scene.topOf(n: androidx.compose.ui.semantics.SemanticsNode): Float = n.positionInWindow.y / density
+    private fun Scene.bottomOf(n: androidx.compose.ui.semantics.SemanticsNode): Float =
+        (n.positionInWindow.y + n.size.height) / density
+
+    /**
+     * RY-1：エンジンのお知らせが、問い合わせの欄の下敷きにならない。
+     *
+     * 本物のエンジンの道筋：コストが2つ（手札を2枚捨てる、魔法を1枚捨てる）の効果で、1つ目に魔法2枚を選ぶと、2つ目を
+     * 払えなくなるので、エンジンは「その組み合わせでは、残りのコストを払えない。選び直してください。」と知らせて、同じ
+     * 問い合わせを出し直す。お知らせは盤面の上端に浮かせていたので、低い画面では、上まで伸びた欄に隠れて、選んだものが
+     * 黙って消えたように見えた。いまは欄の中（見出しのすぐ下、「選択 0 / 2」の上）に出て、その問い合わせに答えるまで残る。
+     */
+    private fun noticeInPrompt(name: String, size: Size) {
+        val repo = freshRepository()
+        val c = stagedDuel(repo, versusAi = true)
+        val s = c.state
+        val me = s.players[0]
+        val payer = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "二重の代償", kind = CardKind.MONSTER, level = 4, atk = 1500, def = 1500,
+                effect = EffectText(
+                    clauses = listOf(
+                        EffectClause(
+                            costs = listOf(
+                                DiscardCost(2),
+                                DiscardCost(1, filters = listOf(com.cardforge.model.KindFilter(CardKind.SPELL)))
+                            ),
+                            actions = listOf(DrawAction(PlayerRef.SELF, 1))
+                        )
+                    )
+                )
+            )
+        ).also { it.ownerIndex = 0; it.summonedOnTurn = 1 }
+        me.monsterZones[0] = payer
+        me.hand.clear()
+        val spellA = cardOf(repo, "先読みの書")
+        val spellB = cardOf(repo, "知識の巻物")
+        me.hand.add(spellA)
+        me.hand.add(spellB)
+        listOf("アララギの巫女", "警告の妖精", "嘆きの巫子", "残響の巨神", "岩石の門番", "機械騎士ヴェル")
+            .forEach { me.hand.add(cardOf(repo, it)) }
+        val notice = "その組み合わせでは、残りのコストを払えない。選び直してください。"
+        val question = "コスト：捨てる手札を2枚選択"
+        val notes = mutableListOf<String>()
+
+        sceneAt(name, size.w, size.h, size.font, content = { DuelTable(c, repo.library.master, {}, {}) }) {
+            advance(1800)
+            check(ui { c.act { activateCard(payer, me) } }) { "$name: activation refused" }
+            waitFor("the cost prompt") { c.pendingPrompt is DuelPrompt.CardSelection && exists("決定") }
+            val first = c.pendingPrompt as DuelPrompt.CardSelection
+            check(!exists(notice)) { "$name: the notice is there before anything was picked" }
+            shot("0-cost-prompt")
+            // 画面の候補を押して選ぶ：魔法2枚（どちらも単独なら払えるが、2枚とも捨てると、2つ目のコストの魔法が残らない）。
+            val tiles = candidateTiles(name)
+            for (spell in listOf(spellA, spellB)) {
+                val tile = tiles[first.candidates.indexOfFirst { it === spell }]
+                tapAt(tile.cx, tile.cy)
+            }
+            check(exists("選択 2 / 2")) { "$name: the two spells were not picked" }
+            tapNow("決定")
+            waitFor("the prompt again") { c.pendingPrompt.let { it is DuelPrompt.CardSelection && it !== first } && exists("決定") }
+            check(exists(notice)) { "$name: no notice after the rejected pick" }
+            // お知らせは欄の中：見出しより下、「選択 0 / 2」より上。盤面の上端に浮かせたままだと、欄の見出しの高さに重なる。
+            val box = node(notice).fetchSemanticsNode()
+            val title = node(question).fetchSemanticsNode()
+            val count = node("選択 0 / 2").fetchSemanticsNode()
+            notes += "asked again: notice y=${topOf(box).toInt()}..${bottomOf(box).toInt()} dp, " +
+                "title ends at ${bottomOf(title).toInt()}, pick count starts at ${topOf(count).toInt()}; " +
+                "cut=${nodesAround(notice).any { notice in it.texts() && it.isCut() }}; toasts left in the controller=${c.toasts.size}"
+            shot("1-asked-again")
+            val inside = topOf(box) >= bottomOf(title) - 1f && bottomOf(box) <= topOf(count) + 1f
+            // 同じ問い合わせが出ている間は、消えない（2.8秒で消えると、読む前に無くなり、下の候補が動く）。
+            advance(3600)
+            val stays = exists(notice)
+            notes += "3.6 s later: notice still shown=$stays; toasts left in the controller=${c.toasts.size}"
+            shot("2-later")
+            // 欄をたたんで開き直しても、残っている。
+            tapDesc("盤面を見る")
+            advance(300)
+            shot("3-folded")
+            tapDesc("欄を開く")
+            advance(300)
+            val afterFold = exists(notice)
+            // 「やめる」と、問い合わせと一緒にお知らせも消える。そのあとの「発動をやめた。」は、欄が無いので盤面の上に出る。
+            tapNow("やめる")
+            advance(600)
+            notes += "after やめる: old notice shown=${exists(notice)}; 「発動をやめた。」 shown=${exists("発動をやめた。")}; prompt=${c.pendingPrompt != null}"
+            shot("4-cancelled")
+            val gone = !exists(notice)
+            val told = exists("発動をやめた。")
+            note(name, notes)
+            check(inside) { "$name: the notice is not inside the prompt panel (${notes.first()})" }
+            check(stays) { "$name: the notice left while its prompt was still open" }
+            check(afterFold) { "$name: the notice was lost when the panel was folded" }
+            check(gone) { "$name: the notice outlived its prompt" }
+            check(told) { "$name: the notice after the cancel is not on screen" }
+            check(c.toasts.none { it.text == notice }) { "$name: the shown notice is still queued: ${c.toasts}" }
+            println("$name ok")
+        }
+        note(name, notes)
+    }
+
+    /**
+     * RY-3：2人で1台。1P に出たお知らせ（魔法・罠ゾーンに空きが無い）を 1P が見て、消える前にターンを終える。
+     * 覆いが出た時点で、見せ終えたお知らせは片付く：1P が次に端末を受け取ったとき（2ターン後）に、同じお知らせが
+     * また出ることは無い（前は、消すための時計が覆いで止まり、お知らせが残って蒸し返された）。
+     * まだ見ていない人あてのお知らせ（2P あて）は、これまでどおり、その人が受け取るまで待つ。
+     */
+    private fun passedNotice(name: String) {
+        val repo = freshRepository()
+        val deck = repo.library.decks.first()
+        val c = DuelController(repo.library, com.cardforge.ui.DuelConfig(deck.id, deck.id, "1P", "2P", false, firstPlayer = 0))
+        val s = c.state
+        val p1 = s.players[0]
+        // 1P の魔法・罠ゾーンを埋めておく：手札の魔法を発動しようとすると、エンジンが「空きが無い」と知らせる。
+        // 埋めておく罠には効果を持たせない（応答の窓が開いて、端末が行き来しないように）。
+        for (i in 0..4) {
+            p1.spellTrapZones[i] = CardInstance(newId(), CardDef(id = newId(), name = "埋め札$i", kind = CardKind.TRAP))
+                .also { it.ownerIndex = 0; it.faceDown = true; it.setOnTurn = 1 }
+        }
+        val spell = CardInstance(
+            newId(),
+            CardDef(
+                id = newId(), name = "出せない魔法", kind = CardKind.SPELL,
+                effect = EffectText(clauses = listOf(EffectClause(actions = listOf(DrawAction(PlayerRef.SELF, 1)))))
+            )
+        ).also { it.ownerIndex = 0 }
+        p1.hand.add(0, spell)
+        val settings = com.cardforge.data.AppSettings(confirmEndTurn = false, hotseatHandover = true)
+        val notes = mutableListOf<String>()
+        val refused = "空きが無い"
+        val waiting = "2Pだけへのお知らせ"
+
+        sceneAt(name, 400, 860, 1f, content = { DuelTable(c, repo.library.master, {}, {}, settings = settings) }) {
+            advance(1500)
+            takePhone()
+            advance(900)
+            val accepted = ui { c.act { activateCard(spell, p1) } }
+            advance(300)
+            notes += "1P's refused action: accepted=$accepted toasts=${c.toasts.map { it.text to it.playerIndex }} on screen=${exists(refused)}"
+            check(exists(refused)) { "$name: the engine's notice is not on screen: ${c.toasts}" }
+            shot("0-notice-for-1p")
+            // 2P あてのお知らせ：1P が持っている間は出ない。
+            ui { c.toast(waiting, 1) }
+            advance(100)
+            check(!exists(waiting)) { "$name: a notice for 2P is shown to 1P" }
+            tapNow("ターン終了")
+            waitFor("the cover for 2P") { coverUp() }
+            notes += "cover for 2P: toasts still stored=${c.toasts.map { it.text }}"
+            val keptForOne = c.toasts.any { it.text.contains(refused) }
+            takePhone()
+            advance(300)
+            val shownToTwo = exists(waiting)
+            notes += "2P holds: 1P's old notice on screen=${exists(refused)}; the notice that waited for 2P on screen=$shownToTwo"
+            shot("1-2p-holds")
+            // 2P はすぐにターンを終える。途中の問い合わせは断る。
+            var guard = 0
+            while (!(coverUp() && c.waitingFor == 0) && guard++ < 300) {
+                if (!coverUp() && c.holder == 1 && !c.busy && c.pendingPrompt == null && s.turnPlayerIndex == 1 && exists("ターン終了")) {
+                    tapNow("ターン終了")
+                }
+                advance(100)
+                when {
+                    coverUp() && c.waitingFor == 1 -> takePhone()
+                    coverUp() -> Unit
+                    exists("発動しない") -> declineResponse()
+                    exists("いいえ") -> tapNow("いいえ")
+                    exists("進む") -> tapNow("進む")
+                    else -> (c.pendingPrompt as? DuelPrompt.CardSelection)?.let { p ->
+                        if (c.holder == p.playerIndex && p.min > 0) ui { c.resolveSelection(p.candidates.take(p.min), p) }
+                    }
+                }
+            }
+            check(coverUp() && c.waitingFor == 0) {
+                "$name: the phone does not come back to 1P: turn=${s.turn} holder=${c.holder} waiting=${c.waitingFor} prompt=${c.pendingPrompt?.message}"
+            }
+            notes += "cover back to 1P at turn ${s.turn}: toasts stored=${c.toasts.map { it.text }}"
+            takePhone()
+            advance(400)
+            val again = exists(refused)
+            notes += "1P holds again (turn ${s.turn}): the old notice on screen=$again"
+            shot("2-1p-holds-again")
+            note(name, notes)
+            check(!keptForOne) { "$name: the notice 1P had seen was kept when the phone was passed" }
+            check(shownToTwo) { "$name: the notice that waited for 2P was not shown to 2P" }
+            check(!again) { "$name: 1P's old notice came back a turn later" }
+            println("$name ok")
+        }
+        note(name, notes)
     }
 }

@@ -280,6 +280,27 @@ fun DuelTable(
     val pending = controller.pendingPrompt
     val picks = remember(pending) { mutableStateListOf<CardInstance>() }
     var promptCollapsed by remember(pending) { mutableStateOf(false) }
+
+    // ---- エンジンからのお知らせの出し先 ----------------------------------------
+    // ふだんは盤面の上端に浮かせて、少しすると消える（[ToastStack]）。問い合わせの欄が出ている間は、欄の中
+    // （見出しのすぐ下）に移し、その問い合わせに答えるまで出しておく。欄は手札の上から盤面の上端まで伸びることが
+    // あり、浮かせたお知らせはその下敷きになる：コストを選び直させるとき、エンジンは「その組み合わせでは、残りの
+    // コストを払えない。選び直してください。」と知らせて同じ問い合わせを出し直すが、低い画面では、選んだものが
+    // 黙って消えたようにしか見えなかった（レビュー RY-1）。相手が見せたカードのお知らせと応答の問い合わせ、
+    // 受け渡しのあとにまとめて届くお知らせと問い合わせも、同じ組み合わせ。
+    val promptNotices = remember(pending) { mutableStateListOf<String>() }
+    val arriving: List<DuelToast> = if (prompt != null) controller.shownToasts else emptyList()
+    // 欄に移した分は、コントローラの並びからは抜く（欄と盤面の上端の両方に出さない。あとで蒸し返さない）。
+    // 組み立ての最中には書き換えず、組み立てが済んでから移す。移すまでの1コマも、欄には出しておく。
+    if (arriving.isNotEmpty()) {
+        SideEffect {
+            promptNotices.addAll(arriving.map { it.text })
+            controller.toasts.removeAll(arriving)
+        }
+    }
+    val noticesInPrompt: List<String> = if (arriving.isEmpty()) promptNotices else promptNotices + arriving.map { it.text }
+    // 盤面の上端に、もう出したことのあるお知らせ（番号）。端末を渡すときに片付ける。
+    val shownToastIds = remember(controller) { mutableSetOf<Long>() }
     // 問い合わせが出たら、開いていたカードの欄や攻撃の相手選びは片付ける（欄は1度に1つ）。
     LaunchedEffect(prompt) {
         if (prompt != null) {
@@ -300,6 +321,11 @@ fun DuelTable(
             zoneViewer = null
             endTurnWarning = null
             concedeAsk = null
+            // もう見せたお知らせも片付ける。消すための時計は盤面と一緒に止まるので、残しておくと、その人が次に
+            // 端末を受け取ったとき（1ターン後や2ターン後）に、済んだ操作の話がもう一度出る（レビュー RY-3）。
+            // まだ出していないお知らせ（相手あてで、相手が受け取るのを待っているもの）は残す。
+            controller.toasts.removeAll { it.id in shownToastIds }
+            shownToastIds.clear()
         }
     }
 
@@ -619,7 +645,14 @@ fun DuelTable(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            ToastStack(controller, notice) { notice = null }
+                            ToastStack(
+                                controller = controller,
+                                notice = notice,
+                                // 問い合わせの欄が出ている間は、エンジンのお知らせは欄の中に出す（上の説明）。
+                                engineToasts = prompt == null,
+                                onShown = { shownToastIds += it.id },
+                                onNoticeDone = { notice = null }
+                            )
                         }
 
                         DuelFxLayer(
@@ -651,6 +684,7 @@ fun DuelTable(
                                         collapsed = promptCollapsed,
                                         onToggleCollapsed = { promptCollapsed = !promptCollapsed },
                                         maxHeight = aboveHand,
+                                        notices = noticesInPrompt,
                                         // 欄が呼ぶのは、答える人が見てよいカードだけ。
                                         onPreview = { detail = it }
                                     )
@@ -962,9 +996,18 @@ private fun SignalCaption(signal: BoardSignal?, hidden: Boolean, onDone: () -> U
 /**
  * お知らせ。エンジンからのもの（順に出して、少しすると消える。押しても消せる）と、画面からの短いもの（[notice]）。
  * 2人で1台を使うときは、宛先のあるお知らせは、その人が端末を持っている間だけ出す（[DuelController.shownToasts]）。
+ *
+ * [engineToasts] が偽の間は、エンジンからのお知らせをここには出さない（問い合わせの欄の中に出している間）。
+ * [onShown] は、エンジンからのお知らせを画面に出したときに呼ぶ（端末を渡すときに、見せ終えた分を片付けるため）。
  */
 @Composable
-private fun ToastStack(controller: DuelController, notice: String?, onNoticeDone: () -> Unit) {
+private fun ToastStack(
+    controller: DuelController,
+    notice: String?,
+    engineToasts: Boolean,
+    onShown: (DuelToast) -> Unit,
+    onNoticeDone: () -> Unit
+) {
     if (notice != null) {
         LaunchedEffect(notice) {
             delay(1800)
@@ -972,8 +1015,9 @@ private fun ToastStack(controller: DuelController, notice: String?, onNoticeDone
         }
         ToastText(notice, onClick = onNoticeDone)
     }
-    val toast = controller.shownToasts.firstOrNull() ?: return
+    val toast = (if (engineToasts) controller.shownToasts.firstOrNull() else null) ?: return
     LaunchedEffect(toast.id) {
+        onShown(toast)
         delay(2800)
         controller.toasts.remove(toast)
     }

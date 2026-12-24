@@ -34,10 +34,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -78,6 +80,9 @@ import com.cardforge.ui.theme.*
  * - [scrollable] が false なら、中身を送る箱に入れない。自分で送れる一覧（遅延の格子など）を置くときに使い、
  *   その一覧には `Modifier.weight(1f, fill = false)` を付ける。
  * - [buttons] は下に固定される。中身がどれだけ長くても、押すものは画面の外へ出ない。
+ * - [notices] は、この欄に添えるお知らせ（エンジンが「その組み合わせでは払えない。選び直してください。」と言って
+ *   同じ問い合わせを出し直したとき、など）。見出しのすぐ下に、送れる中身の外へ出す。
+ * - [titleLines] は見出しの行数の上限。低い画面のカードの欄では2行にして、読む所を残す。
  */
 @Composable
 internal fun DuelPanel(
@@ -89,6 +94,8 @@ internal fun DuelPanel(
     onToggleCollapsed: (() -> Unit)? = null,
     onClose: (() -> Unit)? = null,
     scrollable: Boolean = true,
+    notices: List<String> = emptyList(),
+    titleLines: Int = 4,
     buttons: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -133,7 +140,7 @@ internal fun DuelPanel(
                     title,
                     style = MaterialTheme.typography.titleSmall,
                     color = OnSurface,
-                    maxLines = if (collapsed) 1 else 4,
+                    maxLines = if (collapsed) 1 else titleLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() }
                 )
@@ -154,6 +161,27 @@ internal fun DuelPanel(
             }
         }
         if (collapsed) return@Column
+
+        // 欄に添えるお知らせ。盤面の上に浮かせると、上まで伸びた欄の下敷きになって読めない（レビュー RY-1）。
+        // 欄の中の、見出しのすぐ下に置く。出たときに読み上げる。
+        // 色は案内の帯（InfoBanner の Notice）と同じ金。帯そのものは使わない：印と余白のぶん文が3行になり、
+        // 低い画面では、下の候補が1段しか見えなくなる。
+        if (notices.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(end = Space.sm, bottom = Space.sm)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(GoldContainer)
+                    .padding(horizontal = Space.sm, vertical = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(Space.xs)
+            ) {
+                notices.forEach { line ->
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = OnGoldContainer)
+                }
+            }
+        }
 
         val body = Modifier
             .weight(1f, fill = false)

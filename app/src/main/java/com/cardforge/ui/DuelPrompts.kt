@@ -128,6 +128,8 @@ internal fun togglePick(prompt: DuelPrompt.CardSelection, picks: SnapshotStateLi
  *
  * [picks] は、カードの選択でいま選んでいるカード（盤面のカードを押しても選べるよう、呼ぶ側が持つ）。
  * [onPreview] は、カードを大きく見るとき（答える人が見てよいカードにだけ呼ぶ）。
+ * [notices] は、この問い合わせと一緒に届いたお知らせ（選び直しになった理由、相手が見せたカード、など）。
+ * 見出しのすぐ下に出し、答えるまで出しておく。
  */
 @Composable
 internal fun PromptPanel(
@@ -138,6 +140,7 @@ internal fun PromptPanel(
     collapsed: Boolean,
     onToggleCollapsed: () -> Unit,
     maxHeight: Dp,
+    notices: List<String> = emptyList(),
     onPreview: (CardInstance) -> Unit
 ) {
     // 問い合わせが出た瞬間に知らせる。相手のターン中に目を離していても気づけるように。
@@ -154,6 +157,7 @@ internal fun PromptPanel(
             eyebrow = eyebrow,
             collapsed = collapsed,
             onToggleCollapsed = onToggleCollapsed,
+            notices = notices,
             buttons = {
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                     OutlineButton("いいえ", Modifier.weight(1f)) { controller.resolveConfirm(false, prompt) }
@@ -179,6 +183,7 @@ internal fun PromptPanel(
             eyebrow = eyebrow,
             collapsed = collapsed,
             onToggleCollapsed = onToggleCollapsed,
+            notices = notices,
             buttons = if (!prompt.cancellable) null else {
                 { OutlineButton("やめる", Modifier.fillMaxWidth()) { controller.cancelPrompt(prompt) } }
             }
@@ -190,7 +195,7 @@ internal fun PromptPanel(
         }
 
         is DuelPrompt.CardSelection -> SelectionPanel(
-            prompt, controller, master, picks, eyebrow, collapsed, onToggleCollapsed, maxHeight, onPreview
+            prompt, controller, master, picks, eyebrow, collapsed, onToggleCollapsed, maxHeight, notices, onPreview
         )
     }
 }
@@ -326,6 +331,7 @@ private fun SelectionPanel(
     collapsed: Boolean,
     onToggleCollapsed: () -> Unit,
     maxHeight: Dp,
+    notices: List<String>,
     onPreview: (CardInstance) -> Unit
 ) {
     val state = controller.state
@@ -344,6 +350,7 @@ private fun SelectionPanel(
         collapsed = collapsed,
         onToggleCollapsed = onToggleCollapsed,
         scrollable = false,
+        notices = notices,
         buttons = {
             if (empty) {
                 PrimaryButton("進む", Modifier.fillMaxWidth()) { controller.resolveSelection(emptyList(), prompt) }
