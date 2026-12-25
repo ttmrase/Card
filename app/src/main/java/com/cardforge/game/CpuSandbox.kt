@@ -27,6 +27,8 @@ import kotlin.coroutines.startCoroutine
 // 写しの外に残るもの（スナップショットの外の値）は、ここで覚えて戻す：ログや合図の受け口（画面・記録に届けない）、
 // 発動中・見せている最中のカードの並び、このターンの出来事の記録。合図とログの通し番号は進むだけで、困ることはない
 // （CPU は合図の数を、試すのとは別の時に数える）。
+// CPU が画面の外の糸で考えているときは（CpuThinker.kt）、これらはその糸から見える写しなので、本物は覚えて戻す前から
+// 変わらない。「もしも」の手間（[CpuSandbox.work]）は、この糸が作ったスナップショットで数える（WhatIfWork）。
 // ===========================================================================
 
 /** 写しの中の、CPU から見えないカードの代わり。中身が無いので、何にも当てはまらず、何も起こさない。 */
@@ -183,13 +185,20 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
 
     private fun <R> sandboxed(blind: Boolean = true, reads: ((Any) -> Unit)? = null, block: () -> R?): R? {
         if (Snapshot.current.readOnly) return Snapshot.global { sandboxed(blind, reads, block) }
+        // 別の糸で考えているときは、止められていればここで打ち切る（CpuThinker.kt）。
+        CpuThought.poll(state)
         runs++
+        // ここで覚えて戻す4つ（受け口・発動中・見せている最中・このターンの出来事）は、スナップショットの外の値。別の糸で
+        // 考えているときは、その糸から見える写し（GameState の Loose）を覚えて戻すので、本物には触らない。
         val listener = state.listener
         val activating = state.activating.toList()
         val revealing = state.revealing.toList()
         val events = state.eventsThisTurn.toList()
+        val parent = Snapshot.current
         val sandbox = Snapshot.takeMutableSnapshot(readObserver = reads)
+        WhatIfWork.made(parent)
         val firstId = sandbox.id
+        val counting = WhatIfWork.open(sandbox)
         state.listener = null
         val outer = nesting.get()
         nesting.set(outer + 1)
@@ -199,7 +208,11 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
                 try {
                     block()
                 } finally {
-                    work += (Snapshot.current.id - firstId).coerceAtLeast(0)
+                    // 手間は、この糸が作った入れ子のスナップショットで数える（WhatIfWork：ほかの糸が同じ間にスナップショットを
+                    // 作っても変わらない）。1つの糸だけなら、スナップショットの番号の差（いままでの数え方）と同じ数になる。
+                    val counted = WhatIfWork.close(counting)
+                    work += counted
+                    onWork?.invoke(counted, (Snapshot.current.id - firstId).coerceAtLeast(0).toLong())
                 }
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -208,6 +221,8 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
             // 写しの中のエンジンの不具合で、CPU の番を止めない。その手は試せなかったことにする。
             return null
         } finally {
+            // 写しの中で例外が出て数え終えていなければ、ここで数えるのをやめる（数えた分は足さない：いままでと同じ）。
+            WhatIfWork.close(counting)
             nesting.set(outer)
             sandbox.dispose()
             state.listener = listener
@@ -310,6 +325,13 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
          * 変えないために [CpuSight] が尋ねる：写しの中のカードの動きは、写しを捨てると元に戻るが、覚えはスナップショットの外にある。
          */
         val inside: Boolean get() = nesting.get() > 0
+
+        /**
+         * テスト用：「もしも」1回ごとに、数えた手間（[WhatIfWork]）と、スナップショットの番号の差（いままでの数え方）を受け取る。
+         * 1つの糸だけで打つ対戦なら、2つはいつも同じ。null なら呼ばない。
+         */
+        @Volatile
+        internal var onWork: ((counted: Long, idDelta: Long) -> Unit)? = null
     }
 }
 

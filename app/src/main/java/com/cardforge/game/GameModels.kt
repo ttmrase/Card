@@ -488,7 +488,86 @@ class GameState(
      */
     val logEntries: SnapshotStateList<LogEntry> = mutableStateListOf()
 
-    private var logSeq = 0L
+    // -----------------------------------------------------------------------
+    // スナップショットの外の値（p：CPU の考えを描画の糸の外へ）
+    //
+    // 発動中・見せている最中のカードの並び、このターンの出来事の記録、ログと合図の通し番号、受け口は、Compose の状態ではない
+    // ただの値。「もしも」の盤面（スナップショット）に入っても写されず、中で書き換えると本物が変わる（いままでは、試す側が
+    // 覚えて戻していた）。
+    //
+    // CPU が別の糸（スレッド）で考えている間（[CpuThought]）、その糸からは、考え始めたときに写した値（[Loose] の写し）が
+    // 見える。ほかの糸（画面）からは本物が見える。だから考えの中の「もしも」がこれらを書き換えても、画面には見えないし、
+    // 画面と同時に同じ並びを触ることもない。考えていない間は、どの糸からも本物が見える（いままでと同じ）。
+    // -----------------------------------------------------------------------
+
+    /** スナップショットの外の値の組。 */
+    internal class Loose(
+        val activating: MutableList<CardInstance> = mutableListOf(),
+        val revealing: MutableList<CardInstance> = mutableListOf(),
+        val eventsThisTurn: MutableList<GameEvent> = mutableListOf(),
+        var listener: GameStateListener? = null,
+        var logSeq: Long = 0L,
+        var signalSeq: Long = 0L
+    ) {
+        /** 考えのための写し。並びは中身を写した別の物、受け口は無し（考えの中のログと合図は誰にも届けない）。 */
+        fun copyForThought(): Loose = Loose(
+            activating.toMutableList(), revealing.toMutableList(), eventsThisTurn.toMutableList(),
+            listener = null, logSeq = logSeq, signalSeq = signalSeq
+        )
+    }
+
+    /** 本物の値。 */
+    private val real = Loose()
+
+    /** いま考えている糸と、その糸から見える写し。考えていなければ null。 */
+    @Volatile
+    private var thinker: Thread? = null
+    private var thought: Loose? = null
+
+    /** この糸から見える値：考えている糸なら写し、ほかは本物。 */
+    private val loose: Loose
+        get() {
+            val t = thinker ?: return real
+            return if (t === Thread.currentThread()) thought ?: real else real
+        }
+
+    /** この糸が、この盤面について考えている最中か（[CpuThought]）。 */
+    internal val thinkingHere: Boolean
+        get() {
+            val t = thinker ?: return false
+            return t === Thread.currentThread()
+        }
+
+    /** いまの本物の値の写しを作る（考えを始める糸で呼ぶ。[CpuThought]）。 */
+    internal fun copyLooseForThought(): Loose = real.copyForThought()
+
+    /** この糸から [copy] が見えるようにする（考える糸で呼ぶ）。同じ盤面で同時に考えられるのは1つだけ。 */
+    internal fun enterThought(copy: Loose) {
+        check(thinker == null) { "この盤面は、もう別の糸で考えている" }
+        thought = copy
+        thinker = Thread.currentThread()
+    }
+
+    /** [enterThought] を戻す（考えた糸で呼ぶ）。 */
+    internal fun leaveThought() {
+        if (thinker === Thread.currentThread()) {
+            thinker = null
+            thought = null
+        }
+    }
+
+    /**
+     * 考え終えた写しの通し番号の進みを、本物に足す（考えを始めた糸で呼ぶ）。考えの中の「もしも」も、いままでどおりログと合図の
+     * 通し番号を進めたことにする（CPU は1手で合図が増えたかを通し番号の差で見るので、同じ考えなら同じ数になるように）。
+     */
+    internal fun commitThought(logAdvance: Long, signalAdvance: Long) {
+        real.logSeq += logAdvance
+        real.signalSeq += signalAdvance
+    }
+
+    private var logSeq: Long
+        get() = loose.logSeq
+        set(value) { loose.logSeq = value }
 
     /** トークンを作るための定義。ライブラリのトークンカードを持ち込む。 */
     var tokenDefs: List<CardDef> = emptyList()
@@ -498,7 +577,9 @@ class GameState(
      */
     val signals: SnapshotStateList<BoardSignal> = mutableStateListOf()
 
-    private var signalSeq = 0L
+    private var signalSeq: Long
+        get() = loose.signalSeq
+        set(value) { loose.signalSeq = value }
 
     /** これまでに積んだ合図の数（演出が済んで消えた分も、上限で捨てた分も数える）。CPU が「1手で何か起きたか」を見る。 */
     val signalCount: Long get() = signalSeq
@@ -545,25 +626,27 @@ class GameState(
      * いま発動を処理している最中のカード。発動したカードは、その間は両方のプレイヤーに公開されている
      * （手札で発動した効果も、ログや問い合わせに名前が出る）。エンジンが出し入れする。
      */
-    val activating: MutableList<CardInstance> = mutableListOf()
+    val activating: MutableList<CardInstance> get() = loose.activating
 
     /**
      * いま相手に見せている最中のカード（「見せる」コストや効果の処理中）。「その場で見せる」だけの
      * カードは公開の印（[CardInstance.revealedUntilTurn]）が付かないので、見せている間だけここに入れる。
      */
-    val revealing: MutableList<CardInstance> = mutableListOf()
+    val revealing: MutableList<CardInstance> get() = loose.revealing
 
     /**
      * ログや合図を書いた瞬間に知らせを受ける口。記録やテストに使う。
      * 画面は [log]・[signals] を読めばよく、これを使う必要は無い。
      */
-    var listener: GameStateListener? = null
+    var listener: GameStateListener?
+        get() = loose.listener
+        set(value) { loose.listener = value }
 
     /**
      * このターンに起きた出来事。
      * 「〜されたターン」という条件を見るために残しておく。
      */
-    val eventsThisTurn: MutableList<GameEvent> = mutableListOf()
+    val eventsThisTurn: MutableList<GameEvent> get() = loose.eventsThisTurn
 
     val turnPlayer: PlayerState get() = players[turnPlayerIndex]
     val nonTurnPlayer: PlayerState get() = players[1 - turnPlayerIndex]
