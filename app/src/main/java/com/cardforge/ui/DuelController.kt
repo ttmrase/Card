@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import com.cardforge.data.CpuReading
 import com.cardforge.game.*
 import com.cardforge.model.Deck
 import com.cardforge.model.Library
@@ -776,6 +777,17 @@ class DuelController(
  * [playerIndex] は宛先（エンジンがそのプレイヤーに伝えたもの）。両方へのお知らせなら null。
  */
 data class DuelToast(val id: Long, val text: String, val playerIndex: Int? = null)
+
+/**
+ * 設定の「CPU の読み」（[CpuReading]）を、調整値 [tuning] に当てる。重み・カードの値・知ってよいことの段階は [tuning] のまま、
+ * 読みの深さだけを決める：[CpuReading.NORMAL] はいまの CPU（深く読まない：[CpuDepth.OFF]）、[CpuReading.BATTLE] は攻撃を
+ * 先まで読む CPU（[CpuDepth.BATTLE]。d1 で試したもの：強さは0〜数ポイントしか変わらない、実験の設定）。
+ * 盤面にも設定にも触らない、ただの関数。
+ */
+fun CpuReading.applyTo(tuning: CpuTuning = CpuTuning.NEUTRAL): CpuTuning = when (this) {
+    CpuReading.NORMAL -> if (tuning.depth == CpuDepth.OFF) tuning else tuning.copy(depth = CpuDepth.OFF)
+    CpuReading.BATTLE -> tuning.copy(depth = CpuDepth.BATTLE)
+}
 
 /** プレイヤーごとに、UI と AI のどちらに問い合わせるかを振り分ける。 */
 private class RoutingInteraction(

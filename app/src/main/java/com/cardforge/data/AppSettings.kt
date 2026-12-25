@@ -39,7 +39,12 @@ data class AppSettings(
     /** カード一覧を絵の格子で見るか（false なら行の一覧）。 */
     val cardGrid: Boolean = false,
     /** 一度見せた案内の名前。同じ案内を何度も出さないために覚えておく。 */
-    val seenHints: Set<String> = emptySet()
+    val seenHints: Set<String> = emptySet(),
+    /**
+     * AI 戦の CPU の読み。既定の「ふつう」はいまの CPU。この項目の無い古い設定も、知らない値も「ふつう」で読む。
+     * 調整値への当て方は ui/DuelController.kt の `CpuReading.applyTo`。
+     */
+    val cpuReading: CpuReading = CpuReading.NORMAL
 ) {
     /** 手で書き換えられたファイルなどの、範囲の外の値を直す。 */
     fun sanitized(): AppSettings {
@@ -117,6 +122,16 @@ enum class FxSpeed(val factor: Float, val label: String) {
     NORMAL(1f, "標準"),
     FAST(1.6f, "速い"),
     FASTEST(2.5f, "最速")
+}
+
+/**
+ * AI 戦の CPU の読み（[AppSettings.cpuReading]）。[NORMAL] はいまの CPU。[BATTLE] は、攻撃を選ぶときだけ、その先（ターンの
+ * 残り）まで写しの盤面で打って比べる CPU（d1 の CpuDepth.BATTLE）。強さは0〜数ポイントしか変わらないので、実験として出す。
+ */
+@Serializable
+enum class CpuReading(val label: String) {
+    NORMAL("ふつう"),
+    BATTLE("攻撃を先まで読む（実験）")
 }
 
 /** カード一覧の並び順。 */
