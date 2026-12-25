@@ -1431,13 +1431,14 @@ class AiController(
          */
         fun counts(move: Move): IntArray? {
             if (!countsOn) return null
-            val def = move.subject?.card ?: return null
+            // 発動の手だけ（召喚・セット・表示形式の変更は、カードの効果をいま処理しない）。
+            val def = move.card?.card ?: return null
             val sources = synchronized(countSourceCache) { countSourceCache.getOrPut(def) { CpuCountSense.sources(def) } }
             if (sources.isEmpty()) return null
             return IntArray(sources.size) { i ->
                 val src = sources[i]
                 val p = if (src.self) me else opponent
-                src.zones.sumOf { z -> zoneSize(p, z) }
+                minOf(src.cap, src.zones.sumOf { z -> zoneSize(p, z) })
             }
         }
     }

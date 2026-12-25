@@ -65,18 +65,20 @@ import com.cardforge.model.ZoneType
  * - [lowLife]：鍵に「自分のライフが 4000 以下か」を入れる（点数はライフ 4000 より下を重く見るので、回復などの値が変わる）。
  * - [threat]（脅威の守り）：相手の場の表側のモンスターのいちばん高い攻撃力が、その手を試したどの判断のときよりも高ければ試す
  *   （弱い相手には損だった除去も、強いモンスターが出たあとは別の値になる）。
- * - [threatDrop]（脅威が下がったときの守り）：相手の場の表側のモンスターのいちばん高い攻撃力が、その手を試したどの判断のとき
- *   よりも低ければ試す（強い相手の前では損だった召喚も、相手が弱くなったあとは別の値になる。f1 の2回目の穴探し）。
+ * - [threatDrop]（脅威が下がったときの守り）：相手の場に表側のモンスターがいて、そのいちばん高い攻撃力が、その手を表側の相手の
+ *   前で試したどの判断のときよりも低ければ試す（強い相手の前では損だった召喚も、相手が弱くなったあとは別の値になる。f1 の2回目
+ *   の穴探し）。相手が裏側のモンスターだけのときは比べない（中身が分からず、伏せの多い対戦で試し直しが増えるだけだった）。
  * - [turningLife]（0 なら使わない。勝負どころの守り）：どちらかのライフがこれ以下なら、覚えで手を外さない（全部を試す。
  *   覚えには数える）。定跡の局面は速く、勝負どころはじっくり。
  * - [stage]（0 なら使わない）：鍵に「対戦のどのあたりか」（ターンの番号を [stage] で割ったもの）を入れる（序盤に損だった手も、
  *   中盤・終盤には別の手として試す。墓地の数・ライフ・場のように、対戦が進むと変わることで値の変わる手のため）。
  * - [retryGap]（0 なら使わない）：試さない手も、覚えで [retryGap] 回外したら、次に候補になったときに1回試し直す（盤面が
  *   どう変わっても、遅れはそこまで）。試し直して上がれば、もう外さない。鍵にはフェイズが入るので、数えるのも鍵（フェイズ）ごと。
- * - [counts]（数の守り）：その手のカード（自分のカード）の効果の文が、数で値の決まるところ（「〜の数だけ」の数・「全部」を
- *   対象にする処理）を持つなら、その数の元（だれの・どの領域のカードの枚数。枚数はどちらの席にも見えている）を数え、どれかが
- *   その手を試したどの判断のときよりも多ければ試す（墓地の数だけのダメージ・相手の手札の数だけのダメージ・全部を破壊する
- *   魔法のように、見えている数が増えると値の上がる手のため。f1 の2回目の穴探し）。
+ * - [counts]（数の守り）：発動の手で、そのカード（自分のカード）の効果の文が、数で値の決まるところ（「〜の数だけ」の数・「全部」を
+ *   対象にする処理・「〜が N 枚以上あれば」の【条件】）を持つなら、その数の元（だれの・どの領域のカードの枚数。枚数はどちらの
+ *   席にも見えている。【条件】は N で頭打ち）を数え、どれかがその手を試したどの判断のときよりも多ければ試す（墓地の数だけの
+ *   ダメージ・相手の手札の数だけのダメージ・全部を破壊する魔法のように、見えている数が増えると値の上がる手のため。f1 の2回目の
+ *   穴探し）。召喚・セット・表示形式の変更の手は、効果をいま処理しないので数えない。
  */
 data class CpuMemoryRule(
     val tries: Int = 3,
@@ -114,6 +116,7 @@ internal class CpuMoveMemory {
         var maxGain = Double.NEGATIVE_INFINITY
         var maxDrop = Int.MIN_VALUE
         var maxThreat = Int.MIN_VALUE
+        /** 表側の相手の前で試した判断のうち、相手の表側のいちばん高い攻撃力の最小（脅威が下がったときの守り）。 */
         var minThreat = Int.MAX_VALUE
         var skips = 0
         var retries = 0
@@ -141,7 +144,7 @@ internal class CpuMoveMemory {
         if (!s.forgotten(rule)) return false
         if (rule.finisher && s.maxDrop > 0 && s.maxDrop >= oppLife) return false
         if (rule.threat && threat > s.maxThreat) return false
-        if (rule.threatDrop && threat < s.minThreat) return false
+        if (rule.threatDrop && threat > 0 && threat < s.minThreat) return false
         if (rule.counts && counts != null) {
             val m = s.maxCounts
             if (m != null && counts.indices.any { it < m.size && counts[it] > m[it] }) return false
@@ -165,7 +168,7 @@ internal class CpuMoveMemory {
             if (t.gain > s.maxGain) s.maxGain = t.gain
             if (t.drop > s.maxDrop) s.maxDrop = t.drop
             if (t.threat > s.maxThreat) s.maxThreat = t.threat
-            if (t.threat < s.minThreat) s.minThreat = t.threat
+            if (t.threat > 0 && t.threat < s.minThreat) s.minThreat = t.threat
             t.counts?.let { c ->
                 val m = s.maxCounts
                 s.maxCounts = if (m == null || m.size != c.size) c.copyOf() else IntArray(c.size) { maxOf(m[it], c[it]) }
@@ -199,7 +202,7 @@ internal class CpuMoveMemory {
  * 数の守り（[CpuMemoryRule.counts]）の数の元：カードの効果の文のうち、数で値の決まるところが見る「だれの・どの領域」。
  * [self] なら、そのカードを使う自分の、でなければ相手の。読むのは自分のカードの文だけ（相手のカードは読まない）。
  */
-internal class CountSource(val self: Boolean, val zones: List<ZoneType>)
+internal class CountSource(val self: Boolean, val zones: List<ZoneType>, val cap: Int = Int.MAX_VALUE)
 
 internal object CpuCountSense {
     /**
@@ -210,9 +213,9 @@ internal object CpuCountSense {
     fun sources(def: CardDef): List<CountSource> {
         val effect = def.effect ?: return emptyList()
         val out = LinkedHashMap<String, CountSource>()
-        fun add(who: PlayerRef, zones: List<ZoneType>) {
+        fun add(who: PlayerRef, zones: List<ZoneType>, cap: Int = Int.MAX_VALUE) {
             val sides = when (who) { PlayerRef.SELF -> listOf(true); PlayerRef.OPPONENT -> listOf(false); PlayerRef.BOTH -> listOf(true, false) }
-            for (side in sides) out.getOrPut("$side|$zones") { CountSource(side, zones) }
+            for (side in sides) out.getOrPut("$side|$zones|$cap") { CountSource(side, zones, cap) }
         }
         fun value(v: ValueSpec?) {
             when (v) {
@@ -221,9 +224,9 @@ internal object CpuCountSense {
                 else -> {}
             }
         }
-        fun scope(sc: CardScope, always: Boolean = false) {
+        fun scope(sc: CardScope) {
             if (sc.selfOnly || sc.triggerCard != null) return
-            if (always || sc.selection == SelectionMode.ALL) add(sc.who, sc.zoneList)
+            if (sc.selection == SelectionMode.ALL) add(sc.who, sc.zoneList)
             value(sc.countSpec)
         }
         fun action(a: Action) {
@@ -247,8 +250,9 @@ internal object CpuCountSense {
                 else -> {}
             }
         }
+        // 【条件】の「〜が N 枚以上あれば」は、N 枚に届いたかだけが値を変える（N で頭打ちにして数える。N を超えて増えても試し直さない）。
         fun condition(c: Condition) {
-            if (c is CardExistsCondition) scope(c.scope, always = true)
+            if (c is CardExistsCondition && !c.scope.selfOnly && c.scope.triggerCard == null) add(c.scope.who, c.scope.zoneList, cap = maxOf(1, c.atLeast))
         }
         for (clause in effect.clauses) {
             clause.conditions.forEach { condition(it) }
