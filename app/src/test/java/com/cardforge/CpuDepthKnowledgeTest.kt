@@ -60,11 +60,13 @@ class CpuDepthKnowledgeTest {
         // 時間を延ばさない強さのスイッチ（t1：デッキの残りの差）も、読みの中の CPU に渡る。
         assertSame(original.focus, shallow.focus)
 
-        // 製品の組み立て（f1）：替えるのは覚えと確かめの決まりだけ。
+        // 製品の組み立て（f1・j1）：替えるのは覚えと確かめの決まりと、デッキの残りの差の重さだけ。
         val product = CpuProduct.compose(original)
-        assertTrue(differing(original, product).all { it == "memory" || it == "lethal" })
+        assertTrue(differing(original, product).all { it == "memory" || it == "lethal" || it == "focus" })
         assertEquals(CpuProduct.MEMORY, product.memory)
         assertEquals(CpuProduct.LETHAL, product.lethal)
+        assertEquals(original.focus.copy(deckRace = CpuProduct.DECK_RACE), product.focus)
+        assertSame(product, CpuProduct.compose(product))
 
         val k1 = CpuKnowledge(CpuKnowledgeLevel.K1)
         val knowing = original.withKnowledge(k1)

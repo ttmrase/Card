@@ -6,7 +6,8 @@ package com.cardforge.game
 // AI 戦の CPU は、鍛えた値（「CPUを鍛える」。無ければいまの値）と設定の「CPU の読み」（読みの深さ）の上に、ここの決まりを載せて
 // 作る（ui/DuelController.kt の duelCpu）。CPU どうしの確かめ（「CPUを鍛える」の確かめの対戦）も、同じ決まりで打つ。
 //
-// 載せるのは、測って対戦に使うと決めたものだけ（f1：強さが下がらず、CPU の番の考えが長くならないもの）。どの決まりも CPU の
+// 載せるのは、測って対戦に使うと決めたものだけ（f1・t1・j1：強さが下がらず、CPU の番の考えが長くならないもの）。いまは
+// 対戦の中の覚え（[CpuProduct.MEMORY]）と、盤面の点数のデッキの残りの差（[CpuProduct.DECK_RACE]）。どの決まりも CPU の
 // 中のことで、対戦の前には何も測らず、何も保存しない。既定の調整値（[CpuTuning.NEUTRAL]）そのものは、いまの CPU のまま。
 // ===========================================================================
 
@@ -38,7 +39,22 @@ object CpuProduct {
      */
     val LETHAL: CpuLethalRule? = null
 
-    /** [tuning]（鍛えた値・読みの深さ）に、製品の決まりを載せる。もう載っていれば、そのまま返す。 */
+    /**
+     * デッキの残りの差の項（CpuFocus.deckRace、CpuJudge.deckRace：どちらが先にデッキ切れになるか）の、対戦で使う重さ（デッキ
+     * 1枚の差の値、ライフのポイントと同じ単位）。0 なら使わない。読むのはデッキの枚数とターンの番だけで、「もしも」も盤面の状態の
+     * 読みも増やさない。重さ 600 は t1 で一度だけ決めた値（測ってから選び直してはいない）。
+     *
+     * 測った値（t1。覚えは c1 で測った決まり（3回、守りなし）、同じ種の覚えだけの対戦と比べて）：8 つの組 8,064 局で +0.42 点
+     * [+0.24, +0.59]（バーン +1.4、除去 +0.5、ほかは 0〜+0.3）。「もしも」と盤面の状態を読んだ数は同じ。製品の覚え（[MEMORY]）と
+     * 重ねた値は j1 で測った（f1 の覚え書きの「製品の CPU」）。
+     */
+    const val DECK_RACE: Double = 600.0
+
+    /**
+     * [tuning]（鍛えた値・読みの深さ）に、製品の決まり（覚え・確かめ・デッキの残りの差）を載せる。替えるのはその3つだけで、
+     * ほかの値（鍛えた値・読みの深さ・知ってよいことの段階）はそのまま写す。もう載っていれば、そのまま返す。
+     */
     fun compose(tuning: CpuTuning): CpuTuning =
-        if (tuning.memory == MEMORY && tuning.lethal == LETHAL) tuning else tuning.copy(memory = MEMORY, lethal = LETHAL)
+        if (tuning.memory == MEMORY && tuning.lethal == LETHAL && tuning.focus.deckRace == DECK_RACE) tuning
+        else tuning.copy(memory = MEMORY, lethal = LETHAL, focus = tuning.focus.copy(deckRace = DECK_RACE))
 }
