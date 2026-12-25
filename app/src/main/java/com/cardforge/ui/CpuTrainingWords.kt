@@ -184,7 +184,7 @@ fun trainStatus(
     val check = summary.check
     val verdict = verdictOf(check)
     val headline = when {
-        check == null && !summary.learned -> "まだ何も覚えていない"
+        check == null && !summary.learned -> "まだ覚えていない"
         else -> verdict.word
     }
     val facts = ArrayList<Pair<String, String>>()

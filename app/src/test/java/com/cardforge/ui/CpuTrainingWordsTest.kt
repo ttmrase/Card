@@ -165,7 +165,7 @@ class CpuTrainingWordsTest {
         // 鍛えたが、まだ何も覚えていない。
         val empty = status(summary(file(null, games = 120, sessions = 1)))
         assertTrue(empty.trained)
-        assertEquals("まだ何も覚えていない", empty.headline)
+        assertEquals("まだ覚えていない", empty.headline)
         assertTrue(empty.detail, "学ぶ前の CPU と同じ" in empty.detail)
 
         // 確かめた局が少ない（8 組に届かない）。

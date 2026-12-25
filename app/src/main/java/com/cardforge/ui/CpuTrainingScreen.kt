@@ -311,7 +311,8 @@ fun CpuTrainingContent(
             if (run != null) {
                 RunCard(run)
                 InfoBanner(TrainWords.DEVICE_NOTE, tone = BannerTone.Info)
-                StatusCard(model, onUse, onForget)
+                // 初めて鍛えている間は、「まだ鍛えていません」とは言わない（言えることが、まだ無い）。
+                if (model.status.trained) StatusCard(model, onUse, onForget)
                 return@Column
             }
 
