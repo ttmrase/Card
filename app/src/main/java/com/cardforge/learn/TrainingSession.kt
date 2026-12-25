@@ -137,8 +137,8 @@ internal fun interface DuelRunner {
 }
 
 /**
- * ふつうの打ち方（[CpuSelfPlay.play]）。両方の席に、対戦で使う CPU と同じ製品の決まり（[CpuProduct]：対戦の中の覚え・このターンに
- * 勝てるかの確かめ）を載せる：鍛える対戦も確かめの対戦も、プレイヤーが対戦で会う CPU どうしで打つ（f1）。
+ * ふつうの打ち方（[CpuSelfPlay.play]）。両方の席に、対戦で使う CPU と同じ製品の決まり（[CpuProduct]：いまは対戦の中の覚え）を
+ * 載せる：鍛える対戦も確かめの対戦も、プレイヤーが対戦で会う CPU どうしで打つ（f1）。
  */
 internal val SELF_PLAY_RUNNER = DuelRunner { library, spec, guard -> playSpec(library, spec, guard, CpuProduct::compose) }
 
