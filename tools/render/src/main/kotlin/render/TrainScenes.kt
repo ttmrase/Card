@@ -176,6 +176,9 @@ object TrainScenes {
     /** 確かめだけを、この組の数で打つ（null なら、鍛えてから時間いっぱい確かめる）。 */
     @Volatile private var onlyCheckGroups: Int? = null
 
+    /** true の間、作った対戦は終わらない（機械の速さに関わらず、確かめの途中のところで画面を触れるように）。 */
+    @Volatile private var holdGames = false
+
     /** 作った回の長さ（ミリ秒）。 */
     @Volatile private var quickMillis = 6000L
 
@@ -189,6 +192,10 @@ object TrainScenes {
         val runner = DuelRunner { _, spec, guard ->
             guard()
             Thread.sleep(2)
+            while (holdGames) {
+                guard()
+                Thread.sleep(5)
+            }
             val trainedSeat = when {
                 spec.seat0.cards.isNotEmpty() && spec.seat1.cards.isEmpty() -> 0
                 spec.seat1.cards.isNotEmpty() && spec.seat0.cards.isEmpty() -> 1
@@ -593,7 +600,7 @@ object TrainScenes {
             for (size in smallSizes) {
                 val key = "train-scroll-${size.key}"
                 val repo = freshRepository()
-                quickMillis = 12_000
+                quickMillis = 20_000
                 onlyCheckGroups = null
                 val holder = fakeHolder(repo)
                 sceneAt(key, size.w, size.h, size.fs, content = { SoundScenes.WithFeedback(repo) { AppRoot(repo) } }) {
@@ -695,9 +702,10 @@ object TrainScenes {
                     val h = fakeHolder(repo)
                     ui { BackPresses.press() }; advance(500)
                     tap(TrainWords.TITLE); advance(500)
-                    quickMillis = 9000
+                    onlyCheckGroups = 40
                     tapNow("続きを鍛える（15分）")
-                    waitFor("checking") { exists("確かめています") }
+                    waitFor("checking") { exists("確かめています") && (h.session.value?.progress?.value?.checkGames ?: 0) >= 32 }
+                    holdGames = true
                     settle()
                     shot("0-checking")
                     tapNow(TrainWords.STOP_CHECK, index = 0); advance(300)
@@ -706,7 +714,8 @@ object TrainScenes {
                     tapNow("このまま続ける"); advance(300)
                     note("$key going on: ${h.running.value} question gone ${!exists("確かめの途中です")}")
                     tapNow(TrainWords.STOP_CHECK, index = 0); advance(300)
-                    waitFor("the end closes the question", 20_000) { !h.running.value && !exists("確かめの途中です") && exists(RESULT) }
+                    holdGames = false
+                    waitFor("the end closes the question", 30_000) { !h.running.value && !exists("確かめの途中です") && exists(RESULT) }
                     note("$key the session ended under the question: ${h.session.value?.progress?.value?.phase} result shown ${exists("強くなりました")}")
 
                     // 終わった直後に、「止める」のつもりで同じ場所を押す：次の回は始まらず、結果は出たまま。
@@ -742,6 +751,7 @@ object TrainScenes {
                 }
             }
             quickMillis = 6000
+            holdGames = false
         },
 
         // 鍛えている間に遊び方を開く：「CPU と対戦する」の所から始まり、回は続き、閉じれば元の画面。
