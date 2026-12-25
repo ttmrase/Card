@@ -40,8 +40,8 @@ import com.cardforge.model.Phase
  *   （弱い相手には損だった除去も、強いモンスターが出たあとは別の値になる）。
  * - [turningLife]（0 なら使わない。勝負どころの守り）：どちらかのライフがこれ以下なら、覚えで手を外さない（全部を試す。
  *   覚えには数える）。定跡の局面は速く、勝負どころはじっくり。
- * - [retryGap]（0 なら使わない）：試さない手も、覚えで外した判断が [retryGap]、その2倍、4倍…に届くたびに1回試し直す
- *   （盤面がどう変わっても、遅れはそこまで）。試し直して上がれば、もう外さない。
+ * - [retryGap]（0 なら使わない）：試さない手も、覚えで [retryGap] 回外したら、次に候補になったときに1回試し直す（盤面が
+ *   どう変わっても、遅れはそこまで）。試し直して上がれば、もう外さない。
  */
 data class CpuMemoryRule(
     val tries: Int = 3,
@@ -98,7 +98,7 @@ internal class CpuMoveMemory {
         if (!s.forgotten(rule)) return false
         if (rule.finisher && s.maxDrop > 0 && s.maxDrop >= oppLife) return false
         if (rule.threat && threat > s.maxThreat) return false
-        if (rule.retryGap > 0 && s.skips.toLong() >= rule.retryGap.toLong() shl minOf(s.retries, 20)) return false
+        if (rule.retryGap > 0 && s.skips >= rule.retryGap) return false
         return true
     }
 
