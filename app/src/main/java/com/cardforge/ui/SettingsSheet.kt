@@ -3,15 +3,19 @@ package com.cardforge.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cardforge.audio.Sfx
 import com.cardforge.data.AppSettings
+import com.cardforge.data.CpuReading
 import com.cardforge.data.FxSpeed
 import com.cardforge.data.LibraryRepository
 import com.cardforge.ui.theme.*
@@ -56,6 +61,7 @@ import kotlin.math.roundToInt
 // ここの説明の文は「いまアプリが実際にすること」だけを書く。動きを変えたら、文も直すこと:
 //   振動          … Feedback.haptic を呼ぶ所（盤面の当たり・長押し・共通部品の切り替え）
 //   演出の速さ    … DuelFx.speed と DuelController.aiPauseScale（どちらも fxSpeed.factor）
+//   CPU の読み    … CpuReading.applyTo（LibraryRepository.duelCpu が、デュエルを作るときに読む。途中のデュエルは変わらない）
 //   ターン終了の前 … GameEngine.endTurnCheck（攻撃できるモンスターが残っているときだけ）
 //   画面を渡す確認 … DuelController.handoverEnabled / waitingFor（ターンの替わり目と、相手への問い合わせ）
 //   必ず渡す      … DuelController.hotseatStrictWindows（選べるものが無い窓でも渡す。自動対戦の計測で 35 回 → 171 回）
@@ -84,6 +90,7 @@ fun SettingsSheet(repository: LibraryRepository, onDismiss: () -> Unit) {
 }
 
 /** 設定の中身。シートの外（設定だけの画面など）にもそのまま置ける。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsContent(
     settings: AppSettings,
@@ -164,6 +171,28 @@ fun SettingsContent(
                     itemLabel = { it.label },
                     modifier = Modifier.padding(top = Space.sm)
                 ) { speed -> if (settings.fxSpeed != speed) onChange { it.copy(fxSpeed = speed) } }
+            }
+        }
+        item {
+            Column(Modifier.padding(horizontal = RowInset, vertical = Space.sm)) {
+                Text(TrainWords.READING_TITLE, style = MaterialTheme.typography.bodyLarge, color = OnSurface)
+                // 約束しない：手強くなるのは、モンスターで殴り合うデッキで少しだけ。
+                EvenText(TrainWords.READING_NOTE, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                // 選ぶものは2つだけ。1つずつ 48dp の押す場所を持たせ、見た目の高さは上の「演出の速さ」のチップとそろえる。
+                FlowRow(
+                    Modifier
+                        .padding(top = Space.xs)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                ) {
+                    CpuReading.entries.forEach { reading ->
+                        ChoiceChip(
+                            reading.label,
+                            selected = settings.cpuReading == reading,
+                            modifier = Modifier.defaultMinSize(minHeight = Dimens.chipInGroup)
+                        ) { if (settings.cpuReading != reading) onChange { it.copy(cpuReading = reading) } }
+                    }
+                }
             }
         }
         item {

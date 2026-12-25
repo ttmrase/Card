@@ -82,6 +82,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cardforge.data.CpuReading
 import com.cardforge.game.CardInstance
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -120,13 +121,13 @@ enum class HelpTopic(val label: String) {
 }
 
 /**
- * 遊び方の画面。[topic] の章を開いた状態で始まる。
+ * 遊び方の画面。[topic] の章を開いた状態で始まる。[block] に項目の札の名前を渡すと、その項目まで送った所から始まる。
  *
  * 開いている章と、章ごとの読んでいた位置は、上に別の画面を重ねて戻ってきても、
  * Android に画面を作り直されても残る。
  */
 @Composable
-fun HelpScreen(topic: HelpTopic, onBack: () -> Unit) {
+fun HelpScreen(topic: HelpTopic, block: String? = null, onBack: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(topic) }
     // 章ごとに、読んでいた位置を別々に持つ。章を行き来しても続きから読める。
     val scrolls = HelpTopic.entries.map { key(it) { rememberScrollState() } }
@@ -137,6 +138,19 @@ fun HelpScreen(topic: HelpTopic, onBack: () -> Unit) {
     val tops = remember { HelpTopic.entries.map { HashMap<Int, Int>() } }
     val scope = rememberCoroutineScope()
     val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+
+    // 項目を決めて開いたとき：その項目が組まれて場所が決まったら、動きを付けずにそこへ送る。送るのは最初の1回だけ
+    // （そのあとは、読んでいた位置を残す）。札の並びも、その札が見えるところまで送る。
+    val aim = remember { block?.let { name -> helpBlocks(topic).indexOfFirst { it.chip == name } } ?: -1 }
+    var aiming by rememberSaveable { mutableStateOf(aim >= 0) }
+    LaunchedEffect(Unit) {
+        if (!aiming) return@LaunchedEffect
+        val placed = tops[topic.ordinal]
+        while (placed[aim] == null) withFrameNanos { }
+        scrolls[topic.ordinal].scrollTo((placed.getValue(aim) - gap).coerceAtLeast(0))
+        chipScrolls[topic.ordinal].let { it.scrollTo(it.maxValue * aim / (helpBlocks(topic).size - 1).coerceAtLeast(1)) }
+        aiming = false
+    }
 
     ScreenScaffold(title = "遊び方", onBack = onBack) { padding ->
         Column(
@@ -167,6 +181,7 @@ fun HelpScreen(topic: HelpTopic, onBack: () -> Unit) {
                 HelpPage(
                     blocks = helpBlocks(shown),
                     scroll = scrolls[shown.ordinal],
+                    whole = aiming,
                     onPlaced = { index, y -> tops[shown.ordinal][index] = y },
                     go = { tab = it }
                 )
@@ -318,13 +333,14 @@ private fun HelpJumpRow(blocks: List<HelpBlock>, scroll: ScrollState, onJump: (I
 private fun HelpPage(
     blocks: List<HelpBlock>,
     scroll: ScrollState,
+    whole: Boolean,
     onPlaced: (index: Int, y: Int) -> Unit,
     go: (HelpTopic) -> Unit
 ) {
     // 章の全部を1コマで組むと、開いた瞬間に画面が止まる（絵と文が多い）。上から読み始めるときは、初めの項目だけを先に組み、
     // 残りは1コマに1つずつ下へ足す（章は少し遅れて浮かび上がるので、足されるところは見えない）。
-    // 途中から読むときは、読んでいた位置まで中身が要るので、初めから全部を組む。
-    var ready by remember { mutableIntStateOf(if (scroll.value == 0) HelpFirstBlocks else blocks.size) }
+    // 途中から読むとき（[whole]：決めた項目から始めるときも）は、その位置まで中身が要るので、初めから全部を組む。
+    var ready by remember { mutableIntStateOf(if (scroll.value == 0 && !whole) HelpFirstBlocks else blocks.size) }
     LaunchedEffect(blocks) {
         while (ready < blocks.size) {
             withFrameNanos { }
@@ -989,8 +1005,63 @@ private val HelpRulesBlocks = listOf(
         )
         HelpTerm("【誘発即時】", "相手のターンでも、相手の行動への応答でも使える。", chars = 6)
         HelpLink("テキストの読みかたは「効果の書き方」へ") { go(HelpTopic.EFFECT_TEXT) }
+    },
+
+    // AI との対戦の相手（CPU）について。言葉は、設定のシートと「CPUを鍛える」の画面（CpuTrainingWords.kt）と同じ。
+    // 強くなるとは約束しない（HelpCpu の文を HelpExamplesTest が中身の動きと突き合わせる）。
+    HelpBlock("CPU と対戦する", chip = HelpCpu.CHIP) {
+        HelpSubhead(TrainWords.READING_TITLE)
+        HelpPoint(HelpCpu.READING_WHERE)
+        HelpPoint(HelpCpu.READING_BATTLE)
+        HelpPoint(HelpCpu.READING_EFFECT)
+        HelpSubhead(TrainWords.TITLE)
+        HelpPoint(HelpCpu.TRAIN_WHAT)
+        HelpPoint(HelpCpu.TRAIN_TIME)
+        HelpPoint(HelpCpu.TRAIN_CHECK)
+        HelpPoint(HelpCpu.TRAIN_USE)
+        HelpPoint(HelpCpu.TRAIN_SMALL)
+        HelpPoint(HelpCpu.TRAIN_EDITED)
     }
 )
+
+/**
+ * 遊び方の「CPU と対戦する」の文。設定の「CPU の読み」と「CPUを鍛える」が実際にすることだけを書く
+ * （HelpExamplesTest が、読みの深さ・使う CPU の決め方・直したカードの扱いと突き合わせる）。
+ * ボタンや結果の言い方は、画面と同じもの（[TrainWords]・[TrainVerdict]・[shortLabel]）から作る。
+ */
+internal object HelpCpu {
+    /** 上の「項目の並び」の札の名前。「CPUを鍛える」の画面は、この項目を開く。 */
+    const val CHIP = "CPU"
+
+    val READING_WHERE = "設定の**「${TrainWords.READING_TITLE}」**で、「${CpuReading.NORMAL.shortLabel}」か" +
+        "「${CpuReading.BATTLE.shortLabel}」を選ぶ。次に始める AI との対戦から変わる。"
+
+    /** 攻撃を選ぶときだけ、自分のターンの終わりまで先を読む（game/CpuTuning.kt の CpuDepth.BATTLE）。 */
+    val READING_BATTLE = "「${CpuReading.BATTLE.shortLabel}」にすると、CPU は**攻撃を選ぶときだけ**、そのターンの終わりまで先を読んでから決める。" +
+        "カードを出す・発動するときの決め方は「${CpuReading.NORMAL.shortLabel}」と同じ。"
+
+    const val READING_EFFECT = "モンスターで殴り合うデッキでは少し手強くなる。ほかのデッキでは、ほとんど変わらない。"
+
+    val TRAIN_WHAT = "ホームの**「${TrainWords.TITLE}」**では、あなたのデッキで CPU どうしを何度も対戦させ、" +
+        "あなたのカードのどれが大事かを CPU に覚えさせる。"
+
+    /** 時間は、画面で選べるもの（[offeredMinutes]。5分は続きを鍛えるときだけなので、ここでは言わない）。 */
+    const val TRAIN_TIME = "**1回に15〜60分かかる**。その間は、画面を点けたまま「${TrainWords.TITLE}」を開いておく。画面を消したり、" +
+        "ほかのアプリに切り替えたりすると止まる（そこまでに覚えたことは残る）。"
+
+    val TRAIN_CHECK = "最後に、学ぶ前の CPU と対戦させて確かめる。結果は**「${TrainVerdict.STRONGER.word}」" +
+        "「${TrainVerdict.SAME.word}」「${TrainVerdict.WEAKER.word}」**のどれか（対戦が足りないうちは" +
+        "「${TrainVerdict.UNKNOWN.word}」）。確かめの途中で止めると、その確かめは数えない。"
+
+    /** 使うのは「強くなった」と出たときだけ。スイッチで選べば、そのとおりにする（learn/TrainingFile.kt の useTrained）。 */
+    val TRAIN_USE = "AI との対戦で鍛えた CPU を使うのは、**「${TrainVerdict.STRONGER.word}」と出たときだけ**。" +
+        "「${TrainWords.USE_SWITCH}」のスイッチで、自分で決めることもできる。"
+
+    const val TRAIN_SMALL = "強くなるとしても少しだけ。変わらないことも、かえって弱くなることもある。差が小さいと、確かめても見分けられない。"
+
+    /** 直したカードの覚えた値は使わない（learn/TrainingFile.kt の TrainedModel.tuningFor）。 */
+    const val TRAIN_EDITED = "鍛えたあとで直した・消したカードについて、覚えたことは使わない。直したカードは、もう一度鍛えると覚え直す。"
+}
 
 // ===========================================================================
 // 章「デュエル画面」

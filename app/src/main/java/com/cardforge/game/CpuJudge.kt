@@ -112,9 +112,13 @@ internal object CpuJudge {
         me: Int,
         flow: CpuSandbox.DeckFlow = CpuSandbox.DeckFlow.NONE,
         idle: Set<CardInstance> = emptySet(),
-        meter: CpuReadMeter? = null
+        meter: CpuReadMeter? = null,
+        /** 重みと学んだカードの値（a1）。既定はいまの定数そのまま。 */
+        tuning: CpuTuning = CpuTuning.NEUTRAL
     ): Double {
         val state = engine.state
+        // 知ってよいことの段階（a2）が K1 以上なら、見込みの値をこの盤面の数え上げに替える。K0 なら tuning そのもの。
+        @Suppress("NAME_SHADOWING") val tuning = CpuSight.onBoard(tuning, state, me)
         if (state.finished) {
             return when (state.winnerIndex) {
                 me -> WIN
@@ -125,32 +129,42 @@ internal object CpuJudge {
         val my = state.players[me]
         val opp = state.players[1 - me]
         val weight = meter?.let { boardWeight(state) } ?: 0
-        val now = Reads(engine, meter, weight)
+        val now = Reads(engine, meter, weight, tuning, me)
+        // 重み（a1）は掛け算・置き換えで入れる。既定の重みは定数と同じ値（1.0 を掛けても数値は変わらない）なので、
+        // 学んだことが無ければ点数はいままでと1ビットも違わない。
+        val w = tuning.weights
         var s = 0.0
-        s -= opp.life
-        s += lifeValue(my.life)
-        for (m in my.monsters) s += now.worth(m)
-        for (m in opp.monsters) s -= now.worth(m)
-        s += handValue(engine, me) - HAND_CARD * opp.hand.size
-        s += ZONE_CARD * (my.spellsAndTraps.size - opp.spellsAndTraps.size)
+        s -= w.oppLife * opp.life
+        s += w.ownLife * lifeValue(my.life)
+        for (m in my.monsters) s += w.monster * now.worth(m)
+        for (m in opp.monsters) s -= w.monster * now.worth(m)
+        s += handValue(engine, me, w.handCard) - w.handCard * opp.hand.size
+        s += w.zoneCard * (my.spellsAndTraps.size - opp.spellsAndTraps.size)
+        // 学んだカードの値（a1）：自分の手札（知っているカード）と、魔法・罠ゾーンの知ってよいカード。場のモンスターの分は
+        // [Reads.worth] に入っている。学んだ値が無ければ足さない（足す 0 も無い）。
+        if (!tuning.noCards) {
+            for (c in my.hand) s += tuning.handValue(c, state, me)
+            for (c in my.spellsAndTraps) s += tuning.fieldValue(c, state, me)
+            for (c in opp.spellsAndTraps) s -= tuning.fieldValue(c, state, me)
+        }
         // デッキから来たカード（レビュー b7 の G）：自分の分は、エンドフェイズに捨てることになる分を除く。相手の分は損。
         val discarded = (my.hand.size - keepable(engine, me)).coerceAtLeast(0)
-        s += DECK_CARD * (flow.toMyField + (flow.toMyHand - discarded).coerceAtLeast(0))
-        s -= DECK_CARD * flow.toOpponent
+        s += w.deckCard * (flow.toMyField + (flow.toMyHand - discarded).coerceAtLeast(0))
+        s -= w.deckCard * flow.toOpponent
         // 残りが少なければデッキ切れの損。
-        if (my.deck.size < 3) s -= 800.0 * (3 - my.deck.size)
+        if (my.deck.size < 3) s -= w.lowDeck * (3 - my.deck.size)
         val strikes = turnDamage(engine, me, now, idle)
         val life = opp.life
         val lethal = strikes.ready >= life
         if (lethal) {
-            s += 0.8 * life + LETHAL_BONUS + LETHAL_MARGIN_WEIGHT * min(strikes.ready - life, life)
+            s += w.turnDamage * life + w.lethalBonus + w.lethalMargin * min(strikes.ready - life, life)
         } else {
-            val reach = strikes.ready + HAND_STRIKE_WEIGHT * (strikes.withHand - strikes.ready)
-            s += 0.8 * min(reach, life.toDouble())
-            if (strikes.withHand >= life) s += HAND_STRIKE_WEIGHT * LETHAL_BONUS
+            val reach = strikes.ready + w.handStrike * (strikes.withHand - strikes.ready)
+            s += w.turnDamage * min(reach, life.toDouble())
+            if (strikes.withHand >= life) s += w.handStrike * w.lethalBonus
         }
         // 次の相手のターンの見積もりは最後に（盤面を相手のターンに見立てて読み、読み終えたら戻す）。
-        s -= INCOMING_WEIGHT * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * incoming(engine, me, meter, weight)
+        s -= w.incoming * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * incoming(engine, me, meter, weight, tuning)
         return s
     }
 
@@ -159,8 +173,8 @@ internal object CpuJudge {
      * 捨てることになるので値を付けない。上限を超えてまで引く・サーチする手（ライフを払って引く、など）を打たない。
      * 相手のターンには、自分の手札は捨てないので全部を数える。
      */
-    fun handValue(engine: GameEngine, me: Int): Double =
-        HAND_CARD * min(engine.state.players[me].hand.size, keepable(engine, me))
+    fun handValue(engine: GameEngine, me: Int, handCard: Double = HAND_CARD): Double =
+        handCard * min(engine.state.players[me].hand.size, keepable(engine, me))
 
     /**
      * 自分のターンのエンドフェイズに手札に残せる枚数：上限 [HAND_LIMIT] 枚と、このターンに手札から出ていけそうな枚数
@@ -179,7 +193,8 @@ internal object CpuJudge {
     }
 
     /** 場のモンスターの値。見えない裏側（代わりのカード）は決まった値。 */
-    fun worth(engine: GameEngine, m: CardInstance): Double = Reads(engine).worth(m)
+    fun worth(engine: GameEngine, m: CardInstance, tuning: CpuTuning = CpuTuning.NEUTRAL, viewer: Int = -1): Double =
+        Reads(engine, tuning = tuning, viewer = viewer).worth(m)
 
     /**
      * 盤面の永続効果の重さ（レビュー b7 の RF-1）：エンジンへの問い合わせ1回（攻撃力・「〜できない」など）の手間の見積もり。
@@ -224,7 +239,14 @@ internal object CpuJudge {
      * 同じモンスターの攻撃力・守備力・攻撃の決まりを何度も問い合わせない（問い合わせのたびにエンジンは永続効果を読み直す。
      * 効果を与える永続効果が多い盤面では、1回の問い合わせが数 ms になる。レビュー b6 の R2-6）。
      */
-    private class Reads(val engine: GameEngine, private val meter: CpuReadMeter? = null, private val weight: Int = 0) {
+    private class Reads(
+        val engine: GameEngine,
+        private val meter: CpuReadMeter? = null,
+        private val weight: Int = 0,
+        /** 学んだカードの値（a1）と、それを読む席。値は [viewer] が知ってよいカードにだけ付く。 */
+        val tuning: CpuTuning = CpuTuning.NEUTRAL,
+        private val viewer: Int = -1
+    ) {
         private val atk = java.util.IdentityHashMap<CardInstance, Int>()
         private val def = java.util.IdentityHashMap<CardInstance, Int>()
         private val rules = java.util.IdentityHashMap<CardInstance, Striker>()
@@ -238,7 +260,10 @@ internal object CpuJudge {
         fun atk(m: CardInstance): Int = atk.getOrPut(m) { ask { atkOf(m) } }
         fun def(m: CardInstance): Int = def.getOrPut(m) { ask { defOf(m) } }
         fun worth(m: CardInstance): Double =
-            if (CpuStandIns.isStandIn(m)) CpuEffectSense.GUESSED_MONSTER else CpuEffectSense.monsterWorth(atk(m), def(m))
+            if (CpuStandIns.isStandIn(m)) (tuning.guess?.let { CpuEffectSense.monsterWorth(it.atk, it.def) } ?: CpuEffectSense.GUESSED_MONSTER)
+                .let { w -> tuning.unseen?.let { w + it.monsterValue } ?: w }
+            else if (tuning.noCards || viewer < 0) CpuEffectSense.monsterWorth(atk(m), def(m))
+            else CpuEffectSense.monsterWorth(atk(m), def(m)) + tuning.fieldValue(m, engine.state, viewer)
 
         /**
          * [owner] のモンスター [m] を、打点 [atk] の攻め手として読む（直接攻撃・戦闘ダメージの決まり）。戦闘ダメージは、
@@ -276,8 +301,14 @@ internal object CpuJudge {
      * 数えない。直接攻撃できない攻め手は自分の場が空でも直接攻撃しない。戦闘ダメージを与えられない（自分が受けない）攻め手は、
      * モンスターは倒すがダメージは与えない。相手にモンスターがいても直接攻撃できる攻め手は、直接攻撃する。
      */
-    fun incoming(engine: GameEngine, me: Int, meter: CpuReadMeter? = null, weight: Int = 0): Double = asNextTurn(engine, me) {
-        val next = Reads(engine, meter, weight)
+    fun incoming(
+        engine: GameEngine,
+        me: Int,
+        meter: CpuReadMeter? = null,
+        weight: Int = 0,
+        tuning: CpuTuning = CpuTuning.NEUTRAL
+    ): Double = asNextTurn(engine, me) {
+        val next = Reads(engine, meter, weight, tuning, me)
         val state = engine.state
         val opp = state.players[1 - me]
         val my = state.players[me]
@@ -286,7 +317,7 @@ internal object CpuJudge {
             val attackPosition = !m.faceDown && m.position == Position.ATTACK
             if (!attackPosition && !next.ask { allowed(opp, RestrictionKind.CHANGE_POSITION, m) }) continue
             if (!next.ask { allowed(opp, RestrictionKind.ATTACK, m) } || next.ask { isAttackLocked(m) }) continue
-            val atk = if (m.faceDown || CpuStandIns.isStandIn(m)) CpuStandIns.GUESSED_STAT else next.atk(m)
+            val atk = if (CpuSight.blindFaceDown(state, m, me) || CpuStandIns.isStandIn(m)) tuning.guess?.atk ?: CpuStandIns.GUESSED_STAT else next.atk(m)
             attackers += next.striker(opp, m, atk)
         }
         guessedAttacker(next, opp, my)?.let { attackers += it }
@@ -326,7 +357,7 @@ internal object CpuJudge {
             runCatching { reads.ask { allowed(who, kind, guess) } }.getOrDefault(true)
         if (!allowed(opp, RestrictionKind.NORMAL_SUMMON) || !allowed(opp, RestrictionKind.ATTACK)) return null
         return Striker(
-            CpuStandIns.GUESSED_STAT, alwaysDirect = false,
+            reads.tuning.guess?.attacker ?: CpuStandIns.GUESSED_STAT, alwaysDirect = false,
             mayDirect = allowed(opp, RestrictionKind.DIRECT_ATTACK),
             deals = allowed(opp, RestrictionKind.DEAL_BATTLE_DAMAGE) && allowed(my, RestrictionKind.TAKE_BATTLE_DAMAGE)
         )
@@ -418,8 +449,9 @@ internal object CpuJudge {
         } else emptyList()
         if (strikers.isEmpty() && fromHand.isEmpty()) return NO_STRIKES
         val guards = state.players[1 - me].monsters.map { m ->
-            if (CpuStandIns.isStandIn(m) || m.faceDown) {
-                Guard(false, CpuStandIns.GUESSED_STAT, CpuStandIns.GUESSED_STAT, CpuEffectSense.GUESSED_MONSTER)
+            if (CpuStandIns.isStandIn(m) || CpuSight.blindFaceDown(state, m, me)) {
+                now.tuning.guess?.let { Guard(false, it.atk, it.def, CpuEffectSense.monsterWorth(it.atk, it.def)) }
+                    ?: Guard(false, CpuStandIns.GUESSED_STAT, CpuStandIns.GUESSED_STAT, CpuEffectSense.GUESSED_MONSTER)
             } else {
                 Guard(m.position == Position.ATTACK, now.atk(m), now.def(m), now.worth(m))
             }

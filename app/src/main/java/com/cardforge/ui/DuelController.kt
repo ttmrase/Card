@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import com.cardforge.data.CpuReading
+import com.cardforge.data.LibraryRepository
 import com.cardforge.game.*
 import com.cardforge.model.Deck
 import com.cardforge.model.Library
@@ -86,7 +88,18 @@ sealed interface DuelPrompt {
  */
 class DuelController(
     library: Library,
-    val config: DuelConfig
+    val config: DuelConfig,
+    /**
+     * CPU が打つときの調整値（重み・カードの値・読みの深さ）。AI 戦の CPU（[AiController] と、問い合わせに答える [AiInteraction]）の
+     * 両方に渡す。既定はいまの CPU（[CpuTuning.NEUTRAL]）。設定の「CPU の読み」は [applyTo] で当てる。
+     */
+    internal val tuning: CpuTuning = CpuTuning.NEUTRAL,
+    /**
+     * CPU の考えをどの糸で動かすか（CpuThinker.kt）。既定は、いままでどおりコントローラを動かす糸のまま（テストと描画ハーネス）。
+     * 画面のデュエル（DuelScreen）だけが、画面の外の糸（[CpuThinker.background]）を渡す。どちらでも CPU の手は同じで、盤面を
+     * 変えること・問い合わせ・画面への合図・手の間の待ちは、いつもコントローラを動かす糸で、同じ順に起きる。
+     */
+    private val thinker: CpuThinker = CpuThinker.INLINE
 ) {
 
     val state: GameState
@@ -208,7 +221,7 @@ class DuelController(
 
         val ui = UiInteraction()
         val interaction = if (aiIndex != null) {
-            RoutingInteraction(ui, AiInteraction(state, aiIndex), aiIndex)
+            RoutingInteraction(ui, AiInteraction(state, aiIndex, tuning, thinker), aiIndex)
         } else {
             ui
         }
@@ -218,7 +231,9 @@ class DuelController(
             AiController(
                 engineRef, it, AI_PAUSE_MILLIS,
                 pacer = { pace() },
-                pauseScale = { aiPauseScale }
+                pauseScale = { aiPauseScale },
+                tuning = tuning,
+                thinker = thinker
             )
         }
     }
@@ -763,6 +778,40 @@ class DuelController(
  * [playerIndex] は宛先（エンジンがそのプレイヤーに伝えたもの）。両方へのお知らせなら null。
  */
 data class DuelToast(val id: Long, val text: String, val playerIndex: Int? = null)
+
+/**
+ * 設定の「CPU の読み」（[CpuReading]）を、調整値 [tuning] に当てる。重み・カードの値・知ってよいことの段階は [tuning] のまま、
+ * 読みの深さだけを決める：[CpuReading.NORMAL] はいまの CPU（深く読まない：[CpuDepth.OFF]）、[CpuReading.BATTLE] は攻撃を
+ * 先まで読む CPU（[CpuDepth.BATTLE]。d1 で試したもの：強さは0〜数ポイントしか変わらない、実験の設定）。
+ * 盤面にも設定にも触らない、ただの関数。
+ */
+fun CpuReading.applyTo(tuning: CpuTuning = CpuTuning.NEUTRAL): CpuTuning = when (this) {
+    CpuReading.NORMAL -> if (tuning.depth == CpuDepth.OFF) tuning else tuning.copy(depth = CpuDepth.OFF)
+    CpuReading.BATTLE -> tuning.copy(depth = CpuDepth.BATTLE)
+}
+
+/**
+ * AI 戦で打つ CPU。[tuning] は [DuelController] に渡す調整値、[trained] は鍛えた CPU（「CPUを鍛える」）を使うか、
+ * [reading] は設定の「CPU の読み」。デュエルの準備の画面が「どの CPU と戦うか」を言うのにも使える。
+ */
+data class DuelCpu(val tuning: CpuTuning, val trained: Boolean, val reading: CpuReading)
+
+/**
+ * いまの設定とファイルで、AI 戦の CPU を決める：鍛えた CPU があって使う設定ならその調整値、無ければいまの CPU
+ * （[CpuTuning.NEUTRAL]）。その上に設定の読みの深さを [applyTo] で載せる。何も鍛えず設定も既定なら、いまの CPU そのもの。
+ */
+fun LibraryRepository.duelCpu(): DuelCpu {
+    val trained = training.duelTuning(library)
+    val reading = settings.cpuReading
+    return DuelCpu(reading.applyTo(trained ?: CpuTuning.NEUTRAL), trained != null, reading)
+}
+
+/** 画面のデュエルを作る。AI 戦なら [duelCpu] の調整値で、CPU は画面の外の糸で考える。2人で遊ぶなら調整値はいまのまま。 */
+internal fun LibraryRepository.newDuel(config: DuelConfig): DuelController = DuelController(
+    library, config,
+    tuning = if (config.versusAi) duelCpu().tuning else CpuTuning.NEUTRAL,
+    thinker = CpuThinker.background()
+)
 
 /** プレイヤーごとに、UI と AI のどちらに問い合わせるかを振り分ける。 */
 private class RoutingInteraction(

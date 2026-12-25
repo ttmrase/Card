@@ -9,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
 import com.cardforge.data.LibraryRepository
+import com.cardforge.ui.AppHidden
 import com.cardforge.ui.AppRoot
 import com.cardforge.ui.Feedback
 import com.cardforge.ui.LocalFeedback
@@ -50,6 +51,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         // 裏に回ったら、鳴っている音を止める。
         sounds?.pause()
+        // 裏では鍛えない：「CPUを鍛える」が動いていれば、その画面が止める（画面の作り直しのための onStop では知らせない）。
+        if (!isChangingConfigurations) AppHidden.fire()
     }
 
     override fun onDestroy() {

@@ -106,7 +106,9 @@ fun DuelScreen(
     // 「もう一度」で数を進めると、新しいデュエルとして作り直す。
     var round by remember { mutableIntStateOf(0) }
     key(round) {
-        val controller = remember { DuelController(library, config) }
+        // CPU の考えは画面の外の糸で動かす（考えている間も、画面は描き続け、触れても答える。CpuThinker.kt）。
+        // AI 戦の CPU は、鍛えた CPU（あって使う設定なら）に設定の読みの深さを載せたもの（[duelCpu]）。
+        val controller = remember { repository.newDuel(config) }
         // コントローラを捨てるとき（デュエルの画面を出る・「もう一度」）に、動いている操作と AI の番を打ち切る。
         // 操作の寿命はコントローラが持つので、盤面（[DuelTable]）が出入りしても打ち切られない（[DuelController.close]）。
         DisposableEffect(controller) {

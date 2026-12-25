@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.cardforge.learn.CpuTrainingHolder
 import com.cardforge.model.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +141,12 @@ class LibraryRepository internal constructor(
     /** 音・振動・演出の速さなどの好み。Compose の状態なので、変えると画面に反映される。 */
     var settings: AppSettings by mutableStateOf(AppSettings())
         private set
+
+    /**
+     * 「CPUを鍛える」の係（learn/CpuTrainingHolder.kt）。初めて使うときに作り、この係と同じだけ生きる（画面の回転では消えない）。
+     * ファイルは保存先のフォルダーの下の cpu-training/ に置く。
+     */
+    val training: CpuTrainingHolder by lazy { CpuTrainingHolder(File(filesDir, "cpu-training")) { library } }
 
     /** 保存を頼まれた、いちばん新しい設定。 */
     @Volatile

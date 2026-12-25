@@ -9002,9 +9002,14 @@ class GameEngine(
      */
     private fun <R> whatIf(block: () -> R): R {
         if (Snapshot.current.readOnly) return Snapshot.global { whatIf(block) }
+        // CPU が画面の外の糸で考えている最中で、考えが止められていれば、ここで打ち切る（CpuThinker.kt。考えの外では何もしない）。
+        CpuThought.poll(state)
         whatIfCopies++
         whatIfDepth++
+        val parent = Snapshot.current
         val sandbox = Snapshot.takeMutableSnapshot()
+        // CPU の「もしも」の手間は、この糸が作ったスナップショットで数える（WhatIfWork）。
+        WhatIfWork.made(parent)
         val eventsBefore = state.eventsThisTurn.size
         val outerAffected = affected
         val outerHandled = lastHandled

@@ -28,6 +28,21 @@ import com.cardforge.model.SpecialSummonAction
 import com.cardforge.model.ZoneType
 import com.cardforge.game.PromptPurpose
 import com.cardforge.text.EffectTextRenderer
+import com.cardforge.data.CpuReading
+import com.cardforge.game.CpuCardPrint
+import com.cardforge.learn.CheckVerdict
+import com.cardforge.learn.CheckedModel
+import com.cardforge.learn.CpuTraining
+import com.cardforge.learn.CpuTrainingFile
+import com.cardforge.learn.TrainedCard
+import com.cardforge.learn.TrainedModel
+import com.cardforge.learn.UseChoice
+import com.cardforge.ui.HelpCpu
+import com.cardforge.ui.offeredMinutes
+import com.cardforge.ui.TrainVerdict
+import com.cardforge.ui.TrainWords
+import com.cardforge.ui.applyTo
+import com.cardforge.ui.shortLabel
 import com.cardforge.ui.HelpExamples
 import com.cardforge.ui.HelpRules
 import kotlinx.coroutines.runBlocking
@@ -338,5 +353,72 @@ class HelpExamplesTest {
             filters = listOf(KindFilter(CardKind.SPELL)), selection = SelectionMode.ALL))).also { it.ownerIndex = 0; a.hand += it }
         assertTrue(engine.activateCard(all, a))
         assertEquals(32, 8000 - b.life)
+    }
+
+    // ---- 「CPU と対戦する」（HelpCpu）：設定の「CPU の読み」と「CPUを鍛える」 ----
+
+    @Test
+    fun theReadingSettingReadsAheadOnlyWhenChoosingAttacks() {
+        // 「攻撃を選ぶときだけ、そのターンの終わりまで先を読む。出す・発動するときは、ふつうと同じ」。
+        assertTrue(HelpCpu.READING_BATTLE.contains("攻撃を選ぶときだけ"))
+        assertTrue(HelpCpu.READING_BATTLE.contains("そのターンの終わりまで"))
+        val normal = CpuReading.NORMAL.applyTo().depth
+        val battle = CpuReading.BATTLE.applyTo().depth
+        assertEquals("ふつうは先を読まない", 0, normal.plies)
+        assertEquals("自分のターンの終わりまで", 1, battle.plies)
+        assertTrue("攻撃は先を読む", battle.battle)
+        assertFalse("メインフェイズの手は、いまの CPU のまま", battle.main)
+        // 選ぶものの名前は、設定の選択肢と同じ。
+        for (r in CpuReading.entries) assertTrue(HelpCpu.READING_WHERE.contains("「${r.shortLabel}」") && r.label.startsWith(r.shortLabel))
+        // 強くなるとは約束しない。
+        assertTrue(HelpCpu.READING_EFFECT.contains("少し手強くなる") && HelpCpu.READING_EFFECT.contains("ほとんど変わらない"))
+    }
+
+    @Test
+    fun aTrainedCpuIsUsedOnlyWhenTheCheckSaysStrongerUnlessThePlayerChooses() {
+        // 「使うのは「強くなった」と出たときだけ。スイッチで、自分で決めることもできる」。
+        assertTrue(HelpCpu.TRAIN_USE.contains("「強くなった」と出たときだけ"))
+        assertTrue(HelpCpu.TRAIN_USE.contains("「${TrainWords.USE_SWITCH}」"))
+        val card = library.cards.first { !it.isToken }
+        val model = TrainedModel(cards = listOf(TrainedCard(card.id, CpuCardPrint.of(card), field = 50.0)))
+        fun file(verdict: CheckVerdict?, use: UseChoice? = null) = CpuTrainingFile(play = CheckedModel(model, verdict = verdict), use = use)
+        assertTrue(file(CheckVerdict.STRONGER).useTrained)
+        assertFalse(file(CheckVerdict.NO_DIFFERENCE).useTrained)
+        assertFalse(file(CheckVerdict.WEAKER).useTrained)
+        assertFalse("まだ分からないうちは使わない", file(null).useTrained)
+        assertTrue(file(CheckVerdict.WEAKER, UseChoice(true, model.key)).useTrained)
+        assertFalse(file(CheckVerdict.STRONGER, UseChoice(false, model.key)).useTrained)
+        // 使うときは、覚えたカードの値が対戦の CPU に渡る。使わないときは、いまの CPU のまま（何も渡らない）。
+        assertEquals(setOf(card.id), CpuTraining.tuningFor(library, file(CheckVerdict.STRONGER))!!.cards.keys)
+        assertEquals(null, CpuTraining.tuningFor(library, file(CheckVerdict.NO_DIFFERENCE)))
+        // 結果の3つの言い方は、画面と同じ。
+        for (v in listOf(TrainVerdict.STRONGER, TrainVerdict.SAME, TrainVerdict.WEAKER)) assertTrue(HelpCpu.TRAIN_CHECK.contains("「${v.word}」"))
+        assertTrue(HelpCpu.TRAIN_SMALL.contains("少しだけ") && HelpCpu.TRAIN_SMALL.contains("弱くなることもある"))
+    }
+
+    @Test
+    fun theTrainingTimeInTheHelpIsTheOneOffered() {
+        // 「1回に15〜60分かかる」：初めて鍛えるときに選べる時間のとおり。
+        val offered = offeredMinutes(CpuTraining.summary(library, CpuTrainingFile()))
+        assertTrue(HelpCpu.TRAIN_TIME, HelpCpu.TRAIN_TIME.contains("1回に${offered.first()}〜${offered.last()}分かかる"))
+        // 画面を消しても止まる・確かめの途中で止めると数えない、も先に言う。
+        assertTrue(HelpCpu.TRAIN_TIME, HelpCpu.TRAIN_TIME.contains("画面を消したり") && HelpCpu.TRAIN_TIME.contains("止まる"))
+        assertTrue(HelpCpu.TRAIN_CHECK, HelpCpu.TRAIN_CHECK.contains("途中で止めると、その確かめは数えない"))
+    }
+
+    @Test
+    fun theLearnedValueOfACardEditedAfterTrainingIsNotUsed() {
+        // 「鍛えたあとで直した・消したカードについて、覚えたことは使わない」。
+        assertTrue(HelpCpu.TRAIN_EDITED.contains("直した・消したカードについて、覚えたことは使わない"))
+        val (kept, edited, deleted) = library.cards.filter { !it.isToken }.take(3)
+        val model = TrainedModel(cards = listOf(kept, edited, deleted).map { TrainedCard(it.id, CpuCardPrint.of(it), field = 50.0) })
+        assertEquals(0, model.tuningFor(library).second)
+        val changed = library.copy(cards = library.cards.filter { it.id != deleted.id }.map { if (it.id == edited.id) it.copy(atk = it.atk + 100) else it })
+        val (tuning, dropped) = model.tuningFor(changed)
+        assertEquals(setOf(kept.id), tuning.cards.keys)
+        assertEquals(2, dropped)
+        // 絵や解説文を変えただけなら、覚えた値はそのまま使う（効果は変わっていない）。
+        val repainted = library.copy(cards = library.cards.map { if (it.id == edited.id) it.copy(flavor = "新しい解説") else it })
+        assertEquals(0, model.tuningFor(repainted).second)
     }
 }

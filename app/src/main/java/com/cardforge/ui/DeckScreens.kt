@@ -987,12 +987,24 @@ fun DuelSetupScreen(
                     ChoiceChip("AIと対戦", selected = versusAi) { versusAi = true }
                     ChoiceChip("2人で交代（同じ端末）", selected = !versusAi) { versusAi = false }
                 }
-                EvenText(
-                    if (versusAi) "相手の手番は自動で進みます。"
-                    else "1台の端末を回して、お互いのターンを手動で操作します。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OnSurfaceVariant
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                    EvenText(
+                        if (versusAi) "相手の手番は自動で進みます。"
+                        else "1台の端末を回して、お互いのターンを手動で操作します。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OnSurfaceVariant
+                    )
+                    if (versusAi) {
+                        // 相手の AI がどう打つか（設定の「CPU の読み」と、「CPUを鍛える」の結果）。デュエルを作るときと同じ
+                        // 決め方（duelCpu）で読む。読み直すのは、設定・鍛えた記録・カードやデッキが変わったときだけ。
+                        // 設定を替えたことも鍛えたことも無い人には、何も出さない。
+                        val trainingRevision by repository.training.revision.collectAsState()
+                        val line = remember(repository.settings.cpuReading, trainingRevision, library) {
+                            duelCpuLine(repository.duelCpu(), everTrained = repository.training.summary().trained)
+                        }
+                        if (line != null) EvenText(line, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                    }
+                }
                 if (!versusAi) {
                     // 名前は、デュエル画面の名前の欄に収まる長さまで（DuelNames.MAX_LENGTH）。
                     Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {

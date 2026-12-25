@@ -5,7 +5,7 @@ fun main(args: Array<String>) {
     val wanted = args.toSet()
     // 場面は分野ごとのファイルに分けてある（同時に別々の人が足しても衝突しないように）。
     val all = Scenes.all() + DsScenes.all() + ComponentScenes.all() + ShellScenes.all() + SoundScenes.all() +
-        DuelScenes.all() + EditorScenes.all() + LibraryScenes.all()
+        DuelScenes.all() + EditorScenes.all() + LibraryScenes.all() + TrainScenes.all()
     if (args.contentEquals(arrayOf("list"))) {
         all.keys.forEach(::println)
         return
