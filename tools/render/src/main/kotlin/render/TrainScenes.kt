@@ -4,23 +4,37 @@ import androidx.activity.compose.BackPresses
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import com.cardforge.data.CpuReading
 import com.cardforge.data.LibraryRepository
+import com.cardforge.data.duelReadyDecks
 import com.cardforge.game.CpuCardPrint
 import com.cardforge.learn.CheckTally
 import com.cardforge.learn.CheckedModel
 import com.cardforge.learn.CpuTraining
 import com.cardforge.learn.CpuTrainingFile
+import com.cardforge.learn.CpuTrainingHolder
+import com.cardforge.learn.CpuTrainingSession
+import com.cardforge.learn.CpuTrainingStore
 import com.cardforge.learn.CpuTrainingSummary
 import com.cardforge.learn.DepthNames
+import com.cardforge.learn.DuelRunner
+import com.cardforge.learn.GameLimits
+import com.cardforge.learn.GameOutcome
 import com.cardforge.learn.TrainedCard
 import com.cardforge.learn.TrainedModel
+import com.cardforge.learn.TrainingClock
+import com.cardforge.learn.TrainingCore
 import com.cardforge.learn.TrainingPhase
 import com.cardforge.learn.TrainingProgress
+import com.cardforge.learn.TrainingRequest
+import com.cardforge.learn.TrainingSettings
 import com.cardforge.learn.TrainingTexts
 import com.cardforge.learn.TrainingTotals
+import com.cardforge.learn.UseChoice
 import com.cardforge.model.Library
 import com.cardforge.ui.AppHidden
 import com.cardforge.ui.AppRoot
@@ -43,15 +57,19 @@ import java.time.ZonedDateTime
  * 「CPUを鍛える」の画面、設定の「CPU の読み」、デュエルの準備の1行、遊び方の「CPU と対戦する」の場面。
  *
  * 鍛えている間・終わったあとの絵は、作った進み具合（[TrainingProgress]）と作った記録から、画面と同じ読み替え
- * （[trainScreenModel]）で組む。本当に鍛える場面は train-flow だけ（スターターのデッキで数秒）。
+ * （[trainScreenModel]）で組む。本当に鍛える場面は train-flow だけ（スターターのデッキで数秒）。train-scroll・train-press・
+ * train-help-over は、本物の画面を、すぐ終わる作った対戦（[fakeHolder]）で動かす。
  *
- * どの場面も、400×860・文字 1.0 倍と、360×640・文字 1.3 倍で撮る。
+ * どの場面も、400×860・文字 1.0 倍と、360×640・文字 1.3 倍で撮る（train-scroll・train-states は [smallSizes] など）。
  */
 object TrainScenes {
 
     private class Size(val key: String, val w: Int, val h: Int, val fs: Float)
 
     private val sizes = listOf(Size("400x860-1.0", 400, 860, 1f), Size("360x640-1.3", 360, 640, 1.3f))
+
+    /** 送らないと入りきらない大きさ（始めたとき・終わったときに、いちばん上へ戻るかを見る）。 */
+    private val smallSizes = listOf(Size("360x640-1.0", 360, 640, 1f), Size("360x640-1.3", 360, 640, 1.3f), Size("393x780-1.0", 393, 780, 1f))
 
     private val zone: ZoneId = ZoneId.of("Asia/Tokyo")
     private val trainedAt: Long = ZonedDateTime.of(2026, 12, 24, 21, 5, 0, 0, zone).toInstant().toEpochMilli()
@@ -120,7 +138,7 @@ object TrainScenes {
 
     /** 見えている文字の位置（送ったかどうかを比べるため）。 */
     private fun Scene.dumpPlaces(): String = buildString {
-        for (text in listOf("いまの状態", "鍛える時間", "鍛えています", "この回の結果", "CPUを鍛えるとは", "いまは鍛えられません")) {
+        for (text in listOf("いまの状態", "鍛える時間", "鍛えています", RESULT, "CPUを鍛えるとは", "いまは鍛えられません")) {
             if (exists(text)) append(text).append('@').append(node(text).fetchSemanticsNode().positionInWindow.y.toInt()).append(' ')
         }
     }
@@ -143,6 +161,136 @@ object TrainScenes {
         }
         println("CHECK waited too long for: $what")
         return false
+    }
+
+    /** 終わった回の結果の箱の題。 */
+    private const val RESULT = "今回の結果"
+
+    /** 下のボタンは、「始める」と「止める」で入れ替わった直後の押しを受けない。受けるようになるまで待つ。 */
+    private fun Scene.settle() = advance(700)
+
+    // ---- 本物の画面を、作った対戦で動かす -----------------------------------------------------------------------
+
+    private val quickSettings = TrainingSettings(batchPairs = 2, gateEvery = 4, gateGames = 4, leagueEvery = 16, spsaA = 3.0)
+
+    /** 確かめだけを、この組の数で打つ（null なら、鍛えてから時間いっぱい確かめる）。 */
+    @Volatile private var onlyCheckGroups: Int? = null
+
+    /** 作った回の長さ（ミリ秒）。 */
+    @Volatile private var quickMillis = 6000L
+
+    private val requests = java.util.Collections.synchronizedList(ArrayList<TrainingRequest>())
+
+    /**
+     * すぐ終わる作った対戦で鍛える係を、[repo] に入れる。確かめでは、鍛えた CPU がいつも勝つ。時間は [quickMillis]（画面で選んだ
+     * 分ではない。頼まれた分は [requests] に残す）。[recordFirst] なら、何かを覚えた途中の記録を先に置く（すぐ確かめに進む）。
+     */
+    private fun fakeHolder(repo: LibraryRepository, recordFirst: Boolean = true): CpuTrainingHolder {
+        val runner = DuelRunner { _, spec, guard ->
+            guard()
+            Thread.sleep(2)
+            val trainedSeat = when {
+                spec.seat0.cards.isNotEmpty() && spec.seat1.cards.isEmpty() -> 0
+                spec.seat1.cards.isNotEmpty() && spec.seat0.cards.isEmpty() -> 1
+                else -> (spec.seed % 2).toInt()
+            }
+            if (trainedSeat == 0) GameOutcome.SEAT0 else GameOutcome.SEAT1
+        }
+        val holder = CpuTrainingHolder(File(filesDirOf(), "cpu-training"), { repo.library }) { l, store, request ->
+            requests += request
+            val quick = onlyCheckGroups?.let { TrainingRequest(600_000, request.checkDepth, 0, it, true) }
+                ?: TrainingRequest(quickMillis, request.checkDepth)
+            CpuTrainingSession(l, store, quick, 2, quickSettings, runner, TrainingClock.SYSTEM, GameLimits())
+        }
+        LibraryRepository::class.java.getDeclaredField("training\$delegate").apply { isAccessible = true }.set(repo, lazyOf(holder))
+        check(repo.training === holder)
+        if (recordFirst) {
+            val core = TrainingCore(repo.library, repo.library.duelReadyDecks(), null, quickSettings)
+            val x = core.snapshot.current.indices.map { if (it >= 13 && it % 3 == 0) 0.5 else 0.0 }
+            holder.store.update {
+                it.copy(
+                    trainer = core.snapshot.copy(current = x, champion = x, games = 100),
+                    totals = TrainingTotals(games = 100, sessions = 1, firstAt = trainedAt, lastAt = trainedAt)
+                )
+            }
+        }
+        return holder
+    }
+
+    /** 係の保存先を、書くと落ちるもの（空きの無い端末）に差し替える。[full] が false なら、書けるものに戻す。 */
+    private fun fillDisk(holder: CpuTrainingHolder, full: Boolean) {
+        val store = if (full) CpuTrainingStore(holder.store.dir) { _, _ -> throw java.io.IOException("No space left on device") }
+        else CpuTrainingStore(holder.store.dir)
+        CpuTrainingHolder::class.java.getDeclaredField("store").apply { isAccessible = true }.set(holder, store)
+    }
+
+    /** いちばん下まで送る。 */
+    private fun Scene.toBottom() {
+        repeat(8) { swipe(wDp / 2f, hDp * 0.62f, wDp / 2f, hDp * 0.2f, ms = 300) }
+        advance(1200)
+    }
+
+    /** 作った状態の一覧（名前と、画面に出すもの）。 */
+    private fun states(lib: Library): List<Pair<String, TrainScreenModel>> {
+        fun f(play: CheckedModel?, newer: CheckedModel? = null, games: Int = 1600, sessions: Int = 3, speed: Double = 90.0, use: Boolean? = null) =
+            file(play, newer, games, sessions).let {
+                it.copy(use = use?.let { on -> UseChoice(on, play!!.model.key) }, totals = it.totals.copy(gamesPerMinute = speed))
+            }
+        fun sm(
+            f: CpuTrainingFile, p: TrainingProgress?, running: Boolean = false, hidden: Boolean = false, reading: CpuReading = CpuReading.NORMAL,
+            open: Boolean = running, minutes: Int = 15, l: Library = lib, usedBefore: Boolean = false, trouble: String? = null
+        ) = trainScreenModel(CpuTraining.summary(l, f, if (f == CpuTrainingFile()) 0 else 7000), reading, p, running, p != null, open, hidden, null, minutes, now, zone, usedBefore, trouble)
+        fun done(result: CheckedModel?, games: Int = 1104, check: Int = 320, total: Int = 1600) = TrainingProgress(
+            phase = TrainingPhase.FINISHED, budgetMillis = 900_000, elapsedMillis = 900_000, games = games, trainingGames = games - check,
+            checkGames = check, totalGames = total, result = result, workers = 3
+        )
+        val strong = checked(lib, stronger)
+        val few = checked(lib, tally(4) { 9 }.copy(looks = 0))
+        val newerWeak = checked(lib, weaker, cards = 14)
+        val newerSame = checked(lib, same, cards = 14)
+        val newerFew = checked(lib, tally(4) { 9 }.copy(looks = 0), cards = 14)
+        val draws = checked(lib, (1..12).fold(CheckTally()) { t, _ -> t.plusGroup(0, 0, 16) })
+        val allEdited = lib.copy(cards = lib.cards.map { it.copy(atk = it.atk + 100, level = 1) })
+        val threeEdited = lib.copy(cards = lib.cards.mapIndexed { i, c -> if (i < 3) c.copy(atk = c.atk + 100, level = 1) else c })
+        val run = TrainingProgress(
+            phase = TrainingPhase.TRAINING, budgetMillis = 900_000, elapsedMillis = 190_000, leftMillis = 710_000,
+            games = 320, trainingGames = 320, totalGames = 320, workers = 3
+        )
+        val checking = run.copy(phase = TrainingPhase.CHECKING, elapsedMillis = 740_000, leftMillis = 160_000, games = 1104, trainingGames = 896, checkGames = 208, totalGames = 896)
+        return listOf(
+            "01-untrained" to sm(CpuTrainingFile(), null),
+            "02-first-run" to sm(CpuTrainingFile(), run, running = true),
+            "03-checking" to sm(f(strong), checking, running = true),
+            "04-stronger" to sm(f(strong), done(strong)),
+            "05-no-clear-difference" to sm(f(checked(lib, same)), done(checked(lib, same))),
+            "06-weaker" to sm(f(checked(lib, weaker)), done(checked(lib, weaker))),
+            "07-too-few" to sm(f(few, games = 480, sessions = 1), done(few, 544, 64, 480)),
+            "08-draws" to sm(f(draws), done(draws, 700, 192)),
+            "09-nothing-learned" to sm(f(null, games = 96, sessions = 1), done(null, 96, 0, 96)),
+            "10-nothing-learned-slow" to sm(f(null, games = 40, sessions = 1, speed = 3.2), done(null, 40, 0, 40)),
+            "11-newer-weaker" to sm(f(strong, newerWeak, games = 3200, sessions = 5), done(newerWeak, total = 3200), usedBefore = true),
+            "12-newer-same-switch-off" to sm(f(strong, newerSame, games = 3200, sessions = 5, use = false), done(newerSame, total = 3200)),
+            "13-reopened-newer-weaker" to sm(f(strong, newerWeak, games = 3200, sessions = 5), null),
+            "14-reopened-newer-few-switch-off" to sm(f(strong, newerFew, games = 3200, sessions = 5, use = false), null),
+            "15-dropped" to sm(f(few, games = 1700, sessions = 4), done(few, 544, 64, 1700), usedBefore = true),
+            "16-same-switched-on" to sm(f(checked(lib, same), use = true), null),
+            "17-three-edited" to sm(f(strong), null, l = threeEdited),
+            "18-all-edited" to sm(f(strong), null, l = allEdited),
+            "19-other-reading" to sm(f(strong), null, reading = CpuReading.BATTLE),
+            "20-disk-full" to sm(f(strong), null, trouble = TrainWords.USE_NOT_SAVED),
+            "21-stopped-in-check-hidden" to sm(
+                f(strong, games = 2900, sessions = 4),
+                run.copy(phase = TrainingPhase.STOPPED, reason = TrainingTexts.STOPPED_WHILE_CHECKING, games = 1400, trainingGames = 1300, checkGames = 96),
+                hidden = true
+            ),
+            "22-interrupted" to sm(f(null, games = 208, sessions = 1), null, open = true),
+            "23-voids" to sm(
+                f(null, games = 60, sessions = 1),
+                run.copy(phase = TrainingPhase.FAILED, reason = TrainingTexts.tooManyVoids(60, 14), games = 60, trainingGames = 60)
+            ),
+            "24-slow-cards" to sm(f(null, games = 40, sessions = 1, speed = 3.2), null, minutes = 60),
+            "25-short-time" to sm(f(null, games = 100, sessions = 1, speed = 20.0), null, minutes = 5)
+        )
     }
 
     private fun filesDirOf(): File = File(System.getProperty("cardforge.files"))
@@ -200,7 +348,7 @@ object TrainScenes {
                     toTop()
                     // 勝ち負けが出ているのは、前の回までの記録（いまの状態の箱）だけ。確かめている途中の数は出ない。
                     val wins = dumpTexts().filter { Regex("[0-9] ?[勝敗]").containsMatchIn(it) }
-                    note("train-running-${size.key} no wins or losses of the running check: ${wins == listOf("学ぶ前の CPU に 199 勝 201 敗")} $wins")
+                    note("train-running-${size.key} no wins or losses of the running check: ${wins == listOf("学ぶ前の CPU に 199勝 201敗")} $wins")
                     shootDown("1-checking")
                     ui { model = screenModel(summary, oneDeck, running = true) }
                     advance(300)
@@ -309,7 +457,9 @@ object TrainScenes {
                     // 理由の箱の中の「学習を消す」（いつもの確かめが出る）。
                     tap(TrainWords.FORGET); advance(400)
                     shot("1-confirm")
-                    tapNow(TrainWords.FORGET_CONFIRM); advance(500)
+                    tapNow(TrainWords.FORGET_CONFIRM)
+                    waitFor("forgotten") { exists("鍛える（15分）") }
+                    advance(500)
                     shot("2-forgotten")
                     note("train-refusal-file-${size.key} after deleting it can train again: ${exists("鍛える（15分）")} file gone: ${!File(dir, "cpu-training.json").exists()}")
                 }
@@ -365,20 +515,26 @@ object TrainScenes {
                     SoundScenes.WithFeedback(repo) { DuelSetupScreen(repo, {}, {}) }
                 }) {
                     advance(300)
-                    shot("0-normal-untrained")
-                    note("train-setup-${size.key} line: ${exists("CPU の読みは「ふつう」、鍛えた CPU は使いません。")}")
+                    shot("0-default")
+                    note("train-setup-${size.key} nothing is said by default: ${!exists("相手の AI：")}")
                     // 設定を替え、強いと出た CPU の記録を置く。
+                    ui { repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) } }
+                    advance(300)
+                    shot("1-battle")
+                    note("train-setup-${size.key} the reading alone: ${exists("相手の AI：攻撃を先まで読む")} no trained CPU named: ${dumpTexts().none { "鍛えた CPU" in it }}")
                     ui {
-                        repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) }
                         repo.training.store.update { file(checked(repo.library, stronger)) }
                         repo.training.clearUseChoice()
                     }
                     advance(300)
-                    shot("1-battle-trained")
-                    note("train-setup-${size.key} line follows setting and record: ${exists(duelCpuLine(repo.duelCpu()))} = ${duelCpuLine(repo.duelCpu())}")
+                    shot("2-battle-trained")
+                    note("train-setup-${size.key} reading and trained CPU: ${exists("相手の AI：鍛えた CPU・攻撃を先まで読む")} tuning cards ${repo.duelCpu().tuning.cards.size}")
+                    ui { repo.training.setUse(false) }
+                    advance(300)
+                    note("train-setup-${size.key} switched off: ${exists("相手の AI：学ぶ前の CPU・攻撃を先まで読む")}")
                     tap("2人で交代（同じ端末）"); advance(300)
-                    shot("2-two-players")
-                    note("train-setup-${size.key} no line for two players: ${!exists("CPU の読みは")}")
+                    shot("3-two-players")
+                    note("train-setup-${size.key} no line for two players: ${!exists("相手の AI：")}")
                 }
             }
         },
@@ -413,6 +569,214 @@ object TrainScenes {
             }
         },
 
+        // 作った状態を1つずつ、背の高い画面に全部入れて撮る（言葉と並びを読むため）。
+        "train-states" to {
+            for ((key, fs, h) in listOf(Triple("360-1.0", 1f, 1500), Triple("360-1.3", 1.3f, 2100))) {
+                val repo = freshRepository()
+                val cases = states(repo.library)
+                var model by mutableStateOf(cases.first().second)
+                sceneAt("train-states-$key", 360, h, fs, content = {
+                    SoundScenes.WithFeedback(repo) { androidx.compose.runtime.key(model) { CpuTrainingContent(model, {}, {}, {}, {}, {}, {}, {}) } }
+                }) {
+                    for ((name, m) in cases) {
+                        ui { model = m }
+                        advance(400)
+                        shot(name)
+                    }
+                }
+            }
+        },
+
+        // 頁の下まで送って時間を選び、始める。始めたとき・終わったとき・止めたとき・アプリごと止められたあとに、
+        // いちばん上（進み具合・結果・知らせ）が画面にあること。
+        "train-scroll" to {
+            for (size in smallSizes) {
+                val key = "train-scroll-${size.key}"
+                val repo = freshRepository()
+                quickMillis = 12_000
+                onlyCheckGroups = null
+                val holder = fakeHolder(repo)
+                sceneAt(key, size.w, size.h, size.fs, content = { SoundScenes.WithFeedback(repo) { AppRoot(repo) } }) {
+                    tap(TrainWords.TITLE); advance(500)
+                    toBottom()
+                    tapNow("30分"); advance(300)
+                    shot("0-chosen")
+                    val before = holder.session.value
+                    tapNow("続きを鍛える（30分）")
+                    waitFor("running") { exists("鍛えています") }
+                    advance(200)
+                    shot("1-started")
+                    note("$key after starting from the bottom: title ${onScreen("鍛えています")} time left ${onScreen("残り ")}")
+                    note("$key asked for 30 minutes: ${requests.last().minutes == 30}")
+                    // 頁は、進み具合についてくる（覚える → 確かめる）。
+                    note("$key the page follows the session: ${waitFor("checking") { exists("確かめています") }}")
+                    toBottom()
+                    waitFor("finished") { holder.session.value !== before && !holder.running.value && exists(RESULT) }
+                    advance(200)
+                    shot("2-finished")
+                    note("$key finished while scrolled down: title ${onScreen(RESULT)} verdict ${onScreen("強くなりました")}")
+                    // もう一度、下から始めて、下で止める。
+                    toBottom()
+                    quickMillis = 60_000
+                    val first = holder.session.value
+                    tapNow("続きを鍛える（30分）")
+                    waitFor("second session") { holder.session.value !== first && exists("鍛えています") }
+                    note("$key second start: title ${onScreen("鍛えています")}")
+                    toBottom()
+                    settle()
+                    tapNow(TrainWords.STOP)
+                    waitFor("stopped") { !holder.running.value && exists(RESULT) }
+                    advance(200)
+                    shot("3-stopped")
+                    note("$key stopped while scrolled down: title ${onScreen(RESULT)}")
+                    // 送ったまま読んでいるだけなら、位置は動かない。
+                    toBottom()
+                    val place = dumpPlaces()
+                    advance(1500)
+                    note("$key reading further down is left alone: ${place == dumpPlaces()} $place")
+                }
+                // 鍛えている途中でアプリごと止められた：下まで送ってあっても、戻ってきたときの知らせが見える。
+                val repo2 = freshRepository()
+                quickMillis = 60_000
+                val lost = fakeHolder(repo2)
+                var alive by mutableStateOf(true)
+                var registry by mutableStateOf(SaveableStateRegistry(null) { true })
+                sceneAt("$key-killed", size.w, size.h, size.fs, content = {
+                    SoundScenes.WithFeedback(repo2) {
+                        if (alive) CompositionLocalProvider(LocalSaveableStateRegistry provides registry) { AppRoot(repo2) }
+                    }
+                }) {
+                    tap(TrainWords.TITLE); advance(500)
+                    toBottom()
+                    tapNow("続きを鍛える（15分）")
+                    waitFor("running") { exists("鍛えています") }
+                    toBottom()
+                    val saved = ui { registry.performSave() }
+                    ui { alive = false }
+                    advance(64)
+                    lost.stop()
+                    Thread.sleep(500)
+                    fakeHolder(repo2, recordFirst = false)
+                    ui { registry = SaveableStateRegistry(saved) { true }; alive = true }
+                    advance(400)
+                    shot("4-killed")
+                    note("$key killed while running: notice ${onScreen(TrainWords.INTERRUPTED)}")
+                }
+            }
+            quickMillis = 6000
+        },
+
+        // 下のボタンとスイッチを、あわてて・つもりと違うときに押す：二度押し、終わる間際の「止める」、確かめの途中の「止める」、
+        // 読みを替えて確かめ直して使わなくなった回、空きの無い端末のスイッチ。
+        "train-press" to {
+            for (size in sizes) {
+                val key = "train-press-${size.key}"
+                val repo = freshRepository()
+                quickMillis = 60_000
+                onlyCheckGroups = null
+                val holder = fakeHolder(repo, recordFirst = false)
+                sceneAt(key, size.w, size.h, size.fs, content = { SoundScenes.WithFeedback(repo) { AppRoot(repo) } }) {
+                    val y = hDp - 38f
+                    tap(TrainWords.TITLE); advance(500)
+                    for (gap in listOf(100L, 200L, 300L)) {
+                        settle()
+                        tapAt(wDp / 2f, y)
+                        advance(gap)
+                        tapAt(wDp / 2f, y)
+                        advance(300)
+                        note("$key two presses ${gap + 120} ms apart start and stay running: ${holder.running.value}")
+                        settle()
+                        tapNow(TrainWords.STOP)
+                        waitFor("over") { !holder.running.value && exists(RESULT) }
+                    }
+
+                    // 覚えたことのある記録に替えて、確かめまで進める。「止める」は、聞いてから止める。
+                    ui { holder.forget() }
+                    val h = fakeHolder(repo)
+                    ui { BackPresses.press() }; advance(500)
+                    tap(TrainWords.TITLE); advance(500)
+                    quickMillis = 9000
+                    tapNow("続きを鍛える（15分）")
+                    waitFor("checking") { exists("確かめています") }
+                    settle()
+                    shot("0-checking")
+                    tapNow(TrainWords.STOP_CHECK, index = 0); advance(300)
+                    shot("1-stop-question")
+                    note("$key stop during a check asks: ${exists("確かめの途中です")} still running ${h.running.value}")
+                    tapNow("このまま続ける"); advance(300)
+                    note("$key going on: ${h.running.value} question gone ${!exists("確かめの途中です")}")
+                    tapNow(TrainWords.STOP_CHECK, index = 0); advance(300)
+                    waitFor("the end closes the question", 20_000) { !h.running.value && !exists("確かめの途中です") && exists(RESULT) }
+                    note("$key the session ended under the question: ${h.session.value?.progress?.value?.phase} result shown ${exists("強くなりました")}")
+
+                    // 終わった直後に、「止める」のつもりで同じ場所を押す：次の回は始まらず、結果は出たまま。
+                    val ended = h.session.value
+                    tapAt(wDp / 2f, y); advance(200)
+                    note("$key a press where stop was, right after the end, starts nothing: ${h.session.value === ended && !h.running.value} result shown ${exists(RESULT)}")
+
+                    // 読みを替えて、少しだけ確かめ直す：使っていた CPU を使わなくなったら、そう言う。
+                    note("$key in use before: ${h.summary().inUse}")
+                    ui { repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) } }
+                    onlyCheckGroups = 4
+                    settle()
+                    tapNow("続きを鍛える（15分）")
+                    waitFor("re-checked") { h.session.value !== ended && !h.running.value && exists(RESULT) }
+                    advance(300)
+                    shot("2-dropped")
+                    note("$key after a short re-check: in use ${h.summary().inUse} told ${dumpTexts().any { "使うのをやめ、学ぶ前の CPU に戻しました" in it }} setup line ${duelCpuLine(repo.duelCpu(), true)}")
+                    onlyCheckGroups = null
+
+                    // 空きの無い端末で、スイッチを入れる：落ちずに、切のまま、そう言う。空いたら、同じ操作で入る。
+                    fillDisk(h, full = true)
+                    tap(TrainWords.USE_SWITCH, index = 0)
+                    waitFor("trouble told") { exists(TrainWords.USE_NOT_SAVED) }
+                    advance(300)
+                    shot("3-disk-full")
+                    note("$key with a full disk: told ${onScreen(TrainWords.USE_NOT_SAVED)} still off ${!h.summary().inUse}")
+                    fillDisk(h, full = false)
+                    tap(TrainWords.USE_SWITCH, index = 0)
+                    waitFor("switched on") { h.summary().inUse && !exists(TrainWords.USE_NOT_SAVED) }
+                    advance(300)
+                    shot("4-switched-on")
+                    note("$key with room again: on ${h.summary().inUse} message gone ${!exists(TrainWords.USE_NOT_SAVED)}")
+                }
+            }
+            quickMillis = 6000
+        },
+
+        // 鍛えている間に遊び方を開く：「CPU と対戦する」の所から始まり、回は続き、閉じれば元の画面。
+        "train-help-over" to {
+            for (size in sizes) {
+                val key = "train-help-over-${size.key}"
+                val repo = freshRepository()
+                quickMillis = 60_000
+                onlyCheckGroups = null
+                val holder = fakeHolder(repo)
+                val view = android.view.View()
+                sceneAt(key, size.w, size.h, size.fs, content = {
+                    SoundScenes.WithFeedback(repo) { CompositionLocalProvider(LocalView provides view) { AppRoot(repo) } }
+                }) {
+                    tap(TrainWords.TITLE); advance(500)
+                    tapNow("続きを鍛える（15分）")
+                    waitFor("running") { exists("鍛えています") }
+                    tapDesc("遊び方（CPU と対戦する）"); advance(600)
+                    shot("0-help")
+                    note("$key opens at the CPU block: ${onScreen("CPU と対戦する")} chip ${onScreen("CPU")} running ${holder.running.value} kept on ${view.keepScreenOn}")
+                    swipe(wDp / 2f, hDp * 0.75f, wDp / 2f, hDp * 0.3f, ms = 500); advance(1200)
+                    shot("1-help-further")
+                    note("$key back closes only the help: ${BackPresses.press()}"); advance(500)
+                    note("$key still running, no question: ${holder.running.value && exists("鍛えています") && !exists("鍛えている途中です")}")
+                    tapDesc("遊び方（CPU と対戦する）"); advance(600)
+                    ui { AppHidden.fire() }
+                    waitFor("stopped under the help") { !holder.running.value }
+                    BackPresses.press(); advance(500)
+                    note("$key hidden while the help was open: told ${exists(TrainWords.HIDDEN_STOP)} screen released ${!view.keepScreenOn}")
+                    shot("2-back")
+                }
+            }
+            quickMillis = 6000
+        },
+
         // 本当に鍛える（スターターのデッキで数秒ずつ）：始める → 進み具合 → 「戻る」で聞かれる → 残る → 裏へ回ると止まる →
         // 戻ってきたら言う → もう一度始めて止める → 消す。鍛えている間だけ、画面を点けたままにする。
         "train-flow" to {
@@ -444,11 +808,12 @@ object TrainScenes {
                     // 裏へ回る：止まり、覚えたことは残る。戻ってきたら、そう言う。
                     val before = holder.session.value
                     ui { AppHidden.fire() }
-                    waitFor("stopped in the background") { !holder.running.value && exists("この回の結果") }
+                    waitFor("stopped in the background") { !holder.running.value && exists(RESULT) }
                     shot("2-back-from-background")
                     note("$key hidden stop: phase ${before?.progress?.value?.phase} told ${exists(TrainWords.HIDDEN_STOP)} screen released ${!view.keepScreenOn} games kept ${holder.summary().totalGames}")
 
-                    // 続きを始める：新しい回が、前の続きから。止めるボタンで止める。
+                    // 続きを始める：新しい回が、前の続きから。止めるボタンで止める（覚えている間は聞かない）。
+                    settle()
                     tapNow("続きを鍛える（15分）")
                     val first = holder.summary().totalGames
                     waitFor("second session") {
@@ -456,12 +821,15 @@ object TrainScenes {
                         s !== before && (s?.progress?.value?.trainingGames ?: 0) >= 32 && exists("鍛えています")
                     }
                     note("$key a new session, the same one after waiting: ${holder.session.value !== before} total grows ${holder.session.value?.progress?.value?.totalGames} > $first")
+                    settle()
                     tapNow(TrainWords.STOP)
-                    waitFor("stopped by the button") { !holder.running.value && exists("この回の結果") }
+                    note("$key no question while learning: ${!exists("確かめの途中です")}")
+                    waitFor("stopped by the button") { !holder.running.value && exists(RESULT) }
                     shot("3-stopped")
                     note("$key stopped: ${holder.session.value?.progress?.value?.phase} says kept ${dumpTexts().any { "ここまでに覚えたことは残っています" in it }} not hidden ${!exists(TrainWords.HIDDEN_STOP)} screen released ${!view.keepScreenOn}")
 
                     // 鍛えている途中で「止めて戻る」：ホームへ戻り、回は止まる。
+                    settle()
                     tapNow("続きを鍛える（15分）")
                     waitFor("third session") { holder.running.value && exists("鍛えています") }
                     note("$key kept on again while the third session runs: ${view.keepScreenOn}")
@@ -474,11 +842,13 @@ object TrainScenes {
 
                     // 戻ってきても、前の回の結果は出さない。消す。
                     tap(TrainWords.TITLE); advance(500)
-                    note("$key no stale result on return: ${!exists("この回の結果")} trained: ${exists("鍛えた対戦")}")
+                    note("$key no stale result on return: ${!exists(RESULT)} trained: ${exists("鍛えた対戦")}")
                     shot("5-returned")
                     tap(TrainWords.FORGET); advance(400)
                     shot("6-forget-question")
-                    tapNow(TrainWords.FORGET_CONFIRM); advance(500)
+                    tapNow(TrainWords.FORGET_CONFIRM)
+                    waitFor("forgotten") { exists("まだ鍛えていません") }
+                    advance(500)
                     shot("7-forgotten")
                     note("$key forgotten: ${exists("まだ鍛えていません")} file gone ${!holder.store.file.exists()}")
                 }
