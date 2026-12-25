@@ -538,6 +538,14 @@ data class TrainScreenModel(
      */
     val statusVerdictShown: Boolean
         get() = outcome?.verdict == null || outcome.verdict != status.verdict || outcome.record != status.record
+
+    /**
+     * 「いまの状態」の箱に出す、判定に添える文。鍛えた記録を読めないときは、その理由を出す。ただし、すぐ上の
+     * 「いまは鍛えられません」の箱が同じ理由を出しているなら繰り返さない（使えるデッキも無いときは、上の箱はデッキの話を
+     * しているので、記録の理由はここでしか読めない）。
+     */
+    val statusDetail: String
+        get() = status.problem?.takeIf { it != refusal?.text } ?: status.detail
 }
 
 /**

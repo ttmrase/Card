@@ -313,6 +313,19 @@ object TrainScenes {
                     shot("2-forgotten")
                     note("train-refusal-file-${size.key} after deleting it can train again: ${exists("鍛える（15分）")} file gone: ${!File(dir, "cpu-training.json").exists()}")
                 }
+
+                // 両方：使えるデッキが無く、記録も壊れている。上の箱はデッキの話、記録の理由は「いまの状態」で読める。
+                val repo3 = freshRepository()
+                val deck3 = repo3.library.decks.first()
+                repo3.upsertDeck(deck3.copy(cardIds = deck3.cardIds.take(5)))
+                File(filesDirOf(), "cpu-training").apply { mkdirs() }.resolve("cpu-training.json").writeText("{ これは壊れたファイル")
+                sceneAt("train-refusal-both-${size.key}", size.w, size.h, size.fs, content = {
+                    SoundScenes.WithFeedback(repo3) { CpuTrainingScreen(repo3, {}, {}) }
+                }) {
+                    advance(300)
+                    shootDown("0-no-deck-and-damaged")
+                    note("train-refusal-both-${size.key} the deck reason and the record reason are both readable: ${dumpTexts().any { it.startsWith("鍛えるには、デュエルに使えるデッキが") } && dumpTexts().any { "「学習を消す」で消すと、また鍛えられます" in it }}")
+                }
             }
         },
 

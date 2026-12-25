@@ -403,7 +403,7 @@ private fun StatusCard(model: TrainScreenModel, onUse: (Boolean) -> Unit, onForg
                     status.headline
                 )
                 status.record?.let { RecordLine(it) }
-                EvenText(status.detail, style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
+                EvenText(model.statusDetail, style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
             }
         }
         if (status.facts.isNotEmpty()) {

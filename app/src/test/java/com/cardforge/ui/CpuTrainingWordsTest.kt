@@ -246,6 +246,14 @@ class CpuTrainingWordsTest {
         assertTrue(m.canForget)
         assertFalse(m.canStart)
         assertEquals(RefusalAction.FORGET, m.refusal!!.action)
+        // 理由は「いまは鍛えられません」の箱が言っているので、「いまの状態」では繰り返さない。
+        assertEquals(st.detail, m.statusDetail)
+        // 使えるデッキも無いときは、上の箱はデッキの話をしている。記録の理由は「いまの状態」で読める。
+        val noDeck = TrainingTexts.noDeck(lib.copy(decks = emptyList()))
+        val masked = trainScreenModel(broken, CpuReading.NORMAL, null, false, false, false, false, noDeck, 15, now, zone)
+        assertEquals(RefusalAction.OPEN_DECKS, masked.refusal!!.action)
+        assertEquals(st.problem, masked.statusDetail)
+        assertTrue(masked.canForget)
     }
 
     // ---- 使う・使わない ---------------------------------------------------------------------------------------
