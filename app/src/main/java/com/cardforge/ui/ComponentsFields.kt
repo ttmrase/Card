@@ -215,11 +215,8 @@ private fun ToggleTexts(text: String, supporting: String?, enabled: Boolean, mod
             color = if (enabled) OnSurface else Disabled
         )
         if (supporting != null) {
-            EvenText(
-                supporting,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (enabled) OnSurfaceVariant else Disabled
-            )
+            // 動かせないときも、補足は薄くしない：なぜ動かせないかは、ここに書いてある。薄くするのは、名前とスイッチだけ。
+            EvenText(supporting, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
         }
     }
 }
