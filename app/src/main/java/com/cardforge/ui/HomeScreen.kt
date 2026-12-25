@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Style
@@ -55,6 +56,7 @@ import com.cardforge.ui.theme.*
  *
  * [lastSetup] は前回のデュエルの設定。渡すと、「デュエルを始める」の下に前回の組み合わせを出す。
  * [onOpenEffects] は「保存した効果」（効果の書き出し・取り込みの場所）を開く。
+ * [onOpenTraining] は「CPUを鍛える」を開く（この画面への入口は、ここだけ）。
  */
 @Composable
 fun HomeScreen(
@@ -64,7 +66,8 @@ fun HomeScreen(
     onOpenMaster: () -> Unit,
     onStartDuel: () -> Unit,
     lastSetup: LastSetup? = null,
-    onOpenEffects: () -> Unit = {}
+    onOpenEffects: () -> Unit = {},
+    onOpenTraining: () -> Unit = {}
 ) {
     val nav = LocalAppNav.current
     ScreenScaffold(
@@ -147,6 +150,15 @@ fun HomeScreen(
                         count = "${library.effectPresets.size}個",
                         onClick = onOpenEffects
                     )
+                    // AI との対戦の相手（CPU）に、自分のカードを覚えさせる場所。カードとデッキが出来てから使うものなので、
+                    // 持ち物の行のあとに置く。
+                    HomeRow(
+                        icon = Icons.Rounded.FitnessCenter,
+                        title = TrainWords.TITLE,
+                        subtitle = "あなたのカードを CPU に覚えさせる。",
+                        count = null,
+                        onClick = onOpenTraining
+                    )
 
                     // 説明が1行と2行に分かれても、2つの箱の高さはそろえる。
                     Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
@@ -166,10 +178,12 @@ fun HomeScreen(
 }
 
 /**
- * 扇のほかの全部（題・「デュエルを始める」・入口の4行・いちばん下の2つの箱と、その間の余白）の高さ。前回のデュエルの
- * 説明が2行になる分も含む。400×860dp の端末なら、上下のバーを引いた 788dp でも、2つの箱まで最初の画面に入る。
+ * 扇のほかの全部（題・「デュエルを始める」・入口の5行・いちばん下の2つの箱と、その間の余白）の高さ。前回のデュエルの
+ * 説明が2行になる分も含む。入口が5行になってからは（「CPUを鍛える」を足した）、上下のバーを引いて 810dp ほどある端末
+ * （412×915dp など）で、2つの箱まで最初の画面に入る。それより低い画面では、扇をいちばん小さくして、下は送って見る
+ * （遊び方と設定は、上のバーのボタンからいつでも行ける）。
  */
-private val HomeEntriesHeight = 594.dp
+private val HomeEntriesHeight = 674.dp
 
 /** 扇の高さの上下の限り（いちばん高いとき、カードの上下に 8dp ほど空く）。 */
 private val HeroMinHeight = 120.dp

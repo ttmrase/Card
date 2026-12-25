@@ -79,6 +79,9 @@ sealed interface Screen {
 
     /** 遊び方。[topic] の章を開いた状態で始まる。 */
     data class Help(val topic: HelpTopic = HelpTopic.RULES) : Screen
+
+    /** 「CPUを鍛える」。 */
+    data object CpuTraining : Screen
 }
 
 data class DuelConfig(
@@ -248,6 +251,7 @@ internal fun encodeScreen(screen: Screen): String = when (screen) {
     // デュエルの設定や盤面は持ち越さない。復元のときに「デュエル準備」に替える。
     is Screen.Duel -> "duel"
     is Screen.Help -> CODE_HELP + screen.topic.name
+    Screen.CpuTraining -> "train"
 }
 
 /** [encodeScreen] の逆。知らない名前は null。デュエルは中身の無い印として返す（[NavStack.restore] が替える）。 */
@@ -263,6 +267,7 @@ internal fun decodeScreen(code: String): Screen? = when {
     code.startsWith(CODE_DECK) -> Screen.DeckEdit(code.removePrefix(CODE_DECK))
     code == "setup" -> Screen.DuelSetup
     code == "duel" -> RestoredDuel
+    code == "train" -> Screen.CpuTraining
     // 章の名前が読めなくても、遊び方そのものは開く。
     code.startsWith(CODE_HELP) -> Screen.Help(helpTopicOf(code.removePrefix(CODE_HELP)) ?: HelpTopic.RULES)
     else -> null
@@ -276,9 +281,13 @@ private fun helpTopicOf(name: String): HelpTopic? = HelpTopic.entries.firstOrNul
  * デュエルの盤面、編集中のカードやデッキ、デュエル準備で選んだ内容は、その画面が出ている間だけ持っている。
  * 上に別の画面を開くと、下の画面は一度片付けられ、rememberSaveable に入れていないものは消える。
  * こういう画面から遊び方を開くときは、画面を替えずに上へ重ねる（[AppNav.openHelp]）。
+ *
+ * 「CPUを鍛える」も同じ扱い：鍛えるのはその画面が出ている間だけで、画面を点けたままにするのもその画面なので、
+ * 遊び方を読む間も片付けない。
  */
 internal fun holdsWorkInProgress(screen: Screen): Boolean =
-    screen is Screen.Duel || screen is Screen.CardEdit || screen is Screen.DeckEdit || screen == Screen.DuelSetup
+    screen is Screen.Duel || screen is Screen.CardEdit || screen is Screen.DeckEdit || screen == Screen.DuelSetup ||
+        screen == Screen.CpuTraining
 
 /** 復元のときだけ使う、中身の無いデュエルの印。画面には出さない。 */
 private val RestoredDuel = Screen.Duel(DuelConfig("", "", "", "", versusAi = true))
@@ -651,7 +660,8 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
             onOpenMaster = { push(Screen.MasterData) },
             onStartDuel = { push(Screen.DuelSetup) },
             lastSetup = repository.settings.lastSetup,
-            onOpenEffects = { push(Screen.SavedEffects) }
+            onOpenEffects = { push(Screen.SavedEffects) },
+            onOpenTraining = { push(Screen.CpuTraining) }
         )
 
         Screen.CardList -> CardListScreen(
@@ -701,5 +711,11 @@ internal fun AppScreen(entry: NavEntry, stack: NavStack, repository: LibraryRepo
         )
 
         is Screen.Help -> HelpScreen(topic = current.topic, onBack = ::pop)
+
+        Screen.CpuTraining -> CpuTrainingScreen(
+            repository = repository,
+            onBack = ::pop,
+            onOpenDecks = { push(Screen.DeckList) }
+        )
     }
 }
