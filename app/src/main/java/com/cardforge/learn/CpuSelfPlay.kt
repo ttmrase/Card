@@ -27,7 +27,9 @@ class SelfPlayResult(
     val finished: Boolean,
     val first: Int,
     /** 対戦のログ全体の要約（同じ対戦かどうかを比べるためのもの。[logDigest]）。 */
-    val digest: Long
+    val digest: Long,
+    /** CPU がターンを進められず、途中でやめた（ターンの上限で打ち切ったのとは別。鍛える時間では無効の局に数える）。 */
+    val stuck: Boolean = false
 )
 
 /** 1局の設定。[first] は先攻の席。 */
@@ -69,7 +71,12 @@ object CpuSelfPlay {
         duel: SelfPlayDuel,
         seat0: SeatFactory = PLAIN,
         seat1: SeatFactory = PLAIN,
-        observer: SelfPlayObserver? = null
+        observer: SelfPlayObserver? = null,
+        /**
+         * 見張り（鍛える時間：TrainingSession）。問い合わせ1回ごとと、ターンの終わりごとに呼ぶ。やめるときは例外を投げる
+         * （その局はそこで終わり、例外がこの関数から出る）。null なら呼ばない（いままでとまったく同じ）。
+         */
+        guard: (() -> Unit)? = null
     ): SelfPlayResult {
         val state = GameSetup.build(
             duel.library, duel.deck0, "A", duel.deck1, "B",
@@ -77,7 +84,7 @@ object CpuSelfPlay {
             random = kotlin.random.Random(duel.seed),
             newUid = run { var n = 0; { "c" + (n++).toString().padStart(3, '0') } }
         )
-        val router = SeatRouter()
+        val router = SeatRouter(guard)
         val engine = GameEngine(state, router, kotlin.random.Random(duel.seed * 31 + 7))
         val seats = arrayOf(
             seat0.make(engine, state, 0) { router },
@@ -85,6 +92,7 @@ object CpuSelfPlay {
         )
         router.seats = arrayOf(seats[0].answers, seats[1].answers)
         observer?.started(state)
+        var gaveUp = false
         runBlocking {
             var stuck = 0
             while (!state.finished && state.turn <= duel.maxTurns) {
@@ -92,9 +100,10 @@ object CpuSelfPlay {
                 val player = state.turnPlayerIndex
                 seats[player].controller.playTurn()
                 observer?.turnEnded(state, turn, player)
+                guard?.invoke()
                 // CPU がターンを進められなかった（エンジンの答えが無いなど）ときは、同じ盤面で回り続けないようにやめる。
                 if (!state.finished && state.turn == turn && state.turnPlayerIndex == player) {
-                    if (++stuck > 2) break
+                    if (++stuck > 2) { gaveUp = true; break }
                 } else {
                     stuck = 0
                 }
@@ -107,7 +116,8 @@ object CpuSelfPlay {
             turns = state.turn,
             finished = state.finished,
             first = duel.first,
-            digest = logDigest(state)
+            digest = logDigest(state),
+            stuck = gaveUp
         )
     }
 
@@ -144,11 +154,14 @@ interface SelfPlayObserver {
     fun ended(state: GameState) {}
 }
 
-/** 問い合わせを、聞かれた席の CPU に渡す。 */
-private class SeatRouter : Interaction {
+/** 問い合わせを、聞かれた席の CPU に渡す。[guard] があれば、渡す前に呼ぶ（[CpuSelfPlay.play]）。 */
+private class SeatRouter(private val guard: (() -> Unit)?) : Interaction {
     lateinit var seats: Array<Interaction>
 
-    private fun of(playerIndex: Int): Interaction = seats[if (playerIndex == 1) 1 else 0]
+    private fun of(playerIndex: Int): Interaction {
+        guard?.invoke()
+        return seats[if (playerIndex == 1) 1 else 0]
+    }
 
     override suspend fun chooseCards(playerIndex: Int, prompt: String, candidates: List<CardInstance>, min: Int, max: Int) =
         of(playerIndex).chooseCards(playerIndex, prompt, candidates, min, max)

@@ -7,6 +7,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 // ===========================================================================
+// 【製品では使わない】a1 の試作の口。設定が変わると学んだことを捨てる・直したカードの値が戻る・確かめていない CPU を
+// 対戦に出す（a1 の確かめの A1-R3・R4・R5）。製品の「CPUを鍛える」は CpuTrainingSession・CpuTraining（cpu-training.json）。
+// ここは a1 の実験と LearnCoreTest のために残す。
+//
 // 画面が呼ぶ口（a1 の試作。画面はまだ無い）。「CPUを鍛える」の始める・進み具合・止める・続ける・やり直す・使う／使わない。
 //
 // 保存はライブラリとは別のファイル（cpu-learning.json：[CpuLearningFile]）。学習は画面の外のスレッド（Dispatchers.Default など）で
