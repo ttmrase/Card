@@ -810,6 +810,25 @@ class AiController(
     internal var aheadUsed = 0
     internal var aheadMissed = 0
 
+    /**
+     * 本物のエンジンに尋ねて手の候補を作るのに使った時間（打てる手の一覧・攻撃の見通し。計測用で、判断には使わない）。
+     * これは別の糸で考えるときも、デュエルを動かす糸に残る（[ask]）。[queryNanos] は合計、[slowestQueryNanos] はいちばん長い1回。
+     */
+    internal var queryNanos = 0L
+    internal var slowestQueryNanos = 0L
+
+    /** [block]（本物のエンジンへの問い合わせ）の時間を [queryNanos] に足す。 */
+    private inline fun <T> timedQuery(block: () -> T): T {
+        val t0 = System.nanoTime()
+        try {
+            return block()
+        } finally {
+            val d = System.nanoTime() - t0
+            queryNanos += d
+            if (d > slowestQueryNanos) slowestQueryNanos = d
+        }
+    }
+
     /** このターンに同じ効果を打った回数（[playTurn] の数え。深い読みの写しに渡す）。 */
     private var turnPlayed: MutableMap<Any, Int> = HashMap()
 
@@ -1078,7 +1097,7 @@ class AiController(
         suspend fun nextInputs(): NextInputs? {
             if (!(stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions < MAX_MAIN_DECISIONS)) return null
             if (budget != null) return null
-            val all = candidates ?: mainMoves(spent).toMutableList().also { candidates = it }
+            val all = candidates ?: timedQuery { mainMoves(spent) }.toMutableList().also { candidates = it }
             val pending = all.filter { it.key !in spent && it.key !in tried }
             if (pending.isEmpty()) return null
             val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
@@ -1089,7 +1108,7 @@ class AiController(
         while (stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions++ < MAX_MAIN_DECISIONS) {
             // 深い読みの中で、読みの「もしも」か手間を使い切った（d1）。残りの手は打たない（その読みは使われない）。
             if (budget?.hasRoom() == false) break
-            val all = candidates ?: mainMoves(spent).toMutableList().also { candidates = it }
+            val all = candidates ?: timedQuery { mainMoves(spent) }.toMutableList().also { candidates = it }
             val pending = all.filter { it.key !in spent && it.key !in tried }
             if (pending.isEmpty()) break
             // このターンの残りの手数：メインフェイズ1なら、このあとのメインフェイズ2の分も。
@@ -1563,7 +1582,7 @@ class AiController(
             CpuSight.observe(state, aiIndex)
             work.begin(sandbox)
             val chosen = try {
-                val one = chooseStrike(heldBack)
+                val one = timedQuery { chooseStrike(heldBack) }
                 if (deepOn && tuning.depth.battle) (deepStrike(one, heldBack) ?: return).strike else one
             } finally {
                 work.end(sandbox)
@@ -1631,7 +1650,7 @@ class AiController(
         val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
         if (left <= 0 || workLeft <= 0) return StrikePick(oneMove)
         // 候補の組は、本物のエンジンの攻撃の見通しで作る（呼んだ糸で）。読み（[deepStrikeNow]）は [thinker] の糸で。
-        val all = allStrikes(heldBack)
+        val all = timedQuery { allStrikes(heldBack) }
         val pool = all.sortedByDescending { it.value }.take(d.width).toMutableList()
         if (oneMove != null && pool.none { it.attacker === oneMove.attacker && it.target === oneMove.target }) pool += oneMove
         if (pool.isEmpty()) return StrikePick(oneMove)
