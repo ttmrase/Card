@@ -101,7 +101,7 @@ class CpuThinkerTest {
     /**
      * 対戦の中の覚え（CpuMoveMemory.kt）と、このターンに勝てるかの確かめ（CpuLethal.kt）を入れた CPU も、別の糸で考えて同じ
      * 対戦になる（覚えを書くのは判断を本物で使うときだけ、確かめに渡すものは呼んだ糸で作るので、手の間の待ちに先に考えても同じ）。
-     * 製品の組み立て（[CpuProduct.compose]）と、全部の守りを入れた覚え・c1 で測った覚え。
+     * 製品の組み立て（[CpuProduct.compose]）と、全部の守りを入れた覚え（デッキの残りの差（t1）も入れる）・c1 で測った覚え。
      */
     @Test
     fun `with the memory and the win-this-turn check background thinking plays the same games as inline thinking`() {
@@ -109,7 +109,7 @@ class CpuThinkerTest {
             "product" to { d: CpuDepth -> CpuProduct.compose(CpuTuning(depth = d)) },
             "all guards" to { d: CpuDepth ->
                 CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3),
-                    lethal = CpuLethalRule(cap = 6))
+                    lethal = CpuLethalRule(cap = 6), focus = CpuFocus(deckRace = 600.0))
             },
             "measured memory" to { d: CpuDepth -> CpuTuning(depth = d, memory = CpuMemoryRule.MEASURED) }
         )

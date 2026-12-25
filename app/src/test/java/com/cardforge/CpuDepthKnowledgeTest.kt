@@ -41,7 +41,8 @@ class CpuDepthKnowledgeTest {
             knowledge = CpuKnowledge(CpuKnowledgeLevel.K2),
             unseen = CpuUnseen(CpuGuess(1, 2, 3), 4.0, 5.0, emptyList()),
             memory = CpuMemoryRule(tries = 2, finisher = true),
-            lethal = CpuLethalRule(cap = 3)
+            lethal = CpuLethalRule(cap = 3),
+            focus = CpuFocus(deckRace = 1.0)
         )
         // どの値も既定と違う（あとで値を足したら、ここにも入れないと、この確かめが通らない）。
         assertEquals(fields.map { it.name }.toSet(), differing(original, CpuTuning.NEUTRAL))
@@ -56,6 +57,8 @@ class CpuDepthKnowledgeTest {
         // 確かめはしない）。
         assertSame(original.memory, shallow.memory)
         assertSame(original.lethal, shallow.lethal)
+        // 時間を延ばさない強さのスイッチ（t1：デッキの残りの差）も、読みの中の CPU に渡る。
+        assertSame(original.focus, shallow.focus)
 
         // 製品の組み立て（f1）：替えるのは覚えと確かめの決まりだけ。
         val product = CpuProduct.compose(original)

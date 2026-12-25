@@ -164,8 +164,42 @@ internal object CpuJudge {
             if (strikes.withHand >= life) s += w.handStrike * w.lethalBonus
         }
         // 次の相手のターンの見積もりは最後に（盤面を相手のターンに見立てて読み、読み終えたら戻す）。
-        s -= w.incoming * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * incoming(engine, me, meter, weight, tuning)
+        val hurt = incoming(engine, me, meter, weight, tuning)
+        s -= w.incoming * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * hurt
+        // デッキの残りの差（t1 の T1。スイッチが入っているときだけ。数を比べるだけで、エンジンには尋ねない）。
+        val race = tuning.focus.deckRace
+        if (race > 0.0) s += deckRace(state, me, race, open = strikes.withHand > 0 || hurt > 0.0)
         return s
+    }
+
+    /** デッキの残りの差の項（[deckRace]）を数える、少ないほうのデッキの枚数の上限（これ以上なら 0）。 */
+    const val RACE_HORIZON = 10
+
+    /** [deckRace] の差を数える上限（枚）。 */
+    const val RACE_CAP = 3.0
+
+    /** 攻め合いで決まりそうな盤面での [deckRace] の倍率（デッキ切れで決まる見込みが低い）。 */
+    const val RACE_OPEN = 0.3
+
+    /**
+     * デッキの残りの差の項（t1 の T1）：どちらが先にデッキ切れで負けるか。読むのはデッキの枚数とターンの番だけ（どちらの席も
+     * 知ってよい）。自分のターン（引いたあと）なら次に引くのは相手なので、相手の残りが自分の残り以下なら相手が先に尽きる。
+     * 相手のターンなら次に引くのは自分。差 lead（1 以上なら自分が先に尽きない）から 0.5 を引いて ±[RACE_CAP] 枚に切り、少ない
+     * ほうのデッキが [RACE_HORIZON] 枚より少ないときだけ、近さ（0〜1）と重さ [weight]（差1枚の値）を掛ける。[open]（このターンに
+     * 打点がある・次の相手のターンに損がありそう：攻め合いで決まりそう）なら [RACE_OPEN] 倍。
+     *
+     * どの手でも同じ値になる盤面（デッキが動かない手どうし）では判断を変えない。変わるのは、自分・相手のデッキの枚数を動かす手
+     * （ドロー・サーチ・デッキからの特殊召喚・デッキを削る・デッキに戻す）の値。
+     */
+    fun deckRace(state: GameState, me: Int, weight: Double, open: Boolean): Double {
+        val mine = state.players[me].deck.size
+        val theirs = state.players[1 - me].deck.size
+        val near = min(mine, theirs)
+        if (near >= RACE_HORIZON) return 0.0
+        val lead = mine - theirs + (if (state.turnPlayerIndex == me) 1 else 0)
+        val closeness = (RACE_HORIZON - near).toDouble() / RACE_HORIZON
+        val edge = (lead - 0.5).coerceIn(-RACE_CAP, RACE_CAP)
+        return weight * closeness * edge * (if (open) RACE_OPEN else 1.0)
     }
 
     /**

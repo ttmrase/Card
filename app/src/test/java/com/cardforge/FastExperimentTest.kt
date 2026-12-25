@@ -30,7 +30,7 @@ import java.io.File
  * F_WARMUP=<n>（既定 1）：測る前に数えない対戦を n 局（JIT の温まりを、最初の局の A の席だけに負わせない）。
  *
  * 席：plain（いまの CPU）、mem=3（c1 で測った覚え）、mem=3+fin+own+low+gap4（決まりの守り。[rule]。数の守りは count）、depth=BATTLE、
- * values=<学んだ値のファイル>。「,」で重ねる。
+ * values=<学んだ値のファイル>、product（製品の決まり）、race=<重さ>（デッキの残りの差。t1。0 で切る）。「,」で左から重ねる。
  */
 class FastExperimentTest {
     private fun env(name: String) = System.getenv(name)
@@ -69,6 +69,7 @@ class FastExperimentTest {
                 "mem" -> t.copy(memory = rule(v))
                 "lethal" -> t.copy(lethal = com.cardforge.game.CpuLethalRule(cap = v.toInt()))
                 "product" -> com.cardforge.game.CpuProduct.compose(t)
+                "race" -> t.copy(focus = t.focus.copy(deckRace = v.toDouble()))
                 "depth" -> t.copy(depth = when (v) { "BATTLE" -> CpuDepth.BATTLE; "LIGHT" -> CpuDepth.LIGHT; "OFF" -> CpuDepth.OFF; else -> error(v) })
                 else -> error("seat $k")
             }

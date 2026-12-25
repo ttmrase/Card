@@ -109,7 +109,12 @@ data class CpuTuning(
      * このターンに勝てるかの確かめ（CpuLethal.kt：通常召喚と表示の変更のあと、攻撃だけで勝てるかを数え切る）。既定の null では
      * 使わない（いまの CPU そのもの）。
      */
-    val lethal: CpuLethalRule? = null
+    val lethal: CpuLethalRule? = null,
+    /**
+     * 時間を延ばさない強さのスイッチ（t1。[CpuFocus]：デッキの残りの差）。既定は切ってある（いまの CPU そのもの）。製品の組み立て
+     * （[CpuProduct.compose]）と実験が入れるもので、画面からは選べない。
+     */
+    val focus: CpuFocus = CpuFocus.OFF
 ) {
     /** カードの値が1つも無い（点数にカードごとの上乗せをしない）。 */
     val noCards: Boolean = cards.isEmpty()
