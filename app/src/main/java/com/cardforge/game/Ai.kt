@@ -8,6 +8,9 @@ import com.cardforge.model.RestrictionKind
 import com.cardforge.model.SpecialSummonAction
 import com.cardforge.model.ToHandAction
 import com.cardforge.model.hasWork
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.yield
 import kotlin.math.ceil
@@ -800,6 +803,13 @@ class AiController(
     /** 深い読み（d1）の記録（テストと計測が読む。判断には使わない）。 */
     internal val deepStats = CpuDeepStats()
 
+    /**
+     * 手の間の待ちと重ねて先に考えた判断を、使った数と、捨てて考え直した数（別の糸で考えるときだけ数える。テストが読む）。
+     * 捨てるのは、先に考えたときとループの頭で、候補か残りの手数か数えが違ったとき。待ちの間に盤面は変わらないので、0 のはず。
+     */
+    internal var aheadUsed = 0
+    internal var aheadMissed = 0
+
     /** このターンに同じ効果を打った回数（[playTurn] の数え。深い読みの写しに渡す）。 */
     private var turnPlayed: MutableMap<Any, Int> = HashMap()
 
@@ -854,17 +864,22 @@ class AiController(
 
     /** 1手（[block]）を打ち、その手で画面に何が起きたかを見て待つ。何が起きたかを返す。 */
     private suspend fun step(kind: AiStep, block: suspend () -> Unit): AiStepOutcome {
+        val outcome = act(kind, block)
+        pause(outcome)
+        return outcome
+    }
+
+    /** 1手（[block]）を打ち、その手で画面に何が起きたかを返す（待たない。待つのは呼ぶ側：[pause]）。 */
+    private suspend fun act(kind: AiStep, block: suspend () -> Unit): AiStepOutcome {
         val signals = state.signalCount
         val phase = state.phase
         val turn = state.turn
         block()
-        val outcome = AiStepOutcome(
+        return AiStepOutcome(
             kind,
             signals = (state.signalCount - signals).toInt(),
             phaseChanged = state.phase != phase || state.turn != turn
         )
-        pause(outcome)
-        return outcome
     }
 
     suspend fun playTurn() {
@@ -1009,6 +1024,17 @@ class AiController(
         val stop: Boolean = false
     )
 
+    /** 次のメインフェイズの判断に渡すもの：試す手の候補、残りの手数、このターンに打った手の数え（写し）。 */
+    private class NextInputs(val pending: List<Move>, val left: Int, val played: Map<Any, Int>) {
+        /** ループの頭で作ったものと同じか（候補は同じ手の物が同じ順、残りの手数と数えも同じ）。 */
+        fun same(pending: List<Move>, left: Int, played: Map<Any, Int>): Boolean =
+            left == this.left && played == this.played && pending.size == this.pending.size &&
+                pending.indices.all { pending[it] === this.pending[it] }
+    }
+
+    /** 手の間の待ちと重ねて先に考えた判断（別の糸で考えるときだけ）。 */
+    private class Ahead(val inputs: NextInputs, val decision: MainDecision)
+
     /** 1手先読みで試した手と、その点数の上がり幅（[gain]）・打つのに要る上がり幅（[need]）。深い読み（d1）の候補になる。 */
     private class Scored(val move: Move, val label: String?, val gain: Double, val need: Double)
 
@@ -1042,6 +1068,24 @@ class AiController(
         var candidates: MutableList<Move>? = null
         var moves = 0
         var decisions = 0
+        // 別の糸で考えるときに、手の間の待ちと重ねて先に考えておいた、次の判断（[Ahead]）。
+        var ahead: Ahead? = null
+
+        /**
+         * 次の判断に渡すもの（打てる手の候補と、残りの手数）。次の判断が無い（このフェイズを終える）なら null。下のループの頭と
+         * 同じことを同じ順に確かめる（判断の数は数えない：数えるのはループの頭）。候補の一覧（[candidates]）が無ければ、ここで作る。
+         */
+        suspend fun nextInputs(): NextInputs? {
+            if (!(stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions < MAX_MAIN_DECISIONS)) return null
+            if (budget != null) return null
+            val all = candidates ?: mainMoves(spent).toMutableList().also { candidates = it }
+            val pending = all.filter { it.key !in spent && it.key !in tried }
+            if (pending.isEmpty()) return null
+            val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
+            CpuSight.observe(state, aiIndex)
+            return NextInputs(pending, MAX_MAIN_MOVES - moves + later, HashMap(played))
+        }
+
         while (stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions++ < MAX_MAIN_DECISIONS) {
             // 深い読みの中で、読みの「もしも」か手間を使い切った（d1）。残りの手は打たない（その読みは使われない）。
             if (budget?.hasRoom() == false) break
@@ -1051,7 +1095,18 @@ class AiController(
             // このターンの残りの手数：メインフェイズ1なら、このあとのメインフェイズ2の分も。
             val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
             CpuSight.observe(state, aiIndex)
-            val decision = decideMainMove(pending, played, MAX_MAIN_MOVES - moves + later)
+            val left = MAX_MAIN_MOVES - moves + later
+            // 先に考えておいた判断は、同じ候補・同じ残りの手数・同じ数えのときだけ使う（手の間の待ちの間に盤面は変わらないので、
+            // いつも同じになる。違えば捨てて考え直す：[aheadMissed] が数える）。
+            val early = ahead
+            ahead = null
+            val decision = if (early != null && early.inputs.same(pending, left, played)) {
+                aheadUsed++
+                early.decision
+            } else {
+                if (early != null) aheadMissed++
+                decideMainMove(pending, played, left)
+            }
             if (decision.aborted) return
             if (decision.stop) {
                 onDecision?.invoke("main stop", emptyList())
@@ -1074,21 +1129,38 @@ class AiController(
             val turned = move.turns
             val before = turned?.let { it.position to it.faceDown }
             val intent = move.card?.let { card -> decision.label?.let { ForcedEffect(card, it) } }
-            val outcome = step(move.kind) { CpuIntents.with(state, intent) { move.act(engine, me) } }
+            val outcome = act(move.kind) { CpuIntents.with(state, intent) { move.act(engine, me) } }
             val changed = outcome.visible || (turned != null && (turned.position to turned.faceDown) != before)
-            if (!changed) {
+            // 数えを改める（手の間の待ちより前に。待ちはこれを読まないので、いままでと同じ）。
+            if (changed) {
+                // 盤面が変わった。候補を作り直し、試して上がらなかった手ももう一度試す。
+                candidates = null
+                tried.clear()
+                val key = repeatKey(move)
+                played[key] = (played[key] ?: 0) + 1
+            } else {
                 spent += move.key
-                continue
             }
-            if (!outcome.visible) {
-                // 表示形式は変わった（盤面で見える）。ほかの手と同じだけ間を置く。
-                pause(AiStepOutcome(move.kind, signals = 1, phaseChanged = false))
+            // 手の間の待ち。何も起きなかった手（[changed] が false）のあとは、待ちは無い。表示形式だけが変わった手（合図は無いが
+            // 盤面で見える）は、ほかの手と同じだけ間を置く。
+            suspend fun waits() {
+                pause(outcome)
+                if (changed && !outcome.visible) pause(AiStepOutcome(move.kind, signals = 1, phaseChanged = false))
             }
-            // 盤面が変わった。候補を作り直し、試して上がらなかった手ももう一度試す。
-            candidates = null
-            tried.clear()
-            val key = repeatKey(move)
-            played[key] = (played[key] ?: 0) + 1
+            if (thinker.inline || !changed) {
+                waits()
+            } else {
+                // 別の糸で考えるときは、次の判断を、この待ちと重ねて考える（待ちの間に盤面は変わらない。考えの答えは、次の
+                // ループの頭で、同じ候補のときだけ使う）。考える糸の仕事は、待ちが打ち切られれば一緒に打ち切られる。
+                ahead = coroutineScope {
+                    val next = nextInputs()
+                    val thought = next?.let { inputs ->
+                        async(start = CoroutineStart.UNDISPATCHED) { decideMainMove(inputs.pending, inputs.played, inputs.left) }
+                    }
+                    waits()
+                    if (next != null && thought != null) Ahead(next, thought.await()) else null
+                }
+            }
         }
     }
 
