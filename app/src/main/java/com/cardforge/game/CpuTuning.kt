@@ -104,7 +104,12 @@ data class CpuTuning(
      * 対戦の中の覚え（CpuMoveMemory.kt：この対戦で試しても点数の上がらなかった手を、また試さない）。既定の null では使わない
      * （いまの CPU そのもの）。覚えは CPU（1つの対戦・1つの席）ごとに持つので、ここにあるのは決まりだけ。
      */
-    val memory: CpuMemoryRule? = null
+    val memory: CpuMemoryRule? = null,
+    /**
+     * このターンに勝てるかの確かめ（CpuLethal.kt：通常召喚と表示の変更のあと、攻撃だけで勝てるかを数え切る）。既定の null では
+     * 使わない（いまの CPU そのもの）。
+     */
+    val lethal: CpuLethalRule? = null
 ) {
     /** カードの値が1つも無い（点数にカードごとの上乗せをしない）。 */
     val noCards: Boolean = cards.isEmpty()

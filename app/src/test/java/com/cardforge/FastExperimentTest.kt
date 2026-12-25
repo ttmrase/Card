@@ -46,7 +46,7 @@ class FastExperimentTest {
         }
     }
 
-    private fun lib(): LearnLibraries.Lib = DeepLibraries.byName(env("F_LIB")!!)
+    private fun lib(): LearnLibraries.Lib = FastLibraries.byName(env("F_LIB")!!)
 
     private fun model(f: File): LearnedCpu {
         val text = f.readText()
@@ -65,6 +65,8 @@ class FastExperimentTest {
             t = when (k) {
                 "values" -> model(File(v)).tuningFor(lib.library).let { m -> t.copy(weights = m.weights, cards = m.cards) }
                 "mem" -> t.copy(memory = rule(v))
+                "lethal" -> t.copy(lethal = com.cardforge.game.CpuLethalRule(cap = v.toInt()))
+                "product" -> com.cardforge.game.CpuProduct.compose(t)
                 "depth" -> t.copy(depth = when (v) { "BATTLE" -> CpuDepth.BATTLE; "LIGHT" -> CpuDepth.LIGHT; "OFF" -> CpuDepth.OFF; else -> error(v) })
                 else -> error("seat $k")
             }
@@ -99,6 +101,10 @@ class FastExperimentTest {
         val queries = ArrayList<Long>()   // 自分のターンの、本物のエンジンへの問い合わせの数
         val list = ArrayList<Long>()      // 自分のターンの、手の候補の一覧を作る問い合わせの時間（µs）
         val answer = ArrayList<Long>()    // 相手のターンの答え1つの時間（µs）
+        val lethal = ArrayList<Long>()    // 自分のターンの、このターンに勝てるかの確かめの「もしも」の数
+        val lethalReads = ArrayList<Long>() // その「もしも」の中で盤面の状態を読んだ数
+        var plans = 0L; var planGames = 0L
+        private var lf = 0L; private var lr = 0L; private var gamePlans = 0L
         var skipped = 0L
         var worst = ""
         private var worstUs = -1L
@@ -108,7 +114,7 @@ class FastExperimentTest {
         private var cSkip = 0L
 
         fun begin(c: AiController, a: AiInteraction) {
-            this.c = c; this.a = a; cDec = 0; aDec = 0; runs = 0L; rd = 0L; q = 0L; ln = 0L; qn = 0L; t0 = System.nanoTime()
+            this.c = c; this.a = a; cDec = 0; aDec = 0; runs = 0L; rd = 0L; q = 0L; ln = 0L; qn = 0L; lf = 0L; lr = 0L; t0 = System.nanoTime()
         }
 
         fun turn(own: Boolean, tag: String) {
@@ -129,15 +135,25 @@ class FastExperimentTest {
                 reads += sr - rd
                 queries += qq - q
                 list += (c.listNanos - ln) / 1000
+                lethal += c.lethalStats[2] - lf
+                lethalReads += c.lethalReads - lr
                 if (th > worstUs) { worstUs = th; worst = "$tag thinkMs=${th / 1000}" }
             } else {
                 for (d in aNew) answer += d.micros
             }
-            cDec = c.work.perDecision.size; aDec = a.work.perDecision.size; runs = r; rd = sr; q = qq; ln = c.listNanos; t0 = now
+            cDec = c.work.perDecision.size; aDec = a.work.perDecision.size; runs = r; rd = sr; q = qq; ln = c.listNanos; lf = c.lethalStats[2]; lr = c.lethalReads; t0 = now
         }
 
+        /** 終わった対戦で、このターンに勝てる手順を見つけたか。 */
+        var lastGamePlans = 0L
+
         fun end() {
-            c?.let { skipped += it.memorySkipped }
+            c?.let {
+                skipped += it.memorySkipped
+                lastGamePlans = it.lethalStats[3]
+                plans += it.lethalStats[3]
+                if (it.lethalStats[3] > 0) planGames++
+            }
             c = null; a = null
         }
 
@@ -154,7 +170,8 @@ class FastExperimentTest {
             return "turns=${think.size} " + dist("simsPerTurn", sims) + " " + dist("readsPerTurn", reads) + " " + dist("queriesPerTurn", queries) + " " +
                 dist("thinkMs", think, 1000.0) + " thinkSum=${"%.1f".format(think.sum() / 1e6)}s " + dist("listMs", list, 1000.0) +
                 " listSum=${"%.1f".format(list.sum() / 1e6)}s " + dist("wallMs", wall, 1000.0) +
-                " answers=${answer.size} " + dist("answerMs", answer, 1000.0) + " memSkipped=$skipped worst={$worst}"
+                " answers=${answer.size} " + dist("answerMs", answer, 1000.0) + " memSkipped=$skipped " +
+                dist("lethalPerTurn", lethal) + " " + dist("lethalReadsPerTurn", lethalReads) + " lethalPlans=$plans planGames=$planGames worst={$worst}"
         }
     }
 
@@ -197,6 +214,10 @@ class FastExperimentTest {
         val bSpec = spec(env("F_B") ?: "plain", lib)
         val countReads = env("F_READS") == "1"
         val shadow = if (env("F_SHADOW") == "1") ShadowLog(File(out.path + ".shadow")) else null
+        // F_PAIR=<席>：A がこのターンに勝てる手順を見つけた局（と、16 局に1局の見つけなかった局）を、A をこの席にして打ち直す。
+        // 見つけなかった局は同じ対戦になるはず（ログの要約で確かめる）。<ファイル>.pairs に1局ずつ。
+        val pairSpec = env("F_PAIR")?.let { spec(it, lib) }
+        val pairs = ArrayList<String>()
         val label = "${lib.name} A=${aSpec.label} B=${bSpec.label}"
         val res = LearnEval.Result(label)
         val pa = Probe(); val pb = Probe()
@@ -238,6 +259,14 @@ class FastExperimentTest {
             if (r.winner != null) { gr[1]++; if (won) gr[0]++ }
             val mark = when { r.winner == null && r.finished -> "D"; r.winner == null -> "U"; won -> "W"; else -> "L" }
             res.perGame += "$group\t$j\t$aSeat\t$first\t$pairing\t$mark\t${r.turns}\t${r.digest}"
+            if (pairSpec != null && (pa.lastGamePlans > 0 || j == 5)) {
+                val duel2 = if (aSeat == 0) SelfPlayDuel(lib.library, mine, theirs, seed, first) else SelfPlayDuel(lib.library, theirs, mine, seed, first)
+                val fa2 = factory(pairSpec, Probe(), false, null) { tag }
+                val fb2 = factory(bSpec, Probe(), false, null) { tag }
+                val r2 = if (aSeat == 0) CpuSelfPlay.play(duel2, fa2, fb2, null) else CpuSelfPlay.play(duel2, fb2, fa2, null)
+                val mark2 = when { r2.winner == null && r2.finished -> "D"; r2.winner == null -> "U"; r2.winner == aSeat -> "W"; else -> "L" }
+                pairs += "$label seed=$seedBase\t$group\t$j\t$aSeat\t${pa.lastGamePlans}\t$mark\t$mark2\t${r.digest}\t${r2.digest}"
+            }
             if (r.winner != null) {
                 val w = if (won) 1 else 0
                 res.bySeat[aSeat][0] += w; res.bySeat[aSeat][1]++
@@ -252,6 +281,7 @@ class FastExperimentTest {
         line("  B: ${pb.summary()}")
         shadow?.let { line("  " + it.summary()) }
         File(out.path + ".games").appendText(res.perGame.joinToString("") { "$label seed=$seedBase\t$it\n" })
+        if (pairSpec != null) File(out.path + ".pairs").appendText(pairs.joinToString("") { it + "\n" })
         val tl = StringBuilder()
         for ((who, p) in listOf("A" to pa, "B" to pb)) {
             tl.append("$label $who think ${p.think.joinToString(",")}\n")
@@ -260,6 +290,8 @@ class FastExperimentTest {
             tl.append("$label $who queries ${p.queries.joinToString(",")}\n")
             tl.append("$label $who list ${p.list.joinToString(",")}\n")
             tl.append("$label $who answer ${p.answer.joinToString(",")}\n")
+            tl.append("$label $who lethal ${p.lethal.joinToString(",")}\n")
+            tl.append("$label $who lethalReads ${p.lethalReads.joinToString(",")}\n")
         }
         File(out.path + ".times").appendText(tl.toString())
     }
