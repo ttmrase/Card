@@ -77,6 +77,7 @@ import com.cardforge.data.LibraryRepository
 import com.cardforge.game.BoardSignal
 import com.cardforge.game.BoardSignalKind
 import com.cardforge.game.CardInstance
+import com.cardforge.game.CpuThinker
 import com.cardforge.game.GameState
 import com.cardforge.game.PlayerState
 import com.cardforge.game.locationOf
@@ -106,7 +107,8 @@ fun DuelScreen(
     // 「もう一度」で数を進めると、新しいデュエルとして作り直す。
     var round by remember { mutableIntStateOf(0) }
     key(round) {
-        val controller = remember { DuelController(library, config) }
+        // CPU の考えは画面の外の糸で動かす（考えている間も、画面は描き続け、触れても答える。CpuThinker.kt）。
+        val controller = remember { DuelController(library, config, thinker = CpuThinker.background()) }
         // コントローラを捨てるとき（デュエルの画面を出る・「もう一度」）に、動いている操作と AI の番を打ち切る。
         // 操作の寿命はコントローラが持つので、盤面（[DuelTable]）が出入りしても打ち切られない（[DuelController.close]）。
         DisposableEffect(controller) {

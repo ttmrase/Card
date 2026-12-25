@@ -86,7 +86,18 @@ sealed interface DuelPrompt {
  */
 class DuelController(
     library: Library,
-    val config: DuelConfig
+    val config: DuelConfig,
+    /**
+     * CPU が打つときの調整値（重み・カードの値・読みの深さ）。AI 戦の CPU（[AiController] と、問い合わせに答える [AiInteraction]）の
+     * 両方に渡す。既定はいまの CPU（[CpuTuning.NEUTRAL]）。設定の「CPU の読み」は [applyTo] で当てる。
+     */
+    private val tuning: CpuTuning = CpuTuning.NEUTRAL,
+    /**
+     * CPU の考えをどの糸で動かすか（CpuThinker.kt）。既定は、いままでどおりコントローラを動かす糸のまま（テストと描画ハーネス）。
+     * 画面のデュエル（DuelScreen）だけが、画面の外の糸（[CpuThinker.background]）を渡す。どちらでも CPU の手は同じで、盤面を
+     * 変えること・問い合わせ・画面への合図・手の間の待ちは、いつもコントローラを動かす糸で、同じ順に起きる。
+     */
+    private val thinker: CpuThinker = CpuThinker.INLINE
 ) {
 
     val state: GameState
@@ -208,7 +219,7 @@ class DuelController(
 
         val ui = UiInteraction()
         val interaction = if (aiIndex != null) {
-            RoutingInteraction(ui, AiInteraction(state, aiIndex), aiIndex)
+            RoutingInteraction(ui, AiInteraction(state, aiIndex, tuning, thinker), aiIndex)
         } else {
             ui
         }
@@ -218,7 +229,9 @@ class DuelController(
             AiController(
                 engineRef, it, AI_PAUSE_MILLIS,
                 pacer = { pace() },
-                pauseScale = { aiPauseScale }
+                pauseScale = { aiPauseScale },
+                tuning = tuning,
+                thinker = thinker
             )
         }
     }
