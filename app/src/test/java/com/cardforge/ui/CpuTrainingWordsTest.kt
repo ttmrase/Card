@@ -12,6 +12,7 @@ import com.cardforge.learn.CpuTraining
 import com.cardforge.learn.CpuTrainingFile
 import com.cardforge.learn.CpuTrainingHolder
 import com.cardforge.learn.CpuTrainingSession
+import com.cardforge.learn.CpuTrainingStore
 import com.cardforge.learn.CpuTrainingSummary
 import com.cardforge.learn.DepthNames
 import com.cardforge.learn.DuelRunner
@@ -48,9 +49,11 @@ import java.time.ZonedDateTime
 /**
  * 「CPUを鍛える」の画面の言葉と、状態の読み替え（ui/CpuTrainingWords.kt）。画面の部品は使わない。
  *
- * - 3つの判定（強くなった・変わらなかった・弱くなった）と、まだ言えないときの言い方。記録は「学ぶ前の CPU に N 勝 M 敗」。
+ * - 3つの判定（強くなった・はっきりした差は出なかった・弱くなった）と、まだ言えないときの言い方。記録は「学ぶ前の CPU に N 勝 M 敗」。
  * - 鍛えている間の、していることの言い方。確かめの途中の勝ち負けは、どこにも出ない。
  * - 鍛えられない理由ごとの、次にすること。
+ * - CPU が2つあるとき（前に強くなった CPU と、新しく覚えた CPU）に、どちらの話かを取り違えないこと。
+ * - 使っていた鍛えた CPU を使わなくなったら、そう言うこと。書けなかったら、落ちずにそう言うこと。
  * - 画面を離れるときの決まり（鍛えている間は聞く）、裏へ回ったら止めること。
  */
 class CpuTrainingWordsTest {
@@ -107,33 +110,32 @@ class CpuTrainingWordsTest {
         val stronger = status(summary(file(checked(strongerTally))))
         assertEquals(TrainVerdict.STRONGER, stronger.verdict)
         assertEquals("強くなった", stronger.headline)
-        assertEquals("学ぶ前の CPU に 237 勝 163 敗", stronger.record)
+        assertEquals("学ぶ前の CPU に 237勝 163敗", stronger.record)
         assertTrue(stronger.detail, "たまたまとは言えない差で勝ち越し" in stronger.detail)
 
         val same = status(summary(file(checked(sameTally))))
         assertEquals(TrainVerdict.SAME, same.verdict)
-        assertEquals("変わらなかった", same.headline)
-        assertEquals("学ぶ前の CPU に 199 勝 201 敗", same.record)
-        assertTrue(same.detail, "たまたまの範囲" in same.detail)
+        assertEquals("はっきりした差は出なかった", same.headline)
+        assertEquals("学ぶ前の CPU に 199勝 201敗", same.record)
+        // 差が見えなかっただけ。同じ強さだとは言わない。
+        assertTrue(same.detail, "たまたまでも起こるくらい" in same.detail && "この回数では見分けられません" in same.detail)
 
         val weaker = status(summary(file(checked(weakerTally))))
         assertEquals(TrainVerdict.WEAKER, weaker.verdict)
         assertEquals("弱くなった", weaker.headline)
-        assertEquals("学ぶ前の CPU に 162 勝 238 敗", weaker.record)
+        assertEquals("学ぶ前の CPU に 162勝 238敗", weaker.record)
         assertTrue(weaker.detail, "負け越し" in weaker.detail)
 
-        // 記録の言い方は、中身の側の言い方と同じ（引き分けが無いとき）。
-        assertEquals(summary(file(checked(strongerTally))).recordLine, stronger.record)
     }
 
     @Test
     fun `draws are added to the record and large numbers are grouped`() {
         val t = tally(25, undecidedPerGroup = 2) { 8 }
-        assertEquals("学ぶ前の CPU に 200 勝 150 敗（引き分けなど 50 局）", recordLine(t))
+        assertEquals("学ぶ前の CPU に 200勝 150敗（引き分けなど 50回）", recordLine(t))
         assertNull(recordLine(CheckTally()))
+        // 「0勝 0敗」とは出さない。
+        assertNull(recordLine(tally(10, undecidedPerGroup = 16) { 0 }))
         assertEquals("1,234", count(1234))
-        assertEquals("1,280 局（目安 1,600 局）", gamesSoFar(1280))
-        assertEquals("2,400 局", gamesSoFar(2400))
     }
 
     @Test
@@ -165,23 +167,30 @@ class CpuTrainingWordsTest {
         // 鍛えたが、まだ何も覚えていない。
         val empty = status(summary(file(null, games = 120, sessions = 1)))
         assertTrue(empty.trained)
-        assertEquals("まだ覚えていない", empty.headline)
-        assertTrue(empty.detail, "学ぶ前の CPU と同じ" in empty.detail)
+        assertEquals("まだ何も覚えていない", empty.headline)
+        assertTrue(empty.detail, "学ぶ前の CPU と同じ" in empty.detail && TrainWords.FIRST_LEARNED in empty.detail)
+        assertTrue(TrainWords.FIRST_LEARNED, "ふつう400回ほど" in TrainWords.FIRST_LEARNED)
+        // 目安を過ぎてもまだなら、同じ数は言わない。ほとんど鍛えられないカードには、続ければ覚えるとは言わない。
+        val late = status(summary(file(null, games = 900, sessions = 3))).detail
+        assertTrue(late, "もっと対戦が要ります" in late && "400" !in late)
+        val slow = status(summary(file(null, games = 40, sessions = 1, speed = 3.2))).detail
+        assertEquals("対戦がまだ足りず、学ぶ前の CPU と同じです。", slow)
 
         // 確かめた局が少ない（8 組に届かない）。
         val few = tally(4) { 12 }.copy(looks = 0)
         assertNull(few.verdict())
         val tooFew = status(summary(file(checked(few))))
         assertEquals("まだ分からない", tooFew.headline)
-        assertTrue(tooFew.detail, "確かめの対戦がまだ少なく（64 局）" in tooFew.detail)
-        assertEquals("学ぶ前の CPU に 48 勝 16 敗", tooFew.record)
+        assertTrue(tooFew.detail, "確かめの対戦がまだ64回と少なく" in tooFew.detail && "長めの時間を選ぶと" in tooFew.detail)
+        assertEquals("学ぶ前の CPU に 48勝 16敗", tooFew.record)
 
         // どの局も決着しなかった。
         val draws = tally(10, undecidedPerGroup = 16) { 0 }
         assertTrue(draws.noneDecided)
         val none = status(summary(file(checked(draws))))
         assertEquals("まだ分からない", none.headline)
-        assertTrue(none.detail, "どれも引き分け" in none.detail)
+        assertTrue(none.detail, "どれも勝ち負けがつかず" in none.detail && "160回" in none.detail)
+        assertNull(none.record)
     }
 
     // ---- いまの状態：数と知らせ -------------------------------------------------------------------------------
@@ -190,15 +199,12 @@ class CpuTrainingWordsTest {
     fun `the status lists when, how many games and how many cards`() {
         val st = status(summary(file(checked(strongerTally, model(cards = 5)), games = 1280)))
         assertEquals(
-            listOf("最後に鍛えた日" to "12月24日 9:05", "鍛えた対戦" to "1,280 局", "対戦の目安" to "1,600 局ほど", "値を覚えたカード" to "5 枚"),
+            listOf("最後に鍛えた日" to "12月24日 9:05", "鍛えた対戦" to "1,280回", "覚えたカード" to "5枚"),
             st.facts
         )
-        // 目安に届いたら、目安は並べない。
-        assertEquals(
-            listOf("最後に鍛えた日", "鍛えた対戦", "値を覚えたカード"),
-            status(summary(file(checked(strongerTally), games = 2400))).facts.map { it.first }
-        )
         assertTrue(st.notes.isEmpty())
+        assertNull(st.newer)
+        assertNull(st.subject)
         // 年が違えば、年も言う。
         val nextYear = ZonedDateTime.of(2027, 1, 2, 8, 0, 0, 0, zone).toInstant().toEpochMilli()
         assertEquals("2026年12月24日 9:05", dayAndTime(trainedAt, nextYear, zone))
@@ -212,19 +218,17 @@ class CpuTrainingWordsTest {
         val s = CpuTraining.summary(edited, file(checked(strongerTally, m)))
         assertEquals(1, s.cardsDropped)
         val st = trainStatus(s, CpuReading.NORMAL, now, zone)
-        assertTrue(st.notes.toString(), st.notes.any { "直した・消したカードが 1 枚" in it && "使いません" in it })
-        assertTrue("値を覚えたカード" to "2 枚" in st.facts)
-
-        // 新しく覚えた CPU を確かめている途中。
-        val newer = checked(sameTally, model(cards = 4))
-        val withCandidate = status(summary(file(checked(strongerTally), candidate = newer)))
-        assertTrue(withCandidate.notes.toString(), withCandidate.notes.any { "確かめている途中" in it && "前に鍛えた CPU を使います" in it })
+        assertTrue(st.notes.toString(), st.notes.any { "直した・消したカードが 1枚" in it && "使いません" in it })
+        assertTrue("覚えたカード" to "2枚" in st.facts)
+        // 出ている判定は、直す前のもの。
+        assertTrue(st.notes.toString(), st.notes.any { "直す前のカードで確かめた" in it })
+        assertEquals("強くなった", st.headline)
 
         // 確かめたときの読みが、いまの設定と違う。
         val atNormal = summary(file(checked(strongerTally)))
         assertTrue(status(atNormal, CpuReading.NORMAL).notes.isEmpty())
         val other = status(atNormal, CpuReading.BATTLE).notes
-        assertTrue(other.toString(), other.any { "CPU の読みが「ふつう」のとき" in it && "攻撃を先まで読む" in it })
+        assertTrue(other.toString(), other.any { "CPU の読みが「ふつう」のとき" in it && "いまの「攻撃を先まで読む」でも同じになるとは限りません" in it })
         assertEquals(CpuReading.BATTLE, readingOf(DepthNames.BATTLE))
         assertNull(readingOf(DepthNames.STRONG))
     }
@@ -290,7 +294,164 @@ class CpuTrainingWordsTest {
         val allEdited = lib.copy(cards = lib.cards.map { if (it.id in ids) it.copy(def = it.def + 100) else it })
         val gone = trainUse(CpuTraining.summary(allEdited, file(checked(strongerTally, m))))
         assertFalse(gone.available)
-        assertTrue(gone.supporting, "使える値が残っていません" in gone.supporting)
+        assertTrue(gone.supporting, "もう一度鍛えて確かめが済むと、選べる" in gone.supporting)
+    }
+
+    // 覚えたカードがもう1枚も使えないのに、「強くなった」を大きく出し続けない（前の記録は、過ぎた話として残す）。
+    @Test
+    fun `when every learned card was changed the old verdict is no longer the headline`() {
+        val m = model(cards = 3)
+        val ids = m.cards.map { it.id }.toSet()
+        val edited = lib.copy(cards = lib.cards.map { if (it.id in ids) it.copy(atk = it.atk + 100) else it })
+        val withWeights = m.copy(weights = mapOf("incoming" to 0.56))
+        for (trained in listOf(m, withWeights)) {
+            val s = CpuTraining.summary(edited, file(checked(strongerTally, trained)))
+            assertTrue(s.allCardsGone)
+            val st = status(s)
+            assertEquals("覚えたカードを、いまは使えません", st.headline)
+            assertEquals(TrainVerdict.UNKNOWN, st.verdict)
+            assertNull(st.record)
+            assertTrue(st.detail, "直したか消したため" in st.detail && "もう一度鍛えると" in st.detail)
+            assertTrue(st.facts.toString(), "直す前の確かめ" to "237勝 163敗" in st.facts && st.facts.none { it.first == "覚えたカード" })
+            assertTrue(st.notes.toString(), st.notes.isEmpty())
+        }
+        // カードの値のほかに覚えたことが残っていれば、スイッチはそのまま使える。
+        assertTrue(trainUse(CpuTraining.summary(edited, file(checked(strongerTally, withWeights)))).on)
+        // 1枚も直していなければ、いつもの出し方。
+        assertFalse(summary(file(checked(strongerTally, m))).allCardsGone)
+    }
+
+    // ---- CPU が2つあるとき（前に強くなった CPU と、新しく覚えた CPU） ------------------------------------------
+
+    @Test
+    fun `a newer CPU is described by its own verdict and never as the one in use`() {
+        val strong = checked(strongerTally)
+        val off = UseChoice(false, strong.model.key)
+        fun newer(t: CheckTally) = checked(t, model(cards = 4))
+        val few = tally(4) { 9 }.copy(looks = 0)
+
+        // 確かめ終わった CPU を「途中」と言わない。
+        val weak = status(summary(file(strong, candidate = newer(weakerTally))))
+        assertEquals(TrainWords.KEPT, weak.subject)
+        assertEquals("強くなった", weak.headline)
+        assertEquals("AI との対戦で、前に強くなった CPU が相手をします。", trainUse(summary(file(strong, candidate = newer(weakerTally)))).supporting)
+        assertEquals("新しく覚えた CPU は、確かめで「弱くなった」と出ています（400回）。強くなったと出るまでは、前に強くなった CPU を使います。", weak.newer)
+        val same = status(summary(file(strong, candidate = newer(sameTally)))).newer!!
+        assertTrue(same, "「はっきりした差は出なかった」と出ています" in same && "途中" !in same)
+        val going = status(summary(file(strong, candidate = newer(few)))).newer!!
+        assertTrue(going, "確かめている途中です（64回）" in going)
+        val undecided = status(summary(file(strong, candidate = newer(tally(10, undecidedPerGroup = 16) { 0 })))).newer!!
+        assertTrue(undecided, "勝ち負けがつかず、比べられていません" in undecided && "途中" !in undecided)
+
+        // スイッチを切ってあるときは、どちらかを使うとは言わない。
+        for (t in listOf(weakerTally, sameTally, few)) {
+            val s = summary(file(strong, candidate = newer(t), use = off))
+            assertFalse(s.inUse)
+            assertEquals("AI との対戦では、学ぶ前の CPU が相手をします。入にすると、前に強くなった CPU に替わります。", trainUse(s).supporting)
+            val note = status(s).newer!!
+            assertFalse(note, "使います" in note)
+            assertTrue(note, "上の結果と下のスイッチは、前に強くなった CPU のものです" in note)
+        }
+    }
+
+    @Test
+    fun `the result of a newer CPU names both CPUs and gives the right reason`() {
+        val strong = checked(strongerTally)
+        val off = UseChoice(false, strong.model.key)
+        for (t in listOf(weakerTally, sameTally, tally(4) { 9 }.copy(looks = 0))) {
+            val newer = checked(t, model(cards = 4))
+            val used = trainOutcome(finished(newer), summary(file(strong, candidate = newer)), usedBefore = true)
+            assertEquals(TrainWords.NEWER, used.subject)
+            assertEquals("AI との対戦では、前に強くなった CPU をそのまま使います。", used.lines.last())
+            // スイッチが切：理由はスイッチ。入れて使われるのは、今回の CPU ではなく前の CPU。
+            val unused = trainOutcome(finished(newer), summary(file(strong, candidate = newer, use = off)))
+            assertEquals("「鍛えた CPU を使う」が切なので、AI との対戦では学ぶ前の CPU を使います。入にすると、前に強くなった CPU を使います。", unused.lines.last())
+            // 言ったとおり：スイッチを入れると、前の CPU（3枚）が使われる。
+            val turnedOn = CpuTraining.tuningFor(lib, file(strong, candidate = newer, use = UseChoice(true, strong.model.key)))
+            assertEquals(strong.model.cards.map { it.id }.toSet(), turnedOn!!.cards.keys)
+        }
+        // CPU が1つだけなら、名前は付けない。
+        assertNull(trainOutcome(finished(strong), summary(file(strong))).subject)
+
+        // 結果の箱が新しい CPU の話をしているときは、「いまの状態」で同じ知らせを繰り返さない。判定と記録は、別の CPU のものなので両方出す。
+        val newer = checked(weakerTally, model(cards = 4))
+        val s = summary(file(strong, candidate = newer))
+        val done = screen(s, finished(newer), running = false, mine = true)
+        assertNull(done.newerNote)
+        assertTrue(done.statusVerdictShown)
+        assertEquals(TrainWords.KEPT, done.status.subject)
+        // 開き直したあと・途中で止めたあとは、知らせで言う。
+        assertNotNull(screen(s, finished(newer), running = false, mine = false).newerNote)
+        val stopped = TrainingProgress(phase = TrainingPhase.STOPPED, reason = TrainingTexts.STOPPED, games = 64)
+        assertNotNull(screen(s, stopped, running = false, mine = true).newerNote)
+    }
+
+    // ---- 使っていた CPU を使わなくなったとき -------------------------------------------------------------------
+
+    @Test
+    fun `when the CPU in use is dropped the result says so`() {
+        val m = model(cards = 12)
+        val few = tally(4) { 9 }.copy(looks = 0)
+        val start = CpuTrainingFile(totals = TrainingTotals(games = 1600, sessions = 1))
+        fun outcome(before: CpuTrainingFile, after: CpuTrainingFile, of: TrainedModel): TrainOutcome {
+            assertTrue(summary(before).inUse)
+            assertFalse(summary(after).inUse)
+            return trainOutcome(finished(after.checkedOf(of), checkGames = 64), summary(after), usedBefore = summary(before).inUse)
+        }
+        val back = "鍛えた CPU を使うのをやめ、学ぶ前の CPU に戻しました。"
+        val offer = "下の「鍛えた CPU を使う」で、使うこともできます。"
+
+        // 読みの設定を替えて、同じ CPU を少しだけ確かめ直した。
+        val strong = start.withCheck(m, DepthNames.OFF, strongerTally, 1)
+        assertEquals("まだ確かめが足りないので、$back$offer", outcome(strong, strong.withCheck(m, DepthNames.BATTLE, few, 2), m).lines.last())
+        // 替えた読みでは、差が見えなかった・弱いと出た。
+        assertEquals("強くなったとは出なかったので、$back$offer", outcome(strong, strong.withCheck(m, DepthNames.BATTLE, sameTally, 2), m).lines.last())
+        assertEquals("弱くなったと出たので、$back", outcome(strong, strong.withCheck(m, DepthNames.BATTLE, weakerTally, 2), m).lines.last())
+        // 自分で使うことにした CPU が、新しい CPU に替わった（選択は既定に戻る）。
+        val chosen = start.withCheck(m, DepthNames.OFF, sameTally, 1).copy(use = UseChoice(true, m.key))
+        val m2 = model(cards = 14)
+        assertEquals("まだ確かめが足りないので、$back$offer", outcome(chosen, chosen.withCheck(m2, DepthNames.OFF, few, 2), m2).lines.last())
+
+        // 結果を見ながらスイッチを入れ、また切った：理由はスイッチに替わる。
+        val redone = strong.withCheck(m, DepthNames.BATTLE, few, 2).copy(use = UseChoice(false, m.key))
+        assertEquals(
+            "「鍛えた CPU を使う」が切なので、AI との対戦では学ぶ前の CPU を使います。",
+            trainOutcome(finished(redone.checkedOf(m), checkGames = 64), summary(redone), usedBefore = true).lines.last()
+        )
+
+        // 前から使っていなかったなら、「戻した」とも「これまでどおり」とも言わない。
+        val first = start.withCheck(m, DepthNames.OFF, few, 1)
+        assertEquals("AI との対戦では、学ぶ前の CPU を使います。", trainOutcome(finished(first.checkedOf(m), checkGames = 64), summary(first)).lines.last())
+        // 画面全体の状態にも伝わる。
+        val after = strong.withCheck(m, DepthNames.BATTLE, few, 2)
+        val shown = trainScreenModel(summary(after), CpuReading.BATTLE, finished(after.checkedOf(m)), false, true, false, false, null, 15, now, zone, usedBefore = true)
+        assertTrue(shown.outcome!!.lines.toString(), back in shown.outcome!!.lines.last())
+    }
+
+    // ---- 書けない端末 -----------------------------------------------------------------------------------------
+
+    @Test
+    fun `a write that fails is reported and leaves the record as it was`() {
+        val d = dir()
+        CpuTrainingStore(d).update { CpuTrainingFile().withCheck(model(), DepthNames.OFF, strongerTally, 1) }
+        val holder = CpuTrainingHolder(d) { lib }
+        assertTrue(holder.summary().inUse)
+        // 空きの無い端末：書くと落ちる。
+        val full = CpuTrainingStore(d) { _, _ -> throw java.io.IOException("No space left on device") }
+        CpuTrainingHolder::class.java.getDeclaredField("store").apply { isAccessible = true }.set(holder, full)
+        runBlocking {
+            assertFalse(changeTrainingFile { holder.setUse(false) })
+            assertTrue("スイッチは元のまま", holder.summary().inUse)
+            // 書けるようになれば、同じ操作で替わる。
+            CpuTrainingHolder::class.java.getDeclaredField("store").apply { isAccessible = true }.set(holder, CpuTrainingStore(d))
+            assertTrue(changeTrainingFile { holder.setUse(false) })
+            assertFalse(holder.summary().inUse)
+            // 消すのに失敗したときも、落ちない。
+            assertFalse(changeTrainingFile { throw java.io.IOException("cannot delete") })
+        }
+        val m = trainScreenModel(holder.summary(), CpuReading.NORMAL, null, false, false, false, false, null, 15, now, zone, fileTrouble = TrainWords.USE_NOT_SAVED)
+        assertEquals(TrainWords.USE_NOT_SAVED, m.fileTrouble)
+        assertTrue(TrainWords.USE_NOT_SAVED, "空きを増やして" in TrainWords.USE_NOT_SAVED)
     }
 
     // ---- 時間 --------------------------------------------------------------------------------------------------
@@ -317,8 +478,8 @@ class CpuTrainingWordsTest {
         // 1局に時間のかかるカード：どの時間でも、ほとんど鍛えられないと言う。
         val slow = minutesNotes(summary(file(null, games = 32, speed = 3.2)), 60)
         assertEquals(1, slow.size)
-        assertTrue(slow[0], "1分に3 局ほど" in slow[0] && "ほとんど鍛えられません" in slow[0])
-        assertTrue(minutesNotes(summary(file(null, games = 4, speed = 0.4)), 60)[0].contains("1分に1 局足らず"))
+        assertTrue(slow[0], "1分に3回ほど" in slow[0] && "ほとんど鍛えられません" in slow[0])
+        assertTrue(minutesNotes(summary(file(null, games = 4, speed = 0.4)), 60)[0].contains("1分に1回足らず"))
     }
 
     // ---- 鍛えている間 ------------------------------------------------------------------------------------------
@@ -332,8 +493,13 @@ class CpuTrainingWordsTest {
         assertEquals("覚えています", training.phaseLine)
         assertEquals("CPU どうしで対戦しています。", training.phaseDetail)
         assertEquals("残り 約12分", training.leftLine)
-        assertEquals("この回の対戦：320 局", training.gamesLine)
-        assertEquals("これまでの合計：1,280 局（目安 1,600 局）", training.secondLine)
+        assertEquals(listOf("今回の対戦" to "320回", "これまでの合計" to "1,280回"), training.facts)
+        assertEquals("止める（ここまでを残す）", training.stopLabel)
+        assertTrue(training.notes.isEmpty())
+        // 何かを覚えはじめる目安に届くまでは、そう言う。もう覚えたなら言わない。
+        val early = TrainingProgress(phase = TrainingPhase.TRAINING, games = 96, trainingGames = 96, totalGames = 96)
+        assertEquals(listOf(TrainWords.FIRST_LEARNED), trainRun(early).notes)
+        assertTrue(trainRun(early.copy(championChanged = true)).notes.isEmpty())
         assertEquals(0.2f, training.fraction, 1e-6f)
         assertFalse(training.checking)
         assertTrue(training.stopNote, "覚えたことは残ります" in training.stopNote)
@@ -341,15 +507,16 @@ class CpuTrainingWordsTest {
         val checking = trainRun(base.copy(phase = TrainingPhase.CHECKING, elapsedMillis = 700_000, leftMillis = 200_000, games = 900, trainingGames = 700, checkGames = 200, checkGroups = 12))
         assertEquals("確かめています", checking.phaseLine)
         assertEquals("学ぶ前の CPU と対戦して、強くなったかを見ています。", checking.phaseDetail)
-        assertEquals("確かめの対戦：200 局", checking.secondLine)
+        assertEquals(listOf("今回の対戦" to "900回", "うち確かめ" to "200回"), checking.facts)
         assertTrue(checking.checking)
-        // 確かめの途中で止めると数えない、と先に言う。
-        assertTrue(checking.stopNote, "確かめの途中で止めると、この回の確かめは数えません" in checking.stopNote)
+        // 確かめの途中で止めると数えない、と先に言う。ボタンも「ここまでを残す」とは言わない。
+        assertTrue(checking.stopNote, "いま止めると、今回の確かめは数えません" in checking.stopNote)
+        assertEquals("止める", checking.stopLabel)
 
-        assertEquals("残り 1分足らず", leftLine(59_000))
-        assertEquals("残り 約1分", leftLine(60_000))
-        assertEquals("残り 約2分", leftLine(60_001))
-        assertEquals("残り 1分足らず", leftLine(-5))
+        assertEquals("1分足らず", leftTime(59_000))
+        assertEquals("約1分", leftTime(60_000))
+        assertEquals("約2分", leftTime(60_001))
+        assertEquals("1分足らず", leftTime(-5))
     }
 
     @Test
@@ -360,7 +527,7 @@ class CpuTrainingWordsTest {
             games = 1000, trainingGames = 700, checkGames = 300, checkGroups = 18, checkWins = 171, checkLosses = 129
         )
         val run = trainRun(p)
-        val all = listOf(run.phaseLine, run.phaseDetail, run.leftLine, run.gamesLine, run.secondLine, run.stopNote) + run.notes
+        val all = listOf(run.phaseLine, run.phaseDetail, run.leftLine, run.stopNote, run.stopLabel) + run.notes + run.facts.map { "${it.first} ${it.second}" }
         for (line in all) {
             assertFalse(line, "171" in line || "129" in line || "勝" in line || "敗" in line)
         }
@@ -385,7 +552,7 @@ class CpuTrainingWordsTest {
         }
         assertEquals(1f, last, 0f)
         // 使えるデッキが1つだけ、と知らせる。
-        assertTrue(trainRun(a.copy(reason = TrainingTexts.ONE_DECK)).notes.single().contains("同じデッキどうし"))
+        assertTrue(trainRun(a.copy(reason = TrainingTexts.ONE_DECK)).notes.first().contains("同じデッキどうし"))
     }
 
     // ---- 鍛えられないとき --------------------------------------------------------------------------------------
@@ -439,28 +606,32 @@ class CpuTrainingWordsTest {
         val o1 = trainOutcome(finished(strong), summary(file(strong)))
         assertEquals(TrainVerdict.STRONGER, o1.verdict)
         assertEquals("強くなりました", o1.headline)
-        assertEquals("学ぶ前の CPU に 237 勝 163 敗", o1.record)
+        assertEquals("学ぶ前の CPU に 237勝 163敗", o1.record)
         assertTrue(o1.lines.toString(), o1.lines.any { it == "これからの AI との対戦では、この鍛えた CPU を使います。" })
-        assertEquals("この回の対戦：1,100 局（うち確かめ 320 局）", o1.lines.last())
+        assertEquals(listOf("今回の対戦" to "1,100回", "うち確かめ" to "320回"), o1.facts)
+        // 記録（400回）は、今回の確かめ（320回）より多い：前回までの分も足してある、と断る。今回だけなら断らない。
+        assertEquals("前回までの確かめも足した数です。", o1.recordNote)
+        assertNull(trainOutcome(finished(strong, checkGames = 400), summary(file(strong))).recordNote)
+        assertEquals("前回までの確かめの数です。", trainOutcome(finished(strong, checkGames = 0), summary(file(strong))).recordNote)
         assertNull(o1.refusal)
 
         val same = checked(sameTally)
         val o2 = trainOutcome(finished(same), summary(file(same)))
-        assertEquals("変わりませんでした", o2.headline)
-        assertEquals("学ぶ前の CPU に 199 勝 201 敗", o2.record)
+        assertEquals("はっきりした差は出ませんでした", o2.headline)
+        assertEquals("学ぶ前の CPU に 199勝 201敗", o2.record)
         assertTrue(o2.lines.toString(), o2.lines.any { "強くなったとは出なかったので、AI との対戦では学ぶ前の CPU を使います" in it && "鍛えた CPU を使う" in it })
 
         val weak = checked(weakerTally)
         val o3 = trainOutcome(finished(weak), summary(file(weak)))
         assertEquals("弱くなりました", o3.headline)
-        assertEquals("学ぶ前の CPU に 162 勝 238 敗", o3.record)
+        assertEquals("学ぶ前の CPU に 162勝 238敗", o3.record)
         assertTrue(o3.lines.toString(), o3.lines.any { it == "弱くなったと出たので、AI との対戦では学ぶ前の CPU を使います。" })
 
         // 強いと出た前の CPU があり、新しい CPU はまだそう出ていない：前の CPU を使い続ける。
         val newer = checked(sameTally, model(cards = 4))
         val o4 = trainOutcome(finished(newer), summary(file(strong, candidate = newer)))
-        assertEquals("変わりませんでした", o4.headline)
-        assertTrue(o4.lines.toString(), o4.lines.any { it == "強くなったと出るまでは、前に鍛えた CPU を使い続けます。" })
+        assertEquals("はっきりした差は出ませんでした", o4.headline)
+        assertTrue(o4.lines.toString(), o4.lines.any { it == "AI との対戦では、前に強くなった CPU をそのまま使います。" })
 
         // プレイヤーが「使う」を選んでいる。
         val o5 = trainOutcome(finished(same), summary(file(same, use = UseChoice(true, same.model.key))))
@@ -472,11 +643,18 @@ class CpuTrainingWordsTest {
         // 何も覚えなかった回：確かめは無い。
         val o7 = trainOutcome(finished(null, games = 96, checkGames = 0), summary(file(null, games = 96, sessions = 1)))
         assertEquals(TrainVerdict.UNKNOWN, o7.verdict)
-        assertEquals("まだ分かりません", o7.headline)
+        assertEquals("まだ何も覚えていません", o7.headline)
         assertNull(o7.record)
-        assertTrue(o7.lines.toString(), o7.lines.any { "何も覚えていません" in it })
-        assertTrue(o7.lines.toString(), o7.lines.any { it == "AI との対戦では、これまでどおり学ぶ前の CPU を使います。" })
-        assertEquals("この回の対戦：96 局", o7.lines.last())
+        assertNull(o7.recordNote)
+        assertTrue(o7.lines.toString(), o7.lines.any { "学ぶ前の CPU と同じ" in it })
+        assertTrue(o7.lines.toString(), o7.lines.any { it == "AI との対戦では、学ぶ前の CPU を使います。" })
+        assertEquals(listOf("今回の対戦" to "96回"), o7.facts)
+
+        // カードを直して、新しい CPU がまだ無い・確かめが1つもそろわなかった回：前の CPU のことを「まだ覚えていない」とは言わない。
+        val o8 = trainOutcome(finished(null, checkGames = 0), summary(file(strong)))
+        assertEquals("まだ分かりません", o8.headline)
+        assertEquals("新しく覚えた CPU の確かめは、まだできていません。", o8.lines.first())
+        assertEquals("AI との対戦では、前に鍛えた CPU を使い続けます。", o8.lines.last())
     }
 
     @Test
@@ -493,12 +671,15 @@ class CpuTrainingWordsTest {
         // 確かめの途中で止めた：その確かめは数えない。勝ち負けは出さない。
         val inCheck = stopped.copy(reason = TrainingTexts.STOPPED_WHILE_CHECKING, checkGames = 96, checkGroups = 6, games = 296)
         val oc = trainOutcome(inCheck, s)
-        assertTrue(oc.lines.toString(), oc.lines.any { it == "確かめの途中だったので、この回の確かめは数えていません。" })
+        assertTrue(oc.lines.toString(), oc.lines.any { it == "確かめの途中だったので、今回の確かめは数えていません。" })
         assertNull(oc.record)
 
         // 裏へ回ったので止めた：そう言う。
         val oh = trainOutcome(stopped, s, hidden = true)
         assertEquals(TrainWords.HIDDEN_STOP, oh.lines.first())
+        // 電源ボタンで画面を消したときも、ここへ来る。
+        assertTrue(TrainWords.HIDDEN_STOP, TrainWords.HIDDEN_STOP.startsWith("画面が消えたか"))
+        assertTrue(TrainWords.DEVICE_NOTE, "画面を消したり、ほかのアプリに切り替えたりすると止まります" in TrainWords.DEVICE_NOTE)
         assertTrue(oh.lines.any { "覚えたことは残っています" in it })
 
         // 学習を消したので止まった。
@@ -516,7 +697,7 @@ class CpuTrainingWordsTest {
 
         val refused = trainOutcome(TrainingProgress(phase = TrainingPhase.FAILED, reason = TrainingTexts.BUSY), never)
         assertEquals("鍛えられませんでした", refused.headline)
-        assertTrue(refused.lines.isEmpty())
+        assertTrue(refused.lines.isEmpty() && refused.facts.isEmpty())
         // 理由が無くても、黙らない。
         assertEquals(TrainingTexts.BUG, trainOutcome(TrainingProgress(phase = TrainingPhase.FAILED), never).refusal!!.text)
     }
@@ -558,6 +739,12 @@ class CpuTrainingWordsTest {
         assertFalse(m.canForget)
         assertFalse(m.use.available)
         assertTrue(m.use.on)
+        assertEquals("鍛えている間は、切り替えられません。", m.use.supporting)
+        // 前の確かめの結果があれば、鍛えている間も「いまの状態」を出す。まだ無ければ出さない（「次に鍛えるときに確かめます」と、
+        // 鍛えている最中に言わないように）。
+        assertTrue(m.statusShown)
+        assertFalse(screen(summary(file(null, games = 208, sessions = 1)), p, running = true, mine = true).statusShown)
+        assertTrue(screen(summary(file(null, games = 208, sessions = 1)), null, running = false, mine = false).statusShown)
         // 始めた直後で、まだ進み具合が届いていなくても、鍛えている表示を出す。
         assertEquals("準備しています", screen(s, null, running = true, mine = true).run!!.phaseLine)
     }
@@ -592,6 +779,21 @@ class CpuTrainingWordsTest {
         assertTrue(after.canStart && after.canForget)
         assertEquals("続きを鍛える（15分）", after.startLabel)
         assertEquals(listOf(5, 15, 30, 60), after.minutesOffered)
+    }
+
+    // 段が替わるたびに、画面はいちばん上から見せ直す（進み具合も結果も、頁のいちばん上にある）。
+    @Test
+    fun `the page changes when a session starts, ends or was interrupted`() {
+        val s = summary(file(checked(sameTally)))
+        val p = TrainingProgress(phase = TrainingPhase.TRAINING, budgetMillis = 900_000, games = 32)
+        assertEquals(TrainPage.READY, screen(s, null, running = false, mine = false).page)
+        assertEquals(TrainPage.RUNNING, screen(s, p, running = true, mine = true).page)
+        assertEquals(TrainPage.RUNNING, screen(s, p.copy(phase = TrainingPhase.CHECKING), running = true, mine = true).page)
+        assertEquals(TrainPage.ENDED, screen(s, finished(checked(sameTally)), running = false, mine = true).page)
+        assertEquals(TrainPage.ENDED, screen(s, p.copy(phase = TrainingPhase.STOPPED, reason = TrainingTexts.STOPPED), running = false, mine = true).page)
+        assertEquals(TrainPage.ENDED, screen(s, null, running = false, mine = true, open = true).page)
+        // 前に開いたときの回の結果は出さないので、始める前の頁。
+        assertEquals(TrainPage.READY, screen(s, finished(checked(sameTally)), running = false, mine = false).page)
     }
 
     @Test
@@ -641,10 +843,15 @@ class CpuTrainingWordsTest {
         assertEquals(LeaveStep.LEAVE, leaveStep(running = false))
         val q = leaveQuestion(checking = false)
         assertEquals("このまま鍛える", q.stay)
-        assertEquals("止めて戻る", q.stopAndLeave)
+        assertEquals("止めて戻る", q.stop)
         assertTrue(q.message, "覚えたことは残ります" in q.message)
         assertFalse("確かめ" in q.message)
-        assertTrue(leaveQuestion(checking = true).message.contains("この回の確かめは数えません"))
+        val checking = leaveQuestion(checking = true, leftMillis = 170_000)
+        assertTrue(checking.message, "残り 約3分" in checking.message && "今回の確かめは数えません" in checking.message)
+        // 確かめの途中の「止める」も、同じことを聞く。
+        val stop = stopCheckQuestion(leftMillis = 30_000)
+        assertEquals("止める", stop.stop)
+        assertTrue(stop.message, "残り 1分足らずで終わります" in stop.message && "今回の確かめは数えません" in stop.message)
     }
 
     private val small = TrainingSettings(batchPairs = 2, gateEvery = 4, gateGames = 4, leagueEvery = 16, spsaA = 3.0)
@@ -697,18 +904,26 @@ class CpuTrainingWordsTest {
     // ---- デュエルの準備・設定 ----------------------------------------------------------------------------------
 
     @Test
-    fun `the duel setup line names the reading and whether trained values are used`() {
-        assertEquals("CPU の読みは「ふつう」、鍛えた CPU は使いません。", duelCpuLine(DuelCpu(CpuTuning.NEUTRAL, false, CpuReading.NORMAL)))
-        assertEquals("CPU の読みは「攻撃を先まで読む」、鍛えた CPU を使います。", duelCpuLine(DuelCpu(CpuTuning.NEUTRAL, true, CpuReading.BATTLE)))
+    fun `the duel setup line speaks only when something differs from the default`() {
+        fun line(trained: Boolean, reading: CpuReading, ever: Boolean) = duelCpuLine(DuelCpu(CpuTuning.NEUTRAL, trained, reading), ever)
+        // 設定を替えたことも鍛えたことも無い人には、何も言わない。
+        assertNull(line(trained = false, CpuReading.NORMAL, ever = false))
+        assertEquals("相手の AI：攻撃を先まで読む", line(trained = false, CpuReading.BATTLE, ever = false))
+        assertEquals("相手の AI：鍛えた CPU", line(trained = true, CpuReading.NORMAL, ever = true))
+        assertEquals("相手の AI：鍛えた CPU・攻撃を先まで読む", line(trained = true, CpuReading.BATTLE, ever = true))
+        // 鍛えたことはあるが使っていないときは、使っていないと分かるように言う。
+        assertEquals("相手の AI：学ぶ前の CPU", line(trained = false, CpuReading.NORMAL, ever = true))
+        assertEquals("相手の AI：学ぶ前の CPU・攻撃を先まで読む", line(trained = false, CpuReading.BATTLE, ever = true))
         // 短い言い方は、設定の選択肢の名前から「（実験）」を除いたもの。
         for (r in CpuReading.entries) assertEquals(r.label.removeSuffix("（実験）"), r.shortLabel)
 
         // 何も鍛えていない端末では、いまの設定のとおりに言い、鍛えた記録のフォルダーも作らない。
         val home = dir()
         val repo = LibraryRepository(home, null, CoroutineScope(SupervisorJob() + Dispatchers.IO)).also { it.load() }
-        assertEquals("CPU の読みは「ふつう」、鍛えた CPU は使いません。", duelCpuLine(repo.duelCpu()))
+        fun line() = duelCpuLine(repo.duelCpu(), repo.training.summary().trained)
+        assertNull(line())
         repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) }
-        assertEquals("CPU の読みは「攻撃を先まで読む」、鍛えた CPU は使いません。", duelCpuLine(repo.duelCpu()))
+        assertEquals("相手の AI：攻撃を先まで読む", line())
         assertFalse(File(home, "cpu-training").exists())
     }
 
@@ -723,25 +938,43 @@ class CpuTrainingWordsTest {
         texts += TrainWords.INTRO
         texts += listOf(
             TrainWords.HONEST, TrainWords.DEVICE_NOTE, TrainWords.TIME_NOTE, TrainWords.FIVE_MINUTES, TrainWords.HIDDEN_STOP,
-            TrainWords.INTERRUPTED, TrainWords.READING_NOTE, TrainWords.FORGET_MESSAGE, TrainWords.INTRO_SHORT
+            TrainWords.INTERRUPTED, TrainWords.READING_NOTE, TrainWords.FORGET_MESSAGE, TrainWords.INTRO_SHORT,
+            TrainWords.FIRST_LEARNED, TrainWords.USE_NOT_SAVED, TrainWords.NOT_FORGOTTEN, TrainWords.SPEED_UNKNOWN
         )
-        for (c in listOf(strong, same, weak)) {
-            val s = summary(file(c))
+        val newer = checked(weakerTally, model(cards = 4))
+        val files = listOf(strong, same, weak).map { file(it) to it } + listOf(
+            file(null, games = 96, sessions = 1) to null,
+            file(null, games = 40, sessions = 1, speed = 3.2) to null,
+            file(checked(tally(4) { 9 }.copy(looks = 0))) to checked(tally(4) { 9 }.copy(looks = 0)),
+            file(strong, candidate = newer) to newer,
+            file(strong, candidate = newer, use = UseChoice(false, strong.model.key)) to newer
+        )
+        for ((f, c) in files) {
+            val s = summary(f)
             val st = status(s, CpuReading.BATTLE)
-            texts += listOf(st.headline, st.detail) + st.notes + listOfNotNull(st.record) + trainUse(s).supporting
-            val o = trainOutcome(finished(c), s)
-            texts += listOf(o.headline) + o.lines
+            texts += listOf(st.headline, st.detail) + st.notes + listOfNotNull(st.record, st.newer, st.subject) + trainUse(s).supporting
+            texts += st.facts.map { "${it.first} ${it.second}" }
+            for (used in listOf(false, true)) {
+                val o = trainOutcome(finished(c), s, usedBefore = used)
+                texts += listOf(o.headline) + o.lines + listOfNotNull(o.record, o.recordNote) + o.facts.map { "${it.first} ${it.second}" }
+            }
+            for (m in listOf(5, 15, 60)) texts += minutesNotes(s, m)
         }
+        texts += minutesNotes(never, 15)
+        texts += minutesNotes(summary(file(null, games = 96, speed = 20.0)), 5)
+        texts += trainRefusal(TrainingTexts.tooManyVoids(40, 12)).text
         for (phase in TrainingPhase.entries) {
-            texts += trainRun(TrainingProgress(phase = phase)).let { listOf(it.phaseLine, it.phaseDetail, it.stopNote) }
+            texts += trainRun(TrainingProgress(phase = phase)).let { r -> listOf(r.phaseLine, r.phaseDetail, r.stopNote) + r.notes + r.facts.map { "${it.first} ${it.second}" } }
         }
-        texts += TrainWords.SPEED_UNKNOWN
         texts += leaveQuestion(true).message
-        texts += listOf(HelpCpu.READING_WHERE, HelpCpu.READING_BATTLE, HelpCpu.READING_EFFECT, HelpCpu.TRAIN_WHAT, HelpCpu.TRAIN_CHECK, HelpCpu.TRAIN_USE, HelpCpu.TRAIN_SMALL, HelpCpu.TRAIN_EDITED)
-        val banned = listOf("SPSA", "重み", "信頼区間", "有意", "α", "王者", "挑戦者", "勝率", "ポイント", "強い CPU", "最強", "必ず強く")
+        texts += stopCheckQuestion(60_000).message
+        texts += listOf(HelpCpu.READING_WHERE, HelpCpu.READING_BATTLE, HelpCpu.READING_EFFECT, HelpCpu.TRAIN_WHAT, HelpCpu.TRAIN_TIME, HelpCpu.TRAIN_CHECK, HelpCpu.TRAIN_USE, HelpCpu.TRAIN_SMALL, HelpCpu.TRAIN_EDITED)
+        val banned = listOf("SPSA", "重み", "信頼区間", "有意", "α", "王者", "挑戦者", "勝率", "ポイント", "強い CPU", "最強", "必ず強く", "変わりませんでした", "変わらなかった", "局", "打つ", "打て", "打っ", "値")
         for (t in texts) for (w in banned) assertFalse("「$w」が出ている: $t", w in t)
         // 少しだけ・変わらないことも・弱くなることも、と必ず言う。
         assertTrue(TrainWords.HONEST.contains("少しだけ") && TrainWords.HONEST.contains("変わらない") && TrainWords.HONEST.contains("弱くなる"))
+        // 確かめても分からないことがある、まで言う（見える差は、対戦の数で決まる）。
+        assertTrue(TrainWords.HONEST.contains("確かめても、どれだったかは分かりません") && HelpCpu.TRAIN_SMALL.contains("確かめても見分けられない"))
         assertTrue(TrainWords.READING_NOTE.contains("少し手強く") && TrainWords.READING_NOTE.contains("ほとんど変わりません"))
     }
 }

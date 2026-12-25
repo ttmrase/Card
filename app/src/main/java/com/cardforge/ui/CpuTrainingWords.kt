@@ -23,15 +23,19 @@ import java.util.Locale
 // 言い方の決まり：
 // - 「強くなった」と言うのは、確かめで強いと出たときだけ。約束はしない（強くなるとしても少しだけ、変わらないことも、
 //   弱くなることもある）。
-// - 数は、勝った局・負けた局・打った局のまま出す（割合や幅の数は出さない）。偶然の話は「たまたま」と言う。
+// - 差が見えなかったときに「変わらなかった」とは言わない。この回数の確かめでは、小さな差は見えないことが多い。
+// - 数は、勝った数・負けた数・対戦した数のまま出す（割合や幅の数は出さない）。偶然の話は「たまたま」と言う。
+// - 対戦は「320回」と数える（「局」「打つ」は、このアプリのほかの所では使わない言葉）。鍛える回のほうは「今回」「前回」。
+// - CPU が2つあるとき（前に強くなった CPU を使い続けていて、新しく覚えた CPU がまだそこまで行かない）は、どちらの話かを
+//   必ず名前で言う：[TrainWords.KEPT] と [TrainWords.NEWER]。
 // - 確かめの途中の勝ち負けは出さない（中身の側も渡してこない。止めどきを勝ち負けで選べないようにするため）。
 // - 相手のことは「CPU」、対戦の形は設定の画面と同じ「AI との対戦」、鍛える前のものは「学ぶ前の CPU」。
 // ===========================================================================
 
-/** 確かめの結果の言い方。[UNKNOWN] は、まだどれとも言えないとき。 */
+/** 確かめの結果の言い方。[SAME] は「見える差が無かった」まで（同じ強さだとは言えない）。[UNKNOWN] は、まだどれとも言えないとき。 */
 enum class TrainVerdict(val word: String, val politeWord: String) {
     STRONGER("強くなった", "強くなりました"),
-    SAME("変わらなかった", "変わりませんでした"),
+    SAME("はっきりした差は出なかった", "はっきりした差は出ませんでした"),
     WEAKER("弱くなった", "弱くなりました"),
     UNKNOWN("まだ分からない", "まだ分かりません")
 }
@@ -50,12 +54,13 @@ object TrainWords {
     /** 上の説明を畳んでいる間の1行。 */
     const val INTRO_SHORT = "CPU に、あなたのカードを覚えさせます。"
 
-    /** 約束しないこと。 */
-    const val HONEST = "強くなるとしても少しだけです。変わらないことも、かえって弱くなることもあります。どれだったかは、確かめの結果で分かります。"
+    /** 約束しないこと。小さな差は、確かめても見えないことがある、まで言う。 */
+    const val HONEST = "強くなるとしても少しだけです。変わらないことも、かえって弱くなることもあります。" +
+        "差が小さいと、確かめても、どれだったかは分かりません。"
 
-    /** 鍛えている間の端末のこと。 */
-    const val DEVICE_NOTE = "鍛えている間は、スマホが熱くなり、電池を多く使います。その間、画面は点いたままです。" +
-        "この画面を離れたり、ほかのアプリに切り替えたりすると止まります（そこまでに覚えたことは残ります）。"
+    /** 鍛えている間の端末のこと。先に、してほしいことを言う（電源ボタンで画面を消しても止まる）。 */
+    const val DEVICE_NOTE = "終わるまで、画面を点けたまま、この画面を開いておいてください（自動では消えません）。" +
+        "画面を消したり、ほかのアプリに切り替えたりすると止まります。スマホは熱くなり、電池を多く使います。"
 
     const val USE_SWITCH = "鍛えた CPU を使う"
     const val FORGET = "学習を消す"
@@ -65,8 +70,20 @@ object TrainWords {
 
     const val STOP = "止める（ここまでを残す）"
 
-    /** 鍛えた対戦の数の目安（a1・a2 の調べ：このくらい打つと、覚えた値が落ち着く）。 */
-    const val GOAL_GAMES = 1600
+    /** 確かめの途中の「止める」。その確かめは捨てるので、「ここまでを残す」とは言わない（押すと、止めてよいかを聞く）。 */
+    const val STOP_CHECK = "止める"
+
+    /** 前に「強くなった」と出て、対戦で使うことにしてある CPU（新しく覚えた CPU と並べて話すとき）。 */
+    const val KEPT = "前に強くなった CPU"
+
+    /** そのあとに鍛えて、まだ「強くなった」とは出ていない CPU。 */
+    const val NEWER = "新しく覚えた CPU"
+
+    /**
+     * 何かを覚えはじめるまでの目安（最初に CPU が替わるのは、測った範囲では 200〜400 局、遅いと 600 局のあと）。これより先に
+     * 「ここまで鍛えるとよい」という数は無い（1,600 局まで測って、そこまで強くなり続けるとは出なかった）ので、言わない。
+     */
+    const val FIRST_LEARNED = "覚えはじめるのは、ふつう${CpuTrainingSummary.FIRST_CHAMPION_GAMES}回ほど対戦してからです。"
 
     /** 前の回の速さがこれより遅い（1分あたりの局）カードは、スマホではほとんど鍛えられない。 */
     const val SLOW_GAMES_PER_MINUTE = 10.0
@@ -75,18 +92,23 @@ object TrainWords {
     const val DEFAULT_MINUTES = 15
 
     /** 時間を選ぶ所の、いつも出す補足。 */
-    const val TIME_NOTE = "終わりのほうの時間は、確かめの対戦に使います。長く鍛えるほど、結果がはっきりします。何回かに分けても、続きから鍛えます。"
+    const val TIME_NOTE = "終わりのほうの時間は、確かめの対戦に使います。一度に長く鍛えるほど、結果がはっきりしやすくなります。" +
+        "分けて鍛えても、続きから始めます。"
 
     const val FIVE_MINUTES = "5分ではほとんど変わりません。前の続きを少しだけ進めます。"
 
     /** 鍛えたことはあるが、前の回が短くて速さを測れていないとき。 */
-    const val SPEED_UNKNOWN = "このカードで1分に何局打てるかは、まだ測れていません。鍛えながら測ります。"
+    const val SPEED_UNKNOWN = "このカードで1分に何回対戦できるかは、まだ測れていません。鍛えながら測ります。"
 
-    /** アプリが裏へ回ったので止めた、という知らせ。 */
-    const val HIDDEN_STOP = "アプリが画面から外れたので、鍛えるのを止めました。"
+    /** アプリが裏へ回ったので止めた、という知らせ（電源ボタンで画面を消したときも、ここへ来る）。 */
+    const val HIDDEN_STOP = "画面が消えたか、ほかのアプリに切り替わったので、鍛えるのを止めました。"
 
     /** 鍛えている途中でアプリごと止められた（戻ってきたら、回が無くなっていた）。 */
     const val INTERRUPTED = "鍛えている途中で、アプリが止まりました。止まる少し前までに覚えたことは残っています。"
+
+    /** 「鍛えた CPU を使う」の選択を書けなかった・学習のファイルを消せなかった。 */
+    const val USE_NOT_SAVED = "保存できませんでした。端末の空きを増やしてから、もう一度試してください。"
+    const val NOT_FORGOTTEN = "消せませんでした。少し待ってから、もう一度試してください。"
 
     /** 設定の「CPU の読み」の下に出す文。 */
     const val READING_TITLE = "CPU の読み"
@@ -101,18 +123,26 @@ val CpuReading.shortLabel: String
         CpuReading.BATTLE -> "攻撃を先まで読む"
     }
 
-/** デュエルの準備に出す、どの CPU が相手をするかの1行。 */
-fun duelCpuLine(cpu: DuelCpu): String =
-    "CPU の読みは「${cpu.reading.shortLabel}」、" + if (cpu.trained) "鍛えた CPU を使います。" else "鍛えた CPU は使いません。"
+/**
+ * デュエルの準備に出す、相手の AI がどう打つかの1行。既定のまま（読みは「ふつう」で、鍛えたこともない。[everTrained]）なら
+ * null：言うことが無いのに、知らない言葉を2つ並べることになるため。鍛えたことが無ければ、鍛えた CPU の話はしない。
+ */
+fun duelCpuLine(cpu: DuelCpu, everTrained: Boolean): String? {
+    val parts = ArrayList<String>()
+    // 短いほうを先に：狭い画面で2行になるとき、「・」のところで折れる。
+    if (cpu.trained) parts += "鍛えた CPU" else if (everTrained) parts += "学ぶ前の CPU"
+    if (cpu.reading != CpuReading.NORMAL) parts += cpu.reading.shortLabel
+    return if (parts.isEmpty()) null else "相手の AI：" + parts.joinToString("・")
+}
 
-/** 局や枚数の数（3桁ごとに区切る）。 */
+/** 対戦や枚数の数（3桁ごとに区切る）。 */
 internal fun count(n: Int): String = String.format(Locale.JAPAN, "%,d", n)
 
-/** 「学ぶ前の CPU に 212 勝 188 敗」（引き分けなどがあれば添える）。確かめた局が無ければ null。 */
+/** 「学ぶ前の CPU に 212 勝 188 敗」（引き分けなどがあれば添える）。確かめた対戦が無い・どれも勝ち負けがつかなかったなら null。 */
 fun recordLine(tally: CheckTally): String? {
-    if (tally.groups <= 0) return null
-    val base = "学ぶ前の CPU に ${count(tally.wins)} 勝 ${count(tally.losses)} 敗"
-    return if (tally.undecided > 0) "$base（引き分けなど ${count(tally.undecided)} 局）" else base
+    if (tally.wins + tally.losses <= 0) return null
+    val base = "学ぶ前の CPU に ${count(tally.wins)}勝 ${count(tally.losses)}敗"
+    return if (tally.undecided > 0) "$base（引き分けなど ${count(tally.undecided)}回）" else base
 }
 
 /** 中身の側の判定を、画面の言い方に。 */
@@ -123,16 +153,31 @@ fun verdictOf(checked: CheckedModel?): TrainVerdict = when (checked?.verdict) {
     null -> TrainVerdict.UNKNOWN
 }
 
-/** 判定に添える文（[checked] の確かめについて。[learned] は、CPU が何かを覚えているか）。 */
-internal fun verdictDetail(checked: CheckedModel?, learned: Boolean): String = when (checked?.verdict) {
+/** 前の回の速さでは、このカードはスマホでほとんど鍛えられないか。 */
+internal val CpuTrainingSummary.tooSlow: Boolean
+    get() = gamesPerMinute > 0 && gamesPerMinute < TrainWords.SLOW_GAMES_PER_MINUTE
+
+/** 覚えたカードを、どれも直した・消したか（覚えたカードの値が、もう1つも使えない）。 */
+internal val CpuTrainingSummary.allCardsGone: Boolean
+    get() = check != null && cardsDropped > 0 && cardsWithValues == 0
+
+/** 判定に添える文（[checked] の確かめについて。[summary] は、いまの記録の説明）。 */
+internal fun verdictDetail(checked: CheckedModel?, summary: CpuTrainingSummary): String = when (checked?.verdict) {
     CheckVerdict.STRONGER -> "確かめの対戦で、たまたまとは言えない差で勝ち越しました。"
-    CheckVerdict.NO_DIFFERENCE -> "確かめの対戦の勝ち負けの差は、たまたまの範囲でした。"
+    // 「変わっていない」とは言わない：この回数で見えない差は、あるかもしれない。
+    CheckVerdict.NO_DIFFERENCE -> "勝ち負けの差は、たまたまでも起こるくらいでした。小さな差があっても、この回数では見分けられません。"
     CheckVerdict.WEAKER -> "確かめの対戦で、たまたまとは言えない差で負け越しました。"
     null -> when {
-        checked == null && !learned -> "対戦がまだ足りず、CPU は何も覚えていません（学ぶ前の CPU と同じです）。続けて鍛えると、覚えはじめます。"
+        checked == null && !summary.learned -> "対戦がまだ足りず、学ぶ前の CPU と同じです。" + when {
+            // 続ければ覚える、とは言えないカード（時間を選ぶ所が、ほとんど鍛えられないと言う）。
+            summary.tooSlow -> ""
+            summary.totalGames < CpuTrainingSummary.FIRST_CHAMPION_GAMES -> TrainWords.FIRST_LEARNED
+            else -> "覚えはじめるには、もっと対戦が要ります。"
+        }
+        checked == null && summary.check != null -> "新しく覚えた CPU の確かめは、まだできていません。"
         checked == null -> "覚えたことを、まだ確かめていません。次に鍛えるときに、確かめの対戦をします。"
-        checked.tally.noneDecided -> "確かめの対戦がどれも引き分けで、比べられませんでした。"
-        else -> "確かめの対戦がまだ少なく（${count(checked.tally.games)} 局）、強くなったかは分かりません。続けて鍛えると、確かめの対戦が足されます。"
+        checked.tally.noneDecided -> "確かめの対戦${count(checked.tally.games)}回は、どれも勝ち負けがつかず、比べられませんでした。"
+        else -> "確かめの対戦がまだ${count(checked.tally.games)}回と少なく、強くなったかは分かりません。長めの時間を選ぶと、はっきりしやすくなります。"
     }
 }
 
@@ -142,9 +187,13 @@ internal fun verdictDetail(checked: CheckedModel?, learned: Boolean): String = w
 
 /** 「いまの状態」の箱に出すもの。 */
 data class TrainStatus(
-    /** 1局でも鍛えたことがあるか。 */
+    /** 1回でも鍛えたことがあるか。 */
     val trained: Boolean,
+    /** 対戦で使える（確かめた）CPU があるか。 */
+    val checked: Boolean,
     val verdict: TrainVerdict,
+    /** どの CPU の話か（新しく覚えた CPU が別にあるときだけ。[TrainWords.KEPT]）。 */
+    val subject: String?,
     /** いちばん大きく出す言葉（「まだ鍛えていません」「強くなった」など）。 */
     val headline: String,
     /** 「学ぶ前の CPU に N 勝 M 敗」（無ければ null）。 */
@@ -153,10 +202,17 @@ data class TrainStatus(
     val detail: String,
     /** 「最後に鍛えた日」→「12月25日 14:30」のような、名前と値の並び。 */
     val facts: List<Pair<String, String>>,
-    /** 知っておいてほしいこと（直したカードがある、確かめている途中の CPU がある、など）。 */
+    /** 知っておいてほしいこと（直したカードがある、確かめたときと読みが違う、など）。 */
     val notes: List<String>,
+    /** 新しく覚えた CPU が、使っている CPU に代われないでいることの知らせ（無ければ null）。 */
+    val newer: String?,
     /** 鍛えた記録を読めないとき、その理由（そのまま出せる文）。 */
     val problem: String?
+)
+
+private fun blankStatus(headline: String, problem: String?) = TrainStatus(
+    trained = false, checked = false, verdict = TrainVerdict.UNKNOWN, subject = null, headline = headline, record = null,
+    detail = "AI との対戦では、学ぶ前の CPU が相手をします。", facts = emptyList(), notes = emptyList(), newer = null, problem = problem
 )
 
 /**
@@ -168,55 +224,62 @@ fun trainStatus(
     now: Long = System.currentTimeMillis(),
     zone: ZoneId = ZoneId.systemDefault()
 ): TrainStatus {
-    summary.fileProblem?.let { problem ->
-        return TrainStatus(
-            trained = false, verdict = TrainVerdict.UNKNOWN, headline = "鍛えた記録を使えません", record = null,
-            detail = "AI との対戦では、学ぶ前の CPU が相手をします。", facts = emptyList(), notes = emptyList(),
-            problem = screenWords(problem)
-        )
-    }
-    if (!summary.trained) {
-        return TrainStatus(
-            trained = false, verdict = TrainVerdict.UNKNOWN, headline = "まだ鍛えていません", record = null,
-            detail = "AI との対戦では、学ぶ前の CPU が相手をします。", facts = emptyList(), notes = emptyList(), problem = null
-        )
-    }
+    summary.fileProblem?.let { return blankStatus("鍛えた記録を使えません", screenWords(it)) }
+    if (!summary.trained) return blankStatus("まだ鍛えていません", null)
     val check = summary.check
-    val verdict = verdictOf(check)
-    val headline = when {
-        check == null && !summary.learned -> "まだ覚えていない"
-        else -> verdict.word
-    }
+    // 覚えたカードがもう1枚も使えないなら、前の「強くなった」は、いまの CPU の話ではない。過ぎた記録としてだけ残す。
+    val gone = summary.allCardsGone
+    val record = check?.let { recordLine(it.tally) }
     val facts = ArrayList<Pair<String, String>>()
     if (summary.lastTrainedAt > 0) facts += "最後に鍛えた日" to dayAndTime(summary.lastTrainedAt, now, zone)
-    facts += "鍛えた対戦" to "${count(summary.totalGames)} 局"
-    // 目安に届くまでは、目安も並べる（値の欄に入れると、狭い画面で折れる）。
-    if (summary.totalGames < TrainWords.GOAL_GAMES) facts += "対戦の目安" to "${count(TrainWords.GOAL_GAMES)} 局ほど"
-    if (check != null) facts += "値を覚えたカード" to "${count(summary.cardsWithValues)} 枚"
+    facts += "鍛えた対戦" to "${count(summary.totalGames)}回"
+    if (gone && record != null) facts += "直す前の確かめ" to "${count(check.tally.wins)}勝 ${count(check.tally.losses)}敗"
+    if (check != null && !gone) facts += "覚えたカード" to "${count(summary.cardsWithValues)}枚"
 
     val notes = ArrayList<String>()
-    if (summary.cardsDropped > 0) {
-        notes += "鍛えたあとで直した・消したカードが ${count(summary.cardsDropped)} 枚あります。そのカードの覚えた値は使いません。"
+    if (summary.cardsDropped > 0 && !gone) {
+        notes += "鍛えたあとで直した・消したカードが ${count(summary.cardsDropped)}枚あります。そのカードについて覚えたことは使いません。" +
+            "この結果は、直す前のカードで確かめたものです。"
     }
-    summary.candidate?.let { c ->
-        notes += "新しく覚えた CPU を確かめている途中です（${count(c.tally.games)} 局）。強くなったと出るまでは、前に鍛えた CPU を使います。"
-    }
-    if (check != null && check.tally.groups > 0) {
+    if (check != null && check.tally.groups > 0 && !gone) {
         val checkedAt = readingOf(check.depth)
         if (checkedAt != null && checkedAt != reading) {
             notes += "この結果は、CPU の読みが「${checkedAt.shortLabel}」のときのものです。" +
-                "いまの読み（${reading.shortLabel}）での結果は、次に鍛えたときに確かめます。"
+                "いまの「${reading.shortLabel}」でも同じになるとは限りません。"
         }
     }
     return TrainStatus(
-        trained = true, verdict = verdict, headline = headline, record = check?.let { recordLine(it.tally) },
-        detail = verdictDetail(check, summary.learned), facts = facts, notes = notes, problem = null
+        trained = true,
+        checked = check != null,
+        verdict = if (gone) TrainVerdict.UNKNOWN else verdictOf(check),
+        subject = if (summary.candidate != null) TrainWords.KEPT else null,
+        headline = when {
+            gone -> "覚えたカードを、いまは使えません"
+            check == null && !summary.learned -> "まだ何も覚えていない"
+            else -> verdictOf(check).word
+        },
+        record = if (gone) null else record,
+        detail = if (gone) "覚えたカードを、どれも直したか消したためです。もう一度鍛えると、覚え直します。" else verdictDetail(check, summary),
+        facts = facts,
+        notes = notes,
+        newer = summary.candidate?.let { newerLine(it, summary.inUse) },
+        problem = null
     )
 }
 
-/** 「1,280 局（目安 1,600 局）」。目安に届いたら数だけ。 */
-internal fun gamesSoFar(total: Int): String =
-    if (total < TrainWords.GOAL_GAMES) "${count(total)} 局（目安 ${count(TrainWords.GOAL_GAMES)} 局）" else "${count(total)} 局"
+/**
+ * 使っている CPU より新しい CPU の知らせ。どう出たかは、その CPU 自身の確かめで言う（確かめ終わったものを「途中」と言わない）。
+ * どちらを使うかは、スイッチが入のときだけ言う（切なら、どちらも使っていない）。
+ */
+private fun newerLine(newer: CheckedModel, inUse: Boolean): String {
+    val games = "（${count(newer.tally.games)}回）"
+    val result = when {
+        newer.verdict != null -> "${TrainWords.NEWER} は、確かめで「${verdictOf(newer).word}」と出ています$games。"
+        newer.tally.noneDecided -> "${TrainWords.NEWER} は、確かめの対戦で勝ち負けがつかず、比べられていません$games。"
+        else -> "${TrainWords.NEWER} は、確かめている途中です$games。"
+    }
+    return result + if (inUse) "強くなったと出るまでは、${TrainWords.KEPT} を使います。" else "上の結果と下のスイッチは、${TrainWords.KEPT} のものです。"
+}
 
 /** 確かめた読みの深さの名前（保存の名前）を、設定の選択肢に。設定に無い深さなら null。 */
 internal fun readingOf(depthName: String): CpuReading? = when (depthName) {
@@ -253,10 +316,14 @@ fun trainUse(summary: CpuTrainingSummary): TrainUse {
     }
     // 覚えたカードをどれも直した・消したあとは、使える値が残っていない（入にしても、学ぶ前の CPU と同じ手になる）。
     if (summary.cardsWithValues == 0 && !summary.weightsChanged) {
-        return TrainUse(false, false, "覚えたカードをどれも直した・消したので、使える値が残っていません。もう一度鍛えると、覚え直します。")
+        return TrainUse(false, false, "もう一度鍛えて確かめが済むと、選べるようになります。")
     }
     val on = summary.inUse
+    // CPU が2つあるときは、このスイッチがどちらのものかを言う。
+    val kept = summary.candidate != null
     val supporting = when {
+        on && kept -> "AI との対戦で、${TrainWords.KEPT} が相手をします。"
+        kept -> "AI との対戦では、学ぶ前の CPU が相手をします。入にすると、${TrainWords.KEPT} に替わります。"
         on && check.verdict == CheckVerdict.STRONGER -> "AI との対戦で、鍛えた CPU が相手をします。"
         on -> "AI との対戦で、鍛えた CPU が相手をします（強くなったとは出ていません）。"
         check.verdict == CheckVerdict.STRONGER -> "AI との対戦では、学ぶ前の CPU が相手をします（鍛えた CPU は強くなったと出ています）。"
@@ -264,6 +331,10 @@ fun trainUse(summary: CpuTrainingSummary): TrainUse {
     }
     return TrainUse(true, on, supporting)
 }
+
+/** 鍛えている間のスイッチ：動かせない。使っているかどうかの話はせず、動かせない理由を言う。 */
+private fun TrainUse.whileRunning(): TrainUse =
+    if (available) copy(available = false, supporting = "鍛えている間は、切り替えられません。") else this
 
 // ---------------------------------------------------------------------------
 // 時間を選ぶ
@@ -280,10 +351,10 @@ fun offeredMinutes(summary: CpuTrainingSummary): List<Int> =
 fun minutesNotes(summary: CpuTrainingSummary, minutes: Int): List<String> {
     val out = ArrayList<String>()
     val speed = summary.gamesPerMinute
-    if (speed > 0 && speed < TrainWords.SLOW_GAMES_PER_MINUTE) {
-        // 重いカード：どの時間を選んでも、ほとんど打てない。
-        val perMinute = if (speed < 1) "1 局足らず" else "${count(speed.toInt())} 局ほど"
-        out += "このカードは1局に時間がかかります（前の回は1分に$perMinute）。スマホでは、ほとんど鍛えられません。"
+    if (summary.tooSlow) {
+        // 重いカード：どの時間を選んでも、ほとんど対戦できない。
+        val perMinute = if (speed < 1) "1回足らず" else "${count(speed.toInt())}回ほど"
+        out += "このカードは、1回の対戦に時間がかかります（前回は1分に$perMinute）。スマホでは、ほとんど鍛えられません。"
         return out
     }
     if (minutes <= 5) out += TrainWords.FIVE_MINUTES
@@ -306,7 +377,7 @@ fun startLabel(summary: CpuTrainingSummary, minutes: Int): String =
 // ---------------------------------------------------------------------------
 
 /**
- * 鍛えている間に出すもの。進み具合（[TrainingProgress]）は1秒に何度も変わるので、画面に出す粗さ（局の数・残りの分・
+ * 鍛えている間に出すもの。進み具合（[TrainingProgress]）は1秒に何度も変わるので、画面に出す粗さ（対戦の数・残りの分・
  * 200 段の棒）に丸めてある：同じ見た目の間は等しいので、描き直さなくて済む。
  */
 data class TrainRun(
@@ -319,12 +390,12 @@ data class TrainRun(
     val fraction: Float,
     /** 「残り 約12分」。 */
     val leftLine: String,
-    /** 「この回の対戦：320 局」。 */
-    val gamesLine: String,
-    /** 「これまでの合計：1,280 局（目安 1,600 局）」。確かめの間は、確かめの対戦の数。 */
-    val secondLine: String,
+    /** 「今回の対戦」→「320回」のような、名前と値の並び。2つ目は、これまでの合計か、確かめの対戦の数。 */
+    val facts: List<Pair<String, String>>,
     /** 止めたらどうなるか。 */
     val stopNote: String,
+    /** 止めるボタンの言葉。 */
+    val stopLabel: String,
     /** ほかに知らせること（使えるデッキが1つだけ、など）。 */
     val notes: List<String>
 ) {
@@ -342,24 +413,34 @@ fun trainRun(p: TrainingProgress): TrainRun {
     val steps = 200
     val fraction = ((p.elapsedMillis.coerceIn(0, budget) * steps) / budget).toInt() / steps.toFloat()
     val checking = p.phase == TrainingPhase.CHECKING
-    val second = if (checking) "確かめの対戦：${count(p.checkGames)} 局" else "これまでの合計：${gamesSoFar(p.totalGames)}"
     val stopNote = if (checking) {
-        "確かめの途中で止めると、この回の確かめは数えません（覚えたことは残ります）。強くなったかは、時間いっぱいまで打った確かめだけで決めます。"
+        "いま止めると、今回の確かめは数えません（覚えたことは残ります）。強くなったかは、時間いっぱいまで続けた確かめだけで決めます。"
     } else {
         "いつ止めても、そこまでに覚えたことは残ります。次に鍛えるときは、続きから始めます。"
     }
     val notes = ArrayList<String>()
     if (p.reason == TrainingTexts.ONE_DECK) notes += "使えるデッキが1つなので、同じデッキどうしで対戦しています。"
+    if (p.phase == TrainingPhase.TRAINING && p.totalGames < CpuTrainingSummary.FIRST_CHAMPION_GAMES && !p.championChanged) {
+        notes += TrainWords.FIRST_LEARNED
+    }
     return TrainRun(
-        phase = p.phase, phaseLine = phaseLine, phaseDetail = phaseDetail, fraction = fraction, leftLine = leftLine(p.leftMillis),
-        gamesLine = "この回の対戦：${count(p.games)} 局", secondLine = second, stopNote = stopNote, notes = notes
+        phase = p.phase, phaseLine = phaseLine, phaseDetail = phaseDetail, fraction = fraction, leftLine = "残り ${leftTime(p.leftMillis)}",
+        facts = listOf(
+            NOW_PLAYED to "${count(p.games)}回",
+            if (checking) NOW_CHECKED to "${count(p.checkGames)}回" else "これまでの合計" to "${count(p.totalGames)}回"
+        ),
+        stopNote = stopNote, stopLabel = if (checking) TrainWords.STOP_CHECK else TrainWords.STOP, notes = notes
     )
 }
 
-/** 「残り 約12分」。1分を切ったら「残り 1分足らず」。 */
-internal fun leftLine(leftMillis: Long): String {
+/** 今回の対戦の数と、そのうちの確かめの数の、名前。鍛えている間と、終わったあとで同じ言い方をする。 */
+private const val NOW_PLAYED = "今回の対戦"
+private const val NOW_CHECKED = "うち確かめ"
+
+/** 残りの時間：「約12分」。1分を切ったら「1分足らず」。 */
+internal fun leftTime(leftMillis: Long): String {
     val minutes = (leftMillis.coerceAtLeast(0) + 59_999) / 60_000
-    return if (leftMillis < 60_000) "残り 1分足らず" else "残り 約${minutes}分"
+    return if (leftMillis < 60_000) "1分足らず" else "約${minutes}分"
 }
 
 // ---------------------------------------------------------------------------
@@ -404,8 +485,8 @@ fun trainRefusal(reason: String): TrainRefusal = when {
 /** 使えるデッキが無いときの文（[TrainingTexts.noDeck]）の書き出し。 */
 internal const val NO_DECK_START = "鍛えるには、デュエルに使えるデッキが"
 
-/** 最後まで打てない対戦が多すぎたときの文（[TrainingTexts.tooManyVoids]）の書き出し。 */
-internal const val TOO_MANY_VOIDS_START = "このカードでは、最後まで打てない対戦が多すぎました"
+/** 最後まで進まない対戦が多すぎたときの文（[TrainingTexts.tooManyVoids]）の書き出し。 */
+internal const val TOO_MANY_VOIDS_START = "このカードでは、最後まで進まない対戦が多すぎました"
 
 // ---------------------------------------------------------------------------
 // 終わった回の結果
@@ -416,29 +497,39 @@ data class TrainOutcome(
     val phase: TrainingPhase,
     /** 時間いっぱいまで鍛えた回の判定（途中で止めた・鍛えられなかった回は null）。 */
     val verdict: TrainVerdict?,
+    /** どの CPU の話か（使っている CPU と別の、新しく覚えた CPU の結果のときだけ。[TrainWords.NEWER]）。 */
+    val subject: String?,
     val headline: String,
     /** 「学ぶ前の CPU に N 勝 M 敗」。 */
     val record: String?,
+    /** 記録に、前回までの確かめも足してあるときの断り（今回の確かめの数と合わないため）。 */
+    val recordNote: String?,
     /** 説明の文（上から：何が起きたか、これからどうなるか）。 */
     val lines: List<String>,
+    /** 今回の対戦の数（名前と値）。 */
+    val facts: List<Pair<String, String>>,
     /** 鍛えられなかった・途中で止まったときの理由と、次にすること。 */
     val refusal: TrainRefusal?
 )
 
 /**
  * 終わった回（[p]）の結果。[after] は、その回が終わったあとに読み直した説明、[hidden] は、アプリが裏へ回ったために止めた回か。
+ * [usedBefore] は、その回を始めたときに、対戦で鍛えた CPU を使っていたか（使わなくなったら、そう言う）。
  */
-fun trainOutcome(p: TrainingProgress, after: CpuTrainingSummary, hidden: Boolean = false): TrainOutcome {
-    val played = "この回の対戦：${count(p.games)} 局" + if (p.checkGames > 0) "（うち確かめ ${count(p.checkGames)} 局）" else ""
+fun trainOutcome(
+    p: TrainingProgress,
+    after: CpuTrainingSummary,
+    hidden: Boolean = false,
+    usedBefore: Boolean = false
+): TrainOutcome {
+    val facts = ArrayList<Pair<String, String>>()
+    if (p.games > 0) facts += NOW_PLAYED to "${count(p.games)}回"
+    if (p.checkGames > 0) facts += NOW_CHECKED to "${count(p.checkGames)}回"
+    fun plain(headline: String, lines: List<String>, refusal: TrainRefusal? = null) =
+        TrainOutcome(p.phase, null, null, headline, null, null, lines, facts, refusal)
     return when (p.phase) {
-        TrainingPhase.FAILED -> {
-            val refusal = trainRefusal(p.reason ?: TrainingTexts.BUG)
-            TrainOutcome(
-                phase = p.phase, verdict = null,
-                headline = if (p.games == 0) "鍛えられませんでした" else "途中で止まりました",
-                record = null, lines = if (p.games == 0) emptyList() else listOf(played), refusal = refusal
-            )
-        }
+        TrainingPhase.FAILED ->
+            plain(if (p.games == 0) "鍛えられませんでした" else "途中で止まりました", emptyList(), trainRefusal(p.reason ?: TrainingTexts.BUG))
         TrainingPhase.STOPPED -> {
             val lines = ArrayList<String>()
             if (p.reason == TrainingTexts.FORGOTTEN) {
@@ -446,39 +537,75 @@ fun trainOutcome(p: TrainingProgress, after: CpuTrainingSummary, hidden: Boolean
             } else {
                 if (hidden) lines += TrainWords.HIDDEN_STOP
                 lines += "ここまでに覚えたことは残っています。次に鍛えるときは、続きから始めます。"
-                if (p.reason == TrainingTexts.STOPPED_WHILE_CHECKING) lines += "確かめの途中だったので、この回の確かめは数えていません。"
-                lines += played
+                if (p.reason == TrainingTexts.STOPPED_WHILE_CHECKING) lines += "確かめの途中だったので、今回の確かめは数えていません。"
             }
-            TrainOutcome(p.phase, null, "止めました", null, lines, null)
+            plain("止めました", lines)
         }
         else -> {
             val result = p.result
             val verdict = verdictOf(result)
-            val lines = ArrayList<String>()
-            lines += verdictDetail(result, after.learned)
-            lines += nextLine(result, after)
-            lines += played
-            TrainOutcome(p.phase, verdict, verdict.politeWord, result?.let { recordLine(it.tally) }, lines, null)
+            TrainOutcome(
+                phase = p.phase, verdict = verdict,
+                subject = if (isNewer(result, after)) TrainWords.NEWER else null,
+                // 何も覚えなかった回：分からないのではなく、学ぶ前と同じだと分かっている。
+                headline = if (result == null && !after.learned) "まだ何も覚えていません" else verdict.politeWord,
+                record = result?.let { recordLine(it.tally) },
+                recordNote = when {
+                    result == null || recordLine(result.tally) == null || result.tally.games <= p.checkGames -> null
+                    // 前回までに十分に確かめてあって、今回は確かめずに鍛えた。
+                    p.checkGames == 0 -> "前回までの確かめの数です。"
+                    else -> "前回までの確かめも足した数です。"
+                },
+                lines = listOf(verdictDetail(result, after), nextLine(result, after, usedBefore)),
+                facts = facts, refusal = null
+            )
         }
     }
 }
 
-/** この回のあと、AI との対戦でどの CPU を使うか。 */
-internal fun nextLine(result: CheckedModel?, after: CpuTrainingSummary): String {
-    val key = result?.model?.key
-    val isPlay = key != null && after.check?.model?.key == key
-    val isCandidate = key != null && after.candidate?.model?.key == key
+/** [result] は、使っている（前に強くなった）CPU とは別の、新しく覚えた CPU のものか。 */
+private fun isNewer(result: CheckedModel?, after: CpuTrainingSummary): Boolean =
+    result != null && after.candidate?.model?.key == result.model.key
+
+/**
+ * この回のあと、AI との対戦でどの CPU を使うか。[usedBefore]（始めたときは鍛えた CPU を使っていた）のに、使わなくなったなら、
+ * 替わったことを言う：読みの設定を替えて確かめ直したときや、自分で使うことにした CPU が新しい CPU に替わったときに起きる。
+ */
+internal fun nextLine(result: CheckedModel?, after: CpuTrainingSummary, usedBefore: Boolean): String {
+    val switch = "「${TrainWords.USE_SWITCH}」"
+    val canSwitch = trainUse(after).available
+    val switchedOff = !after.inUse && after.chosenByPlayer && canSwitch
+    if (isNewer(result, after)) return when {
+        after.inUse -> "AI との対戦では、${TrainWords.KEPT} をそのまま使います。"
+        // スイッチで入り切りするのは、今回の CPU ではなく、前の CPU。
+        switchedOff -> "${switch}が切なので、AI との対戦では学ぶ前の CPU を使います。入にすると、${TrainWords.KEPT} を使います。"
+        else -> "AI との対戦では、学ぶ前の CPU を使います。"
+    }
+    val verdict = result?.verdict
+    val isPlay = result != null && after.check?.model?.key == result.model.key
     return when {
-        after.inUse && isCandidate -> "強くなったと出るまでは、前に鍛えた CPU を使い続けます。"
-        after.inUse && isPlay && result?.verdict == CheckVerdict.STRONGER -> "これからの AI との対戦では、この鍛えた CPU を使います。"
-        after.inUse && isPlay -> "「${TrainWords.USE_SWITCH}」が入なので、AI との対戦では鍛えた CPU を使います。"
+        after.inUse && isPlay && verdict == CheckVerdict.STRONGER -> "これからの AI との対戦では、この鍛えた CPU を使います。"
+        after.inUse && isPlay -> "${switch}が入なので、AI との対戦では、この鍛えた CPU を使います。"
         after.inUse -> "AI との対戦では、前に鍛えた CPU を使い続けます。"
-        result?.verdict == CheckVerdict.STRONGER ->
-            "「${TrainWords.USE_SWITCH}」が切なので、AI との対戦では学ぶ前の CPU を使います。"
-        result?.verdict == CheckVerdict.WEAKER -> "弱くなったと出たので、AI との対戦では学ぶ前の CPU を使います。"
-        result?.verdict != null ->
-            "強くなったとは出なかったので、AI との対戦では学ぶ前の CPU を使います。下の「${TrainWords.USE_SWITCH}」で、使うこともできます。"
-        else -> "AI との対戦では、これまでどおり学ぶ前の CPU を使います。"
+        // 自分で切ったなら、判定がどうでも、理由はスイッチ（結果を見ながら入れて、また切ったときも）。
+        switchedOff -> "${switch}が切なので、AI との対戦では学ぶ前の CPU を使います。"
+        else -> {
+            val why = when {
+                verdict == CheckVerdict.WEAKER -> "弱くなったと出たので、"
+                verdict == CheckVerdict.NO_DIFFERENCE -> "強くなったとは出なかったので、"
+                !usedBefore -> ""
+                result?.tally?.noneDecided == true -> "比べられなかったので、"
+                else -> "まだ確かめが足りないので、"
+            }
+            val now = when {
+                usedBefore -> "鍛えた CPU を使うのをやめ、学ぶ前の CPU に戻しました。"
+                why.isEmpty() -> "AI との対戦では、学ぶ前の CPU を使います。"
+                else -> "AI との対戦では学ぶ前の CPU を使います。"
+            }
+            // 弱くなった CPU は、すすめない（スイッチは、下にある）。
+            val offer = canSwitch && (verdict == CheckVerdict.NO_DIFFERENCE || usedBefore && verdict != CheckVerdict.WEAKER)
+            why + now + if (offer) "下の${switch}で、使うこともできます。" else ""
+        }
     }
 }
 
@@ -498,16 +625,37 @@ enum class LeaveStep {
 /** 鍛えている回が動いている間は、黙って離れない。 */
 fun leaveStep(running: Boolean): LeaveStep = if (running) LeaveStep.ASK else LeaveStep.LEAVE
 
-/** 離れる前に聞く文。 */
-data class LeaveQuestion(val title: String, val message: String, val stay: String, val stopAndLeave: String)
+/** 止める前に聞く文と、2つの答え。 */
+data class StopQuestion(val title: String, val message: String, val stay: String, val stop: String)
 
-fun leaveQuestion(checking: Boolean): LeaveQuestion = LeaveQuestion(
+/** 鍛えている途中で、画面を離れようとしたとき。[checking] は確かめの途中か、[leftMillis] は残りの時間。 */
+fun leaveQuestion(checking: Boolean, leftMillis: Long = 0): StopQuestion = StopQuestion(
     title = "鍛えている途中です",
     message = "この画面を離れると、鍛えるのを止めます。ここまでに覚えたことは残ります。" +
-        if (checking) "いまは確かめの途中なので、この回の確かめは数えません。" else "",
+        if (checking) "いまは確かめの途中です（残り ${leftTime(leftMillis)}）。止めると、今回の確かめは数えません。" else "",
     stay = "このまま鍛える",
-    stopAndLeave = "止めて戻る"
+    stop = "止めて戻る"
 )
+
+/** 確かめの途中で「止める」を押したとき。ここまでの確かめを捨てることになるので、聞いてから止める（覚えている間は聞かない）。 */
+fun stopCheckQuestion(leftMillis: Long): StopQuestion = StopQuestion(
+    title = "確かめの途中です",
+    message = "残り ${leftTime(leftMillis)}で終わります。いま止めると、今回の確かめは数えません（覚えたことは残ります）。",
+    stay = "このまま続ける",
+    stop = "止める"
+)
+
+/** 画面の段。替わったら、中身が別の頁になるので、いちばん上から見せる。 */
+enum class TrainPage {
+    /** 始める前。 */
+    READY,
+
+    /** 鍛えている間。 */
+    RUNNING,
+
+    /** 終わったあと（結果か、止まったことの知らせが、いちばん上にある）。 */
+    ENDED
+}
 
 /**
  * 画面に出すもの全部。[CpuTrainingContent] は、これを上から並べるだけ。
@@ -530,8 +678,26 @@ data class TrainScreenModel(
     val minutesNotes: List<String>,
     val startLabel: String,
     val canStart: Boolean,
-    val canForget: Boolean
+    val canForget: Boolean,
+    /** 「鍛えた CPU を使う」の選択や、学習を消すのに失敗したときの知らせ（無ければ null）。 */
+    val fileTrouble: String?
 ) {
+    val page: TrainPage
+        get() = when {
+            run != null -> TrainPage.RUNNING
+            outcome != null || notice != null -> TrainPage.ENDED
+            else -> TrainPage.READY
+        }
+
+    /**
+     * 「いまの状態」の箱を出すか。鍛えている間は、前の確かめの結果があるときだけ出す（まだ無ければ「まだ鍛えていません」
+     * 「次に鍛えるときに確かめます」としか言えず、いましていることと合わない）。
+     */
+    val statusShown: Boolean get() = run == null || status.checked
+
+    /** 新しく覚えた CPU の知らせ。すぐ上の結果の箱が、その CPU の結果を出しているときは繰り返さない。 */
+    val newerNote: String? get() = status.newer.takeIf { outcome?.subject == null }
+
     /**
      * 「いまの状態」の箱に、判定と記録を出すか。終わった回の結果の箱が同じ判定・同じ記録を出しているときは、
      * 同じことを2度言わない（数と、使う／使わないだけを出す）。
@@ -554,8 +720,10 @@ data class TrainScreenModel(
  * - [summary] は記録の説明（回が終わるたびに読み直したもの）、[reading] は設定の「CPU の読み」。
  * - [progress] は、いちばん新しい回の進み具合（アプリを起動してから一度も鍛えていなければ null）、[running] はその回が動いているか。
  * - [mine] は、この画面を開いている間に始めた回があるか。[open] は、その回がまだ終わったところを見ていないか
- *   （どちらも画面の作り直しをまたいで覚えている）。[hidden] は、アプリが裏へ回ったためにその回を止めたか。
- * - [refusalReason] は、いま鍛えられない理由（鍛えられるなら null）。[minutes] は選んである時間。
+ *   （どちらも画面の作り直しをまたいで覚えている）。[hidden] は、アプリが裏へ回ったためにその回を止めたか、[usedBefore] は、
+ *   その回を始めたときに鍛えた CPU を使っていたか。
+ * - [refusalReason] は、いま鍛えられない理由（鍛えられるなら null）。[minutes] は選んである時間。[fileTrouble] は、
+ *   スイッチや「学習を消す」で書けなかったことの知らせ。
  */
 fun trainScreenModel(
     summary: CpuTrainingSummary,
@@ -568,17 +736,19 @@ fun trainScreenModel(
     refusalReason: String?,
     minutes: Int,
     now: Long = System.currentTimeMillis(),
-    zone: ZoneId = ZoneId.systemDefault()
+    zone: ZoneId = ZoneId.systemDefault(),
+    usedBefore: Boolean = false,
+    fileTrouble: String? = null
 ): TrainScreenModel {
     val offered = offeredMinutes(summary)
     val chosen = if (minutes in offered) minutes else TrainWords.DEFAULT_MINUTES
     val refusal = if (running) null else refusalReason?.let(::trainRefusal)
-    var outcome = if (showsOutcome(mine, progress, running)) trainOutcome(progress!!, summary, hidden) else null
+    var outcome = if (showsOutcome(mine, progress, running)) trainOutcome(progress!!, summary, hidden, usedBefore) else null
     // 同じ理由を2か所に出さない（始める前から分かっている断りと、その理由で終わった回）。
     if (outcome?.refusal != null && outcome.refusal?.text == refusal?.text) outcome = null
     return TrainScreenModel(
         status = trainStatus(summary, reading, now, zone),
-        use = trainUse(summary).let { if (running) it.copy(available = false) else it },
+        use = trainUse(summary).let { if (running) it.whileRunning() else it },
         run = if (running) trainRun(progress ?: TrainingProgress()) else null,
         outcome = outcome,
         refusal = refusal,
@@ -594,7 +764,8 @@ fun trainScreenModel(
         startLabel = startLabel(summary, chosen),
         canStart = !running && refusal == null,
         // 記録のファイルがあるときだけ（壊れていて読めないファイルも消せる）。鍛えている間は消させない。
-        canForget = !running && (summary.trained || summary.fileBytes > 0)
+        canForget = !running && (summary.trained || summary.fileBytes > 0),
+        fileTrouble = fileTrouble.takeIf { !running }
     )
 }
 

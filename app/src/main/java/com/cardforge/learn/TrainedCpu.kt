@@ -101,12 +101,12 @@ data class CpuTrainingSummary(
      * 王者が替わるのは 200〜400 局のあと）まで届かないなら、そう言う。初めて鍛えるときは速さが分からないので、その旨を言う。
      */
     fun adviceFor(minutes: Int): String? {
-        val games = estimateGames(minutes) ?: return "初めて鍛えるときは、このカードで1分に何局打てるかを測りながら鍛えます。"
+        val games = estimateGames(minutes) ?: return "初めて鍛えるときは、このカードで1分に何回対戦できるかを測りながら鍛えます。"
         val total = totalGames + games
         return when {
             total < FIRST_CHAMPION_GAMES ->
-                "この時間では $games 局ほどしか打てません。これまでと合わせても $total 局で、CPU が何かを覚えるには（ふつう $FIRST_CHAMPION_GAMES 局ほど要ります）まだ足りません。長い時間を選ぶか、何回かに分けて続けてください（続きから鍛えます）。"
-            games < 200 -> "この時間では $games 局ほどです（前の回の速さから）。"
+                "この時間では${games}回ほどしか対戦できません。これまでと合わせても${total}回で、CPU が何かを覚えるには（ふつう${FIRST_CHAMPION_GAMES}回ほど要ります）まだ足りません。長い時間を選ぶか、分けて続けてください（続きから鍛えます）。"
+            games < 200 -> "この時間では${games}回ほど対戦できます（前回の速さから）。"
             else -> null
         }
     }

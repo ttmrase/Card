@@ -1,6 +1,8 @@
 package com.cardforge.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,10 +18,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
@@ -30,6 +34,7 @@ import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,8 +45,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,8 +80,13 @@ import com.cardforge.ui.theme.Pill
 import com.cardforge.ui.theme.Space
 import com.cardforge.ui.theme.Surface3
 import com.cardforge.ui.theme.tabular
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 
 // ===========================================================================
@@ -87,11 +99,16 @@ import java.util.concurrent.CopyOnWriteArrayList
 // 決めごと：
 // - 鍛えるのは、この画面が出ている間だけ。「戻る」は、鍛えている間なら「このまま鍛える／止めて戻る」を聞く。
 //   デュエルと同時には鍛えない（CPU の考える時間を取り合うため）。遊び方は、この画面の上に重ねて開く（鍛えたまま読める）。
-// - アプリが裏へ回ったら止める（[AppHidden]）。裏では Android に止められることがあり、止まったまま時間だけが過ぎると、
-//   確かめが少ない局で終わってしまう。止めれば、そこまでに覚えたことは保存される。戻ってきたら、止めたことを言う。
+// - アプリが裏へ回ったら止める（[AppHidden]。電源ボタンで画面を消したときも同じ）。裏では Android に止められることがあり、
+//   止まったまま時間だけが過ぎると、確かめが少ない対戦で終わってしまう。止めれば、そこまでに覚えたことは保存される。戻ってきたら、止めたことを言う。
 // - 画面を点けたままにするのは、鍛えている間だけ。終わった・止めた・画面を離れたら、端末の設定どおりに消える。
 // - 回そのものは係が持つので、画面の作り直し（回転など）では止まらない。画面の側は「この画面で始めた回があるか」だけを
 //   覚えておき（作り直しをまたぐ）、作り直しのあとも同じ回の続きを見せる。
+// - 始めた・終わった・止まったときは、いちばん上から見せ直す（[TrainPage]）。時間を選ぶ所は頁の下のほうにあるので、送った
+//   位置のまま中身だけが替わると、進み具合も結果も画面の外に出たままになる。
+// - 確かめの途中の「止める」は、その確かめを捨てることになるので、聞いてから止める。覚えている間の「止める」は、何も
+//   失わないので聞かない。
+// - 学習のファイルを書き換えるボタン（スイッチ・「学習を消す」）は、画面の外の糸で書き、書けなければ、その場で言う。
 // ===========================================================================
 
 /**
@@ -126,6 +143,19 @@ fun CpuTrainingHolder.stopWhenHidden(): Boolean {
 }
 
 /**
+ * 学習のファイルを書き換える操作（[change]：使う／使わない・学習を消す）を、画面の外の糸で行う。端末の空きが無いなどで
+ * 書けなければ false を返す（ファイルは元のまま）。投げられたままにすると、スイッチを押しただけでアプリが落ちる。
+ */
+internal suspend fun changeTrainingFile(change: () -> Unit): Boolean = withContext(Dispatchers.IO) {
+    try {
+        change()
+        true
+    } catch (e: IOException) {
+        false
+    }
+}
+
+/**
  * 「CPUを鍛える」の画面。[onOpenDecks] は、使えるデッキが無いときの「デッキの一覧を開く」（渡さなければ出さない）。
  */
 @Composable
@@ -146,9 +176,17 @@ fun CpuTrainingScreen(
     var open by rememberSaveable { mutableStateOf(false) }
     // アプリが裏へ回ったために、その回を止めたか。
     var hidden by rememberSaveable { mutableStateOf(false) }
+    // その回を始めたとき、対戦で鍛えた CPU を使っていたか（終わって使わなくなったら、結果の箱でそう言う）。
+    var usedBefore by rememberSaveable { mutableStateOf(false) }
     var minutes by rememberSaveable { mutableIntStateOf(TrainWords.DEFAULT_MINUTES) }
     var askLeave by rememberSaveable { mutableStateOf(false) }
     var askForget by rememberSaveable { mutableStateOf(false) }
+    var askStop by rememberSaveable { mutableStateOf(false) }
+    // スイッチを押してから、書き終わるまでの間の「使う」（書けなければ、元の位置に戻る）。書いていなければ null。
+    var switching by remember { mutableStateOf<Boolean?>(null) }
+    // 書けなかった・消せなかったことの知らせ。
+    var fileTrouble by rememberSaveable { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(running, session) {
         if (running) {
@@ -157,6 +195,7 @@ fun CpuTrainingScreen(
             open = true
         } else {
             askLeave = false
+            askStop = false
             // 回が終わったところを見た。
             if (session != null) open = false
         }
@@ -177,7 +216,8 @@ fun CpuTrainingScreen(
     // 記録の説明は、回が終わった・使う／使わないを替えた・消した（revision）ときと、カードやデッキを直したときに読み直す。
     // 鍛えている間は読み直さない（回が数秒ごとに書いているファイルを、描くたびに読まない）。
     val library = repository.library
-    val summary = remember(revision, running, library) { holder.summary() }
+    val saved = remember(revision, running, library) { holder.summary() }
+    val summary = switching?.let { saved.copy(inUse = it) } ?: saved
     val refusalReason = remember(revision, running, library) { if (running) null else holder.refusal() }
     val model = trainScreenModel(
         summary = summary,
@@ -188,7 +228,9 @@ fun CpuTrainingScreen(
         open = open,
         hidden = hidden,
         refusalReason = refusalReason,
-        minutes = minutes
+        minutes = minutes,
+        usedBefore = usedBefore,
+        fileTrouble = fileTrouble
     )
 
     // 鍛えている間だけ、画面を消さない。終わった・止めた・この画面を離れたら元に戻す。
@@ -222,32 +264,46 @@ fun CpuTrainingScreen(
             hidden = false
             mine = true
             open = true
+            usedBefore = summary.inUse
+            fileTrouble = null
             // 確かめは、いまの「CPU の読み」で打つ（プレイヤーが実際に対戦する CPU について確かめる）。
             holder.start(TrainingRequest.ofMinutes(model.minutes, repository.settings.cpuReading.applyTo().depth))
         },
-        onStop = { holder.stop() },
-        onUse = { on -> holder.setUse(on) },
+        onStop = { if (progress?.phase == TrainingPhase.CHECKING) askStop = true else holder.stop() },
+        onUse = { on ->
+            if (switching == null) {
+                switching = on
+                scope.launch {
+                    fileTrouble = if (changeTrainingFile { holder.setUse(on) }) null else TrainWords.USE_NOT_SAVED
+                    switching = null
+                }
+            }
+        },
         onForget = { askForget = true },
         onOpenDecks = onOpenDecks
     )
 
+    val leftMillis = progress?.leftMillis ?: 0
     if (askLeave && running) {
-        val q = leaveQuestion(checking = progress?.phase == TrainingPhase.CHECKING)
-        AppDialog(
-            title = q.title,
-            onDismiss = { askLeave = false },
-            buttons = {
-                val wide = Modifier.fillMaxWidth()
-                PrimaryButton(q.stay, wide) { askLeave = false }
-                OutlineButton(q.stopAndLeave, wide) {
-                    askLeave = false
-                    holder.stop()
-                    onBack()
-                }
+        StopDialog(
+            leaveQuestion(checking = progress?.phase == TrainingPhase.CHECKING, leftMillis),
+            onStay = { askLeave = false },
+            onStop = {
+                askLeave = false
+                holder.stop()
+                onBack()
             }
-        ) {
-            EvenText(q.message)
-        }
+        )
+    }
+    if (askStop && running) {
+        StopDialog(
+            stopCheckQuestion(leftMillis),
+            onStay = { askStop = false },
+            onStop = {
+                askStop = false
+                holder.stop()
+            }
+        )
     }
 
     if (askForget) {
@@ -262,15 +318,36 @@ fun CpuTrainingScreen(
                 mine = false
                 open = false
                 hidden = false
-                holder.forget()
+                scope.launch {
+                    fileTrouble = if (changeTrainingFile { holder.forget() }) null else TrainWords.NOT_FORGOTTEN
+                }
             },
             onDismiss = { askForget = false }
         )
     }
 }
 
+/** 止める前の確かめ。続けるほうが主のボタン（外側を触る・「戻る」も、続ける）。 */
+@Composable
+private fun StopDialog(question: StopQuestion, onStay: () -> Unit, onStop: () -> Unit) {
+    AppDialog(
+        title = question.title,
+        onDismiss = onStay,
+        buttons = {
+            val wide = Modifier.fillMaxWidth()
+            PrimaryButton(question.stay, wide, onClick = onStay)
+            OutlineButton(question.stop, wide, onClick = onStop)
+        }
+    ) {
+        EvenText(question.message)
+    }
+}
+
+/** 下のボタンが「始める」と「止める」で入れ替わってから、押しても受けない間（ミリ秒）。 */
+private const val SwapGuardMillis = 600L
+
 /**
- * 画面の中身（[model] を上から並べるだけ。状態は持たない）。
+ * 画面の中身（[model] を上から並べるだけ。鍛えることについての状態は持たない）。
  *
  * いちばん大事なボタン（始める・止める）は下のバーに固定する。鍛えられないときは、理由の箱の中のボタンが主になる。
  */
@@ -287,15 +364,48 @@ fun CpuTrainingContent(
     onOpenDecks: (() -> Unit)? = null
 ) {
     val run = model.run
+    val running = run != null
+    val nav = LocalAppNav.current
+
+    // 段が替わったら、送った位置は持ち越さず、いちばん上から見せる。始めるたびに [starts] も替える：始めた途端に断られて、
+    // 段が「終わったあと」のまま替わらないときも、上から見せ直すため。覚えておく名前を段ごとに分けてあるので、アプリごと
+    // 止められて別の段で戻ってきたときも、前の段の位置は使わない。
+    // （key { } で包むと、段が替わったあと、下の Scaffold の中身が描き直されなくなった。包まずに、状態だけを替える。）
+    var starts by rememberSaveable { mutableIntStateOf(0) }
+    val scroll = rememberSaveable(model.page, starts, saver = ScrollState.Saver, key = "train-scroll-${model.page}") { ScrollState(0) }
+
+    // 「始める」と「止める」は同じ場所で入れ替わる。終わる間際に押した「止める」が次の回を始めてしまったり、
+    // ゆっくりした二度押しが、始めた回をすぐ止めてしまったりしないように、入れ替わった直後の押しは受けない。
+    var settled by remember { mutableStateOf(running) }
+    LaunchedEffect(running) {
+        if (settled != running) {
+            delay(SwapGuardMillis)
+            settled = running
+        }
+    }
+
     ScreenScaffold(
         title = TrainWords.TITLE,
         onBack = onBack,
+        actions = {
+            // 鍛えている間も開ける（この画面の上に重ねるので、回は続く）。
+            IconButton(onClick = { nav.openHelp(HelpTopic.RULES, HelpCpu.CHIP) }) {
+                Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = "遊び方（CPU と対戦する）")
+            }
+        },
         bottomBar = when {
             run != null -> {
-                { OutlineButton(TrainWords.STOP, Modifier.weight(1f), onClick = onStop) }
+                { OutlineButton(run.stopLabel, Modifier.weight(1f)) { if (settled) onStop() } }
             }
             model.canStart -> {
-                { PrimaryButton(model.startLabel, Modifier.weight(1f), onClick = onStart) }
+                {
+                    PrimaryButton(model.startLabel, Modifier.weight(1f)) {
+                        if (!settled) {
+                            starts++
+                            onStart()
+                        }
+                    }
+                }
             }
             else -> null
         }
@@ -304,21 +414,20 @@ fun CpuTrainingContent(
             Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(Space.lg),
             verticalArrangement = Arrangement.spacedBy(Space.md)
         ) {
             if (run != null) {
                 RunCard(run)
                 InfoBanner(TrainWords.DEVICE_NOTE, tone = BannerTone.Info)
-                // 初めて鍛えている間は、「まだ鍛えていません」とは言わない（言えることが、まだ無い）。
-                if (model.status.trained) StatusCard(model, onUse, onForget)
+                if (model.statusShown) StatusCard(model, onUse, onForget)
                 return@Column
             }
 
             model.notice?.let { InfoBanner(it, tone = BannerTone.Notice) }
             model.outcome?.let { OutcomeCard(it, onOpenDecks, onForget.takeIf { model.canForget }) }
-            model.refusal?.let { RefusalBox(it, onOpenDecks, onForget.takeIf { model.canForget }) }
+            model.refusal?.let { RefusalBox(it, onOpenDecks, onForget.takeIf { model.canForget }, model.fileTrouble) }
 
             // 何をする画面か。鍛えたことのある人には畳んでおく（見出しを押せば読める）。
             var introOpen by rememberSaveable { mutableStateOf(!model.status.trained) }
@@ -373,9 +482,10 @@ private fun markOf(verdict: TrainVerdict): Mark = when (verdict) {
     TrainVerdict.UNKNOWN -> Mark(Icons.Rounded.HourglassEmpty, OnSurfaceVariant)
 }
 
-/** 印と、大きめの言葉の1行。 */
+/** 印と、大きめの言葉の1行。[subject] は、どの CPU の話か（CPU が2つあるときだけ、上に小さく添える）。 */
 @Composable
-private fun Headline(mark: Mark, text: String) {
+private fun Headline(mark: Mark, text: String, subject: String? = null) {
+    if (subject != null) Text(subject, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
     Row(verticalAlignment = Alignment.CenterVertically) {
         // 印の意味は右の言葉が言っているので、読み上げには出さない。
         Icon(mark.icon, contentDescription = null, tint = mark.tint, modifier = Modifier.size(28.dp))
@@ -384,7 +494,7 @@ private fun Headline(mark: Mark, text: String) {
     }
 }
 
-/** 「学ぶ前の CPU に 212 勝 188 敗」。 */
+/** 「学ぶ前の CPU に 212勝 188敗」。 */
 @Composable
 private fun RecordLine(text: String) {
     EvenText(text, style = MaterialTheme.typography.bodyLarge.tabular(), color = OnSurface)
@@ -400,18 +510,15 @@ private fun StatusCard(model: TrainScreenModel, onUse: (Boolean) -> Unit, onForg
             Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                 Headline(
                     if (status.problem != null) Mark(Icons.Rounded.ErrorOutline, DangerText) else markOf(status.verdict),
-                    status.headline
+                    status.headline,
+                    status.subject
                 )
                 status.record?.let { RecordLine(it) }
                 EvenText(model.statusDetail, style = MaterialTheme.typography.bodyMedium, color = OnSurfaceVariant)
             }
         }
-        if (status.facts.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                status.facts.forEach { (name, value) -> FactRow(name, value) }
-            }
-        }
-        status.notes.forEach { InfoBanner(it, tone = BannerTone.Info) }
+        Facts(status.facts)
+        (status.notes + listOfNotNull(model.newerNote)).forEach { InfoBanner(it, tone = BannerTone.Info) }
         if (status.trained || model.canForget) {
             HorizontalDivider(thickness = Dimens.hairline, color = OutlineVariant)
             if (status.trained) {
@@ -423,6 +530,8 @@ private fun StatusCard(model: TrainScreenModel, onUse: (Boolean) -> Unit, onForg
                     onCheckedChange = onUse
                 )
             }
+            // 記録を消すボタンが上の断りの箱にあるときは、失敗の知らせもそちらに出す。
+            model.fileTrouble?.takeIf { model.refusal?.action != RefusalAction.FORGET }?.let { TroubleBanner(it) }
             if (model.canForget) {
                 DangerTextAction(
                     TrainWords.FORGET,
@@ -432,6 +541,28 @@ private fun StatusCard(model: TrainScreenModel, onUse: (Boolean) -> Unit, onForg
                 )
             }
         }
+    }
+}
+
+/** 書けなかった・消せなかったことの知らせ。押したボタンのすぐ下に出るので、下のバーの陰にあれば、そこまで送る。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TroubleBanner(text: String) {
+    val shown = remember { BringIntoViewRequester() }
+    LaunchedEffect(text) {
+        // 帯の大きさと場所が決まってから送る。
+        withFrameNanos { }
+        shown.bringIntoView()
+    }
+    InfoBanner(text, Modifier.bringIntoViewRequester(shown), tone = BannerTone.Danger)
+}
+
+/** 名前と値の並び（無ければ何も置かない）。 */
+@Composable
+private fun Facts(facts: List<Pair<String, String>>) {
+    if (facts.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        facts.forEach { (name, value) -> FactRow(name, value) }
     }
 }
 
@@ -458,7 +589,7 @@ private fun FactRow(name: String, value: String) {
     }
 }
 
-/** 鍛えている間：していること・時間の棒・残り・局の数・止めたらどうなるか。 */
+/** 鍛えている間：していること・時間の棒・残り・対戦の数・止めたらどうなるか。 */
 @Composable
 private fun RunCard(run: TrainRun) {
     SectionCard(title = "鍛えています") {
@@ -478,10 +609,7 @@ private fun RunCard(run: TrainRun) {
             TimeBar(run.fraction, run.leftLine)
             Text(run.leftLine, style = MaterialTheme.typography.bodyMedium.tabular(), color = OnSurface)
         }
-        Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-            Text(run.gamesLine, style = MaterialTheme.typography.bodyMedium.tabular(), color = OnSurface)
-            Text(run.secondLine, style = MaterialTheme.typography.bodyMedium.tabular(), color = OnSurfaceVariant)
-        }
+        Facts(run.facts)
         run.notes.forEach { EvenText(it, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant) }
         EvenText(run.stopNote, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
     }
@@ -520,35 +648,31 @@ private fun OutcomeCard(outcome: TrainOutcome, onOpenDecks: (() -> Unit)?, onFor
         else -> Mark(Icons.Rounded.PauseCircleOutline, OnSurfaceVariant)
     }
     SectionCard(
-        title = "この回の結果",
+        title = "今回の結果",
         // 結果が出たら、読み上げる。
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            Headline(mark, outcome.headline)
+            Headline(mark, outcome.headline, outcome.subject)
             outcome.record?.let { RecordLine(it) }
+            outcome.recordNote?.let { EvenText(it, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant) }
         }
         if (outcome.lines.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                outcome.lines.forEachIndexed { index, line ->
-                    EvenText(
-                        line,
-                        style = MaterialTheme.typography.bodyMedium,
-                        // 最後の行（この回の局の数）は控えめに。
-                        color = if (index == outcome.lines.lastIndex && outcome.lines.size > 1) OnSurfaceVariant else OnSurface
-                    )
-                }
+                outcome.lines.forEach { EvenText(it, style = MaterialTheme.typography.bodyMedium, color = OnSurface) }
             }
         }
+        Facts(outcome.facts)
         outcome.refusal?.let { RefusalBody(it, onOpenDecks, onForget) }
     }
 }
 
 /** 始める前から分かっている、鍛えられない理由の箱。 */
 @Composable
-private fun RefusalBox(refusal: TrainRefusal, onOpenDecks: (() -> Unit)?, onForget: (() -> Unit)?) {
+private fun RefusalBox(refusal: TrainRefusal, onOpenDecks: (() -> Unit)?, onForget: (() -> Unit)?, fileTrouble: String?) {
     SectionCard(title = "いまは鍛えられません") {
         RefusalBody(refusal, onOpenDecks, onForget)
+        if (fileTrouble != null && refusal.action == RefusalAction.FORGET) TroubleBanner(fileTrouble)
     }
 }
 

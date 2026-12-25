@@ -995,11 +995,14 @@ fun DuelSetupScreen(
                         color = OnSurfaceVariant
                     )
                     if (versusAi) {
-                        // どの CPU が相手をするか（設定の「CPU の読み」と、「CPUを鍛える」の結果）。デュエルを作るときと同じ
+                        // 相手の AI がどう打つか（設定の「CPU の読み」と、「CPUを鍛える」の結果）。デュエルを作るときと同じ
                         // 決め方（duelCpu）で読む。読み直すのは、設定・鍛えた記録・カードやデッキが変わったときだけ。
+                        // 設定を替えたことも鍛えたことも無い人には、何も出さない。
                         val trainingRevision by repository.training.revision.collectAsState()
-                        val cpu = remember(repository.settings.cpuReading, trainingRevision, library) { repository.duelCpu() }
-                        EvenText(duelCpuLine(cpu), style = MaterialTheme.typography.bodySmall, color = OnSurfaceMuted)
+                        val line = remember(repository.settings.cpuReading, trainingRevision, library) {
+                            duelCpuLine(repository.duelCpu(), everTrained = repository.training.summary().trained)
+                        }
+                        if (line != null) EvenText(line, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                     }
                 }
                 if (!versusAi) {

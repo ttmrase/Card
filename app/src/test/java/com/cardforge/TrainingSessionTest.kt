@@ -277,7 +277,7 @@ class TrainingSessionTest {
         val throwing = DuelRunner { _, _, guard -> guard(); throw IllegalStateException("broken card") }
         val p = runBlocking { withTimeout(20_000) { session(lib, store, workers = 3, runner = throwing).run() } }
         assertEquals(TrainingPhase.FAILED, p.phase)
-        assertTrue(p.reason!!, p.reason!!.contains("最後まで打てない対戦が多すぎました"))
+        assertTrue(p.reason!!, p.reason!!.contains("最後まで進まない対戦が多すぎました"))
         assertTrue(p.voidGames >= CpuTrainingSession.VOID_MIN)
         // 王者は変わらず、ファイルは読める。
         assertTrue(trainer(store).champion.all { it == 0.0 })
@@ -293,7 +293,7 @@ class TrainingSessionTest {
         val t = System.nanoTime()
         val p = runBlocking { withTimeout(30_000) { session(lib, store, workers = 3, runner = endless, limits = limits).run() } }
         assertEquals(TrainingPhase.FAILED, p.phase)
-        assertTrue(p.reason!!.contains("最後まで打てない対戦が多すぎました"))
+        assertTrue(p.reason!!.contains("最後まで進まない対戦が多すぎました"))
         println("endless games: ${(System.nanoTime() - t) / 1_000_000} ms to give up")
     }
 

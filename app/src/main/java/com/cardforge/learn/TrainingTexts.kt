@@ -23,7 +23,7 @@ object TrainingTexts {
     const val SAVE_FAILED = "鍛えた記録を保存できませんでした（端末の空きが足りないかもしれません）。"
 
     fun tooManyVoids(played: Int, voids: Int) =
-        "このカードでは、最後まで打てない対戦が多すぎました（$played 局のうち $voids 局）。鍛えるのをやめました。止まる前までに鍛えたことは残っています。"
+        "このカードでは、最後まで進まない対戦が多すぎました（${played}回のうち${voids}回）。鍛えるのをやめました。止まる前までに鍛えたことは残っています。"
 
     /** 使えるデッキが無いときの文（デッキの確かめの文をそのまま添える）。 */
     fun noDeck(library: Library): String = "鍛えるには、デュエルに使えるデッキが1つ以上要ります。\n" + library.noUsableDeckHint()
