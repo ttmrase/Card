@@ -723,7 +723,7 @@ object TrainScenes {
                     waitFor("re-checked") { h.session.value !== ended && !h.running.value && exists(RESULT) }
                     advance(300)
                     shot("2-dropped")
-                    note("$key after a short re-check: in use ${h.summary().inUse} told ${dumpTexts().any { "使うのをやめ、学ぶ前の CPU に戻しました" in it }} setup line ${duelCpuLine(repo.duelCpu(), true)}")
+                    note("$key after a short re-check: no longer in use ${!h.summary().inUse} told ${dumpTexts().any { "使うのをやめ、学ぶ前の CPU に戻しました" in it }} setup line ${duelCpuLine(repo.duelCpu(), true)}")
                     onlyCheckGroups = null
 
                     // 空きの無い端末で、スイッチを入れる：落ちずに、切のまま、そう言う。空いたら、同じ操作で入る。
