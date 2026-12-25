@@ -98,6 +98,17 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         private set
 
     /**
+     * 計測用：これまでの「もしも」の中で、盤面の状態（Compose の状態）を読んだ回数。[countReads] が true のときだけ数える
+     * （既定は数えない。数えても判断は変わらない：読みの見張りを付けるだけ）。入れ子の「もしも」の中の読みも入る。
+     */
+    var stateReads = 0L
+        private set
+
+    /** 計測用：[stateReads] を数えるか（テストと計測だけが入れる）。 */
+    @Volatile
+    internal var countReads = false
+
+    /**
      * 「もしも」の盤面で [act] を打ち、そのあとの盤面を [read] で読む。本物の盤面は変わらない。
      *
      * [cpu] は写しの中の CPU の席の答え手（写しの [GameState] を受け取って作る）。相手の席には [CpuSandboxOpponent] が
@@ -195,7 +206,11 @@ internal class CpuSandbox(private val state: GameState, private val me: Int) {
         val revealing = state.revealing.toList()
         val events = state.eventsThisTurn.toList()
         val parent = Snapshot.current
-        val sandbox = Snapshot.takeMutableSnapshot(readObserver = reads)
+        // 計測用の読みの数え（[countReads]）：この糸でいちばん外の「もしも」だけに付ける（入れ子は外の見張りを受け継ぐ）。
+        val observer: ((Any) -> Unit)? = if (countReads && nesting.get() == 0) {
+            { x: Any -> stateReads++; reads?.invoke(x) }
+        } else reads
+        val sandbox = Snapshot.takeMutableSnapshot(readObserver = observer)
         WhatIfWork.made(parent)
         val firstId = sandbox.id
         val counting = WhatIfWork.open(sandbox)

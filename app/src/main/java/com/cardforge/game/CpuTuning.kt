@@ -99,7 +99,12 @@ data class CpuTuning(
      */
     val knowledge: CpuKnowledge = CpuKnowledge.STRICT,
     /** K1 以上で、点数を打つ盤面の数え上げ（[CpuSight.onBoard] が入れる）。ふだんは null。 */
-    val unseen: CpuUnseen? = null
+    val unseen: CpuUnseen? = null,
+    /**
+     * 対戦の中の覚え（CpuMoveMemory.kt：この対戦で試しても点数の上がらなかった手を、また試さない）。既定の null では使わない
+     * （いまの CPU そのもの）。覚えは CPU（1つの対戦・1つの席）ごとに持つので、ここにあるのは決まりだけ。
+     */
+    val memory: CpuMemoryRule? = null
 ) {
     /** カードの値が1つも無い（点数にカードごとの上乗せをしない）。 */
     val noCards: Boolean = cards.isEmpty()
