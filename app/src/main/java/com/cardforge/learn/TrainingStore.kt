@@ -50,8 +50,13 @@ class CpuTrainingStore internal constructor(
     /** いまの「忘れた回数」。鍛える回は始めにこれを覚え、書くたびに確かめる（[update] の [since]）。 */
     val generation: Long get() = shared.generation.get()
 
-    /** 読む。 */
-    fun load(): TrainingLoad = synchronized(shared.lock) { withFileLock { read() } }
+    /**
+     * 読む。ファイルが無ければ空の中身を返し、フォルダーも錠のファイルも作らない（読むだけの画面が、鍛えたことの無い端末に
+     * 何も残さないように。名前を替えて書くので、別の書き手の書きかけのファイルが見えることはない）。
+     */
+    fun load(): TrainingLoad = synchronized(shared.lock) {
+        if (!file.exists()) TrainingLoad.Ok(CpuTrainingFile(), false) else withFileLock { read() }
+    }
 
     /**
      * いまのファイルを読み、[change] で変えて書く（アプリの中でも、ほかの書き手とも、一度に一人）。読めないファイルなら
@@ -72,11 +77,15 @@ class CpuTrainingStore internal constructor(
     }
 
     /** 学んだことを全部忘れる（ファイルを消す。壊れたファイルも消す）。動いている鍛える回の、この後の書き込みは断る。 */
-    fun forget() = synchronized(shared.lock) {
-        withFileLock {
+    fun forget() {
+        synchronized(shared.lock) {
             shared.generation.incrementAndGet()
-            if (file.exists() && !file.delete()) throw IOException("cannot delete ${file.name}")
-            dir.listFiles()?.filter { it.name.startsWith(TMP_PREFIX) }?.forEach { it.delete() }
+            // 一度も書いていない（フォルダーが無い）なら、消すものも無い：フォルダーも錠のファイルも作らない。
+            if (!dir.exists()) return
+            withFileLock {
+                if (file.exists() && !file.delete()) throw IOException("cannot delete ${file.name}")
+                dir.listFiles()?.filter { it.name.startsWith(TMP_PREFIX) }?.forEach { it.delete() }
+            }
         }
     }
 

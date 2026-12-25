@@ -6,6 +6,7 @@ import com.cardforge.learn.CheckVerdict
 import com.cardforge.learn.CheckedModel
 import com.cardforge.learn.CpuTraining
 import com.cardforge.learn.CpuTrainingFile
+import com.cardforge.learn.CpuTrainingHolder
 import com.cardforge.learn.CpuTrainingStore
 import com.cardforge.learn.TrainedCard
 import com.cardforge.learn.TrainedModel
@@ -309,5 +310,27 @@ class TrainingStoreTest {
         val bytes = CpuTrainingFile.encode(f).toByteArray().size
         println("cpu-training.json, starter decks (${snap.cards.size} cards): $bytes bytes")
         assertTrue("$bytes", bytes < 20_000)
+    }
+
+    /**
+     * 読むだけの呼び出し（説明・断り・対戦の口・読む・忘れる）は、鍛えたことの無い端末にフォルダーも錠のファイルも作らない
+     * （独立の確かめ pc の PC-5）。書けば、フォルダーとファイルができる。
+     */
+    @Test
+    fun `reading calls leave no folder and no lock file behind`() {
+        val folder = File(dir(), "cpu-training")
+        val lib = starter.library.copy(decks = starter.trainDecks)
+        val holder = CpuTrainingHolder(folder) { lib }
+        assertNull(holder.refusal())
+        assertFalse(holder.summary().trained)
+        assertNull(holder.duelTuning())
+        assertNull(CpuTraining.tuningFor(lib, holder.store))
+        assertTrue(holder.store.load() is TrainingLoad.Ok)
+        holder.forget()
+        assertFalse("reading created ${folder.listFiles()?.map { it.name }}", folder.exists())
+        holder.store.update { sampleFile() }
+        assertTrue(holder.store.file.exists())
+        holder.forget()
+        assertFalse(holder.store.file.exists())
     }
 }
