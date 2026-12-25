@@ -461,14 +461,17 @@ private fun FactRow(name: String, value: String) {
 @Composable
 private fun RunCard(run: TrainRun) {
     SectionCard(title = "鍛えています") {
-        Row(
+        Column(
             // していることが変わったら（覚える → 確かめる）、読み上げる。
             Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(Space.xs)
         ) {
-            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = GoldBright, modifier = Modifier.size(Dimens.icon))
-            Spacer(Modifier.width(Space.sm))
-            EvenText(run.phaseLine, style = MaterialTheme.typography.titleMedium, color = OnSurface, modifier = Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = GoldBright, modifier = Modifier.size(Dimens.icon))
+                Spacer(Modifier.width(Space.sm))
+                Text(run.phaseLine, style = MaterialTheme.typography.titleLarge, color = OnSurface, modifier = Modifier.weight(1f))
+            }
+            EvenText(run.phaseDetail, style = MaterialTheme.typography.bodyMedium, color = OnSurface)
         }
         Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             TimeBar(run.fraction, run.leftLine)

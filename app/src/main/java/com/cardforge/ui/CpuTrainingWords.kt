@@ -79,6 +79,9 @@ object TrainWords {
 
     const val FIVE_MINUTES = "5分ではほとんど変わりません。前の続きを少しだけ進めます。"
 
+    /** 鍛えたことはあるが、前の回が短くて速さを測れていないとき。 */
+    const val SPEED_UNKNOWN = "このカードで1分に何局打てるかは、まだ測れていません。鍛えながら測ります。"
+
     /** アプリが裏へ回ったので止めた、という知らせ。 */
     const val HIDDEN_STOP = "アプリが画面から外れたので、鍛えるのを止めました。"
 
@@ -284,7 +287,13 @@ fun minutesNotes(summary: CpuTrainingSummary, minutes: Int): List<String> {
         return out
     }
     if (minutes <= 5) out += TrainWords.FIVE_MINUTES
-    summary.adviceFor(minutes)?.let { out += it }
+    if (speed <= 0 && summary.trained) {
+        // 中身の側は、速さをまだ測れていないと、いつも「初めて鍛えるときは…」と言う。前の回が短くて測れなかっただけの
+        // ときは初めてではないので、こちらの文に替える。
+        out += TrainWords.SPEED_UNKNOWN
+    } else {
+        summary.adviceFor(minutes)?.let { out += it }
+    }
     return out
 }
 
@@ -302,8 +311,10 @@ fun startLabel(summary: CpuTrainingSummary, minutes: Int): String =
  */
 data class TrainRun(
     val phase: TrainingPhase,
-    /** いましていること（言葉で）。 */
+    /** いましていること（短い言葉。折り返さない長さ）。 */
     val phaseLine: String,
+    /** それを1つの文で。 */
+    val phaseDetail: String,
     /** 選んだ時間のうち、過ぎた割合（0〜1。200 段）。 */
     val fraction: Float,
     /** 「残り 約12分」。 */
@@ -321,11 +332,11 @@ data class TrainRun(
 }
 
 fun trainRun(p: TrainingProgress): TrainRun {
-    val phaseLine = when (p.phase) {
-        TrainingPhase.PREPARING -> "準備しています"
-        TrainingPhase.TRAINING -> "CPU どうしで対戦して、覚えています"
-        TrainingPhase.CHECKING -> "学ぶ前の CPU と対戦して、確かめています"
-        TrainingPhase.FINISHED, TrainingPhase.STOPPED, TrainingPhase.FAILED -> "終わりました"
+    val (phaseLine, phaseDetail) = when (p.phase) {
+        TrainingPhase.PREPARING -> "準備しています" to "デッキと、前に覚えたことを読んでいます。"
+        TrainingPhase.TRAINING -> "覚えています" to "CPU どうしで対戦しています。"
+        TrainingPhase.CHECKING -> "確かめています" to "学ぶ前の CPU と対戦して、強くなったかを見ています。"
+        TrainingPhase.FINISHED, TrainingPhase.STOPPED, TrainingPhase.FAILED -> "終わりました" to "結果をまとめています。"
     }
     val budget = p.budgetMillis.coerceAtLeast(1)
     val steps = 200
@@ -340,7 +351,7 @@ fun trainRun(p: TrainingProgress): TrainRun {
     val notes = ArrayList<String>()
     if (p.reason == TrainingTexts.ONE_DECK) notes += "使えるデッキが1つなので、同じデッキどうしで対戦しています。"
     return TrainRun(
-        phase = p.phase, phaseLine = phaseLine, fraction = fraction, leftLine = leftLine(p.leftMillis),
+        phase = p.phase, phaseLine = phaseLine, phaseDetail = phaseDetail, fraction = fraction, leftLine = leftLine(p.leftMillis),
         gamesLine = "この回の対戦：${count(p.games)} 局", secondLine = second, stopNote = stopNote, notes = notes
     )
 }

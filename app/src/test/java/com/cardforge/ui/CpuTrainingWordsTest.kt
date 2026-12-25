@@ -302,6 +302,10 @@ class CpuTrainingWordsTest {
         assertEquals(TrainWords.FIVE_MINUTES, minutesNotes(trained, 5).first())
         // 十分に打てる時間なら、何も添えない。
         assertTrue(minutesNotes(trained, 30).isEmpty())
+        // 鍛えたことはあるが、前の回が短くて速さを測れていない：「初めて」とは言わない。
+        val unmeasured = summary(file(null, games = 48, sessions = 2, speed = 0.0))
+        assertEquals(listOf(TrainWords.SPEED_UNKNOWN), minutesNotes(unmeasured, 15))
+        assertTrue(unmeasured.adviceFor(15)!!.startsWith("初めて"))
         // 1局に時間のかかるカード：どの時間でも、ほとんど鍛えられないと言う。
         val slow = minutesNotes(summary(file(null, games = 32, speed = 3.2)), 60)
         assertEquals(1, slow.size)
@@ -315,8 +319,10 @@ class CpuTrainingWordsTest {
     fun `each phase is said in words`() {
         val base = TrainingProgress(budgetMillis = 900_000, leftMillis = 900_000)
         assertEquals("準備しています", trainRun(base).phaseLine)
+        assertTrue(trainRun(base).phaseDetail.isNotBlank())
         val training = trainRun(base.copy(phase = TrainingPhase.TRAINING, elapsedMillis = 180_000, leftMillis = 720_000, games = 320, trainingGames = 320, totalGames = 1280))
-        assertEquals("CPU どうしで対戦して、覚えています", training.phaseLine)
+        assertEquals("覚えています", training.phaseLine)
+        assertEquals("CPU どうしで対戦しています。", training.phaseDetail)
         assertEquals("残り 約12分", training.leftLine)
         assertEquals("この回の対戦：320 局", training.gamesLine)
         assertEquals("これまでの合計：1,280 局（目安 1,600 局）", training.secondLine)
@@ -325,7 +331,8 @@ class CpuTrainingWordsTest {
         assertTrue(training.stopNote, "覚えたことは残ります" in training.stopNote)
 
         val checking = trainRun(base.copy(phase = TrainingPhase.CHECKING, elapsedMillis = 700_000, leftMillis = 200_000, games = 900, trainingGames = 700, checkGames = 200, checkGroups = 12))
-        assertEquals("学ぶ前の CPU と対戦して、確かめています", checking.phaseLine)
+        assertEquals("確かめています", checking.phaseLine)
+        assertEquals("学ぶ前の CPU と対戦して、強くなったかを見ています。", checking.phaseDetail)
         assertEquals("確かめの対戦：200 局", checking.secondLine)
         assertTrue(checking.checking)
         // 確かめの途中で止めると数えない、と先に言う。
@@ -345,7 +352,7 @@ class CpuTrainingWordsTest {
             games = 1000, trainingGames = 700, checkGames = 300, checkGroups = 18, checkWins = 171, checkLosses = 129
         )
         val run = trainRun(p)
-        val all = listOf(run.phaseLine, run.leftLine, run.gamesLine, run.secondLine, run.stopNote) + run.notes
+        val all = listOf(run.phaseLine, run.phaseDetail, run.leftLine, run.gamesLine, run.secondLine, run.stopNote) + run.notes
         for (line in all) {
             assertFalse(line, "171" in line || "129" in line || "勝" in line || "敗" in line)
         }
@@ -717,8 +724,10 @@ class CpuTrainingWordsTest {
             val o = trainOutcome(finished(c), s)
             texts += listOf(o.headline) + o.lines
         }
-        texts += trainRun(TrainingProgress(phase = TrainingPhase.TRAINING)).let { listOf(it.phaseLine, it.stopNote) }
-        texts += trainRun(TrainingProgress(phase = TrainingPhase.CHECKING)).let { listOf(it.phaseLine, it.stopNote) }
+        for (phase in TrainingPhase.entries) {
+            texts += trainRun(TrainingProgress(phase = phase)).let { listOf(it.phaseLine, it.phaseDetail, it.stopNote) }
+        }
+        texts += TrainWords.SPEED_UNKNOWN
         texts += leaveQuestion(true).message
         texts += listOf(HelpCpu.READING_WHERE, HelpCpu.READING_BATTLE, HelpCpu.READING_EFFECT, HelpCpu.TRAIN_WHAT, HelpCpu.TRAIN_CHECK, HelpCpu.TRAIN_USE, HelpCpu.TRAIN_SMALL, HelpCpu.TRAIN_EDITED)
         val banned = listOf("SPSA", "重み", "信頼区間", "有意", "α", "王者", "挑戦者", "勝率", "ポイント", "強い CPU", "最強", "必ず強く")
