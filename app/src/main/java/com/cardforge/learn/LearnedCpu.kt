@@ -128,6 +128,9 @@ object WeightSpace {
 
     private val byName = ALL.associateBy { it.name }
 
+    /** 名前の重み（知らない名前なら null）。 */
+    fun byName(name: String): Def? = byName[name]
+
     /** [base] に、名前で持った値 [values] を入れる（知らない名前は読み飛ばす）。 */
     fun apply(base: CpuWeights, values: Map<String, Double>): CpuWeights {
         var w = base
