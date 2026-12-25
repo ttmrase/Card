@@ -165,6 +165,8 @@ class CpuThinkerControllerTest {
         @Volatile var openBefore = -1
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
+        /** 止めたあとに、考える糸で終わった「もしも」の数（打ち切りが効いていれば 0：次の「もしも」の入口で止まる）。 */
+        val afterRelease = AtomicInteger()
     }
 
     private fun hook(m: MidThought, thinkingThread: () -> Thread?, print: (GameState) -> String) {
@@ -175,10 +177,14 @@ class CpuThinkerControllerTest {
             }
         }
         CpuSandbox.onWork = { _, _ ->
-            if (m.armed && !m.blocked && Thread.currentThread() === thinkingThread()) {
-                m.blocked = true
-                m.entered.countDown()
-                m.release.await(30, TimeUnit.SECONDS)
+            if (Thread.currentThread() === thinkingThread()) {
+                if (m.armed && !m.blocked) {
+                    m.blocked = true
+                    m.entered.countDown()
+                    m.release.await(30, TimeUnit.SECONDS)
+                } else if (m.blocked && m.armed) {
+                    m.afterRelease.incrementAndGet()
+                }
             }
         }
     }
@@ -242,6 +248,7 @@ class CpuThinkerControllerTest {
                     assertTrue(c.state.finished)
                     assertEquals(DuelEndReason.SURRENDER, c.state.outcome?.reason)
                     assertEquals("nothing changed the duel after the concession", conceded, fingerprint(c.state))
+                    assertEquals("what-ifs finished after the concession", 0, m.afterRelease.get())
                     assertEquals(logAfterConcede, c.state.log.toList())
                     assertEquals("a snapshot was left open", m.openBefore, openSnapshots())
                     c.close()
@@ -273,6 +280,7 @@ class CpuThinkerControllerTest {
                     assertFalse(c.busy)
                     assertFalse(c.aiThinking)
                     assertEquals("the closed duel changed", m.before, fingerprint(c.state))
+                    assertEquals("what-ifs finished after closing", 0, m.afterRelease.get())
                     assertEquals("a snapshot was left open", m.openBefore, openSnapshots())
                     assertFalse(c.startAiTurn())
                 }
@@ -328,6 +336,7 @@ class CpuThinkerControllerTest {
             assertNotNull("no thought was stopped", m.before)
             assertEquals("the cancelled thought changed the duel", m.before, fingerprint(state))
             assertEquals("a snapshot was left open", m.openBefore, openSnapshots())
+            assertEquals("what-ifs finished after the cancel", 0, m.afterRelease.get())
             assertTrue(state.listener === listener)
             // 同じ CPU で、その番の続きと、対戦の終わりまで打てる。
             val thoughts = pool.dispatched.get()
