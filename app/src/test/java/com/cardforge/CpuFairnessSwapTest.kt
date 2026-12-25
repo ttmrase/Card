@@ -454,6 +454,47 @@ class CpuFairnessSwapTest {
         assertEquals(text, 0, t.leaks)
     }
 
+    // ---- 速い CPU（f1）：対戦の中の覚えと、このターンに勝てるかの確かめ ------------------------------------------------
+
+    /**
+     * 対戦の中の覚え（CpuMoveMemory.kt）の守りを全部入れ、いちばん効きやすくした CPU（1回試して上がらなかった手は試さない。
+     * 勝負どころの守りは相手のライフ 3000 から、試し直しは2回ごと）と、このターンに勝てるかの確かめ（上限 6）と、学んだ値
+     * （[learned]）。覚えるのは CPU 自身の「もしも」の上がり幅と、相手のライフ・表側のモンスターの攻撃力（見えている）だけ。確かめが
+     * 読むのは自分のカード・相手のライフ・相手の場の見えていることと、いつもの「もしも」だけ。見えないカードを入れ替えても、判断は
+     * 変わらない。
+     */
+    private fun fast(lib: Library): CpuTuning = learned(lib).copy(
+        memory = com.cardforge.game.CpuMemoryRule(tries = 1, finisher = true, ownMonsters = true, lowLife = true, threat = true, turningLife = 3000, retryGap = 2),
+        lethal = com.cardforge.game.CpuLethalRule(cap = 6)
+    )
+
+    /** 製品の組み立てそのもの（[com.cardforge.game.CpuProduct.compose]）に、学んだ値。 */
+    private fun product(lib: Library): CpuTuning = com.cardforge.game.CpuProduct.compose(learned(lib))
+
+    @org.junit.Test
+    fun `with the memory and the win-this-turn check the cpu's own decisions still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 100
+        for ((label, f) in listOf("fast" to ::fast, "product" to ::product)) {
+            val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = f)
+            val text = swapText(label, t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.$label").writeText(text) }
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+        }
+    }
+
+    @org.junit.Test
+    fun `with the memory and the win-this-turn check the cpu's answers in the human's turn still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_N")?.toIntOrNull() ?: 100
+        for ((label, f) in listOf("fast" to ::fast, "product" to ::product)) {
+            val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, tuningFor = f)
+            val text = swapText(label, t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.$label.opp").writeText(text) }
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+        }
+    }
+
     // ---- 知ってよいことの段階（a2） ----------------------------------------------------------------------------------
 
     private fun swapText(label: String, t: Tally) = "$label: positions=${t.compared} same=${t.same} differences: engine-or-human=${t.engineDiff} " +

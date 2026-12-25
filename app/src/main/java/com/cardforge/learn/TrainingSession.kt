@@ -2,6 +2,7 @@ package com.cardforge.learn
 
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.game.CpuDepth
+import com.cardforge.game.CpuProduct
 import com.cardforge.game.CpuTuning
 import com.cardforge.model.Library
 import kotlinx.coroutines.CancellationException
@@ -135,11 +136,19 @@ internal fun interface DuelRunner {
     fun play(library: Library, spec: GameSpec, guard: () -> Unit): GameOutcome
 }
 
-/** ふつうの打ち方（[CpuSelfPlay.play]）。 */
-internal val SELF_PLAY_RUNNER = DuelRunner { library, spec, guard ->
+/**
+ * ふつうの打ち方（[CpuSelfPlay.play]）。両方の席に、対戦で使う CPU と同じ製品の決まり（[CpuProduct]：対戦の中の覚え・このターンに
+ * 勝てるかの確かめ）を載せる：鍛える対戦も確かめの対戦も、プレイヤーが対戦で会う CPU どうしで打つ（f1）。
+ */
+internal val SELF_PLAY_RUNNER = DuelRunner { library, spec, guard -> playSpec(library, spec, guard, CpuProduct::compose) }
+
+/** 製品の決まりを載せない打ち方（いままでの鍛え方。比べる実験のためのもの）。 */
+internal val PLAIN_RUNNER = DuelRunner { library, spec, guard -> playSpec(library, spec, guard) { it } }
+
+private fun playSpec(library: Library, spec: GameSpec, guard: () -> Unit, rules: (CpuTuning) -> CpuTuning): GameOutcome {
     val duel = SelfPlayDuel(library, spec.deck0, spec.deck1, spec.seed, spec.first, spec.maxTurns)
-    val r = CpuSelfPlay.play(duel, CpuSelfPlay.tuned(spec.seat0), CpuSelfPlay.tuned(spec.seat1), null, guard)
-    when {
+    val r = CpuSelfPlay.play(duel, CpuSelfPlay.tuned(rules(spec.seat0)), CpuSelfPlay.tuned(rules(spec.seat1)), null, guard)
+    return when {
         r.stuck -> GameOutcome.VOID
         r.winner == 0 -> GameOutcome.SEAT0
         r.winner == 1 -> GameOutcome.SEAT1

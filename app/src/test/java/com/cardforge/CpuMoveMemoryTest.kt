@@ -84,7 +84,6 @@ class CpuMoveMemoryTest {
 
     private val guarded = CpuMemoryRule(tries = 3, finisher = true, ownMonsters = true, lowLife = true, threat = true)
     private val turning = guarded.copy(turningLife = 2000)
-    private val withGaps = guarded.copy(retryGap = 4)
 
     // -----------------------------------------------------------------------------------------------------------------
     // いまの CPU と同じに打つこと
@@ -213,16 +212,18 @@ class CpuMoveMemoryTest {
     )
 
     @Test
-    fun `the measured rule forgets four late decisive plays that today's cpu makes, and the turning-point rule finds all six`() {
+    fun `the measured rule forgets four late decisive plays that today's cpu makes, and the turning-point and product rules find all six`() {
         val missed = ArrayList<String>()
         for ((name, play) in cases) {
             val today = play(null)
             assertTrue("$name: today's cpu was expected to make the decisive play ($today)", today.used)
             val measured = play(CpuMemoryRule.MEASURED)
             if (!measured.used) missed += name
-            val t = play(turning)
-            assertTrue("$name: the turning-point rule missed the decisive play ($t)", t.used)
-            assertEquals("$name: same result as today's cpu", today.won, t.won)
+            for ((label, rule) in listOfNotNull("turning point" to turning, CpuProduct.MEMORY?.let { "product" to it })) {
+                val t = play(rule)
+                assertTrue("$name: the $label rule missed the decisive play ($t)", t.used)
+                assertEquals("$name: $label: same result as today's cpu", today.won, t.won)
+            }
         }
         // 早いうちに試せない手（自分のモンスターがいない強化・条件を満たさない発動）は、覚えに入らない（穴にならない）。
         assertEquals(listOf("burn", "growing burn", "removal (life 8000)", "removal (life 3000)"), missed)

@@ -4,6 +4,7 @@ import com.cardforge.data.CpuReading
 import com.cardforge.data.LibraryRepository
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.game.CpuDepth
+import com.cardforge.game.CpuProduct
 import com.cardforge.game.CpuTuning
 import com.cardforge.learn.CheckVerdict
 import com.cardforge.learn.CpuTraining
@@ -40,7 +41,7 @@ import java.nio.file.Files
 
 /**
  * デュエルが受け取る CPU の調整値：鍛えた CPU（あって使う設定なら）の値に、設定の読みの深さを載せたもの。
- * 何も鍛えず設定も既定なら、いまの CPU そのもの（[CpuTuning.NEUTRAL]）で、ファイルも作らない。2人で遊ぶなら、いつもいまのまま。
+ * 何も鍛えず設定も既定なら、いまの値（[CpuTuning.NEUTRAL]）に製品の CPU の決まり（[com.cardforge.game.CpuProduct]）を載せたもので、ファイルも作らない。2人で遊ぶなら、いつもいまのまま。
  * 「CPUを鍛える」の係（[LibraryRepository.training]）は1つだけで、始める・止める・進み具合・忘れるが効く。
  */
 class DuelCpuWiringTest {
@@ -94,21 +95,23 @@ class DuelCpuWiringTest {
     }
 
     @Test
-    fun `with nothing trained and the default setting the duel gets exactly today's cpu`() {
+    fun `with nothing trained and the default setting the duel gets today's values with the product's rules`() {
         val home = dir()
         val repo = repository(home)
         assertEquals(CpuReading.NORMAL, repo.settings.cpuReading)
         val cpu = repo.duelCpu()
-        assertSame(CpuTuning.NEUTRAL, cpu.tuning)
+        // いまの値（重み・カードの値なし・深く読まない・K0）に、製品の CPU の決まり（対戦の中の覚え・このターンに勝てるかの確かめ）だけ。
+        assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), cpu.tuning)
+        assertEquals(CpuTuning.NEUTRAL, cpu.tuning.copy(memory = null, lethal = null))
         assertFalse(cpu.trained)
-        assertSame(CpuTuning.NEUTRAL, duelTuning(repo))
+        assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), duelTuning(repo))
         assertSame(CpuTuning.NEUTRAL, duelTuning(repo, versusAi = false))
         // デュエルを始めただけでは、鍛えたことのフォルダーもファイルも作らない。
         assertFalse(File(home, "cpu-training").exists())
 
         // 読みだけを変えれば、学んだことの無い CPU に深さだけが載る。
         repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) }
-        assertEquals(CpuTuning.NEUTRAL.copy(depth = CpuDepth.BATTLE), duelTuning(repo))
+        assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL.copy(depth = CpuDepth.BATTLE)), duelTuning(repo))
         assertFalse(repo.duelCpu().trained)
         assertSame(CpuTuning.NEUTRAL, duelTuning(repo, versusAi = false))
     }
@@ -130,8 +133,8 @@ class DuelCpuWiringTest {
         val normal = repo.duelCpu()
         assertTrue(normal.trained)
         assertEquals(CpuReading.NORMAL, normal.reading)
-        assertEquals(trained, normal.tuning)
-        assertEquals(trained, duelTuning(repo))
+        assertEquals(CpuProduct.compose(trained), normal.tuning)
+        assertEquals(CpuProduct.compose(trained), duelTuning(repo))
         // 2人で遊ぶなら、鍛えた CPU は関係ない。
         assertSame(CpuTuning.NEUTRAL, duelTuning(repo, versusAi = false))
 
@@ -141,19 +144,19 @@ class DuelCpuWiringTest {
         assertEquals(CpuDepth.BATTLE, battle.depth)
         assertEquals(trained.cards, battle.cards)
         assertEquals(trained.weights, battle.weights)
-        assertEquals(trained.copy(depth = CpuDepth.BATTLE), battle)
+        assertEquals(CpuProduct.compose(trained.copy(depth = CpuDepth.BATTLE)), battle)
 
         // 「鍛えた CPU を使う」を切れば、いまの CPU に深さだけ。入れ直せば戻る。
         assertTrue(holder.setUse(false))
         assertFalse(repo.duelCpu().trained)
-        assertEquals(CpuTuning.NEUTRAL.copy(depth = CpuDepth.BATTLE), duelTuning(repo))
+        assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL.copy(depth = CpuDepth.BATTLE)), duelTuning(repo))
         assertTrue(holder.setUse(true))
-        assertEquals(trained.copy(depth = CpuDepth.BATTLE), duelTuning(repo))
+        assertEquals(CpuProduct.compose(trained.copy(depth = CpuDepth.BATTLE)), duelTuning(repo))
 
         // 忘れれば、いまの CPU。
         holder.forget()
         repo.updateSettings { it.copy(cpuReading = CpuReading.NORMAL) }
-        assertSame(CpuTuning.NEUTRAL, duelTuning(repo))
+        assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), duelTuning(repo))
         assertFalse(repo.duelCpu().trained)
     }
 

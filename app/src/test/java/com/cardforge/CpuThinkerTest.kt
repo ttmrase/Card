@@ -98,6 +98,45 @@ class CpuThinkerTest {
         }
     }
 
+    /**
+     * 対戦の中の覚え（CpuMoveMemory.kt）と、このターンに勝てるかの確かめ（CpuLethal.kt）を入れた CPU も、別の糸で考えて同じ
+     * 対戦になる（覚えを書くのは判断を本物で使うときだけ、確かめに渡すものは呼んだ糸で作るので、手の間の待ちに先に考えても同じ）。
+     * 製品の組み立て（[CpuProduct.compose]）と、全部の守りを入れた覚え・c1 で測った覚え。
+     */
+    @Test
+    fun `with the memory and the win-this-turn check background thinking plays the same games as inline thinking`() {
+        val tunings = listOf(
+            "product" to { d: CpuDepth -> CpuProduct.compose(CpuTuning(depth = d)) },
+            "all guards" to { d: CpuDepth ->
+                CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, turningLife = 3000, retryGap = 3),
+                    lethal = CpuLethalRule(cap = 6))
+            },
+            "measured memory" to { d: CpuDepth -> CpuTuning(depth = d, memory = CpuMemoryRule.MEASURED) }
+        )
+        ThinkPool().use { pool ->
+            var compared = 0
+            val made = ArrayList<AiController>()
+            for (name in libs) {
+                val lib = DeepLibraries.byName(name)
+                for ((label, depth) in depths) for ((what, make) in tunings) for (g in 0 until games) {
+                    val tuning = make(depth)
+                    val inline = digest(lib, g, tuning, CpuThinker.INLINE)
+                    val background = digest(lib, g, tuning, pool.thinker, made)
+                    assertEquals("$name $label $what game $g: background thinking played another game", inline, background)
+                    compared++
+                }
+            }
+            val used = made.sumOf { it.aheadUsed }
+            val missed = made.sumOf { it.aheadMissed }
+            println("CpuThinkerTest (memory, check): $compared games identical, $used decisions thought during the pause, $missed thrown away, " +
+                "${made.sumOf { it.memorySkipped }} moves skipped by the memory, ${made.sumOf { it.lethalStats[2] }} win-this-turn what-ifs")
+            assertEquals("decisions thought ahead and thrown away", 0, missed)
+            assertTrue(used > 0)
+            assertTrue("the memory never skipped a move", made.sumOf { it.memorySkipped } > 0)
+            assertTrue("the win-this-turn check never read a what-if", made.sumOf { it.lethalStats[2] } > 0)
+        }
+    }
+
     /** cf31ac7 の CPU の対戦の要約（a2 が書き出した 32 局）を、別の糸で考える CPU が同じに打つ。 */
     @Test
     fun `background thinking plays the base commit's games`() {
