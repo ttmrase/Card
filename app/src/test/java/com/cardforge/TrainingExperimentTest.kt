@@ -88,13 +88,20 @@ class TrainingExperimentTest {
             val core = TrainingCore(library, library.decks, null, TrainingSettings.PRODUCT)
             val work = core.next()
             val digests = HashMap<Int, LongArray>()
+            var maxPrompts = 0
+            var turns = 0
             fun one(g: com.cardforge.learn.GameSpec, i: Int, threads: Int): Long {
                 val t = System.nanoTime()
+                var prompts = 0
                 val r = CpuSelfPlay.play(
                     com.cardforge.learn.SelfPlayDuel(library, g.deck0, g.deck1, g.seed, g.first, g.maxTurns),
-                    CpuSelfPlay.tuned(g.seat0), CpuSelfPlay.tuned(g.seat1)
+                    CpuSelfPlay.tuned(g.seat0), CpuSelfPlay.tuned(g.seat1), guard = { prompts++ }
                 )
-                synchronized(digests) { digests.getOrPut(threads) { LongArray(work.games.size) }[i] = r.digest }
+                synchronized(digests) {
+                    digests.getOrPut(threads) { LongArray(work.games.size) }[i] = r.digest
+                    maxPrompts = maxOf(maxPrompts, prompts)
+                    turns = maxOf(turns, r.turns)
+                }
                 return (System.nanoTime() - t) / 1_000_000
             }
             for (threads in list("TRAIN_THREADS", "1,3,1").map { it.toInt() }) {
@@ -115,6 +122,7 @@ class TrainingExperimentTest {
                 val wall = (System.nanoTime() - t0) / 1_000_000
                 out("scale lib=$name threads=$threads wall=${wall}ms sum=${times.sum()}ms perGame=${times.joinToString(",")} load=[$before]->[${load()}]")
             }
+            out("scale-prompts lib=$name maxPromptsPerGame=$maxPrompts maxTurns=$turns")
             // 1 本の糸と 3 本の糸で、同じ対戦になったか（「もしも」の手間は、ほかの糸のスナップショットの番号も数える：A1 の注意）。
             val ref = digests[1]
             for ((th, d) in digests) {
