@@ -298,13 +298,22 @@ class AiInteraction internal constructor(
     /** 写しの中で、このカードの「発動する内容を選択」を聞かれたら、選択肢と答えを残す。 */
     private val choices: EffectChoiceLog? = null,
     /** 重み・判断の境目と学んだカードの値（a1）。既定はいまの定数そのまま。 */
-    private val tuning: CpuTuning = CpuTuning.NEUTRAL
+    private val tuning: CpuTuning = CpuTuning.NEUTRAL,
+    /**
+     * 答えを決める読み（点数・「もしも」）をどの糸で動かすか（CpuThinker.kt）。既定は呼んだ糸のまま。答えを返すのは、
+     * どちらでもエンジンが尋ねた糸。「もしも」の盤面の中で作る答え手は、いつも既定のまま。
+     */
+    private val thinker: CpuThinker = CpuThinker.INLINE
 ) : Interaction {
 
     constructor(state: GameState, aiIndex: Int) : this(state, aiIndex, false, null)
 
     /** 調整値（a1：学んだこと）を使う CPU。[tuning] が [CpuTuning.NEUTRAL] なら、上の作り方と同じ。 */
     constructor(state: GameState, aiIndex: Int, tuning: CpuTuning) : this(state, aiIndex, false, null, null, tuning)
+
+    /** 調整値を使い、答えを決める読みを [thinker] の糸で動かす CPU（画面のデュエル）。手は上の作り方と同じ。 */
+    constructor(state: GameState, aiIndex: Int, tuning: CpuTuning, thinker: CpuThinker) :
+        this(state, aiIndex, false, null, null, tuning, thinker)
 
     init {
         CpuSight.register(state, aiIndex, tuning.knowledge)
@@ -352,6 +361,12 @@ class AiInteraction internal constructor(
         seatOf(playerIndex)?.let { return it.chooseCards(playerIndex, prompt, candidates, min, max, info) }
         if (!nested) CpuSight.observe(state, aiIndex)
         if (candidates.isEmpty()) return emptyList()
+        // 読みは [thinker] の糸で（既定は、この糸のまま）。答えを返すのはこの糸。
+        return thinker.think(state) { pickCards(prompt, candidates, min, max, info) }
+    }
+
+    /** [chooseCards] の読み：選ぶカード。盤面は変えない。 */
+    private fun pickCards(prompt: String, candidates: List<CardInstance>, min: Int, max: Int, info: PromptInfo): List<CardInstance> {
         work.begin(sandbox)
         try {
             val most = max.coerceAtLeast(0).coerceAtMost(candidates.size)
@@ -584,7 +599,15 @@ class AiInteraction internal constructor(
     override suspend fun confirm(playerIndex: Int, prompt: String, info: PromptInfo): Boolean {
         seatOf(playerIndex)?.let { return it.confirm(playerIndex, prompt, info) }
         if (!nested) CpuSight.observe(state, aiIndex)
-        val value = when (info.purpose) {
+        // 読むものが無い確認（いつも「はい」）は、糸を移さない。
+        val reads = info.purpose == PromptPurpose.OPTIONAL_TRIGGER || info.purpose == PromptPurpose.OPTIONAL_STEP
+        val value = if (reads) thinker.think(state) { confirmValue(prompt, info) } else null
+        return value == null || value >= 0.0
+    }
+
+    /** [confirm] の読み：その処理の値（読めなければ null）。盤面は変えない。 */
+    private fun confirmValue(prompt: String, info: PromptInfo): Double? {
+        return when (info.purpose) {
             PromptPurpose.OPTIONAL_TRIGGER -> {
                 val effect = info.subject?.card?.effect
                 val index = CpuEffectSense.clauseOfTriggerPrompt(prompt)
@@ -597,7 +620,6 @@ class AiInteraction internal constructor(
             )
             else -> null
         }
-        return value == null || value >= 0.0
     }
 
     override suspend fun chooseOption(
@@ -615,6 +637,11 @@ class AiInteraction internal constructor(
         seatOf(playerIndex)?.let { return it.chooseOption(playerIndex, prompt, options, info) }
         if (!nested) CpuSight.observe(state, aiIndex)
         if (options.isEmpty()) return 0
+        return thinker.think(state) { pickOption(options, info) }
+    }
+
+    /** [chooseOption] の読み：選ぶ選択肢の番号。盤面は変えない。 */
+    private fun pickOption(options: List<String>, info: PromptInfo): Int {
         work.begin(sandbox)
         try {
             return when (info.purpose) {
@@ -726,7 +753,13 @@ class AiController(
      * 重み・判断の境目と学んだカードの値（a1：CPU の学習）。既定はいまの定数そのまま（学んだことが無い CPU と同じ手）。
      * 問い合わせに答える側（[AiInteraction]）にも同じものを渡す。
      */
-    private val tuning: CpuTuning = CpuTuning.NEUTRAL
+    private val tuning: CpuTuning = CpuTuning.NEUTRAL,
+    /**
+     * 考え（メインフェイズの「もしも」と点数、深い読み）をどの糸で動かすか（CpuThinker.kt）。既定は呼んだ糸のまま（いままでと
+     * 同じ）。どちらでも手は同じで、エンジンを動かすこと（発動・召喚・攻撃・フェイズ）と手の間の待ちは、いつも呼んだ糸で同じ順に
+     * 行う。本物のエンジンへの問い合わせ（打てる手の一覧・攻撃の見通し）も呼んだ糸に残る（画面の問い合わせとエンジンを共有するため）。
+     */
+    private val thinker: CpuThinker = CpuThinker.INLINE
 ) {
 
     private val state get() = engine.state
@@ -797,8 +830,12 @@ class AiController(
     private fun stillMine(): Boolean =
         !state.finished && state.turn == myTurn && state.turnPlayerIndex == aiIndex
 
-    /** エンジンへの問い合わせ1回（[work] が数える）。 */
+    /**
+     * エンジンへの問い合わせ1回（[work] が数える）。別の糸で考えるときは、本物のエンジンには、考えの外（呼んだ糸）からだけ
+     * 尋ねる（エンジンの中の覚え書きは、画面の問い合わせと共有なので）。考えの中から尋ねたら、それは誤り。
+     */
     private inline fun <T> ask(block: GameEngine.() -> T): T {
+        if (!thinker.inline) check(!state.thinkingHere) { "考えの中から本物のエンジンに尋ねた" }
         work.query()
         return engine.block()
     }
@@ -1070,7 +1107,13 @@ class AiController(
      *
      * 画面で打つとき（間を置くとき）は、「もしも」を1回試すごとに画面へ順番を譲る。CPU の番の間も画面が固まらない。
      */
-    private suspend fun decideMainMove(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int): MainDecision {
+    private suspend fun decideMainMove(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int): MainDecision =
+        // 考えは [thinker] の糸で（既定は、この糸のまま）。別の糸では、合間の `yield` は中断せずにすぐ戻り、盤面は考え始めたときの
+        // まま（降参などは、考えの打ち切りで伝わる：CpuThinker.kt）。
+        thinker.think(state) { decideMainMoveNow(pending, played, movesLeft) }
+
+    /** [decideMainMove] の中身（考え）。本物の盤面は変えず、本物のエンジンにも尋ねない（候補 [pending] は呼ぶ側が作る）。 */
+    private suspend fun decideMainMoveNow(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int): MainDecision {
         work.begin(sandbox, meter)
         try {
             // 候補の一覧（エンジンの発動できるカードの見積もり）と、何もしない盤面の点数を、別の仕事にする（レビュー b7 の RF-1）。
@@ -1515,10 +1558,17 @@ class AiController(
         val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
         val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
         if (left <= 0 || workLeft <= 0) return StrikePick(oneMove)
+        // 候補の組は、本物のエンジンの攻撃の見通しで作る（呼んだ糸で）。読み（[deepStrikeNow]）は [thinker] の糸で。
         val all = allStrikes(heldBack)
         val pool = all.sortedByDescending { it.value }.take(d.width).toMutableList()
         if (oneMove != null && pool.none { it.attacker === oneMove.attacker && it.target === oneMove.target }) pool += oneMove
         if (pool.isEmpty()) return StrikePick(oneMove)
+        return thinker.think(state) { deepStrikeNow(oneMove, pool, left, workLeft) }
+    }
+
+    /** [deepStrike] の読み（考え）：候補 [pool] を写しの盤面で打って比べる。本物の盤面は変えず、本物のエンジンにも尋ねない。 */
+    private suspend fun deepStrikeNow(oneMove: Strike?, pool: List<Strike>, left: Int, workLeft: Long): StrikePick? {
+        val d = tuning.depth
         deepStats.decisions++
         val budget = DeepBudget(left, workLeft)
         val startedAt = System.nanoTime()
