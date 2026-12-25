@@ -27,7 +27,7 @@ import java.nio.file.Files
  *   TRAIN_EXP=speed  TRAIN_LIBS=starter,burn TRAIN_WORKERS=1,3 TRAIN_SECONDS=60
  *       製品の鍛える回を TRAIN_SECONDS 秒ずつ打ち（確かめなし）、1 分あたりの鍛えた局を測る。続けて、王者を入れたファイルで
  *       確かめだけを OFF と BATTLE で TRAIN_SECONDS / 2 秒ずつ打ち、1 分あたりの確かめの局を測る。
- *   TRAIN_EXP=depth  TRAIN_DEPTH_LIBS=starter,traps TRAIN_DEPTH_GAMES=640,480 TRAIN_DEPTHS=OFF,BATTLE
+ *   TRAIN_EXP=depth  TRAIN_DEPTH_LIBS=starter,traps TRAIN_DEPTH_GAMES=640,480 TRAIN_DEPTHS=OFF,BATTLE TRAIN_MODEL_<lib>=<file>
  *       深さ OFF で学んだ値（a2 の starter K0 種1、a1 の traps）を、学ぶ前の CPU と同じ深さで鏡の対戦（種 9,600,001〜）。
  *   出力は TRAIN_OUT（無ければ標準出力）に1行ずつ足す。
  */
@@ -137,13 +137,11 @@ class TrainingExperimentTest {
         assumeTrue(exp == "depth")
         val libs = list("TRAIN_DEPTH_LIBS", "starter,traps")
         val games = list("TRAIN_DEPTH_GAMES", "640,480").map { it.toInt() }
-        val models = mapOf(
-            "starter" to "/tmp/claude-0/s/377355903388/scratchpad/a2/models/starter-K0-s1-1600.json",
-            "traps" to "/tmp/claude-0/s/377355903388/scratchpad/a1/models/main/traps-spsa-1-1600.json"
-        )
         for ((i, name) in libs.withIndex()) {
             val lib = LearnLibraries.byName(name)
-            val model = LearnedCpu.decode(File(System.getenv("TRAIN_MODEL_$name") ?: models.getValue(name)).readText())
+            // 学んだ CPU のファイル（LearnedCpu の JSON）。a2 の starter K0 種1、a1 の traps（手引き p-cpu-train.md の 6.4）。
+            val path = System.getenv("TRAIN_MODEL_$name") ?: error("TRAIN_MODEL_$name: the learned model file for $name")
+            val model = LearnedCpu.decode(File(path).readText())
             val learned = model.tuningFor(lib.library)
             check(learned !== CpuTuning.NEUTRAL) { "model did not apply to $name" }
             for (d in list("TRAIN_DEPTHS", "OFF,BATTLE")) {
