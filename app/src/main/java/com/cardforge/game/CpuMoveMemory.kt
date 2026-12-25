@@ -1,6 +1,33 @@
 package com.cardforge.game
 
+import com.cardforge.model.Action
+import com.cardforge.model.BanishAction
+import com.cardforge.model.CardDef
+import com.cardforge.model.CardExistsCondition
+import com.cardforge.model.CardScope
+import com.cardforge.model.ChangePositionAction
+import com.cardforge.model.Condition
+import com.cardforge.model.CounterValue
+import com.cardforge.model.CountValue
+import com.cardforge.model.CreateTokenAction
+import com.cardforge.model.DamageAction
+import com.cardforge.model.DestroyAction
+import com.cardforge.model.DiscardAction
+import com.cardforge.model.DrawAction
+import com.cardforge.model.MillAction
+import com.cardforge.model.ModifyStatAction
+import com.cardforge.model.AddCounterAction
+import com.cardforge.model.RemoveCounterAction
+import com.cardforge.model.RecoverAction
+import com.cardforge.model.SpecialSummonAction
+import com.cardforge.model.ToDeckAction
+import com.cardforge.model.ToGraveAction
+import com.cardforge.model.ToHandAction
 import com.cardforge.model.Phase
+import com.cardforge.model.PlayerRef
+import com.cardforge.model.SelectionMode
+import com.cardforge.model.ValueSpec
+import com.cardforge.model.ZoneType
 
 // ===========================================================================
 // 対戦の中の覚え：この対戦で試しても役に立たなかった手を、また試さない
@@ -38,12 +65,18 @@ import com.cardforge.model.Phase
  * - [lowLife]：鍵に「自分のライフが 4000 以下か」を入れる（点数はライフ 4000 より下を重く見るので、回復などの値が変わる）。
  * - [threat]（脅威の守り）：相手の場の表側のモンスターのいちばん高い攻撃力が、その手を試したどの判断のときよりも高ければ試す
  *   （弱い相手には損だった除去も、強いモンスターが出たあとは別の値になる）。
+ * - [threatDrop]（脅威が下がったときの守り）：相手の場の表側のモンスターのいちばん高い攻撃力が、その手を試したどの判断のとき
+ *   よりも低ければ試す（強い相手の前では損だった召喚も、相手が弱くなったあとは別の値になる。f1 の2回目の穴探し）。
  * - [turningLife]（0 なら使わない。勝負どころの守り）：どちらかのライフがこれ以下なら、覚えで手を外さない（全部を試す。
  *   覚えには数える）。定跡の局面は速く、勝負どころはじっくり。
  * - [stage]（0 なら使わない）：鍵に「対戦のどのあたりか」（ターンの番号を [stage] で割ったもの）を入れる（序盤に損だった手も、
  *   中盤・終盤には別の手として試す。墓地の数・ライフ・場のように、対戦が進むと変わることで値の変わる手のため）。
  * - [retryGap]（0 なら使わない）：試さない手も、覚えで [retryGap] 回外したら、次に候補になったときに1回試し直す（盤面が
- *   どう変わっても、遅れはそこまで）。試し直して上がれば、もう外さない。
+ *   どう変わっても、遅れはそこまで）。試し直して上がれば、もう外さない。鍵にはフェイズが入るので、数えるのも鍵（フェイズ）ごと。
+ * - [counts]（数の守り）：その手のカード（自分のカード）の効果の文が、数で値の決まるところ（「〜の数だけ」の数・「全部」を
+ *   対象にする処理）を持つなら、その数の元（だれの・どの領域のカードの枚数。枚数はどちらの席にも見えている）を数え、どれかが
+ *   その手を試したどの判断のときよりも多ければ試す（墓地の数だけのダメージ・相手の手札の数だけのダメージ・全部を破壊する
+ *   魔法のように、見えている数が増えると値の上がる手のため。f1 の2回目の穴探し）。
  */
 data class CpuMemoryRule(
     val tries: Int = 3,
@@ -53,7 +86,9 @@ data class CpuMemoryRule(
     val threat: Boolean = false,
     val turningLife: Int = 0,
     val stage: Int = 0,
-    val retryGap: Int = 0
+    val retryGap: Int = 0,
+    val counts: Boolean = false,
+    val threatDrop: Boolean = false
 ) {
     init {
         require(tries >= 1) { "tries $tries" }
@@ -79,8 +114,11 @@ internal class CpuMoveMemory {
         var maxGain = Double.NEGATIVE_INFINITY
         var maxDrop = Int.MIN_VALUE
         var maxThreat = Int.MIN_VALUE
+        var minThreat = Int.MAX_VALUE
         var skips = 0
         var retries = 0
+        /** 数の守りの数（[CpuMemoryRule.counts]）の、試した判断ごとの最大（元ごと）。 */
+        var maxCounts: IntArray? = null
     }
 
     private val seen = HashMap<String, Seen>()
@@ -95,13 +133,19 @@ internal class CpuMoveMemory {
 
     /**
      * 手 [key] を、この判断では試さなくてよいか（読むだけ）。[oppLife] は、いまの相手のライフ（とどめの守りに使う）。
-     * [threat] は、いまの相手の表側のモンスターのいちばん高い攻撃力（脅威の守りに使う）。
+     * [threat] は、いまの相手の表側のモンスターのいちばん高い攻撃力（脅威の守りに使う）。[counts] は、その手のカードの数の元の
+     * いまの枚数（数の守りに使う。元が無ければ null）。
      */
-    fun skips(key: String, rule: CpuMemoryRule, oppLife: Int, threat: Int = 0): Boolean {
+    fun skips(key: String, rule: CpuMemoryRule, oppLife: Int, threat: Int = 0, counts: IntArray? = null): Boolean {
         val s = seen[key] ?: return false
         if (!s.forgotten(rule)) return false
         if (rule.finisher && s.maxDrop > 0 && s.maxDrop >= oppLife) return false
         if (rule.threat && threat > s.maxThreat) return false
+        if (rule.threatDrop && threat < s.minThreat) return false
+        if (rule.counts && counts != null) {
+            val m = s.maxCounts
+            if (m != null && counts.indices.any { it < m.size && counts[it] > m[it] }) return false
+        }
         if (rule.retryGap > 0 && s.skips >= rule.retryGap) return false
         return true
     }
@@ -121,12 +165,20 @@ internal class CpuMoveMemory {
             if (t.gain > s.maxGain) s.maxGain = t.gain
             if (t.drop > s.maxDrop) s.maxDrop = t.drop
             if (t.threat > s.maxThreat) s.maxThreat = t.threat
+            if (t.threat < s.minThreat) s.minThreat = t.threat
+            t.counts?.let { c ->
+                val m = s.maxCounts
+                s.maxCounts = if (m == null || m.size != c.size) c.copyOf() else IntArray(c.size) { maxOf(m[it], c[it]) }
+            }
         }
         for (k in skipped) seen[k]?.let { it.skips++ }
     }
 
-    /** 判断の中で試した手1つ：鍵、点数の上がり幅、相手のライフが減った量、そのときの相手の表側のモンスターの最大の攻撃力。 */
-    class Tried(val key: String, val gain: Double, val drop: Int, val threat: Int = 0)
+    /**
+     * 判断の中で試した手1つ：鍵、点数の上がり幅、相手のライフが減った量、そのときの相手の表側のモンスターの最大の攻撃力、その手の
+     * カードの数の元の枚数（数の守り。無ければ null）。
+     */
+    class Tried(val key: String, val gain: Double, val drop: Int, val threat: Int = 0, val counts: IntArray? = null)
 
     companion object {
         /**
@@ -140,5 +192,72 @@ internal class CpuMoveMemory {
             return base + "|" + (ownMonsters?.let { if (it) "m1" else "m0" } ?: "") + (lowLife?.let { if (it) "l1" else "l0" } ?: "") +
                 (stage?.let { "s$it" } ?: "")
         }
+    }
+}
+
+/**
+ * 数の守り（[CpuMemoryRule.counts]）の数の元：カードの効果の文のうち、数で値の決まるところが見る「だれの・どの領域」。
+ * [self] なら、そのカードを使う自分の、でなければ相手の。読むのは自分のカードの文だけ（相手のカードは読まない）。
+ */
+internal class CountSource(val self: Boolean, val zones: List<ZoneType>)
+
+internal object CpuCountSense {
+    /**
+     * [def] の効果の文の数の元：「〜の数だけ」（[CountValue]・[CounterValue] の対象の領域）、「全部」を対象にする処理の
+     * 対象の領域、【条件】の「〜があれば」の領域（自分自身だけ・出来事のカードだけの指定は除く）。処理・場合分け・【条件】の
+     * 中を読む。同じ元は1つ。覚えと同じく1つの対戦の CPU が持つ（カードを作り直しても古い読みが残らない）。
+     */
+    fun sources(def: CardDef): List<CountSource> {
+        val effect = def.effect ?: return emptyList()
+        val out = LinkedHashMap<String, CountSource>()
+        fun add(who: PlayerRef, zones: List<ZoneType>) {
+            val sides = when (who) { PlayerRef.SELF -> listOf(true); PlayerRef.OPPONENT -> listOf(false); PlayerRef.BOTH -> listOf(true, false) }
+            for (side in sides) out.getOrPut("$side|$zones") { CountSource(side, zones) }
+        }
+        fun value(v: ValueSpec?) {
+            when (v) {
+                is CountValue -> add(v.scope.who, v.scope.zoneList)
+                is CounterValue -> add(v.scope.who, v.scope.zoneList)
+                else -> {}
+            }
+        }
+        fun scope(sc: CardScope, always: Boolean = false) {
+            if (sc.selfOnly || sc.triggerCard != null) return
+            if (always || sc.selection == SelectionMode.ALL) add(sc.who, sc.zoneList)
+            value(sc.countSpec)
+        }
+        fun action(a: Action) {
+            when (a) {
+                is DestroyAction -> scope(a.scope)
+                is BanishAction -> scope(a.scope)
+                is ToHandAction -> scope(a.scope)
+                is ToGraveAction -> scope(a.scope)
+                is ToDeckAction -> scope(a.scope)
+                is SpecialSummonAction -> scope(a.scope)
+                is ChangePositionAction -> scope(a.scope)
+                is ModifyStatAction -> { scope(a.scope); value(a.deltaValue) }
+                is AddCounterAction -> { scope(a.scope); value(a.amountValue) }
+                is RemoveCounterAction -> { scope(a.scope); value(a.amountValue) }
+                is CreateTokenAction -> value(a.countValue)
+                is DamageAction -> value(a.amountValue)
+                is RecoverAction -> value(a.amountValue)
+                is DrawAction -> value(a.countValue)
+                is DiscardAction -> value(a.countValue)
+                is MillAction -> value(a.countValue)
+                else -> {}
+            }
+        }
+        fun condition(c: Condition) {
+            if (c is CardExistsCondition) scope(c.scope, always = true)
+        }
+        for (clause in effect.clauses) {
+            clause.conditions.forEach { condition(it) }
+            clause.actions.forEach { action(it) }
+            for (b in clause.branches) {
+                b.conditions.forEach { condition(it) }
+                b.actions.forEach { action(it) }
+            }
+        }
+        return out.values.toList()
     }
 }

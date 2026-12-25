@@ -1,5 +1,6 @@
 package com.cardforge.game
 
+import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import com.cardforge.model.Phase
 import com.cardforge.model.PlayerRef
@@ -7,6 +8,7 @@ import com.cardforge.model.Position
 import com.cardforge.model.RestrictionKind
 import com.cardforge.model.SpecialSummonAction
 import com.cardforge.model.ToHandAction
+import com.cardforge.model.ZoneType
 import com.cardforge.model.hasWork
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -1370,7 +1372,7 @@ class AiController(
                     val oppLife = if (rule.finisher) opponent.life else 0
                     ordered = pending.filter { m ->
                         val k = keys.of(m)
-                        val dead = moveMemory.skips(k, rule, oppLife, keys.threat)
+                        val dead = moveMemory.skips(k, rule, oppLife, keys.threat, keys.counts(m))
                         if (dead) {
                             skipped += m.key
                             skippedKeys += k
@@ -1416,10 +1418,41 @@ class AiController(
         private val stage = if (rule.stage > 0) state.turn / rule.stage else null
 
         /** 相手の場の表側のモンスターのいちばん高い攻撃力（脅威の守り。決まりが使うときだけ読む）。 */
-        val threat: Int = if (rule.threat) opponent.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue } ?: 0 else 0
+        val threat: Int = if (rule.threat || rule.threatDrop) opponent.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue } ?: 0 else 0
 
         fun of(move: Move): String =
             CpuMoveMemory.keyOf(move.subject?.card?.id ?: "-", move.key.substringBefore(':'), move.label, phase, oppMonsters, ownMonsters, lowLife, stage)
+
+        private val countsOn = rule.counts
+
+        /**
+         * 数の守り（[CpuMemoryRule.counts]）：手のカード（自分のカード）の効果の文の数の元ごとの、いまの枚数（領域の枚数は
+         * どちらの席にも見えている）。決まりが使わないとき・元が無いときは null。
+         */
+        fun counts(move: Move): IntArray? {
+            if (!countsOn) return null
+            val def = move.subject?.card ?: return null
+            val sources = synchronized(countSourceCache) { countSourceCache.getOrPut(def) { CpuCountSense.sources(def) } }
+            if (sources.isEmpty()) return null
+            return IntArray(sources.size) { i ->
+                val src = sources[i]
+                val p = if (src.self) me else opponent
+                src.zones.sumOf { z -> zoneSize(p, z) }
+            }
+        }
+    }
+
+    /** 数の守りの数の元の読み（カードの定義ごと。この CPU、つまり1つの対戦の間だけ）。 */
+    private val countSourceCache = java.util.IdentityHashMap<CardDef, List<CountSource>>()
+
+    private fun zoneSize(p: PlayerState, zone: ZoneType): Int = when (zone) {
+        ZoneType.MONSTER_ZONE -> p.monsterZones.count { it != null }
+        ZoneType.SPELL_TRAP_ZONE -> p.spellTrapZones.count { it != null }
+        ZoneType.FIELD -> p.monsterZones.count { it != null } + p.spellTrapZones.count { it != null }
+        ZoneType.HAND -> p.hand.size
+        ZoneType.DECK -> p.deck.size
+        ZoneType.GRAVEYARD -> p.graveyard.size
+        ZoneType.BANISHED -> p.banished.size
     }
 
     /**
@@ -1478,7 +1511,7 @@ class AiController(
                 val finishes = drop > 0 && ceil(baseLife.toDouble() / drop) <= movesLeft
                 if (!finishes) need = if (times >= REPEAT_MAX) Double.POSITIVE_INFINITY else max(need, REPEAT_GAIN)
             }
-            if (seen != null && keys != null) seen += CpuMoveMemory.Tried(keys.of(move), gain, drop, keys.threat)
+            if (seen != null && keys != null) seen += CpuMoveMemory.Tried(keys.of(move), gain, drop, keys.threat, keys.counts(move))
             scored?.add(Scored(move, label, gain, need))
             if (gain < need) continue
             val better = best == null || gain > bestGain + TIE ||
