@@ -117,6 +117,65 @@ class CpuThinkerTest {
         }
     }
 
+    /**
+     * 1局を、ターンごとに本物の盤面の通し番号を書き留めながら打つ（[CpuSelfPlay.play] と同じ盤面・同じ打ち方）。
+     * 書き留めるのは、CPU のターンが終わるごとの合図の数（signalCount）・最後の合図の番号・最後のログの行の番号と、
+     * 終わったときのログの全部の行の番号。
+     */
+    private fun turnMarks(lib: LearnLibraries.Lib, g: Int, tuning: CpuTuning, thinker: CpuThinker): List<String> {
+        val duel = DeepGoldenDigest.duel(lib, SEED + g, g)
+        val state = GameSetup.build(
+            duel.library, duel.deck0, "A", duel.deck1, "B",
+            firstPlayer = duel.first,
+            random = kotlin.random.Random(duel.seed),
+            newUid = run { var n = 0; { "c" + (n++).toString().padStart(3, '0') } }
+        )
+        val router = Router()
+        val engine = GameEngine(state, router, kotlin.random.Random(duel.seed * 31 + 7))
+        val controllers = Array(2) { AiController(engine, it, tuning = tuning, thinker = thinker) }
+        router.seats = Array(2) { AiInteraction(state, it, tuning, thinker) }
+        val marks = ArrayList<String>()
+        runBlocking {
+            var stuck = 0
+            while (!state.finished && state.turn <= duel.maxTurns) {
+                val turn = state.turn
+                val player = state.turnPlayerIndex
+                controllers[player].playTurn()
+                marks += "turn $turn: signals ${state.signalCount}, last signal ${state.signals.lastOrNull()?.id}, " +
+                    "last log ${state.logEntries.lastOrNull()?.seq}"
+                if (!state.finished && state.turn == turn && state.turnPlayerIndex == player) {
+                    if (++stuck > 2) break
+                } else stuck = 0
+            }
+        }
+        marks += "log numbers " + state.logEntries.joinToString(",") { it.seq.toString() }
+        return marks
+    }
+
+    /**
+     * 別の糸で考えても、本物の盤面の通し番号（合図の数・合図とログの行の番号）は、呼んだ糸のまま考えたときとターンごとに同じ。
+     * 呼んだ糸のまま考えると「もしも」も本物の通し番号を進める。別の糸の考えは写しの番号を進め、答えを受け取ったときにその進みを
+     * 本物に足す（CpuThought.commit）。足し忘れると、画面が使う番号（演出の合図・ログの行）がずれる（独立の確かめ pc の PC-4）。
+     */
+    @Test
+    fun `background thinking advances the real signal and log numbers exactly as inline thinking`() {
+        ThinkPool().use { pool ->
+            var turns = 0
+            for (name in listOf("starter", "effects", "burn")) for ((label, depth) in depths) {
+                val lib = DeepLibraries.byName(name)
+                val tuning = CpuTuning(depth = depth)
+                val inline = turnMarks(lib, 0, tuning, CpuThinker.INLINE)
+                val before = pool.dispatched.get()
+                val background = turnMarks(lib, 0, tuning, pool.thinker)
+                assertTrue("$name $label: no thought ran on the thinking thread", pool.dispatched.get() > before)
+                val first = inline.indices.firstOrNull { inline[it] != background.getOrNull(it) }
+                assertEquals("$name $label: first difference at ${first?.let { inline[it] }} vs ${first?.let { background.getOrNull(it) }}", inline, background)
+                turns += inline.size - 1
+            }
+            println("CpuThinkerTest: $turns turns with the same signal and log numbers inline and in the background")
+        }
+    }
+
     // -----------------------------------------------------------------------------------------------------------------
     // 手間の数え方
     // -----------------------------------------------------------------------------------------------------------------
