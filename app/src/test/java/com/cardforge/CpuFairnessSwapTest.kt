@@ -458,13 +458,14 @@ class CpuFairnessSwapTest {
 
     /**
      * 対戦の中の覚え（CpuMoveMemory.kt）の守りを全部入れ、いちばん効きやすくした CPU（1回試して上がらなかった手は試さない。
-     * 勝負どころの守りは相手のライフ 3000 から、試し直しは2回ごと）と、このターンに勝てるかの確かめ（上限 6）と、学んだ値
-     * （[learned]）。覚えるのは CPU 自身の「もしも」の上がり幅と、相手のライフ・表側のモンスターの攻撃力（見えている）だけ。確かめが
+     * 勝負どころの守りは相手のライフ 3000 から、試し直しは2回ごと、数の守りあり）と、このターンに勝てるかの確かめ（上限 6）と、
+     * 学んだ値（[learned]）。覚えるのは CPU 自身の「もしも」の上がり幅と、相手のライフ・表側のモンスターの攻撃力・領域の枚数
+     * （見えている）だけ。確かめが
      * 読むのは自分のカード・相手のライフ・相手の場の見えていることと、いつもの「もしも」だけ。見えないカードを入れ替えても、判断は
      * 変わらない。
      */
     private fun fast(lib: Library): CpuTuning = learned(lib).copy(
-        memory = com.cardforge.game.CpuMemoryRule(tries = 1, finisher = true, ownMonsters = true, lowLife = true, threat = true, turningLife = 3000, retryGap = 2),
+        memory = com.cardforge.game.CpuMemoryRule(tries = 1, finisher = true, ownMonsters = true, lowLife = true, threat = true, turningLife = 3000, retryGap = 2, counts = true),
         lethal = com.cardforge.game.CpuLethalRule(cap = 6)
     )
 
