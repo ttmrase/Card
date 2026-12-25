@@ -11,7 +11,7 @@ cd tools/render
 gradle render -Pshots=home,cards 2>&1 | grep -E "^e:|shot:|strip:|FAILED|BUILD"
 # → build/run/shots/<場面>-<ラベル>.png
 gradle render -Pshots=list            # 場面の名前の一覧
-gradle render                          # 全部（291 場面。この機械では2時間を超える。下の「全部を流す」）
+gradle render                          # 全部（304 場面。この機械では2時間を超える。下の「全部を流す」）
 ```
 
 - 既定ではこのリポジトリ自身（`tools/render` の2つ上）のソースを描く。別のチェックアウトを描くときは
@@ -23,7 +23,8 @@ gradle render                          # 全部（291 場面。この機械で�
 - ほかの Gradle が共有の Kotlin のコンパイルのデーモンを使い切っている（「GC overhead limit exceeded」など）ときは、
   `-Pkotlin.daemon.jvmargs=-Xmx2304m` を付けると、この組み立てだけ別のデーモンで動く。
 - 場面は分野ごとのファイルに分けてある: `Scenes.kt`（基本）、`DsScenes.kt`（大きさ・文字の拡大率の組み合わせ）、
-  `ComponentScenes.kt`、`ShellScenes.kt`、`SoundScenes.kt`、`DuelScenes.kt`、`EditorScenes.kt`、`LibraryScenes.kt`。
+  `ComponentScenes.kt`、`ShellScenes.kt`、`SoundScenes.kt`、`DuelScenes.kt`、`EditorScenes.kt`、`LibraryScenes.kt`、
+  `TrainScenes.kt`（「CPUを鍛える」・設定の「CPU の読み」・デュエルの準備の1行）。
 - 失敗した場面は `scene <名前> FAILED: …` と出して、その時点の画面を `<名前>-error.png` に撮り、次の場面へ進む。
   確かめの行（`CHECK … true/false`、`PASS`、`n / n PASS`）を出す場面もある。標準出力は UTF-8（日本語の理由が読める）。
 - **ただし、確かめを数えて最後にまとめて判定する場面（`editor-checks`・`editor-dialog-values`・`lib-*` の `conclude` など）は、
@@ -46,7 +47,7 @@ gradle render                          # 全部（291 場面。この機械で�
 | `360fs13` | 360×640dp・文字 1.3 倍 | 同上 |
 | `400fs13` | 400×860dp・文字 1.3 倍 | 同上 |
 | `-s10` / `-s13` / `-l13` | 360×640・1.0 倍 / 360×640・1.3 倍 / 400×860・1.3 倍 | `DuelScenes.kt`（`-small` は 360×640・1.3 倍） |
-| `400x860-1.0` / `360x640-1.3` | 名前のとおり | `ShellScenes.kt` |
+| `400x860-1.0` / `360x640-1.3` | 名前のとおり | `ShellScenes.kt`・`TrainScenes.kt` |
 | `ds-<印>-…` | `fs13`・`fs20`（400×860・1.3 倍 / 2.0 倍）、`small`・`smallfs13`（360×640・1.0 倍 / 1.3 倍）、`tablet`（800×1280）、`land`（860×400）、`mid-…`（360×740・393×780・412×840 など）、`density-…`（密度 2・3・3.5） | `DsScenes.kt` |
 
 `LibraryScenes.kt` の `lib-setup-start` は、ほかに 393×780dp（`393x780`）でも撮る。狭くて文字の大きい 360×640・1.3 倍で、
@@ -55,7 +56,7 @@ gradle render                          # 全部（291 場面。この機械で�
 ### 全部を流す
 
 全部を1回で流すと、この機械では2時間を超える。`-Pshots=list` の一覧をいくつかに分けて、`gradle render -Pshots=…` を同時に
-流している（266 場面のときは3つ、291 場面のいまは7つ）。分け方の例（266 場面のときの3つ）：
+流している（266 場面のときは3つ、291 場面のときは7つ。いまは 304 場面）。分け方の例（266 場面のときの3つ）：
 
 1. 基本の場面（`home`・`cards` など）、`ds-*`、`components-*`、`card-art-*`、`shell-*`、`snd-*`
 2. デュエルの操作の場面 `duel-*`（`duel-fx-*` を除く）
@@ -96,6 +97,20 @@ gradle render -Pshots="$(paste -sd, part1.txt)" -q --console=plain > part1.log 2
   見えること）。
 - `lib-undo-room`（「元に戻す」のお知らせの下で、一覧の最後の行を送って見られること。長い名前の保存した効果も）、`card-art-signs`
   （魔法・罠の紋章、図形、種族の紋章を全部、大きくと小さく）。
+
+### 「CPUを鍛える」の場面（`train-*`）
+
+- `train-idle`（まだ鍛えていない・本物の画面）、`train-running`（鍛えている間。覚えているところと確かめているところ）、
+  `train-finished`（強くなった・変わらなかった・弱くなった）、`train-stopped`（確かめの途中で裏へ回って止まった・何も覚えなかった・
+  確かめ中の新しい CPU・アプリごと止められたあと）、`train-refusal`（使えるデッキが無い・記録が壊れている）、`train-settings`
+  （設定の「CPU の読み」）、`train-setup`（デュエルの準備の1行）、`train-home-help`（ホームの入口と、遊び方の「CPU と対戦する」）。
+  鍛えている間・終わったあとの絵は、作った進み具合と作った記録を、画面と同じ読み替え（`trainScreenModel`）に通して組む。
+- `train-flow` だけは本当に鍛える（スターターのデッキで、1つの大きさにつき 10 秒ほど）：始める → 「戻る」で聞かれる → 裏へ回ると止まる
+  （`ui { AppHidden.fire() }`）→ 続き → 止める → 止めて戻る → 消す。鍛えている間だけ `keepScreenOn` が入ることも見る。
+  鍛える回は画面の外の糸で動くので、本当の時間を待ちながらコマを進める（`TrainScenes.kt` の `waitFor`）。
+- 落とし穴：`exists("5分")` は「15分」にも当たる（`exists` は「含む」で探す）。ぴったりの文字で確かめるときは
+  `dumpTexts().none { it == "5分" }`。画面の外にある要素の `touchBoundsInRoot` は 0 になるので、押せる場所の大きさは、
+  その要素を画面に入れてから測る。
 
 ## 場面の書き方（`src/main/kotlin/render/*Scenes.kt`）
 
