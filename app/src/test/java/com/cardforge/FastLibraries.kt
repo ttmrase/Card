@@ -9,13 +9,18 @@ import com.cardforge.model.*
  *   「累なる怨嗟」（自分の墓地のモンスター1体につき 200）を2枚）。早いうちは打つと損、相手のライフが減ればとどめになる。
  * - combo：スターターのデッキ2つに、2枚で働く組み合わせを足したもの（「影の分身」500/500 のトークン2体を出す、を3枚と、
  *   「群れの号令」自分の場のモンスターの数だけドロー、を3枚）。号令は場にモンスターがいなければ何も引かない。
+ * - control（f1 の独立の確かめのデッキ）：スターターのデッキ2つに、全体破壊「大穴」（お互いのモンスターを全部破壊）を3枚、
+ *   手札焼き「嘲りの呪詛」（相手の手札1枚につき 300）を3枚。どちらも、早いうちは打つと損で、見えている数が変わると決め手になる。
+ * - hostile（同じく）：効果の文が3つ以上のカードを中心に、トークン・反応する罠を混ぜた生成カードのライブラリ（種 9531）。
  */
 internal object FastLibraries {
-    val EXTRA = listOf("finisher", "combo")
+    val EXTRA = listOf("finisher", "combo", "control", "hostile")
 
     fun byName(name: String): LearnLibraries.Lib = when (name) {
         "finisher" -> finisher()
         "combo" -> combo()
+        "control" -> control()
+        "hostile" -> hostile()
         else -> DeepLibraries.byName(name)
     }
 
@@ -42,5 +47,63 @@ internal object FastLibraries {
         val rally = spell("f1-rally", "群れの号令",
             DrawAction(PlayerRef.SELF, countValue = CountValue(scope = CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL), multiplier = 1)))
         return withCards("combo", listOf(token, split, rally), listOf(split.id to 3, rally.id to 3))
+    }
+
+    private fun control(): LearnLibraries.Lib {
+        val wipe = spell("r4-wipe", "大穴", DestroyAction(CardScope(who = PlayerRef.BOTH, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL)))
+        val taunt = spell("r4-taunt", "嘲りの呪詛", DamageAction(PlayerRef.OPPONENT, amountValue = CountValue(
+            scope = CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.HAND, selection = SelectionMode.ALL), multiplier = 300)))
+        return withCards("control", listOf(wipe, taunt), listOf(wipe.id to 3, taunt.id to 3))
+    }
+
+    private fun hostile(): LearnLibraries.Lib {
+        val slots = listOf(
+            LearnLibraries.Slot(6) { c, _ -> (c.effect?.clauses?.size ?: 0) >= 3 },
+            LearnLibraries.Slot(2) { _, t -> "type:createToken" in t },
+            LearnLibraries.Slot(2) { c, t -> c.kind == CardKind.TRAP && t.any { it.startsWith("event:") } }
+        )
+        val base = RgCardGen.base()
+        val tokens = base.cards.filter { it.isToken }.map { it.id }
+        val gen = RgCardGen(9531, base.master, tokens)
+        var lib = base
+        val made = ArrayList<CardDef>()
+        val total = slots.sumOf { it.weight }
+        for (slot in slots) {
+            val want = 44 * slot.weight / total
+            var got = 0
+            var tries = 0
+            while (got < want && tries < 8000) {
+                tries++
+                val c = gen.card(lib)
+                if (!slot.fits(c, RgCoverage.typesIn(c))) continue
+                made += c
+                lib = lib.copy(cards = lib.cards + c)
+                got++
+            }
+        }
+        val rng = kotlin.random.Random(9531L * 19 + 5)
+        val starters = lib.cards.filter { !it.isToken && !it.id.startsWith("rg-") }
+        val decks = List(3) { i ->
+            val ids = ArrayList<String>()
+            made.shuffled(rng).take(18).forEach { c -> repeat(rng.nextInt(1, 4)) { ids += c.id } }
+            val target = maxOf(ids.size, rng.nextInt(38, 41))
+            while (ids.size < target) {
+                val s = starters[rng.nextInt(starters.size)].id
+                if (ids.count { it == s } < 3) ids += s
+            }
+            Deck(id = "r4-hostile-$i", name = "hostile-${"ABC"[i]}", cardIds = ids.shuffled(rng))
+        }
+        return canonical(LearnLibraries.Lib("hostile", lib.copy(decks = decks), decks))
+    }
+
+    /** 作るたびに変わる UUID を、出てくる順の決まった名前にする（[DeepLibraries] と同じ）。 */
+    private fun canonical(lib: LearnLibraries.Lib): LearnLibraries.Lib {
+        val json = kotlinx.serialization.json.Json { encodeDefaults = true }
+        val text = json.encodeToString(Library.serializer(), lib.library)
+        val uuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        val map = LinkedHashMap<String, String>()
+        val out = uuid.replace(text) { m -> map.getOrPut(m.value) { "r" + map.size.toString().padStart(4, '0') } }
+        val library = json.decodeFromString(Library.serializer(), out)
+        return LearnLibraries.Lib(lib.name, library, library.decks)
     }
 }

@@ -27,7 +27,9 @@ import java.io.File
  *       F_SHADOW=1 なら、A の席の覚えの影の確かめ（覚えが手を外した判断で、外さなければ何を選んだか）を <ファイル>.shadow に。
  *       F_READS=1 なら、盤面の状態を読んだ数を数える（両方の席で。時間には、どちらの席にも同じだけ見張りの手間が入る）。
  *
- * 席：plain（いまの CPU）、mem=3（c1 で測った覚え）、mem=3+fin+own+low+gap4（決まりの守り。[rule]）、depth=BATTLE、
+ * F_WARMUP=<n>（既定 1）：測る前に数えない対戦を n 局（JIT の温まりを、最初の局の A の席だけに負わせない）。
+ *
+ * 席：plain（いまの CPU）、mem=3（c1 で測った覚え）、mem=3+fin+own+low+gap4（決まりの守り。[rule]。数の守りは count）、depth=BATTLE、
  * values=<学んだ値のファイル>。「,」で重ねる。
  */
 class FastExperimentTest {
@@ -87,6 +89,8 @@ class FastExperimentTest {
                 p == "threat" -> r.copy(threat = true)
                 p.startsWith("turn") -> r.copy(turningLife = p.removePrefix("turn").toInt())
                 p.startsWith("stage") -> r.copy(stage = p.removePrefix("stage").toInt())
+                p == "count" -> r.copy(counts = true)
+                p == "drop" -> r.copy(threatDrop = true)
                 else -> error("rule $p")
             }
             return r
@@ -104,6 +108,8 @@ class FastExperimentTest {
         val answer = ArrayList<Long>()    // 相手のターンの答え1つの時間（µs）
         val lethal = ArrayList<Long>()    // 自分のターンの、このターンに勝てるかの確かめの「もしも」の数
         val lethalReads = ArrayList<Long>() // その「もしも」の中で盤面の状態を読んだ数
+        val group = ArrayList<Long>()     // 自分のターンの、16 局の組の番号（組ごとの区間・組を引き直す p99 の幅のため）
+        var currentGroup = 0L
         var plans = 0L; var planGames = 0L
         private var lf = 0L; private var lr = 0L; private var gamePlans = 0L
         var skipped = 0L
@@ -138,6 +144,7 @@ class FastExperimentTest {
                 list += (c.listNanos - ln) / 1000
                 lethal += c.lethalStats[2] - lf
                 lethalReads += c.lethalReads - lr
+                group += currentGroup
                 if (th > worstUs) { worstUs = th; worst = "$tag thinkMs=${th / 1000}" }
             } else {
                 for (d in aNew) answer += d.micros
@@ -223,6 +230,15 @@ class FastExperimentTest {
         val res = LearnEval.Result(label)
         val pa = Probe(); val pb = Probe()
         val (dA, dB) = lib.trainDecks[0] to lib.trainDecks[1]
+        // F_WARMUP（既定 1）：測る前に、数えない対戦を打つ（両方の席で。JIT の温まりを最初の局の A の席に負わせない）。
+        val warmups = env("F_WARMUP")?.toInt() ?: 1
+        for (w in 0 until warmups) {
+            val first = w % 2
+            val duel = SelfPlayDuel(lib.library, dA, dB, 7_000_000L + w, first)
+            val fa = factory(aSpec, Probe(), countReads, null) { "warmup" }
+            val fb = factory(bSpec, Probe(), countReads, null) { "warmup" }
+            if (w % 2 == 0) CpuSelfPlay.play(duel, fa, fb, null) else CpuSelfPlay.play(duel, fb, fa, null)
+        }
         val t0 = System.nanoTime()
         for (g in 0 until games) {
             val group = g / 16
@@ -235,6 +251,7 @@ class FastExperimentTest {
             val seed = seedBase + group
             val duel = if (aSeat == 0) SelfPlayDuel(lib.library, mine, theirs, seed, first) else SelfPlayDuel(lib.library, theirs, mine, seed, first)
             val tag = "${lib.name} seed=$seed j=$j"
+            pa.currentGroup = group.toLong(); pb.currentGroup = group.toLong()
             val fa = factory(aSpec, pa, countReads, shadow) { tag }
             val fb = factory(bSpec, pb, countReads, null) { tag }
             val obs = object : SelfPlayObserver {
@@ -293,6 +310,7 @@ class FastExperimentTest {
             tl.append("$label $who answer ${p.answer.joinToString(",")}\n")
             tl.append("$label $who lethal ${p.lethal.joinToString(",")}\n")
             tl.append("$label $who lethalReads ${p.lethalReads.joinToString(",")}\n")
+            tl.append("$label $who group ${p.group.joinToString(",")}\n")
         }
         File(out.path + ".times").appendText(tl.toString())
     }
