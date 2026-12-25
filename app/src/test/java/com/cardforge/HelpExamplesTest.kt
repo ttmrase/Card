@@ -38,6 +38,7 @@ import com.cardforge.learn.TrainedCard
 import com.cardforge.learn.TrainedModel
 import com.cardforge.learn.UseChoice
 import com.cardforge.ui.HelpCpu
+import com.cardforge.ui.offeredMinutes
 import com.cardforge.ui.TrainVerdict
 import com.cardforge.ui.TrainWords
 import com.cardforge.ui.applyTo
@@ -396,9 +397,19 @@ class HelpExamplesTest {
     }
 
     @Test
+    fun theTrainingTimeInTheHelpIsTheOneOffered() {
+        // 「1回に15〜60分かかる」：初めて鍛えるときに選べる時間のとおり。
+        val offered = offeredMinutes(CpuTraining.summary(library, CpuTrainingFile()))
+        assertTrue(HelpCpu.TRAIN_TIME, HelpCpu.TRAIN_TIME.contains("1回に${offered.first()}〜${offered.last()}分かかる"))
+        // 画面を消しても止まる・確かめの途中で止めると数えない、も先に言う。
+        assertTrue(HelpCpu.TRAIN_TIME, HelpCpu.TRAIN_TIME.contains("画面を消したり") && HelpCpu.TRAIN_TIME.contains("止まる"))
+        assertTrue(HelpCpu.TRAIN_CHECK, HelpCpu.TRAIN_CHECK.contains("途中で止めると、その確かめは数えない"))
+    }
+
+    @Test
     fun theLearnedValueOfACardEditedAfterTrainingIsNotUsed() {
-        // 「鍛えたあとで直した・消したカードの、覚えた値は使わない」。
-        assertTrue(HelpCpu.TRAIN_EDITED.contains("直した・消したカードの、覚えた値は使わない"))
+        // 「鍛えたあとで直した・消したカードについて、覚えたことは使わない」。
+        assertTrue(HelpCpu.TRAIN_EDITED.contains("直した・消したカードについて、覚えたことは使わない"))
         val (kept, edited, deleted) = library.cards.filter { !it.isToken }.take(3)
         val model = TrainedModel(cards = listOf(kept, edited, deleted).map { TrainedCard(it.id, CpuCardPrint.of(it), field = 50.0) })
         assertEquals(0, model.tuningFor(library).second)

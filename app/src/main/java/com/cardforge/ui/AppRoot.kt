@@ -422,8 +422,10 @@ interface AppNav {
      * デュエルの途中や、カード・デッキの編集中、デュエル準備の画面からは、その画面を残したまま
      * 上に重ねて開く（閉じれば、盤面も書きかけの内容も元のまま）。
      * それ以外の画面からは、ふつうの画面として開く。もう遊び方を開いていれば何もしない。
+     *
+     * [block] を渡すと、その項目（上の「項目の並び」の札の名前）まで送った所から始める。上に重ねて開くときだけ効く。
      */
-    fun openHelp(topic: HelpTopic = HelpTopic.RULES)
+    fun openHelp(topic: HelpTopic = HelpTopic.RULES, block: String? = null)
 }
 
 /** [AppRoot] の外（プレビューや、画面だけを置いた確認用の場面）では、呼んでも何も起きない。 */
@@ -440,7 +442,7 @@ val LocalScreenCovered = compositionLocalOf { false }
 
 private object NoAppNav : AppNav {
     override fun openSettings() = Unit
-    override fun openHelp(topic: HelpTopic) = Unit
+    override fun openHelp(topic: HelpTopic, block: String?) = Unit
 }
 
 /**
@@ -472,7 +474,7 @@ internal fun AppShell(
 ) {
     val stack = rememberNavStack()
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    // 画面の上に重ねて開いている遊び方。「下の段の名前|章の名前」。開いていなければ null。
+    // 画面の上に重ねて開いている遊び方。「下の段の名前|章の名前|項目の名前（無ければ空）」。開いていなければ null。
     var helpOnTop by rememberSaveable { mutableStateOf<String?>(null) }
 
     val nav = remember(stack) {
@@ -481,14 +483,14 @@ internal fun AppShell(
                 showSettings = true
             }
 
-            override fun openHelp(topic: HelpTopic) {
+            override fun openHelp(topic: HelpTopic, block: String?) {
                 // 設定のシートから来たときは、シートを閉じてから開く。
                 showSettings = false
                 val top = stack.top
                 when {
                     top.screen is Screen.Help -> Unit
                     // 途中のものを持っている画面は、外さずに上へ重ねる。
-                    holdsWorkInProgress(top.screen) -> helpOnTop = top.key + "|" + topic.name
+                    holdsWorkInProgress(top.screen) -> helpOnTop = top.key + "|" + topic.name + "|" + block.orEmpty()
                     else -> stack.push(Screen.Help(topic))
                 }
             }
@@ -500,7 +502,7 @@ internal fun AppShell(
     val helpTopicOnTop: HelpTopic? = helpOnTop?.let { saved ->
         val top = stack.top
         if (holdsWorkInProgress(top.screen) && top.key == saved.substringBefore('|')) {
-            helpTopicOf(saved.substringAfter('|')) ?: HelpTopic.RULES
+            helpTopicOf(saved.split('|')[1]) ?: HelpTopic.RULES
         } else {
             null
         }
@@ -556,7 +558,8 @@ internal fun AppShell(
                         .pointerInput(Unit) { }
                 ) {
                     // 章は開いたときのものを使う。そのあとの章の移動は、遊び方の画面が自分で覚えている。
-                    HelpScreen(topic = helpTopicOnTop ?: HelpTopic.RULES, onBack = { helpOnTop = null })
+                    val block = remember { helpOnTop?.split('|')?.getOrNull(2)?.ifEmpty { null } }
+                    HelpScreen(topic = helpTopicOnTop ?: HelpTopic.RULES, block = block, onBack = { helpOnTop = null })
                 }
                 // 下の画面の「戻る」（デュエルの終了の確認、編集の破棄の確認）より後に登録されるので、
                 // こちらが先に受ける。遊び方だけを閉じる。
