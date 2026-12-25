@@ -1413,12 +1413,13 @@ class AiController(
         private val oppMonsters = opponent.hasMonsters
         private val ownMonsters = if (rule.ownMonsters) me.hasMonsters else null
         private val lowLife = if (rule.lowLife) me.life <= LOW_LIFE else null
+        private val stage = if (rule.stage > 0) state.turn / rule.stage else null
 
         /** 相手の場の表側のモンスターのいちばん高い攻撃力（脅威の守り。決まりが使うときだけ読む）。 */
         val threat: Int = if (rule.threat) opponent.monsters.filter { !it.faceDown }.maxOfOrNull { it.atkValue } ?: 0 else 0
 
         fun of(move: Move): String =
-            CpuMoveMemory.keyOf(move.subject?.card?.id ?: "-", move.key.substringBefore(':'), move.label, phase, oppMonsters, ownMonsters, lowLife)
+            CpuMoveMemory.keyOf(move.subject?.card?.id ?: "-", move.key.substringBefore(':'), move.label, phase, oppMonsters, ownMonsters, lowLife, stage)
     }
 
     /**

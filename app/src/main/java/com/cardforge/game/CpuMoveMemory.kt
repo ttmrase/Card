@@ -40,6 +40,8 @@ import com.cardforge.model.Phase
  *   （弱い相手には損だった除去も、強いモンスターが出たあとは別の値になる）。
  * - [turningLife]（0 なら使わない。勝負どころの守り）：どちらかのライフがこれ以下なら、覚えで手を外さない（全部を試す。
  *   覚えには数える）。定跡の局面は速く、勝負どころはじっくり。
+ * - [stage]（0 なら使わない）：鍵に「対戦のどのあたりか」（ターンの番号を [stage] で割ったもの）を入れる（序盤に損だった手も、
+ *   中盤・終盤には別の手として試す。墓地の数・ライフ・場のように、対戦が進むと変わることで値の変わる手のため）。
  * - [retryGap]（0 なら使わない）：試さない手も、覚えで [retryGap] 回外したら、次に候補になったときに1回試し直す（盤面が
  *   どう変わっても、遅れはそこまで）。試し直して上がれば、もう外さない。
  */
@@ -50,12 +52,14 @@ data class CpuMemoryRule(
     val lowLife: Boolean = false,
     val threat: Boolean = false,
     val turningLife: Int = 0,
+    val stage: Int = 0,
     val retryGap: Int = 0
 ) {
     init {
         require(tries >= 1) { "tries $tries" }
         require(retryGap >= 0) { "retryGap $retryGap" }
         require(turningLife >= 0) { "turningLife $turningLife" }
+        require(stage >= 0) { "stage $stage" }
     }
 
     companion object {
@@ -130,10 +134,11 @@ internal class CpuMoveMemory {
          * 選ぶ答え（無ければ空）、[phase] はフェイズ、[oppMonsters] は相手の場にモンスターがいるか。[ownMonsters]・[lowLife] は
          * 決まりが入れるときだけ（null なら鍵に入れない）。
          */
-        fun keyOf(cardId: String, kind: String, label: String?, phase: Phase, oppMonsters: Boolean, ownMonsters: Boolean? = null, lowLife: Boolean? = null): String {
+        fun keyOf(cardId: String, kind: String, label: String?, phase: Phase, oppMonsters: Boolean, ownMonsters: Boolean? = null, lowLife: Boolean? = null, stage: Int? = null): String {
             val base = "$cardId|$kind|${label.orEmpty()}|${phase.name}|${if (oppMonsters) 1 else 0}"
-            if (ownMonsters == null && lowLife == null) return base
-            return base + "|" + (ownMonsters?.let { if (it) "m1" else "m0" } ?: "") + (lowLife?.let { if (it) "l1" else "l0" } ?: "")
+            if (ownMonsters == null && lowLife == null && stage == null) return base
+            return base + "|" + (ownMonsters?.let { if (it) "m1" else "m0" } ?: "") + (lowLife?.let { if (it) "l1" else "l0" } ?: "") +
+                (stage?.let { "s$it" } ?: "")
         }
     }
 }
