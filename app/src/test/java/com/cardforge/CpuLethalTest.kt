@@ -113,4 +113,30 @@ class CpuLethalTest {
         assertEquals(a, b)
         assertTrue(a.isNotEmpty())
     }
+
+    /**
+     * 相手に裏側のモンスターが1体いるだけで、足し算の「全部倒してから直接攻撃」の道は無い（攻撃の決まりは裏側を攻撃しない。
+     * 裏側が残るので直接攻撃もできない）。f1 の2回目より前は、この道だけで届く手順を「もしも」で試していた（勝てない「もしも」）。
+     * 同じ盤面で裏側の代わりに表側守備の壁なら、この道は残る。
+     */
+    @Test
+    fun `a face-down monster closes the clear-the-board path of the bound`() {
+        fun board(faceDown: Boolean) = cpuTurn {
+            you.life = 2500
+            field(you, vanilla("壁", 0, 500, you), if (faceDown) Position.FACE_DOWN_DEFENSE else Position.DEFENSE, on = 1)
+            field(cpu, vanilla("剣士", 2000, 1000, cpu))
+            field(cpu, vanilla("斧兵", 1800, 1000, cpu))
+            field(cpu, vanilla("槍兵", 1500, 1000, cpu))
+            // 手札に壁（召喚の手順が1つ増える。メインフェイズの判断が起きるように）。
+            cpu.hand += vanilla("大盾", 0, 2800, cpu)
+        }
+        val down = board(faceDown = true)
+        val ai = down.play(CpuTuning(lethal = CpuLethalRule(cap = 4)))
+        assertTrue("the check looked at the board: ${ai.lethalStats.toList()}", ai.lethalStats[0] >= 1L)
+        assertEquals("no what-if: the only path to 2,500 needs the face-down monster cleared", 0L, ai.lethalStats[2])
+        val up = board(faceDown = false)
+        val ai2 = up.play(CpuTuning(lethal = CpuLethalRule(cap = 4)))
+        assertTrue("a face-up defence wall keeps the path: what-ifs ${ai2.lethalStats[2]}", ai2.lethalStats[2] >= 1L)
+        assertTrue("and the check wins through it", up.state.finished && up.state.winnerIndex == 1)
+    }
 }

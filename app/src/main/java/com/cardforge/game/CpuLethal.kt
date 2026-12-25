@@ -41,8 +41,10 @@ internal object CpuLethal {
     /**
      * 手順のあと、攻撃だけで相手に与えられる戦闘ダメージの上限（足し算だけ。効果による強化や、相手のモンスターがいても直接攻撃
      * できる効果は数えないので、それで勝てる手順は見落とす）。攻撃するモンスターの攻撃力の組を A として：
-     * - 相手のモンスターを全部倒してから直接攻撃する：A の和 − 相手の表側攻撃表示のモンスターの攻撃力の和 − 守備表示・裏側の
-     *   相手の数だけの A の小さいもの（その攻撃はダメージにならない）。
+     * - 相手のモンスターを全部倒してから直接攻撃する：A の和 − 相手の表側攻撃表示のモンスターの攻撃力の和 − 表側守備表示の
+     *   相手の数だけの A の小さいもの（その攻撃はダメージにならない）。相手に裏側のモンスターが1体でもいれば、この道は無い：
+     *   攻撃の決まり（[nextStrike]）は中身の分からない裏側には攻撃しないので、裏側は残り、直接攻撃もできない（f1 の2回目：
+     *   この道だけで通る手順は、勝てない「もしも」だった）。
      * - 全部は倒さない：表側攻撃表示の相手との戦闘だけ（1体に1回）で、高々 A の大きいものからその数だけの和。
      * [attackers] は手順のあとで攻撃に出る自分のモンスターの攻撃力。
      */
@@ -50,7 +52,8 @@ internal object CpuLethal {
         val sorted = attackers.sortedDescending()
         val shown = opp.monsters.filter { !it.faceDown && it.position == Position.ATTACK }
         val blockers = opp.monsters.size - shown.size
-        val clear = if (sorted.size >= opp.monsters.size) sorted.sum() - shown.sumOf { it.atkValue.toLong() } - sorted.takeLast(blockers).sum() else Long.MIN_VALUE
+        val anyFaceDown = opp.monsters.any { it.faceDown }
+        val clear = if (!anyFaceDown && sorted.size >= opp.monsters.size) sorted.sum() - shown.sumOf { it.atkValue.toLong() } - sorted.takeLast(blockers).sum() else Long.MIN_VALUE
         val partial = sorted.take(shown.size).sum()
         return maxOf(clear, partial)
     }
