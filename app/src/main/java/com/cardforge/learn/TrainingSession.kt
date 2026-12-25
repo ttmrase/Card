@@ -86,8 +86,12 @@ data class TrainingProgress(
     val accepted: Int = 0,
     /** この回に王者が替わった。 */
     val championChanged: Boolean = false,
-    /** この回に数えた確かめの組と、鍛えた CPU の勝ち・負け。 */
+    /** この回に打ち終えた確かめの組（打っている間も進む）。 */
     val checkGroups: Int = 0,
+    /**
+     * この回の確かめでの、鍛えた CPU の勝ち・負け。確かめが記録に数えられてから（時間いっぱいまで打って終わったとき）だけ入り、
+     * それまでは 0：途中の勝ち負けを見て止めどきを選べないように（TrainingStats.kt の頭）。途中で止めた確かめは数えないので 0 のまま。
+     */
     val checkWins: Int = 0,
     val checkLosses: Int = 0,
     /** 終わったとき：これまでの確かめを足した結果（この回に確かめなければ null）。 */
@@ -331,6 +335,8 @@ class CpuTrainingSession internal constructor(
     private var rounds = 0
     private var accepted = 0
     private var checkTally = CheckTally()
+    /** この回の確かめを記録に数えた（勝ち・負けを進み具合に出してよい）。 */
+    private var checkCounted = false
     private var baseTotals = TrainingTotals()
     private var generation = 0L
     private var trainingNanos = 0L
@@ -353,8 +359,9 @@ class CpuTrainingSession internal constructor(
             accepted = accepted,
             championChanged = accepted > 0,
             checkGroups = checkTally.groups,
-            checkWins = checkTally.wins,
-            checkLosses = checkTally.losses
+            // 途中の勝ち負けは出さない（数えたあとだけ）。
+            checkWins = if (checkCounted) checkTally.wins else 0,
+            checkLosses = if (checkCounted) checkTally.losses else 0
         )
     }
 
@@ -402,7 +409,9 @@ class CpuTrainingSession internal constructor(
             if (outcome == Stop.DONE) {
                 val champion = c.champion
                 val prior = priorTally(store.load(), champion)
-                val needCheck = checkWanted && !champion.isEmpty && (prior?.groups ?: 0) < MAX_POOLED_GROUPS
+                // 確かめが要らない：何も学んでいない・同じ深さの池が十分・組は足りているのに1局も決着しない（比べようがない）。
+                val needCheck = checkWanted && !champion.isEmpty && (prior?.groups ?: 0) < MAX_POOLED_GROUPS &&
+                    prior?.noneDecided != true
                 outcome = if (needCheck) {
                     publish(TrainingPhase.CHECKING)
                     check(c, pool, end, champion)
@@ -423,7 +432,8 @@ class CpuTrainingSession internal constructor(
         } catch (e: CancellationException) {
             pool?.abortAll()
             withContext(NonCancellable) {
-                runCatching { core?.let { finish(it, TrainingPhase.STOPPED, TrainingTexts.STOPPED) } }
+                val why = if (state.value.phase == TrainingPhase.CHECKING) TrainingTexts.STOPPED_WHILE_CHECKING else TrainingTexts.STOPPED
+                runCatching { core?.let { finish(it, TrainingPhase.STOPPED, why) } }
             }
             throw e
         } catch (e: Throwable) {
@@ -520,16 +530,40 @@ class CpuTrainingSession internal constructor(
         return out.toList() to why
     }
 
-    /** 確かめ（[until] まで、止められるまで）。組は番号の順に、そろった組だけを数える。 */
+    /**
+     * 確かめ（[until] まで、止められるまで）。組は番号の順に、そろった組だけを数える。
+     * 記録に数えて判定するのは、時間いっぱい（テストでは組の上限）まで打って終わった確かめだけ。止めた・無効が多すぎた・
+     * 取り消された確かめは捨てる（判定もせず、池にも足さない。打ち始めた組の種は使ったものとして、二度は使わない）。
+     */
     private suspend fun check(core: TrainingCore, pool: GamePool, until: Long, champion: TrainedModel): Stop {
         val depth = request.checkDepth
         val trained = champion.tuningFor(library).first.copy(depth = depth)
         val untrained = if (depth == CpuDepth.OFF) CpuTuning.NEUTRAL else CpuTuning(depth = depth)
         val firstGroup = store.load().let { (it as? TrainingLoad.Ok)?.file?.nextCheckGroup } ?: 0L
+        var submitted = 0
+        var recorded = false
+        try {
+            val why = checkGroups(core, pool, until, trained, untrained, firstGroup) { submitted = it }
+            pool.abortAll()
+            recorded = true
+            if (submitted > 0) recordCheck(core, champion, firstGroup + submitted, judge = why == Stop.DONE)
+            return why
+        } finally {
+            // 取り消された（持ち主のスコープが止まった）：数えずに、使った種だけを残す。
+            if (!recorded && submitted > 0) {
+                runCatching { recordCheck(core, champion, firstGroup + submitted, judge = false) }
+            }
+        }
+    }
+
+    /** 確かめの組を打ち、そろった組を [checkTally] に数える。やめた理由を返す（時間・組の上限なら [Stop.DONE]）。 */
+    private suspend fun checkGroups(
+        core: TrainingCore, pool: GamePool, until: Long, trained: CpuTuning, untrained: CpuTuning, firstGroup: Long,
+        onSubmitted: (Int) -> Unit
+    ): Stop {
         val groups = ArrayDeque<Array<GameOutcome?>>()
         val byTask = HashMap<GamePool.Task, Pair<Array<GameOutcome?>, Int>>()
         var submitted = 0
-        var consumed = 0
         var why: Stop? = null
         val maxGroups = request.maxCheckGroups ?: Int.MAX_VALUE
         val ahead = workers * 2 + TrainingStats.GROUP_GAMES
@@ -541,11 +575,11 @@ class CpuTrainingSession internal constructor(
                 groups.addLast(slot)
                 for ((i, s) in specs.withIndex()) byTask[pool.submit(s, i)] = slot to i
                 submitted++
+                onSubmitted(submitted)
             }
             // 先頭からそろった組を数える。
             while (groups.isNotEmpty() && groups.first().all { it != null }) {
                 val g = groups.removeFirst()
-                consumed++
                 checkGames += g.size
                 val v = g.count { it == GameOutcome.VOID }
                 voidGames += v
@@ -575,36 +609,25 @@ class CpuTrainingSession internal constructor(
                 publish()
             }
         }
-        pool.abortAll()
-        if (checkTally.groups + checkTally.voidGroups > 0) recordCheck(core, champion, firstGroup + consumed)
         return why ?: Stop.DONE
     }
 
-    /** この回の確かめを、同じ CPU・同じ深さのこれまでの確かめに足し、判定し、対戦で使う CPU を決めて保存する。 */
-    private fun recordCheck(core: TrainingCore, champion: TrainedModel, nextGroup: Long) {
+    /**
+     * この回の確かめを記録する。[judge] なら、同じ CPU・同じ深さのこれまでの確かめ（池）に足し、組が足りていればファイルの通しの
+     * 番号で判定し、対戦で使う CPU を決めて保存する。[judge] でなければ（途中で止めた確かめ）、数えずに捨て、使った種
+     * （[nextGroup] まで）だけを残す：使う CPU も、池も、判定の数も変えない。
+     */
+    private fun recordCheck(core: TrainingCore, champion: TrainedModel, nextGroup: Long, judge: Boolean) {
         val depthName = DepthNames.of(request.checkDepth)
         val now = wallClock()
         val r = store.update(generation) { f ->
-            if (checkTally.groups == 0) {
-                // 数えられる組が1つも無かった（無効の局を含む組だけ）：使う CPU も、確かめの数も変えない。
-                return@update f.copy(nextCheckGroup = maxOf(f.nextCheckGroup, nextGroup), trainer = core.snapshot, totals = totals(f, final = false))
-            }
-            val prior = sameModel(f, champion, depthName)
-            val pooled = ((prior ?: CheckTally()) + checkTally.copy(looks = 0)).let { if (checkTally.groups > 0) it.looked() else it }
-            val checked = CheckedModel(champion, depthName, pooled, pooled.verdict(), now)
-            val play = f.play
-            var next = f.copy(nextCheckGroup = maxOf(f.nextCheckGroup, nextGroup))
-            next = when {
-                play == null || play.model.key == champion.key -> next.copy(play = checked, candidate = null)
-                // 使っている CPU が「強い」と出ていて、新しい王者がまだそう出ていなければ、使う CPU は替えない（A1-R5）。
-                play.verdict == CheckVerdict.STRONGER && checked.verdict != CheckVerdict.STRONGER -> next.copy(candidate = checked)
-                else -> next.copy(play = checked, candidate = null, use = null)
-            }
-            next.copy(trainer = core.snapshot, totals = totals(f, final = false))
+            val used = f.copy(nextCheckGroup = maxOf(f.nextCheckGroup, nextGroup), trainer = core.snapshot, totals = totals(f, final = false))
+            // 止めた確かめは捨てる。数えられる組が1つも無かった（無効の局を含む組だけ）ときも、池も判定も変えない。
+            if (!judge) used else used.withCheck(champion, depthName, checkTally, now)
         }
-        (r as? TrainingLoad.Ok)?.file?.let { f ->
-            val result = listOfNotNull(f.play, f.candidate).firstOrNull { it.model.key == champion.key }
-            publish { it.copy(result = result) }
+        if (judge && r is TrainingLoad.Ok) {
+            checkCounted = true
+            publish { it.copy(result = r.file.checkedOf(champion)) }
         }
         lastSave = clock.nanos()
     }
@@ -643,11 +666,9 @@ class CpuTrainingSession internal constructor(
         publish(phase) { it.copy(reason = reason ?: it.reason?.takeIf { r -> r == TrainingTexts.ONE_DECK }) }
     }
 
+    /** 王者の、確かめる深さの池（無ければ null）。 */
     private fun priorTally(load: TrainingLoad, champion: TrainedModel): CheckTally? =
-        (load as? TrainingLoad.Ok)?.file?.let { sameModel(it, champion, DepthNames.of(request.checkDepth)) }
-
-    private fun sameModel(f: CpuTrainingFile, m: TrainedModel, depth: String): CheckTally? =
-        listOfNotNull(f.play, f.candidate).firstOrNull { it.model.key == m.key && it.depth == depth }?.tally
+        (load as? TrainingLoad.Ok)?.file?.poolOf(champion, DepthNames.of(request.checkDepth))
 
     companion object {
         /** 時間のうち、最後の確かめに取っておく割合。 */

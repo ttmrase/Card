@@ -103,7 +103,9 @@ class TrainingStatsTest {
         assertFalse(ok.copy(wins = ok.wins + 1).isConsistent())
         assertFalse(ok.copy(sww = 1).isConsistent())
         assertFalse(ok.copy(games = 16 * 10 + 1, undecided = ok.undecided + 1).isConsistent())
-        assertFalse(ok.copy(looks = 99).isConsistent())
+        // 判定の番号は、判定できる数（8 組以上）にだけ付く。番号がファイルの通しの数を超えないかはファイルの確かめ（TrainingStoreTest）。
+        assertFalse(tally(List(TrainingStats.MIN_GROUPS - 1) { 9 to 15 }).copy(looks = 1).isConsistent())
+        assertFalse(ok.copy(looks = TrainingStats.MAX_LOOKS + 1).isConsistent())
         assertFalse(ok.copy(swn = ok.swn * 10).isConsistent())
     }
 }

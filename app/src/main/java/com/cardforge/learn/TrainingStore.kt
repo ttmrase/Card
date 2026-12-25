@@ -172,10 +172,12 @@ class CpuTrainingStore internal constructor(
             } catch (e: Exception) {
                 return TrainingLoad.Refused(TrainingTexts.FILE_DAMAGED, e.toString().take(200), TrainingLoad.Refused.Kind.DAMAGED)
             }
-            TrainingFileCheck.problem(f)?.let {
+            // 版 1 は、判定の番号を通しの数に読み替えてから確かめる（次に書くときは版 2 で書く）。
+            val now = f.upgraded()
+            TrainingFileCheck.problem(now)?.let {
                 return TrainingLoad.Refused(TrainingTexts.FILE_OUT_OF_RANGE, it, TrainingLoad.Refused.Kind.OUT_OF_RANGE)
             }
-            return TrainingLoad.Ok(f, true)
+            return TrainingLoad.Ok(now, true)
         }
     }
 }

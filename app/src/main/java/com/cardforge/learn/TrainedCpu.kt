@@ -68,7 +68,12 @@ data class CpuTrainingSummary(
                     val up = Math.round((hi - 0.5) * 100).coerceAtLeast(0)
                     "学ぶ前の CPU との差は見えませんでした（$games）。差があるとしても、勝率で $down ポイント下から $up ポイント上までの間です。"
                 }
-                null -> "確かめた局がまだ少なく、強くなったかは分かりません（$games。少なくとも ${TrainingStats.MIN_GROUPS * TrainingStats.GROUP_GAMES} 局要ります）。"
+                null -> if (t.noneDecided) {
+                    // 組は足りているのに、どの局も決着しなかった（引き分けと、ターンの上限で終わった局だけ）。
+                    "確かめの対戦がどれも決着しなかったので（$games）、強くなったかは比べられませんでした。この CPU の確かめはここまでにして、次からは時間を全部鍛えるのに使います。"
+                } else {
+                    "確かめた局がまだ少なく、強くなったかは分かりません（$games。少なくとも ${TrainingStats.MIN_GROUPS * TrainingStats.GROUP_GAMES} 局要ります）。"
+                }
             }
         }
 

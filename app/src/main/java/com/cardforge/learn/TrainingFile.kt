@@ -13,12 +13,13 @@ import kotlin.math.abs
 // ===========================================================================
 // 「CPUを鍛える」の保存の形（cpu-training.json：[CpuTrainingStore] が読み書きする）。
 //
-// ライブラリ・設定とは別のファイル。版は [CpuTrainingFile.FORMAT]（いまは 1）。中身：
+// ライブラリ・設定とは別のファイル。版は [CpuTrainingFile.FORMAT]（いまは 2。版 1 は読み替えて読む）。中身：
 //   trainer   …… 鍛えている途中（SPSA の値の並び・王者・リーグ・確かめの途中）。次の回はここから続ける。
-//   play      …… 対戦で使う、確かめの済んだ CPU（学んだ重み・カードの値）と、その確かめの数。
+//   play      …… 対戦で使う、確かめの済んだ CPU（学んだ重み・カードの値）と、その確かめの数（深さごとの池）。
 //   candidate …… play より新しい王者で、まだ play に代われない（確かめ中か、差が見えない）もの。
 //   use       …… 「鍛えた CPU を使う」をプレイヤーが選んだか（どの CPU について選んだか、と組で）。無ければ既定（強いと出たときだけ使う）。
 //   totals    …… 鍛えた局の数・回の数・時刻・速さ。
+//   looks     …… これまでに出した判定の数（どの CPU・どの深さでも通しで。判定の α を決める：TrainingStats.kt の頭）。
 //
 // カードの値は「カードの id ＋ 中身の指紋（[CpuCardPrint]）」で持つ。指紋は学んだときのもの：カードを直したら、その値は
 // 対戦で使わず、鍛える続きでも 0 から学び直す（A1-R4）。消したカードの値は、鍛える続きの並びから落ちる。
@@ -83,7 +84,11 @@ data class TrainedModel(
     }
 }
 
-/** 確かめの済んだ CPU。[depth] は確かめを打った読みの深さの名前（[DepthNames]）。[checkedAt] は最後に確かめた時刻（ミリ秒）。 */
+/**
+ * 確かめの済んだ CPU。[depth] は最後に確かめた読みの深さの名前（[DepthNames]）、[tally] はその深さで足した確かめ（池）、
+ * [verdict] はその判定。[checkedAt] は最後に確かめた時刻（ミリ秒）。同じ CPU をほかの深さで確かめた池は [otherDepths]
+ * （深さの名前ごと。判定はその数の [CheckTally.verdict]）：設定の深さを替えて確かめても、前の深さの池は捨てない。
+ */
 @Serializable
 data class CheckedModel(
     val model: TrainedModel,
@@ -91,8 +96,15 @@ data class CheckedModel(
     val tally: CheckTally = CheckTally(),
     /** 保存したときの判定（読むときに数から計算し直し、合わなければ壊れたファイルとみなす）。 */
     val verdict: CheckVerdict? = null,
-    val checkedAt: Long = 0
-)
+    val checkedAt: Long = 0,
+    val otherDepths: Map<String, CheckTally> = emptyMap()
+) {
+    /** 深さ [depthName] の池（無ければ null）。 */
+    fun poolAt(depthName: String): CheckTally? = if (depthName == depth) tally else otherDepths[depthName]
+
+    /** この CPU の、どの深さの池も（判定の番号を確かめるため）。 */
+    val pools: List<CheckTally> get() = listOf(tally) + otherDepths.values
+}
 
 /** プレイヤーの「鍛えた CPU を使う／使わない」。[model] はそのとき使っていた CPU の指紋（別の CPU に替わったら、既定に戻る）。 */
 @Serializable
@@ -206,7 +218,12 @@ data class CpuTrainingFile(
     val use: UseChoice? = null,
     val totals: TrainingTotals = TrainingTotals(),
     /** 次の確かめの組の番号（確かめの種。増えるだけで、同じ種は二度使わない）。 */
-    val nextCheckGroup: Long = 0
+    val nextCheckGroup: Long = 0,
+    /**
+     * このファイルがこれまでに出した判定の数（どの CPU・どの深さの判定も通しで数える。減らない）。次の判定は looks + 1 番目で、
+     * α = 0.05 / (k (k+1))（TrainingStats.kt の頭）。版 2 から。
+     */
+    val looks: Int = 0
 ) {
     /** 対戦で鍛えた CPU を使うか（プレイヤーが選んでいればそれ、選んでいなければ「強い」と出たときだけ）。 */
     val useTrained: Boolean
@@ -217,9 +234,51 @@ data class CpuTrainingFile(
             return choice?.on ?: (p.verdict == CheckVerdict.STRONGER)
         }
 
+    /** [model] の確かめ（使っている CPU か、確かめ中の王者。無ければ null）。 */
+    fun checkedOf(model: TrainedModel): CheckedModel? = listOfNotNull(play, candidate).firstOrNull { it.model.key == model.key }
+
+    /** [model] を深さ [depthName] で確かめた池（無ければ null）。 */
+    fun poolOf(model: TrainedModel, depthName: String): CheckTally? = checkedOf(model)?.poolAt(depthName)
+
+    /**
+     * 時間いっぱいまで打った確かめ [tally]（王者 [champion]・深さ [depthName]）を記録したファイル。同じ CPU・同じ深さの池に足し、
+     * 判定できる数なら、ファイルの通しの番号 [looks] + 1 番目の判定として α を決めて判定する（TrainingStats.kt の頭）。
+     * ほかの深さの池は残す。対戦で使う CPU（[play]）は、新しく確かめた CPU に替える。ただし使っている CPU が「強い」と出ていて、
+     * 新しい王者がまだそう出ていなければ替えず、新しい王者は [candidate] に置く（A1-R5）。
+     */
+    internal fun withCheck(champion: TrainedModel, depthName: String, tally: CheckTally, now: Long): CpuTrainingFile {
+        if (tally.groups == 0) return this
+        val existing = checkedOf(champion)
+        val summed = (existing?.poolAt(depthName) ?: CheckTally()) + tally.copy(looks = 0)
+        val look = if (summed.judgeable) looks + 1 else looks
+        val pooled = if (summed.judgeable) summed.lookedAt(look) else summed
+        val others = when {
+            existing == null -> emptyMap()
+            existing.depth == depthName -> existing.otherDepths
+            else -> (existing.otherDepths - depthName) + (existing.depth to existing.tally)
+        }
+        val checked = CheckedModel(champion, depthName, pooled, pooled.verdict(), now, others)
+        val p = play
+        val next = copy(looks = look)
+        return when {
+            p == null || p.model.key == champion.key -> next.copy(play = checked, candidate = null)
+            p.verdict == CheckVerdict.STRONGER && checked.verdict != CheckVerdict.STRONGER -> next.copy(candidate = checked)
+            else -> next.copy(play = checked, candidate = null, use = null)
+        }
+    }
+
+    /** 版 1 のファイルを版 2 に読み替える。版 1 では判定の番号が池ごとだったので、残っている池の判定の数を全部足して通しの数とする。 */
+    internal fun upgraded(): CpuTrainingFile {
+        if (format >= FORMAT) return this
+        val spent = listOfNotNull(play, candidate).sumOf { c -> c.pools.sumOf { it.looks } }
+        return copy(format = FORMAT, looks = maxOf(looks, spent))
+    }
+
     companion object {
         const val KIND = "cardforge.cpu-training"
-        const val FORMAT = 1
+
+        /** 版 2：判定の番号をファイルの通しにした（[looks]）、深さごとの池（[CheckedModel.otherDepths]）。版 1 は読み替えて読む。 */
+        const val FORMAT = 2
         const val FILE_NAME = "cpu-training.json"
 
         /** これより大きいファイルは読まない（ふつうは 10〜40 KB）。 */
@@ -268,9 +327,11 @@ internal object TrainingFileCheck {
         if (f.kind != CpuTrainingFile.KIND) return "kind ${f.kind.take(40)}"
         if (f.format < 1) return "format ${f.format}"
         if (f.nextCheckGroup < 0) return "nextCheckGroup"
+        if (f.looks < 0 || f.looks > TrainingStats.MAX_LOOKS) return "looks"
         f.trainer?.let { t -> trainer(t)?.let { return "trainer: $it" } }
-        f.play?.let { c -> checked(c)?.let { return "play: $it" } }
-        f.candidate?.let { c -> checked(c)?.let { return "candidate: $it" } }
+        f.play?.let { c -> checked(c, f.looks)?.let { return "play: $it" } }
+        f.candidate?.let { c -> checked(c, f.looks)?.let { return "candidate: $it" } }
+        if (f.play != null && f.candidate != null && f.play.model.key == f.candidate.model.key) return "candidate equals play"
         f.use?.let { if (it.model.length > MAX_PRINT) return "use" }
         val t = f.totals
         if (t.games < 0 || t.checkGames < 0 || t.voidGames < 0 || t.sessions < 0 || t.firstAt < 0 || t.lastAt < 0 || t.workers < 0) return "totals"
@@ -297,10 +358,15 @@ internal object TrainingFileCheck {
         return null
     }
 
-    private fun checked(c: CheckedModel): String? {
+    private fun checked(c: CheckedModel, fileLooks: Int): String? {
         model(c.model)?.let { return it }
-        if (c.depth.length > 16) return "depth"
-        if (!c.tally.isConsistent()) return "tally"
+        if (c.depth.isEmpty() || c.depth.length > 16) return "depth"
+        if (c.otherDepths.size > 8 || c.otherDepths.keys.any { it.isEmpty() || it.length > 16 || it == c.depth }) return "other depths"
+        for (t in c.pools) {
+            if (!t.isConsistent()) return "tally"
+            // 判定の番号は、ファイルの通しの数を超えない（通しの数が減ったファイルは、判定を軽く使い直すことになる）。
+            if (t.looks > fileLooks) return "look beyond the file's count"
+        }
         if (c.checkedAt < 0) return "checkedAt"
         if (c.verdict != c.tally.verdict()) return "verdict does not follow from the tally"
         return null

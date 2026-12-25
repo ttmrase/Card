@@ -43,7 +43,8 @@ class TrainingStoreTest {
         val model = TrainedModel(mapOf("incoming" to 0.56, "minGain" to 34.0), cards, games = 1600)
         val tally = List(20) { 10 to 16 }.fold(CheckTally()) { t, (w, n) -> t.plusGroup(w, n, 16) }.looked()
         val checked = CheckedModel(model, "OFF", tally, tally.verdict(), 1_700_000_000_000L)
-        return CpuTrainingFile(play = checked, totals = TrainingTotals(games = 1600, sessions = 3, lastAt = 1_700_000_000_000L))
+        // 判定の番号はファイルの通しの数（looks）を超えない（版 2）。
+        return CpuTrainingFile(play = checked, totals = TrainingTotals(games = 1600, sessions = 3, lastAt = 1_700_000_000_000L), looks = 1)
     }
 
     private fun write(dir: File, text: String) = File(dir, CpuTrainingFile.FILE_NAME).writeText(text)
@@ -65,7 +66,7 @@ class TrainingStoreTest {
         assertEquals(f.play!!.model.cards.count { it.field != 0.0 || it.hand != 0.0 }, t.cards.size)
         // 種類と版はいつも書く。
         val text = store.file.readText()
-        assertTrue(text, text.contains("\"kind\":\"cardforge.cpu-training\"") && text.contains("\"format\":1"))
+        assertTrue(text, text.contains("\"kind\":\"cardforge.cpu-training\"") && text.contains("\"format\":${CpuTrainingFile.FORMAT}"))
     }
 
     @Test
@@ -121,7 +122,7 @@ class TrainingStoreTest {
             "empty" to "",
             "garbage" to "{{{{",
             "not ours" to """{"cards":[],"decks":[]}""",
-            "newer" to good.replace("\"format\":1", "\"format\":2"),
+            "newer" to good.replace("\"format\":${CpuTrainingFile.FORMAT}", "\"format\":${CpuTrainingFile.FORMAT + 1}"),
             "huge weight" to good.replace("\"incoming\":0.56", "\"incoming\":1.0E300"),
             "negative gain" to good.replace("\"minGain\":34.0", "\"minGain\":-1.0E9"),
             "nan" to good.replace("\"incoming\":0.56", "\"incoming\":NaN"),

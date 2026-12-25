@@ -16,10 +16,21 @@ import kotlin.math.sqrt
 //
 // 組の数を足していくだけで、組ごとの値は残さない（Σ勝ち・Σ決着・Σ勝ち²・Σ勝ち×決着・Σ決着² があれば同じ幅が出る）。
 //
-// いくつかの回（同じ鍛えた CPU の、別の回の確かめ）を足し合わせてよい。ただし、足すたびに判定し直すと、たまたま幅が 0.5 を
-// 外れる機会が増える。そこで k 回目の判定（[CheckTally.looks]）は、両側 α_k = 0.05 / (k (k+1)) の幅で行う。α_k を全部足すと
-// 0.05 なので、本当は差が無い CPU を、何回足しても一度でも「強い」「弱い」と言ってしまう見込みは、合わせて 5 % 以下
-// （和の上限：いつ足すのをやめても、どの回の結果を見て次を決めても成り立つ）。1回目は 97.5 % の幅、2回目は 99.2 %、……。
+// いくつかの回（同じ鍛えた CPU・同じ読みの深さの、別の回の確かめ）を足し合わせてよい（池）。ただし、判定するたびに、
+// たまたま幅が 0.5 を外れる機会が増える。そこで、ファイルが出す判定に、どの CPU・どの深さのものでも通しの番号を付け
+// （[CpuTrainingFile.looks]。「忘れる」でファイルを消すまで減らない）、k 番目の判定は両側 α_k = 0.05 / (k (k+1)) の幅で行う
+// （[CheckTally.looks] はその k）。α_k を全部足すと 0.05 なので、ファイルの一生のうちに、本当は差が無い CPU を一度でも
+// 「強い」「弱い」と言ってしまう見込みは、王者が何度替わっても、深さを何度替えても、合わせて 5 % 以下（「強い」だけなら
+// 2.5 % 以下。和の上限）。1つ目の判定は 97.5 % の幅、2つ目は 99.2 %、……。
+//
+// この上限が成り立つ前提と、成り立たないところ（TrainingVerdictGuaranteeTest で作った結果で確かめた）：
+// - 判定するのは、時間いっぱいまで打った確かめだけ。何組打つかは、始める前に選んだ時間と速さで決まり、その回の勝ち負けでは
+//   決まらない。プレイヤーが途中で止めた確かめは、判定もせず、池にも足さない（捨てる。種は使ったものとして二度使わない）。
+//   確かめの途中の勝ち負けは画面に出さない（[TrainingProgress.checkWins]）：止めどきが勝ち負けに沿うことはない。
+// - 前の判定を見てから次の回の時間や深さを選ぶと、池の大きさがそれまでの結果に沿いうる。その分は和の上限の外。作った結果
+//   （差の無い CPU、20 回の確かめのファイル 40,000 個、分ける対の割合 0.6・0.8・0.95）では、池の勝率を見て短く・長く・深さを
+//   替える選び方でも「強い」は 2.1 % で、上限（20 回なら 2.38 %）の内に収まった。証明ではない。
+// - 「忘れる」でファイルを消すと、通しの番号も 0 に戻る（新しい記録として、また 5 % を使う）。
 // ===========================================================================
 
 /** 確かめの判定。 */
@@ -37,7 +48,8 @@ enum class CheckVerdict {
 /**
  * 確かめの数（組を単位に足していったもの）。[groups] は数えた組、[games] はその局の数、[wins]・[losses] は鍛えた CPU の勝ち・負け、
  * [undecided] は引き分けとターンの上限で終わった局、[voidGroups] は無効の局を含んだので数えなかった組。
- * [sww]・[swn]・[snn] は組ごとの 勝ち²・勝ち×決着した局・決着した局² の和。[looks] はこれまでに判定した回数。
+ * [sww]・[swn]・[snn] は組ごとの 勝ち²・勝ち×決着した局・決着した局² の和。
+ * [looks] は、この数で最後に判定したときの、ファイルの通しの判定の番号 k（α_k で判定した。0 ならまだ判定していない）。
  */
 @Serializable
 data class CheckTally(
@@ -77,7 +89,7 @@ data class CheckTally(
     /** 無効の局を含んだ組を1つ数える（勝ち負けには足さない）。 */
     fun plusVoidGroup(): CheckTally = copy(voidGroups = voidGroups + 1)
 
-    /** 2つを足したもの（同じ CPU・同じ読みの深さの、別の回の確かめ）。判定の回数は多いほう。 */
+    /** 2つを足したもの（同じ CPU・同じ読みの深さの、別の回の確かめ）。判定の番号は大きいほう（あとの判定）。 */
     operator fun plus(o: CheckTally): CheckTally = CheckTally(
         groups + o.groups, games + o.games, wins + o.wins, losses + o.losses, undecided + o.undecided,
         voidGroups + o.voidGroups, sww + o.sww, swn + o.swn, snn + o.snn, maxOf(looks, o.looks)
@@ -102,11 +114,11 @@ data class CheckTally(
     /** [look] 回目の判定に使う両側の α（[TrainingStats.alphaForLook]）。 */
     fun alpha(look: Int = looks): Double = TrainingStats.alphaForLook(look)
 
-    /** いまの判定（[looks] 回目の幅で）。組が [TrainingStats.MIN_GROUPS] より少なければ null（まだ分からない）。 */
+    /** いまの判定（[looks] 番目の判定の幅で）。組が [TrainingStats.MIN_GROUPS] より少なければ null（まだ分からない）。 */
     fun verdict(): CheckVerdict? = verdictAt(looks)
 
     fun verdictAt(look: Int): CheckVerdict? {
-        if (look < 1 || groups < TrainingStats.MIN_GROUPS || decided == 0) return null
+        if (look < 1 || !judgeable) return null
         val (lo, hi) = interval(alpha(look))
         return when {
             lo > 0.5 -> CheckVerdict.STRONGER
@@ -115,10 +127,22 @@ data class CheckTally(
         }
     }
 
-    /** 判定を1回進めたもの（組が足りなければ進めない：足りないうちの判定は数えない）。 */
-    fun looked(): CheckTally = if (groups < TrainingStats.MIN_GROUPS || decided == 0) this else copy(looks = looks + 1)
+    /** 判定できる数か（組が [TrainingStats.MIN_GROUPS] 以上あり、決着した局がある）。 */
+    val judgeable: Boolean get() = groups >= TrainingStats.MIN_GROUPS && decided > 0
 
-    /** 数の辻褄が合うか（読んだファイルの確かめ）。 */
+    /** 組は足りているのに、決着した局が1つも無い（引き分けと、ターンの上限で終わった局だけ）。比べようがない。 */
+    val noneDecided: Boolean get() = groups >= TrainingStats.MIN_GROUPS && decided == 0
+
+    /** 通しの番号 [look] で判定したもの（判定できない数なら、そのまま：足りないうちの判定は数えない）。 */
+    fun lookedAt(look: Int): CheckTally {
+        require(look >= 1)
+        return if (judgeable) copy(looks = look) else this
+    }
+
+    /** この数だけで判定を1つ進めたもの（[lookedAt] の looks + 1。テストと、ファイルの外で数えるとき）。 */
+    fun looked(): CheckTally = lookedAt(looks + 1)
+
+    /** 数の辻褄が合うか（読んだファイルの確かめ。判定の番号がファイルの通しの番号を超えないかは [TrainingFileCheck]）。 */
     fun isConsistent(): Boolean {
         if (groups < 0 || games < 0 || wins < 0 || losses < 0 || undecided < 0 || voidGroups < 0 || looks < 0) return false
         if (wins + losses + undecided != games) return false
@@ -133,7 +157,9 @@ data class CheckTally(
         } else if (games != 0 || wins != 0 || sww != 0L || snn != 0L) return false
         if (swn.toDouble() * swn > sww.toDouble() * snn * (1 + 1e-12)) return false
         if (swn < sww) return false
-        if (looks > groups) return false
+        // 判定の番号があるなら、判定できる数だったはず。
+        if (looks > 0 && !judgeable) return false
+        if (looks > TrainingStats.MAX_LOOKS) return false
         return true
     }
 }
@@ -151,7 +177,10 @@ object TrainingStats {
      */
     const val MIN_GROUPS = 8
 
-    /** k 回目の判定の両側の α（k ≥ 1）。全部足すと 0.05。 */
+    /** 判定の番号の上限（読んだファイルの確かめ。1日に何百回鍛えても届かない）。 */
+    const val MAX_LOOKS = 1_000_000
+
+    /** k 番目の判定の両側の α（k ≥ 1）。全部足すと 0.05。 */
     fun alphaForLook(k: Int): Double = 0.05 / (k.coerceAtLeast(1).toDouble() * (k.coerceAtLeast(1) + 1))
 
     /**

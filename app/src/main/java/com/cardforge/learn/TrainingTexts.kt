@@ -17,7 +17,7 @@ object TrainingTexts {
     const val BUSY = "いま別の画面で鍛えている途中です。終わってからもう一度始めてください。"
     const val FORGOTTEN = "鍛えた記録を忘れたので、鍛えるのをやめました。"
     const val STOPPED = "止めました。ここまでに鍛えたことは残っています。続きは次に鍛えるときに続けます。"
-    const val STOPPED_WHILE_CHECKING = "確かめの途中で止めました。ここまでの確かめは記録に足してあります。"
+    const val STOPPED_WHILE_CHECKING = "確かめの途中で止めたので、この回の確かめは数えません（強くなったかの判定は、時間いっぱいまで打った確かめだけで出します）。ここまでに鍛えたことは残っています。"
     const val BUG = "思わぬ不具合で止まりました。止まる前までに鍛えたことは残っています。"
     const val WORKERS_LOST = "カードの処理が終わらない対戦が続いたので、鍛えるのをやめました。止まる前までに鍛えたことは残っています。"
     const val SAVE_FAILED = "鍛えた記録を保存できませんでした（端末の空きが足りないかもしれません）。"
