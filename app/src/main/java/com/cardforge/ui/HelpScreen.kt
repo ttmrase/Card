@@ -82,6 +82,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cardforge.data.CpuReading
 import com.cardforge.game.CardInstance
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
@@ -989,8 +990,54 @@ private val HelpRulesBlocks = listOf(
         )
         HelpTerm("【誘発即時】", "相手のターンでも、相手の行動への応答でも使える。", chars = 6)
         HelpLink("テキストの読みかたは「効果の書き方」へ") { go(HelpTopic.EFFECT_TEXT) }
+    },
+
+    // AI との対戦の相手（CPU）について。言葉は、設定のシートと「CPUを鍛える」の画面（CpuTrainingWords.kt）と同じ。
+    // 強くなるとは約束しない（HelpCpu の文を HelpExamplesTest が中身の動きと突き合わせる）。
+    HelpBlock("CPU と対戦する", chip = "CPU") {
+        HelpSubhead(TrainWords.READING_TITLE)
+        HelpPoint(HelpCpu.READING_WHERE)
+        HelpPoint(HelpCpu.READING_BATTLE)
+        HelpPoint(HelpCpu.READING_EFFECT)
+        HelpSubhead(TrainWords.TITLE)
+        HelpPoint(HelpCpu.TRAIN_WHAT)
+        HelpPoint(HelpCpu.TRAIN_CHECK)
+        HelpPoint(HelpCpu.TRAIN_USE)
+        HelpPoint(HelpCpu.TRAIN_SMALL)
+        HelpPoint(HelpCpu.TRAIN_EDITED)
     }
 )
+
+/**
+ * 遊び方の「CPU と対戦する」の文。設定の「CPU の読み」と「CPUを鍛える」が実際にすることだけを書く
+ * （HelpExamplesTest が、読みの深さ・使う CPU の決め方・直したカードの扱いと突き合わせる）。
+ * ボタンや結果の言い方は、画面と同じもの（[TrainWords]・[TrainVerdict]・[shortLabel]）から作る。
+ */
+internal object HelpCpu {
+    val READING_WHERE = "設定の**「${TrainWords.READING_TITLE}」**で、「${CpuReading.NORMAL.shortLabel}」か" +
+        "「${CpuReading.BATTLE.shortLabel}」を選ぶ。次に始める AI との対戦から変わる。"
+
+    /** 攻撃を選ぶときだけ、自分のターンの終わりまで先を読む（game/CpuTuning.kt の CpuDepth.BATTLE）。 */
+    val READING_BATTLE = "「${CpuReading.BATTLE.shortLabel}」にすると、CPU は**攻撃を選ぶときだけ**、そのターンの終わりまで先を読んでから決める。" +
+        "カードを出す・発動するときの決め方は「${CpuReading.NORMAL.shortLabel}」と同じ。"
+
+    const val READING_EFFECT = "モンスターで殴り合うデッキでは少し手強くなる。ほかのデッキでは、ほとんど変わらない。"
+
+    val TRAIN_WHAT = "ホームの**「${TrainWords.TITLE}」**では、あなたのデッキで CPU どうしを何度も対戦させ、" +
+        "あなたのカードのどれが大事かを CPU に覚えさせる。"
+
+    val TRAIN_CHECK = "最後に、学ぶ前の CPU と対戦させて確かめる。結果は**「${TrainVerdict.STRONGER.word}」「${TrainVerdict.SAME.word}」" +
+        "「${TrainVerdict.WEAKER.word}」**のどれか（対戦が足りないうちは「${TrainVerdict.UNKNOWN.word}」）。"
+
+    /** 使うのは「強くなった」と出たときだけ。スイッチで選べば、そのとおりにする（learn/TrainingFile.kt の useTrained）。 */
+    val TRAIN_USE = "AI との対戦で鍛えた CPU を使うのは、**「${TrainVerdict.STRONGER.word}」と出たときだけ**。" +
+        "「${TrainWords.USE_SWITCH}」のスイッチで、自分で決めることもできる。"
+
+    const val TRAIN_SMALL = "強くなるとしても少しだけ。変わらないことも、かえって弱くなることもある。"
+
+    /** 直したカードの覚えた値は使わない（learn/TrainingFile.kt の TrainedModel.tuningFor）。 */
+    const val TRAIN_EDITED = "鍛えたあとで直した・消したカードの、覚えた値は使わない。もう一度鍛えると、覚え直す。"
+}
 
 // ===========================================================================
 // 章「デュエル画面」
