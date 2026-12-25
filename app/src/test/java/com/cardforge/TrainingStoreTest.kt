@@ -247,6 +247,20 @@ class TrainingStoreTest {
     }
 
     @Test
+    fun `the summary warns when the chosen time cannot reach a first champion`() {
+        val fresh = CpuTraining.summary(starter.library, CpuTrainingFile())
+        assertFalse(fresh.trained)
+        assertEquals(listOf("まだ鍛えていません。"), fresh.lines)
+        assertNotNull(fresh.adviceFor(5))
+        val slow = CpuTraining.summary(starter.library, CpuTrainingFile(totals = TrainingTotals(games = 40, sessions = 1, gamesPerMinute = 20.0)))
+        // 5 分 × 20 局 × 0.7 = 70 局、これまでと合わせて 110 局：まだ足りない。
+        assertEquals(70, slow.estimateGames(5))
+        assertTrue(slow.adviceFor(5)!!.contains("まだ足りません"))
+        val fast = CpuTraining.summary(starter.library, CpuTrainingFile(totals = TrainingTotals(games = 4000, sessions = 5, gamesPerMinute = 200.0)))
+        assertNull(fast.adviceFor(15))
+    }
+
+    @Test
     fun `a change of the training settings keeps what was learned`() {
         val lib = starter.library
         val decks = starter.trainDecks
@@ -261,6 +275,26 @@ class TrainingStoreTest {
         assertEquals(1600, core1.snapshot.games)
         assertEquals(newer, core1.snapshot.settings)
         assertEquals(core0.model(x).key, core1.champion.key)
+    }
+
+    @Test
+    fun `the file stays small for a bigger library too`() {
+        // 生成カードのライブラリ（デッキ 2 つ、カード 30 種ほど）。ID は長い UUID に戻す（ユーザーのライブラリと同じ長さ）。
+        val lib = LearnLibraries.byName("burn")
+        val core = TrainingCore(lib.library, lib.trainDecks, null, TrainingSettings.PRODUCT)
+        val x = core.snapshot.current.indices.map { i -> TrainingCore.quantize(((i * 37) % 23 - 11) * 0.123457) }
+        val uuid = { i: Int -> java.util.UUID.nameUUIDFromBytes(byteArrayOf(i.toByte())).toString() }
+        val snap = core.snapshot.copy(
+            cards = core.snapshot.cards.mapIndexed { i, s -> s.copy(id = uuid(i)) },
+            current = x, champion = x, league = List(4) { x }, games = 5000, iteration = 1500
+        )
+        val model = core.model(x).let { m -> m.copy(cards = m.cards.mapIndexed { i, c -> c.copy(id = uuid(i)) }) }
+        val tally = List(250) { 9 to 16 }.fold(CheckTally()) { t, (w, n) -> t.plusGroup(w, n, 16) }.looked()
+        val checked = CheckedModel(model, "OFF", tally, tally.verdict(), 1_700_000_000_000L)
+        val f = CpuTrainingFile(trainer = snap, play = checked, candidate = checked, totals = TrainingTotals(games = 99_999, sessions = 99))
+        val bytes = CpuTrainingFile.encode(f).toByteArray().size
+        println("cpu-training.json, burn decks (${snap.cards.size} cards, UUID ids): $bytes bytes")
+        assertTrue("$bytes", bytes < 40_000)
     }
 
     @Test

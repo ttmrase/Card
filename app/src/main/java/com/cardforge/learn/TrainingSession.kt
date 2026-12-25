@@ -176,6 +176,7 @@ internal class GamePool(
     }
 
     private val queue = LinkedBlockingQueue<Task>()
+    /** 打っている対戦。ほかの糸が出し入れするので、読むときは写してから（toList は数えてから読むので、途中で減ると落ちる）。 */
     private val running = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Task, Boolean>())
     private val closed = AtomicBoolean(false)
     val lost = AtomicInteger(0)
@@ -236,7 +237,7 @@ internal class GamePool(
      */
     fun watch(): Boolean {
         val now = clock.nanos()
-        for (t in running.toList()) {
+        for (t in ArrayList(running)) {
             if (!t.running) continue
             if (now - t.startedAt > limits.maxNanos + limits.abandonAfterNanos) {
                 t.abort.set(true)
@@ -255,7 +256,7 @@ internal class GamePool(
         val left = ArrayList<Task>()
         queue.drainTo(left)
         for (t in left) t.abort.set(true)
-        for (t in running.toList()) t.abort.set(true)
+        for (t in ArrayList(running)) t.abort.set(true)
     }
 
     fun close() {
@@ -298,6 +299,11 @@ class CpuTrainingSession internal constructor(
 
     /** 進み具合。 */
     val progress: StateFlow<TrainingProgress> = state
+
+    /** 思わぬ不具合で止まったときの例外（テストと開発者向け）。 */
+    @Volatile
+    internal var failure: Throwable? = null
+        private set
 
     private val stopRequested = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
@@ -415,6 +421,7 @@ class CpuTrainingSession internal constructor(
             }
             throw e
         } catch (e: Throwable) {
+            failure = e
             pool?.abortAll()
             runCatching { core?.let { save(it, final = true, force = true) } }
             publish(TrainingPhase.FAILED) { it.copy(reason = if (e is java.io.IOException) TrainingTexts.SAVE_FAILED else TrainingTexts.BUG) }

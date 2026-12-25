@@ -87,9 +87,29 @@ data class CpuTrainingSummary(
             return out
         }
 
-    /** [minutes] 分で鍛えられる局の見込み（前の回の速さから。測っていなければ null）。 */
+    /** [minutes] 分で鍛えられる局の見込み（前の回の速さから。確かめの分は除く。測っていなければ null）。 */
     fun estimateGames(minutes: Int): Int? =
         if (gamesPerMinute <= 0) null else (gamesPerMinute * minutes * (1 - CpuTrainingSession.CHECK_SHARE)).toInt()
+
+    /**
+     * [minutes] 分を選んだときに添える注意（無ければ null）。前の回の速さで、王者が替わりうるところ（a1・a2 の学習で、最初の
+     * 王者が替わるのは 200〜400 局のあと）まで届かないなら、そう言う。初めて鍛えるときは速さが分からないので、その旨を言う。
+     */
+    fun adviceFor(minutes: Int): String? {
+        val games = estimateGames(minutes) ?: return "初めて鍛えるときは、このカードで1分に何局打てるかを測りながら鍛えます。"
+        val total = totalGames + games
+        return when {
+            total < FIRST_CHAMPION_GAMES ->
+                "この時間では $games 局ほどしか打てません。これまでと合わせても $total 局で、CPU が何かを覚えるには（ふつう $FIRST_CHAMPION_GAMES 局ほど要ります）まだ足りません。長い時間を選ぶか、何回かに分けて続けてください（続きから鍛えます）。"
+            games < 200 -> "この時間では $games 局ほどです（前の回の速さから）。"
+            else -> null
+        }
+    }
+
+    companion object {
+        /** 最初に王者が替わりうる、鍛えた局の数の目安（a1・a2：200〜400 局のあと）。 */
+        const val FIRST_CHAMPION_GAMES = 400
+    }
 }
 
 object CpuTraining {

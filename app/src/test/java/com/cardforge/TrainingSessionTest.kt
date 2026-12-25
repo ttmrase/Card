@@ -183,11 +183,13 @@ class TrainingSessionTest {
         val states = listOf(1, 2, 3, 3).map { w ->
             val store = CpuTrainingStore(dir())
             val t = System.nanoTime()
-            val p = runBlocking { session(lib, store, games = 1_500, workers = w, runner = shuffledRunner, settings = settings).run() }
+            val ses = session(lib, store, games = 1_500, workers = w, runner = shuffledRunner, settings = settings)
+            val p = runBlocking { ses.run() }
+            ses.failure?.printStackTrace()
             val ms = (System.nanoTime() - t) / 1_000_000
             // 結果が1つでも失われると、その仕事は時間いっぱい（10 分）まで終わらない。
             assertTrue("$w workers: $ms ms", ms < 30_000)
-            assertEquals(TrainingPhase.FINISHED, p.phase)
+            assertEquals("$w workers: ${p.reason} void ${p.voidGames} games ${p.trainingGames}", TrainingPhase.FINISHED, p.phase)
             trainer(store)
         }
         assertTrue(states[0].accepted + states[0].rejected > 3)

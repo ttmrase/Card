@@ -162,14 +162,16 @@ data class TrainerSnapshot(
 /**
  * 鍛え方の決めごと（[version] はこの組の版）。アプリの版で値を変えても、学んだことは捨てない（[TrainingCore] が読み替える：A1-R3）。
  * SPSA の組 [batchPairs] 個を、同じ値の並びから同時に打つ（鍛える人手が何人でも同じ結果になるように、組の数は人手の数で
- * 変えない）。[gateEvery] 組ごとに王者を確かめ、相手ごとに [gateGames] 局打つ。
+ * 変えない）。[gateEvery] 組ごとに王者を確かめ、相手ごとに [gateGames] 局打つ（a1・a2 と同じ 40 組・24 局）。
+ * 8 組（16 局）にしたのは、重いライブラリでは1局の長さのばらつきが大きく（burn：12 局のうち 1 局が 12 秒、半分は 0.2 秒以下）、
+ * 組がそろうのを待つ間に人手が遊ぶため：組が大きいほど待ちが減る。
  */
 @Serializable
 data class TrainingSettings(
     val version: Int = 1,
     val seed: Long = 1,
-    val batchPairs: Int = 6,
-    val gateEvery: Int = 42,
+    val batchPairs: Int = 8,
+    val gateEvery: Int = 40,
     val gateGames: Int = 24,
     val gateMin: Double = 0.45,
     val spsaA: Double = 0.6,
