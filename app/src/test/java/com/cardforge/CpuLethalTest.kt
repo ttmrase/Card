@@ -91,6 +91,18 @@ class CpuLethalTest {
         assertTrue(ai.lethalStats[2] in 1L..4L)
     }
 
+    /** 対戦で使う CPU（製品の組み立て）は、設定の「CPU の読み」のどちらでも、この盤面をこのターンに勝つ。「もしも」は決まりの上限まで。 */
+    @Test
+    fun `the product cpu wins the two-hit board this turn, at either reading`() {
+        for (depth in listOf(CpuDepth.OFF, CpuDepth.BATTLE)) {
+            val p = twoHits()
+            val tuning = CpuProduct.compose(CpuTuning(depth = depth))
+            val ai = p.play(tuning)
+            assertTrue("depth $depth: LP=${p.you.life}\n  " + p.state.log.takeLast(20).joinToString("\n  "), p.state.finished && p.state.winnerIndex == 1)
+            assertTrue(ai.lethalStats[2] in 1L..tuning.lethal!!.cap.toLong())
+        }
+    }
+
     @Test
     fun `the check uses no what-if when the attack total cannot reach and at most its cap in a turn`() {
         // 届かない：相手のライフ 9000。

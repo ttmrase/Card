@@ -164,6 +164,40 @@ class CpuThinkerTest {
     }
 
     /**
+     * 製品の CPU のこのターンに勝てるかの確かめ（[CpuProduct.LETHAL]、o1 で入れた）も、別の糸で考えて同じ対戦になる：設定の
+     * 「CPU の読み」のどちらでも（深さ OFF・BATTLE）。確かめが勝つ手順を見つけた局があること、確かめを切った製品の CPU と対戦が
+     * 違う局があること（確かめが手を変えていること）、1ターンの「もしも」が上限までであることも確かめる。
+     */
+    @Test
+    fun `with the product's win-this-turn check background thinking plays the same games, and the check changes some of them`() {
+        val rule = CpuProduct.LETHAL
+        org.junit.Assume.assumeTrue("the product cpu does not use the check", rule != null)
+        ThinkPool().use { pool ->
+            var compared = 0
+            var changed = 0
+            val made = ArrayList<AiController>()
+            for (name in listOf("starter", "tokens", "removal", "traps")) {
+                val lib = DeepLibraries.byName(name)
+                for ((label, depth) in depths) for (g in 0 until games) {
+                    val product = CpuProduct.compose(CpuTuning(depth = depth))
+                    assertEquals(rule, product.lethal)
+                    val inline = digest(lib, g, product, CpuThinker.INLINE)
+                    assertEquals("$name $label game $g: background thinking played another game", inline, digest(lib, g, product, pool.thinker, made))
+                    if (inline != digest(lib, g, product.copy(lethal = null), CpuThinker.INLINE)) changed++
+                    compared++
+                }
+            }
+            val plans = made.sumOf { it.lethalStats[3] }
+            println("CpuThinkerTest (the product's win-this-turn check): $compared games identical, $changed of them changed by the check, " +
+                "${made.sumOf { it.lethalStats[2] }} win-this-turn what-ifs, $plans winning plans, ${made.sumOf { it.aheadUsed }} decisions thought " +
+                "during the pause, ${made.sumOf { it.aheadMissed }} thrown away")
+            assertEquals("decisions thought ahead and thrown away", 0, made.sumOf { it.aheadMissed })
+            assertTrue("the check found no winning plan", plans > 0)
+            assertTrue("the check changed no game", changed > 0)
+        }
+    }
+
+    /**
      * ターンの山場だけ深く読む CPU（t1 の T3、o1：[CpuFocus.turning]）も、別の糸で考えて同じ対戦になる。印は呼んだ糸で決め
      * （攻撃の印はエンジンの攻撃の見通しから、メインフェイズの印は考えの中の1手先読みの点数から）、読みは考えの糸の中で打つ。
      * 製品の組み立てに t1 の手順 A（迷う攻撃だけ、[CpuDepth.BATTLE]、固い上限 20 万回）と、固い上限がよく掛かる小さな手間で
