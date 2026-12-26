@@ -1085,8 +1085,8 @@ class AiController(
         /** 召喚・セットするモンスター（召喚の手のとき）。 */
         val summons: CardInstance? = null,
         /**
-         * することが2つ以上ありうるカードの発動なら、いま打てる番号の効果（対戦の中の覚えの鍵に入れる：[CpuMemoryRule.choices]）。
-         * ほかの手では null。
+         * することが2つ以上ありうるカードの発動の、対戦の中の覚えの鍵に入れるもの（[usesOf]。[CpuMemoryRule.choices]）：いま打てる
+         * 番号の効果か、まだ分けていなければ空。ほかの手では null。
          */
         val uses: String? = null,
         val act: suspend GameEngine.(PlayerState) -> Unit
@@ -1456,8 +1456,12 @@ class AiController(
          */
         fun parentOf(move: Move): String? = if (move.label == null) null else undecided(move)?.let { keyWith(move, it) }
 
-        /** 選択肢を決めていない発動の、鍵の選択肢の欄：いま打てる番号（することが2つ以上ありうるカードだけ）。 */
+        /** 選択肢を決めていない発動の、鍵の選択肢の欄（することが2つ以上ありうるカードだけ：[usesOf]）。 */
         private fun undecided(move: Move): String? = move.uses?.let { "?$it" }
+
+        /** [card] の、選択肢を決めていない発動の、まだ打てる番号で分けていない鍵。 */
+        fun undecided(card: CardInstance): String =
+            CpuMoveMemory.keyOf(card.card.id, "activate", "?", phase, oppMonsters, ownMonsters, lowLife)
 
         private fun keyWith(move: Move, label: String?): String =
             CpuMoveMemory.keyOf(move.subject?.card?.id ?: "-", move.key.substringBefore(':'), label, phase, oppMonsters, ownMonsters, lowLife)
@@ -1941,10 +1945,11 @@ class AiController(
         fun add(move: Move) {
             if (move.key !in spent && moves.none { it.key == move.key }) moves += move
         }
+        val memoryKeys = tuning.memory?.let { MemoryKeys(it, null) }
         val activatable = ask { activatableCards(me) }
         val (traps, others) = activatable.partition { it.card.kind == CardKind.TRAP }
         for (card in others.sortedByDescending { staticValue(it) }.take(tuning.activationSims)) {
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.minGain, card = card, uses = usesOf(card)) { p -> activateCard(card, p) })
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.minGain, card = card, uses = usesOf(card, memoryKeys)) { p -> activateCard(card, p) })
         }
 
         // 相手の表のモンスターのいちばん高い攻撃力。守備表示でも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
@@ -1989,14 +1994,14 @@ class AiController(
 
         // 罠は相手のターンの応答に残しておく価値があるので、自分のメインフェイズにはよほど得なときだけ。
         traps.maxByOrNull { staticValue(it) }?.let { card ->
-            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.trapHold, card = card, uses = usesOf(card)) { p -> activateCard(card, p) })
+            add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.trapHold, card = card, uses = usesOf(card, memoryKeys)) { p -> activateCard(card, p) })
         }
         val board = tuning.memory?.let { rule ->
             MemoryBoard(
                 threat = if (rule.threat || rule.threatDrop) foes.filter { !it.first.faceDown }.maxOfOrNull { it.second } ?: 0 else 0,
                 // 忘れている攻め手の手が候補に無ければ、読むまでもない（どのみち何も外さない）。
                 reach = rule.reach && state.phase == Phase.MAIN1 && state.turn > 1 &&
-                    MemoryKeys(rule, null).let { keys -> moves.any { it.readiesAttack && moveMemory.isForgotten(keys.of(it), rule) } } &&
+                    memoryKeys != null && moves.any { it.readiesAttack && moveMemory.isForgotten(memoryKeys.of(it), rule) } &&
                     attacksReach(turnable, plain, foes)
             )
         }
@@ -2004,11 +2009,16 @@ class AiController(
     }
 
     /**
-     * することが2つ以上ありうるカード（[CpuMemoryText.manyUses]）の、いま打てる番号の効果（空なら、打てるのはカードの発動だけ）。
-     * 覚えが選び方の守り（[CpuMemoryRule.choices]）を使うときだけ、本物のエンジンに尋ねる。ほかは null。
+     * することが2つ以上ありうるカード（[CpuMemoryText.manyUses]）の発動の、覚えの鍵に入れるもの（選び方の守り：
+     * [CpuMemoryRule.choices]）。はじめは分けずに覚え（空）、選択肢のどれも上がらないまま忘れるところまで来たら、いま打てる番号の
+     * 効果ごとに分けて覚え直す（本物のエンジンに尋ねるのはそれから：上がったことのあるカードでは尋ねない）。ほかの手では null。
      */
-    private fun usesOf(card: CardInstance): String? =
-        if (tuning.memory?.choices == true && textOf(card.card).manyUses) ask { activatableClauses(card, me) }.joinToString(",") else null
+    private fun usesOf(card: CardInstance, keys: MemoryKeys?): String? {
+        val rule = tuning.memory ?: return null
+        if (keys == null || !rule.choices || !textOf(card.card).manyUses) return null
+        if (!moveMemory.isForgotten(keys.undecided(card), rule)) return ""
+        return ask { activatableClauses(card, me) }.joinToString(",").ifEmpty { "-" }
+    }
 
     /**
      * このターンに攻撃に出せる自分のモンスターを全部出せば、相手のライフに届きうるか（[CpuMemoryRule.reach]。足し算だけの上限：

@@ -284,7 +284,7 @@ class CpuProductPlayTest {
                     ignition(RecoverAction(PlayerRef.SELF, 3000)), ignition(RecoverAction(PlayerRef.SELF, 2000))))), Position.DEFENSE)
             }
             val ai = AiController(p.engine, 1, tuning = t)
-            repeat(6) { runBlocking { ai.playTurn(); p.engine.endTurnImmediately() } }
+            repeat(10) { runBlocking { ai.playTurn(); p.engine.endTurnImmediately() } }
             assertEquals(0, p.activations("二刀の術士"))
             return ai.memorySkipped
         }
