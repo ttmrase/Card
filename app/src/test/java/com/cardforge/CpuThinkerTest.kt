@@ -110,7 +110,7 @@ class CpuThinkerTest {
             "all guards" to { d: CpuDepth ->
                 CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3,
                     reach = true, choices = true),
-                    lethal = CpuLethalRule(cap = 6), focus = CpuFocus(deckRace = 600.0))
+                    lethal = CpuLethalRule(cap = 6, work = 60_000L), focus = CpuFocus(deckRace = 600.0))
             },
             "measured memory" to { d: CpuDepth -> CpuTuning(depth = d, memory = MEASURED_MEMORY) }
         )
@@ -130,11 +130,13 @@ class CpuThinkerTest {
             val used = made.sumOf { it.aheadUsed }
             val missed = made.sumOf { it.aheadMissed }
             println("CpuThinkerTest (memory, check): $compared games identical, $used decisions thought during the pause, $missed thrown away, " +
-                "${made.sumOf { it.memorySkipped }} moves skipped by the memory, ${made.sumOf { it.lethalStats[2] }} win-this-turn what-ifs")
+                "${made.sumOf { it.memorySkipped }} moves skipped by the memory, ${made.sumOf { it.lethalStats[2] }} win-this-turn what-ifs, " +
+                "${made.sumOf { it.lethalStats[6] }} of them stopped at the work cap")
             assertEquals("decisions thought ahead and thrown away", 0, missed)
             assertTrue(used > 0)
             assertTrue("the memory never skipped a move", made.sumOf { it.memorySkipped } > 0)
             assertTrue("the win-this-turn check never read a what-if", made.sumOf { it.lethalStats[2] } > 0)
+            assertTrue("the check's hard work cap never stopped a what-if on the worker thread", made.sumOf { it.lethalStats[6] } > 0)
         }
     }
 
@@ -167,7 +169,7 @@ class CpuThinkerTest {
     /**
      * 製品の CPU のこのターンに勝てるかの確かめ（[CpuProduct.LETHAL]、o1 で入れた）も、別の糸で考えて同じ対戦になる：設定の
      * 「CPU の読み」のどちらでも（深さ OFF・BATTLE）。確かめが勝つ手順を見つけた局があること、確かめを切った製品の CPU と対戦が
-     * 違う局があること（確かめが手を変えていること）、1ターンの「もしも」が上限までであることも確かめる。
+     * 違う局があること（確かめが手を変えていること）も確かめる。
      */
     @Test
     fun `with the product's win-this-turn check background thinking plays the same games, and the check changes some of them`() {
@@ -212,11 +214,11 @@ class CpuThinkerTest {
                 CpuDepth.BATTLE.copy(turnWork = 200_000L, decisionWork = 200_000L)))),
             "tight" to product.copy(focus = product.focus.copy(turning = CpuTurning(setOf(TurningSign.CLOSE),
                 CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0))),
-            // スイッチを全部：覚えの守りを全部入れていちばん効きやすくし、このターンに勝てるかの確かめ（上限 6）とデッキの残りの差、
+            // スイッチを全部：覚えの守りを全部入れていちばん効きやすくし、このターンに勝てるかの確かめ（上限 6、固い手間の上限 6 万回）とデッキの残りの差、
             // 上の tight の読み。
             "all switches" to CpuTuning(
                 memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3),
-                lethal = CpuLethalRule(cap = 6),
+                lethal = CpuLethalRule(cap = 6, work = 60_000L),
                 focus = CpuFocus(deckRace = 600.0, turning = CpuTurning(setOf(TurningSign.CLOSE),
                     CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0))
             )

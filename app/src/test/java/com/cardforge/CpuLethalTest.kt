@@ -21,7 +21,8 @@ import org.junit.Test
  * - 1ターンの「もしも」は上限まで。足し算の見込みが届かない盤面では「もしも」を使わない。
  * - 相手の見えないカード（手札・伏せ）を入れ替えても、同じ手を打つ（公平さ）。
  * - 状態を読む回数の上限（[CpuLethalRule.work]）は固く、届いたらいつもの手になる。
- * - 攻撃そのものができないと分かったら、攻撃できると分かるまで確かめない（[CpuLethalRule.lock]）。
+ * - 相手の手札の見えないカードが攻撃を禁じていれば、見つけた手順は打てない。いつもの手はメインフェイズ2で打ち、そのカードが
+ *   無くなった番に勝つ。
  * - 足し算の上限（[CpuLethal.beatableBound]）は、攻撃の決まりで与えられるダメージを下回らない。攻撃の決まりは、全部に尋ねてから
  *   選ぶのと同じ攻撃を選ぶ。
  *
@@ -161,7 +162,7 @@ class CpuLethalTest {
         assertTrue("and the check wins through it", up.state.finished && up.state.winnerIndex == 1)
     }
 
-    // ---- 手間の固い上限（o1 の2回目） ------------------------------------------------------------------------------------
+    // ---- 手間の固い上限（o1 の3回目） ------------------------------------------------------------------------------------
 
     /** 状態を読む回数の上限に届いたら、手順の途中でやめて、確かめの無い CPU と同じ手を打つ。届かなければ、上限の無いときと同じに勝つ。 */
     @Test
@@ -219,7 +220,7 @@ class CpuLethalTest {
         }
     }
 
-    // ---- 攻撃そのものができないとき（o1 の2回目） ------------------------------------------------------------------------
+    // ---- 見えないカードが攻撃を禁じているとき（o1 の3回目） ------------------------------------------------------------------------
 
     /** 手札にある間、相手（CPU）のモンスターは攻撃できない。CPU には見えない。 */
     private fun handLock(owner: PlayerState) = CardInstance(id("lock"), CardDef(id = id("def"), name = "封じの手", kind = CardKind.MONSTER, level = 4, atk = 100, def = 100,
@@ -235,75 +236,35 @@ class CpuLethalTest {
 
     /**
      * 相手の手札の見えないカードが攻撃を禁じている盤面：写しの盤面ではそのカードは中身の無いカードなので、確かめは「勝てる」と
-     * 間違える。1度攻撃できなかったら、もう確かめない（決まりが無ければ、毎ターン同じ間違いをする）。そのカードが無くなり、本物の
-     * バトルフェイズで攻撃を始められたら、また確かめる。
+     * 間違える（CPU には見分けられない）。攻撃は1度も宣言できないが、いつもの手はメインフェイズ2で打ち（伏せカードも置く）、次の番も
+     * もう一度確かめる。そのカードが手札を離れた番に勝つ。
      */
     @Test
-    fun `a win that could not be played is not tried again until an attack is possible`() {
-        fun board() = twoHits().also { p -> p.you.hand += handLock(p.you) }
-        // 決まりが無いとき：次の番も勝てる手順を見つけて、攻撃できない。
-        val old = board()
-        val oldAi = AiController(old.engine, 1, tuning = CpuTuning(lethal = CpuLethalRule(cap = 2)))
-        runBlocking { oldAi.playTurn() }
-        old.passTurn()
-        runBlocking { oldAi.playTurn() }
-        assertEquals("without the rule the same win is found again: ${oldAi.lethalStats.toList()}", 2L, oldAi.lethalStats[3])
-        assertEquals(3600, old.you.life)
-
-        val p = board()
-        val secret = p.you.hand.last()
-        val ai = AiController(p.engine, 1, tuning = CpuTuning(lethal = CpuLethalRule(cap = 2, lock = true)))
+    fun `a found win that a hidden hand card forbids costs no other move, and is played once the card is gone`() {
+        val p = twoHits()
+        val secret = handLock(p.you)
+        p.you.hand += secret
+        val set = trap("備え", p.cpu, DrawAction(PlayerRef.SELF, 1))
+        p.cpu.hand += set
+        val made = ArrayList<String>()
+        val ai = AiController(p.engine, 1, tuning = CpuProduct.compose(CpuTuning.NEUTRAL))
+        ai.onDecision = { what, cards -> made += what + " " + cards.joinToString(",") { it?.card?.name ?: "direct" } }
         runBlocking { ai.playTurn() }
-        assertEquals("one win found, and it could not be played", 1L, ai.lethalStats[3])
-        assertEquals(1L, ai.lethalStats[7])
-        assertEquals(3600, p.you.life)
-        val tried = ai.lethalStats[2]
-        // 次の番：確かめない。
+        assertEquals("a win was found: ${ai.lethalStats.toList()}", 1L, ai.lethalStats[3])
+        assertEquals("and no attack could be declared\n  ${made.joinToString("\n  ")}", 3600, p.you.life)
+        assertTrue("the rest of the turn was played: ${made}", p.cpu.spellTrapZones.any { it === set })
         p.passTurn()
         runBlocking { ai.playTurn() }
-        assertEquals(tried, ai.lethalStats[2])
-        assertTrue("the check was held back", ai.lethalStats[8] > 0L)
         assertEquals(3600, p.you.life)
-        // 封じていたカードが手札を離れる。この番はいつもの打ち方で攻撃する（相手のライフは多いので、まだ終わらない）。
+        assertFalse(p.state.finished)
         p.you.hand.remove(secret)
         p.you.graveyard += secret
-        p.you.life = 20_000
         p.passTurn()
         runBlocking { ai.playTurn() }
-        assertTrue("the cpu attacked again: ${p.you.life}", p.you.life < 20_000)
-        // 攻撃できると分かったので、次の番はまた確かめて勝つ。
-        p.you.life = 3600
-        p.passTurn()
-        runBlocking { ai.playTurn() }
-        assertTrue("checked again: ${ai.lethalStats.toList()}", ai.lethalStats[2] > tried)
-        assertTrue(p.state.finished && p.state.winnerIndex == 1)
+        assertTrue("won once the card was gone: LP=${p.you.life}\n  " + made.joinToString("\n  "), p.state.finished && p.state.winnerIndex == 1)
     }
 
-    /** 見えているカードが攻撃を禁じているなら、写しの盤面で分かる：1つの手順でやめ、次の番も「もしも」を使わない。 */
-    @Test
-    fun `a visible attack ban is learned from the first what-if`() {
-        fun run(lock: Boolean): AiController {
-            val p = twoHits()
-            val ban = CardInstance(id("ban"), CardDef(id = id("def"), name = "封じの札", kind = CardKind.SPELL,
-                effect = EffectText(clauses = listOf(EffectClause(mode = ActivationMode.CONTINUOUS,
-                    actions = listOf(RestrictAction(who = PlayerRef.OPPONENT, kind = RestrictionKind.ATTACK))))))).also { it.ownerIndex = 0 }
-            p.you.spellTrapZones[4] = ban
-            assertTrue(p.engine.allowed(p.you, RestrictionKind.ATTACK, null) && !p.engine.allowed(p.cpu, RestrictionKind.ATTACK, p.cpu.monsters.first()))
-            p.cpu.hand += vanilla("騎兵", 1650, 600, p.cpu)
-            val ai = AiController(p.engine, 1, tuning = CpuTuning(lethal = CpuLethalRule(cap = 4, lock = lock)))
-            runBlocking { ai.playTurn() }
-            p.passTurn()
-            runBlocking { ai.playTurn() }
-            assertEquals(3600, p.you.life)
-            return ai
-        }
-        val with = run(lock = true)
-        assertEquals("one what-if in two turns: ${with.lethalStats.toList()}", 1L, with.lethalStats[2])
-        val without = run(lock = false)
-        assertTrue("without the rule: ${without.lethalStats.toList()}", without.lethalStats[2] > 1L)
-    }
-
-    // ---- 足し算の上限と攻撃の決まり（o1 の2回目） ------------------------------------------------------------------------
+    // ---- 足し算の上限と攻撃の決まり（o1 の3回目） ------------------------------------------------------------------------
 
     /**
      * 効果の無いモンスターだけの盤面では、攻撃の決まり（残って倒せる相手だけを攻撃し、相手がいなくなれば直接攻撃）で与えられる

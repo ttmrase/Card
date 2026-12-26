@@ -24,12 +24,9 @@ import com.cardforge.model.Position
 // やめて、いつもの手にする。確かめ直すのは、攻撃に関わる盤面（自分のモンスター・手札のモンスター・通常召喚・相手のモンスターの
 // 見えていること・相手のライフ・表側の魔法と罠）が変わったときだけ。
 //
-// 攻撃そのものができないとき（[CpuLethalRule.lock]）：「攻撃できない」効果が出ていれば、どの手順も勝てない。写しの盤面で分かる
-// もの（見えているカード）なら、手順を試すだけ無駄になる。相手の手札で働くもの（写しでは中身の無いカードになる）なら、確かめは
-// 毎ターン「勝てる」と間違え、メインフェイズ1を切り上げて、攻撃を1度も宣言できない（o1 の独立の確かめで、18 ターン続いた対戦が
-// あった）。そこで、攻撃表示でまだ攻撃していない自分のモンスターがいるのに、どれも攻撃を始められなかったら（写しの盤面でも、本物の
-// バトルフェイズでも）、本物の自分のバトルフェイズで1体でも攻撃を始められると分かるまで、確かめない。読むのは、CPU が自分で
-// 見た「攻撃を始められたか」だけ。
+// 写しに出ない「攻撃できない」効果（相手の手札で働くもの）があると、確かめは毎ターン「勝てる」と間違え、メインフェイズ1を切り上げて、
+// 攻撃を1度も宣言できない。覚えて確かめをやめる決まりも作って測ったが（o1 の3回目）、やめるといつもの CPU は守備に回り、効果が
+// 無くなっても攻めないまま負ける対戦が出たので、入れていない（間違えても、手はメインフェイズ2でいつもどおり打つ）。
 //
 // 公平さ：読むのは、自分のカード、相手のライフ、相手の場の見えていること（表側のモンスターの攻撃力、裏側・守備表示のモンスターの
 // 数）、それと CPU のいつもの「もしも」の盤面だけ。相手の見えないカード（手札・伏せ・裏側の中身）は使わない。応答が無いとして
@@ -46,9 +43,8 @@ import com.cardforge.model.Position
  *   上限なし。
  * - [beatable]：true なら、足し算の上限に [CpuLethal.beatableBound] も使う（倒す相手ごとに、それより強い自分のモンスターが1体ずつ
  *   要る）。試す手順が減る代わりに、効果で相手のモンスターをどかす・攻撃力を上げて勝つ手順は、ほとんど見落とす。
- * - [lock]：true なら、自分のモンスターが攻撃そのものをできないと分かっている間は確かめない（上の「攻撃そのものができないとき」）。
  */
-data class CpuLethalRule(val cap: Int = 4, val work: Long = Long.MAX_VALUE, val beatable: Boolean = false, val lock: Boolean = false) {
+data class CpuLethalRule(val cap: Int = 4, val work: Long = Long.MAX_VALUE, val beatable: Boolean = false) {
     init {
         require(cap >= 1) { "cap $cap" }
         require(work >= 1L) { "work $work" }
@@ -117,17 +113,6 @@ internal object CpuLethal {
             partial = maxOf(partial, sum)
         }
         return maxOf(clear, partial)
-    }
-
-    /**
-     * [seat] のモンスターが、攻撃そのものをできないか：攻撃表示でまだ攻撃していないモンスターがいるのに、どれも攻撃を始められない
-     * （[GameEngine.canStartAttack]）。自分のバトルフェイズで尋ねる。攻撃表示のモンスターがいなければ、分からないので false。
-     */
-    fun attackLocked(engine: GameEngine, seat: Int, asked: () -> Unit = {}): Boolean {
-        val st = engine.state
-        if (st.finished || st.phase != Phase.BATTLE || st.turnPlayerIndex != seat) return false
-        val ready = st.players[seat].monsters.filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }
-        return ready.isNotEmpty() && ready.none { asked(); engine.canStartAttack(it) }
     }
 
     /**

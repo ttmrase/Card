@@ -86,14 +86,13 @@ class FastExperimentTest {
     }
 
     companion object {
-        /** このターンに勝てるかの確かめの決まり：「off」「2」「2+w200000+beat+lock」（上限、状態を読む回数の上限、倒せる相手の上限、攻撃の見込み）。 */
+        /** このターンに勝てるかの確かめの決まり：「off」「2」「2+w200000+beat」（上限、状態を読む回数の上限、倒せる相手だけの足し算の上限）。 */
         fun lethalRule(v: String): com.cardforge.game.CpuLethalRule? {
             if (v == "off") return null
             val parts = v.split("+")
             var r = com.cardforge.game.CpuLethalRule(cap = parts[0].toInt())
             for (p in parts.drop(1)) r = when {
                 p == "beat" -> r.copy(beatable = true)
-                p == "lock" -> r.copy(lock = true)
                 p.startsWith("w") -> r.copy(work = p.removePrefix("w").toLong())
                 else -> error("lethal $p")
             }
@@ -141,8 +140,6 @@ class FastExperimentTest {
         var lethalChecked = 0L            // 勝てるかを確かめた盤面
         var lethalReached = 0L            // そのうち、足し算の見込みが届いた盤面
         var lethalSpent = 0L              // 状態を読む回数の上限で、手順の途中でやめた判断
-        var lethalLocked = 0L             // 攻撃そのものができないと分かった数
-        var lethalWaits = 0L              // そのために確かめなかった判断
         var currentGroup = 0L
         var plans = 0L; var planGames = 0L
         private var lf = 0L; private var lr = 0L; private var gamePlans = 0L
@@ -203,8 +200,6 @@ class FastExperimentTest {
                 lethalChecked += it.lethalStats[0]
                 lethalReached += it.lethalStats[1]
                 lethalSpent += it.lethalStats[6]
-                lethalLocked += it.lethalStats[7]
-                lethalWaits += it.lethalStats[8]
                 lastGamePlans = it.lethalStats[3]
                 plans += it.lethalStats[3]
                 if (it.lethalStats[3] > 0) planGames++
@@ -228,7 +223,7 @@ class FastExperimentTest {
                 " answers=${answer.size} " + dist("answerMs", answer, 1000.0) + " memSkipped=$skipped " +
                 dist("lethalPerTurn", lethal) + " " + dist("lethalReadsPerTurn", lethalReads) + " lethalPlans=$plans planGames=$planGames " +
                 dist("deepReadsPerTurn", deep) + " " + dist("deepMs", deepUs, 1000.0) + " deepDecisions=${deepDec.sum()} deepStopped=$deepStopped " +
-                "lethalChecked=$lethalChecked lethalReached=$lethalReached lethalCut=$lethalCut lethalSpent=$lethalSpent lethalLocked=$lethalLocked lethalWaits=$lethalWaits worst={$worst}"
+                "lethalChecked=$lethalChecked lethalReached=$lethalReached lethalCut=$lethalCut lethalSpent=$lethalSpent worst={$worst}"
         }
     }
 

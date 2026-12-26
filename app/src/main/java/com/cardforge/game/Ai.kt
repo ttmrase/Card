@@ -902,17 +902,10 @@ class AiController(
     private var lethalWorkThisTurn = 0L
 
     /**
-     * 自分のモンスターが攻撃そのものをできないと分かっているか（[CpuLethalRule.lock]。対戦を通して覚える）。確かめの写しの盤面か、
-     * 勝てる手順を打ったあとの本物のバトルフェイズで分かり、本物のバトルフェイズで1体でも攻撃を始められれば消える（[chooseStrike]）。
-     */
-    private var attackLock = false
-
-    /**
      * 確かめの記録（計測用。判断には使わない）。順に：確かめた盤面の数・足し算の見込みが届いた数・「もしも」の数・見つけた手順の
-     * 数・打った手順の手の数・上限で打ち切った数・そのうち状態を読む回数の上限（[CpuLethalRule.work]）で打ち切った数・攻撃そのものが
-     * できないと分かった数・そのために確かめなかった判断の数。
+     * 数・打った手順の手の数・上限で打ち切った数・そのうち状態を読む回数の上限（[CpuLethalRule.work]）で打ち切った数。
      */
-    internal val lethalStats = LongArray(9)
+    internal val lethalStats = LongArray(7)
 
     /** 確かめの「もしも」の中で盤面の状態を読んだ数（計測用。[CpuSandbox.countReads] のときだけ数える）。 */
     internal var lethalReads = 0L
@@ -1151,14 +1144,12 @@ class AiController(
 
     /**
      * このターンに勝てるかの確かめを1つの判断でした結果：使った「もしも」の数 [forks]、その中で盤面の状態を読んだ数 [work]（上限
-     * [CpuLethalRule.work] があるときだけ）、上限で手順の途中でやめたか [spent]、攻撃そのものができないと分かったか [locked]、
-     * 見つけた手順 [plan]（無ければ null）。
+     * [CpuLethalRule.work] があるときだけ）、上限で手順の途中でやめたか [spent]、見つけた手順 [plan]（無ければ null）。
      */
     private class LethalLook {
         var forks = 0
         var work = 0L
         var spent = false
-        var locked = false
         var plan: List<LethalStep>? = null
     }
 
@@ -1407,7 +1398,7 @@ class AiController(
                     }
                     look.forks++
                     val readsBefore = sandbox.stateReads
-                    val wins = tryLethal(plan, cost, look)
+                    val wins = tryLethal(plan, cost)
                     lethalReads += sandbox.stateReads - readsBefore
                     look.work = cost?.work ?: 0L
                     if (wins) {
@@ -1415,8 +1406,8 @@ class AiController(
                         return MainDecision(plan.firstOrNull()?.let { lethalMove(it) }, stop = plan.isEmpty()).also { it.lethal = look }
                     }
                     look.spent = cost?.exhausted == true
-                    // 上限に届いたか、攻撃そのものができないと分かったら、残りの手順は試さない。
-                    if (look.spent || look.locked) break
+                    // 上限に届いたら、残りの手順は試さない。
+                    if (look.spent) break
                 }
             }
             val unitsAtStart = meter.units
@@ -1684,11 +1675,6 @@ class AiController(
     private fun lethalInputs(reuse: LethalInputs?): LethalInputs? {
         val rule = tuning.lethal ?: return null
         if (budget != null || state.phase != Phase.MAIN1 || state.turn <= 1) return null
-        // 自分のモンスターが攻撃そのものをできないと分かっている間は、確かめない（[CpuLethalRule.lock]）。
-        if (rule.lock && attackLock) {
-            lethalStats[8]++
-            return null
-        }
         val sig = lethalSignature()
         if (sig == lethalSig) return null
         val capLeft = rule.cap - lethalUsedThisTurn
@@ -1735,16 +1721,13 @@ class AiController(
         }
     }
 
-    /**
-     * 写しの盤面で手順 [plan] を打ち、勝てるか。[cost] があれば、状態の読みを数え、上限に届いたらその場でやめる（勝てないとする）。
-     * 攻撃が1度も宣言できず、自分のモンスターが攻撃そのものをできないと分かったら、[look] に書く。
-     */
-    private fun tryLethal(plan: List<LethalStep>, cost: DeepBudget?, look: LethalLook): Boolean {
+    /** 写しの盤面で手順 [plan] を打ち、勝てるか。[cost] があれば、状態の読みを数え、上限に届いたらその場でやめる（勝てないとする）。 */
+    private fun tryLethal(plan: List<LethalStep>, cost: DeepBudget?): Boolean {
         cost?.begin()
         try {
             return sandbox.look(
                 { st -> AiInteraction(st, aiIndex, nested = true, forced = null, tuning = tuning) },
-                { if (!playLethal(plan) && tuning.lethal?.lock == true && CpuLethal.attackLocked(this, aiIndex)) look.locked = true },
+                { playLethal(plan) },
                 reads = cost?.let { c -> { _: Any -> c.read() } }
             ) { state.finished && state.winnerIndex == aiIndex } == true
         } catch (e: DeepBudgetSpent) {
@@ -1765,10 +1748,6 @@ class AiController(
         lethalStats[2] += look.forks.toLong()
         if (look.plan == null && (look.spent || lethal.plans.size > look.forks)) lethalStats[5]++
         if (look.spent) lethalStats[6]++
-        if (look.locked) {
-            attackLock = true
-            lethalStats[7]++
-        }
         val plan = look.plan ?: return
         lethalStats[3]++
         lethalPlan = LethalPlan(state.turn, ArrayDeque(plan.drop(1)), plan.firstOrNull())
@@ -1810,27 +1789,23 @@ class AiController(
         Move("position:${step.card.uid}", AiStep.SUMMON, tuning.weights.minGain, turns = step.card) { p -> changePosition(step.card, p) }
     }
 
-    /**
-     * 写しの盤面（[this]）で、手順 [plan] を打ち、バトルフェイズに進んで、決まった攻撃の決まりで攻撃する。攻撃を1度でも宣言したか
-     * （バトルフェイズの前に終わったときも true：攻撃できないとは言えない）を返す。
-     */
-    private suspend fun GameEngine.playLethal(plan: List<LethalStep>): Boolean {
+    /** 写しの盤面（[this]）で、手順 [plan] を打ち、バトルフェイズに進んで、決まった攻撃の決まりで攻撃する。 */
+    private suspend fun GameEngine.playLethal(plan: List<LethalStep>) {
         val p = state.players[aiIndex]
         for (step in plan) {
             if (step.summon) normalSummon(step.card, p, false) else changePosition(step.card, p)
-            if (state.finished || state.turnPlayerIndex != aiIndex) return true
+            if (state.finished || state.turnPlayerIndex != aiIndex) return
         }
         var guard = 0
         while (!state.finished && state.turnPlayerIndex == aiIndex && state.phase != Phase.BATTLE && guard++ < 4) {
-            if (state.phase == Phase.MAIN2 || state.phase == Phase.END) return true
+            if (state.phase == Phase.MAIN2 || state.phase == Phase.END) return
             advancePhase()
         }
         guard = 0
         while (!state.finished && state.phase == Phase.BATTLE && state.turnPlayerIndex == aiIndex && guard++ < 12) {
-            val (a, t) = CpuLethal.nextStrike(this, aiIndex) ?: return guard > 1
+            val (a, t) = CpuLethal.nextStrike(this, aiIndex) ?: break
             declareAttack(a, t)
         }
-        return true
     }
 
     // -----------------------------------------------------------------------
@@ -2201,7 +2176,6 @@ class AiController(
         // 攻撃を見送ったモンスター。「攻撃した」印（[CardInstance.hasAttacked]）は付けない：付けると、相手の画面では
         // 攻撃したモンスターとして薄く描かれ、「このターンは、もう攻撃した。」と読めてしまう（本当は攻撃していない）。
         val heldBack = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
-        var declared = 0
         while (stillMine() && state.phase == Phase.BATTLE && guard++ < MAX_ATTACK_ITERATIONS) {
             // 深い読みの中で、読みの「もしも」か手間を使い切った（d1）。残りの攻撃はしない（その読みは使われない）。
             if (budget?.hasRoom() == false) break
@@ -2210,13 +2184,7 @@ class AiController(
             val chosen = try {
                 if (lethalPlan?.turn == state.turn && budget == null) {
                     // このターンに勝てる手順を打っている：攻撃も手順と同じ決まりで（CpuLethal.kt）。
-                    val next = timedQuery { CpuLethal.nextStrike(engine, aiIndex, heldBack) { work.query() } }
-                    // 勝てるはずの手順なのに、攻撃を1度も始められない：写しに出ない「攻撃できない」がある（[CpuLethalRule.lock]）。
-                    if (next == null && declared == 0 && tuning.lethal?.lock == true && timedQuery { CpuLethal.attackLocked(engine, aiIndex) { work.query() } }) {
-                        attackLock = true
-                        lethalStats[7]++
-                    }
-                    next?.let { (a, t) -> Strike(a, t, 0.0) }
+                    timedQuery { CpuLethal.nextStrike(engine, aiIndex, heldBack) { work.query() } }?.let { (a, t) -> Strike(a, t, 0.0) }
                 } else {
                     val one = timedQuery { chooseStrike(heldBack) }
                     val t = turning?.takeIf { it.depth.battle }
@@ -2228,7 +2196,6 @@ class AiController(
             }
             onDecision?.invoke(if (chosen == null) "strike none" else "strike", chosen?.let { listOf(it.attacker, it.target) } ?: emptyList())
             val strike = chosen ?: break
-            declared++
             step(AiStep.ATTACK) { engine.declareAttack(strike.attacker, strike.target) }
             // 宣言できなかった（攻撃の印が付かなかった）モンスターは、もう選ばない。
             if (!strike.attacker.hasAttacked) heldBack += strike.attacker
@@ -2244,8 +2211,6 @@ class AiController(
         strikeBest = -Double.MAX_VALUE; strikeSecond = -Double.MAX_VALUE; strikeCount = 0
         val attackers = me.monsters.filter { it !in heldBack && ask { canStartAttack(it) } }
         if (attackers.isEmpty()) return null
-        // 攻撃を始められるモンスターがいる：攻撃そのものができないという覚え（[CpuLethalRule.lock]）は、ここで消える。
-        attackLock = false
         val targets = ask { attackTargets() }
         var best: Strike? = null
         for (attacker in attackers) {
