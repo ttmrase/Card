@@ -236,6 +236,17 @@ class CpuTrainingWordsTest {
         val atNormal = summary(file(checked(strongerTally, depth = CpuReading.NORMAL.plan.name)))
         assertTrue(status(atNormal, CpuReading.NORMAL).notes.isEmpty())
         assertTrue(status(atNormal, CpuReading.FAST).notes.any { "CPU の読みが「ふつう」のとき" in it && "いまの「はやい」でも同じになるとは限りません" in it })
+        // 2つの段が同じ CPU なら（じっくりがふつうと同じ組み立てのとき）、一方で確かめたものは、もう一方の CPU で打ったもの：
+        // 「同じになるとは限りません」とは言わない（レビュー d2 の R8-4）。違う CPU なら言う。
+        val atDeep = summary(file(checked(strongerTally, depth = CpuReading.BATTLE.plan.name)))
+        if (CpuReading.BATTLE.plan == CpuReading.NORMAL.plan) {
+            assertTrue(status(atNormal, CpuReading.BATTLE).notes.toString(), status(atNormal, CpuReading.BATTLE).notes.isEmpty())
+            assertTrue(status(atDeep, CpuReading.NORMAL).notes.toString(), status(atDeep, CpuReading.NORMAL).notes.isEmpty())
+        } else {
+            assertTrue(status(atNormal, CpuReading.BATTLE).notes.any { "CPU の読みが「ふつう」のとき" in it && "いまの「じっくり」でも同じになるとは限りません" in it })
+            assertTrue(status(atDeep, CpuReading.NORMAL).notes.any { "CPU の読みが「じっくり」のとき" in it && "いまの「ふつう」でも同じになるとは限りません" in it })
+        }
+        assertTrue(status(atDeep, CpuReading.BATTLE).notes.isEmpty())
         assertEquals(CpuReading.FAST, readingOf(DepthNames.OFF))
         assertEquals(CpuReading.NORMAL, readingOf(CpuReading.NORMAL.plan.name))
         if (CpuReading.BATTLE.plan != CpuReading.NORMAL.plan) assertEquals(CpuReading.BATTLE, readingOf(CpuReading.BATTLE.plan.name))
