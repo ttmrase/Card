@@ -30,6 +30,7 @@ import com.cardforge.model.Phase
 import com.cardforge.model.PlayerRef
 import com.cardforge.model.SelectionMode
 import com.cardforge.model.ValueSpec
+import com.cardforge.model.ZoneCountCondition
 import com.cardforge.model.ZoneType
 
 // ===========================================================================
@@ -44,7 +45,7 @@ import com.cardforge.model.ZoneType
 // いちばん高い攻撃力、手のカードの文が数えるものの数）。読む文は、手のカード（自分のカード）の文だけ（[CpuMemoryText]）。
 //
 // - 手の鍵（[CpuMoveMemory.keyOf]）：カードの id・手の種類（発動・召喚・セット・表示形式の変更）・「発動する内容を選択」で選ぶ
-//   答え（まだ決めていなければ、その印か、いま打てる番号の効果）・フェイズ・相手の場にモンスターがいるか。決まり（[CpuMemoryRule]）によっては、自分の場にモンスターがいるかと、自分の
+//   答え（まだ決めていなければ、カードのある領域）・フェイズ・相手の場にモンスターがいるか。決まり（[CpuMemoryRule]）によっては、自分の場にモンスターがいるかと、自分の
 //   ライフが 4000 以下か、も入れる。同じカードの2枚目は同じ鍵。
 // - 鍵ごとに、試した回数と上がり幅の最大を数える。[CpuMemoryRule.tries] 回以上試して、上がり幅が1度も 0 を超えなかった手は、
 //   その対戦の残りでは試さない（決まりの守りが「試せ」と言うときを除く）。回数は判断ごとに1回：同じカードを2枚・3枚持っていて
@@ -83,9 +84,11 @@ import com.cardforge.model.ZoneType
  *   重い手で、効果の多い対戦の節約がほとんど無くなった）。
  * - [choices]（選び方の守り）：カードの文を読んで、することが2つ以上ありうる発動（自分で発動する効果が2つ以上、など：
  *   [CpuMemoryText.manyUses]）では、選択肢をまだ決めていない手は、同じ判断で試した選択肢のどれかが上がれば、その手も上がったと
- *   覚える。それでも忘れるところまで来たら、鍵にいま打てる番号の効果を入れて覚え直す（打てるものが変われば別の手：手札で発動する
- *   効果を忘れても、場で発動する効果は忘れない）。そういう手は、試して初めてほかの選択肢が分かり、選択肢ごとの手になる。1つの鍵で、
- *   選んだ効果の結果だけを覚えていたころは、得なほうの選択肢ごと忘れていた（p2）。選択肢を決めた手は、選択肢ごとの鍵で覚える。
+ *   覚え、鍵にはそのカードのある領域を入れる（手札で発動する効果を忘れても、場で発動する効果は忘れない）。そういう手は、試して
+ *   初めてほかの選択肢が分かり、選択肢ごとの手になる。1つの鍵で、選んだ効果の結果だけを覚えていたころは、得なほうの選択肢ごと
+ *   忘れていた（p2）。選択肢を決めた手は、選択肢ごとの鍵で覚える。いまどの番号の効果が打てるかをエンジンに尋ねて分ければもっと
+ *   細かいが、手の候補を作るたびに尋ねることになり、軽い対戦では節約より高くついた（同じ領域の別の効果が後から打てるようになった
+ *   ときは、[counts] か [retryGap] が拾う）。
  * - [retryGap]（0 なら使わない）：試さない手も、覚えで [retryGap] 回外したら、次に候補になったときに1回試し直す（盤面が
  *   どう変わっても、遅れはそこまで）。試し直して上がれば、もう外さない。鍵にはフェイズが入るので、数えるのも鍵（フェイズ）ごと。
  * - [counts]（数の守り）：発動の手で、そのカード（自分のカード）の効果の文が、数で値の決まるところ（「〜の数だけ」の数・「全部」を
@@ -293,13 +296,18 @@ internal object CpuCountSense {
                 else -> {}
             }
         }
-        // 【条件】の「〜が N 枚以上あれば」「カウンターが N 個以上」は、N に届いたかだけが値を変える（N で頭打ちにして数える。N を
+        // 【条件】の「〜が N 枚以上（あれば）」「カウンターが N 個以上」は、N に届いたかだけが値を変える（N で頭打ちにして数える。N を
         // 超えて増えても試し直さない）。「N 以下」のように、減ると満たすものは数えない（この守りは増えたことだけを見る）。
         fun condition(c: Condition) {
             if (c is CardExistsCondition && !c.scope.selfOnly && c.scope.triggerCard == null) add(c.scope.who, c.scope.zoneList, cap = maxOf(1, c.atLeast))
             if (c is CounterCondition) when (c.cmp) {
                 Cmp.GE, Cmp.EQ -> counters(c.scope, c.counterId, cap = maxOf(1, c.value))
                 Cmp.GT -> counters(c.scope, c.counterId, cap = c.value.coerceIn(0, Int.MAX_VALUE - 1) + 1)
+                Cmp.LE, Cmp.LT -> {}
+            }
+            if (c is ZoneCountCondition) when (c.cmp) {
+                Cmp.GE, Cmp.EQ -> add(c.who, listOf(c.zone), cap = maxOf(1, c.value))
+                Cmp.GT -> add(c.who, listOf(c.zone), cap = c.value.coerceIn(0, Int.MAX_VALUE - 1) + 1)
                 Cmp.LE, Cmp.LT -> {}
             }
         }

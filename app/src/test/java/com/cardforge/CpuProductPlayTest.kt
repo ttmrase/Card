@@ -311,6 +311,23 @@ class CpuProductPlayTest {
         assertEquals(play(today), play(product))
     }
 
+    /**
+     * 1枚のカードの、同じ領域で打てる2つの効果が、別々のときに打てる：① 回復（役に立たない。いつでも）、② 相手の墓地に3枚以上あれば
+     * 1000 ダメージ。① だけを試して忘れたあと、② が打てるようになったターンに打つ（数の守りが、② の【条件】の枚数を見ている）。
+     */
+    @Test
+    fun `an effect whose condition is met later is not hidden by the card's other effect`() {
+        val met = listOf<Condition>(ZoneCountCondition(PlayerRef.OPPONENT, ZoneType.GRAVEYARD, Cmp.GE, 3))
+        fun play(t: CpuTuning) = uses(t, pos(40, 40, turn = 4) {
+            cpu.life = 16000
+            field(you, vanilla("壁", 0, 3000, you), Position.DEFENSE)
+            field(cpu, vanilla("二刀の術士", 0, 2000, cpu, effect = EffectText(clauses = listOf(
+                ignition(RecoverAction(PlayerRef.SELF, 3000)), ignition(DamageAction(PlayerRef.OPPONENT, 1000)).copy(conditions = met)))), Position.DEFENSE)
+        }, "二刀の術士", 7, lateAt = 5) { repeat(3) { you.graveyard += vanilla("倒れた兵$it", 100, 100, you) } }
+        assertEquals(listOf(0, 0, 0, 0, 0, 1, 1), play(today))
+        assertEquals(play(today), play(product))
+    }
+
     /** このターンに、最後の1体を攻撃表示にすれば届く盤面（種 98466405・98466684・98469115・98469163）。 */
     @Test
     fun `the last flip that makes the attack lethal is not skipped`() {
