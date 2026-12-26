@@ -11,6 +11,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** c1 で測った覚えの決まりそのもの（3回、守りなし）。製品の決まりは [CpuProduct.MEMORY]。 */
+internal val MEASURED_MEMORY = CpuMemoryRule(tries = 3)
+
 /**
  * 対戦の中の覚え（CpuMoveMemory.kt：この対戦で何度試しても点数の上がらなかった手を、また試さない）。
  *
@@ -86,6 +89,116 @@ class CpuMoveMemoryTest {
     private val turning = guarded.copy(turningLife = 2000)
 
     // -----------------------------------------------------------------------------------------------------------------
+    // 覚えそのもの（回数・試し直し・鍵）
+    // -----------------------------------------------------------------------------------------------------------------
+
+    private fun key(
+        card: String = "card", kind: String = "activate", label: String? = null, phase: Phase = Phase.MAIN1, opp: Boolean = true,
+        own: Boolean? = true, low: Boolean? = false
+    ) = CpuMoveMemory.keyOf(card, kind, label, phase, opp, own, low)
+
+    /** [key] を [times] 回の判断で試した覚え。 */
+    private fun tried(times: Int, rule: CpuMemoryRule, gain: Double = 0.0, drop: Int = 0, threat: Int = 0, counts: IntArray? = null) =
+        CpuMoveMemory().also { m -> repeat(times) { m.remember(listOf(CpuMoveMemory.Tried(key(), gain, drop, threat, counts)), emptyList(), rule) } }
+
+    @Test
+    fun `a move is forgotten after its third decision without a gain, however many copies each decision tried`() {
+        val rule = CpuProduct.MEMORY!!
+        assertEquals(3, rule.tries)
+        assertTrue(!tried(2, rule).skips(key(), rule, 8000))
+        assertTrue(tried(3, rule).skips(key(), rule, 8000))
+        // 1度でも上がった手は忘れない（上がり幅がちょうど 0 なら忘れる）。
+        assertTrue(!tried(3, rule, gain = 0.5).skips(key(), rule, 8000))
+        // 同じカードの3枚を、1つの判断で全部試しても、1回。
+        val copies = CpuMoveMemory()
+        val three = List(3) { CpuMoveMemory.Tried(key(), 0.0, 0) }
+        repeat(2) { copies.remember(three, emptyList(), rule) }
+        assertTrue(!copies.skips(key(), rule, 8000))
+        copies.remember(three, emptyList(), rule)
+        assertTrue(copies.skips(key(), rule, 8000))
+        // 写しの1枚だけが上がった判断も、上がった手として覚える。
+        val one = CpuMoveMemory()
+        repeat(3) { one.remember(listOf(CpuMoveMemory.Tried(key(), 0.0, 0), CpuMoveMemory.Tried(key(), 100.0, 0)), emptyList(), rule) }
+        assertTrue(!one.skips(key(), rule, 8000))
+    }
+
+    @Test
+    fun `a forgotten move is tried again after four decisions that skipped it, and again after four more`() {
+        val rule = CpuProduct.MEMORY!!
+        assertEquals(4, rule.retryGap)
+        for (copies in 1..3) {
+            val m = tried(3, rule)
+            // 2回目は、試し直しても上がらなかったあと：また4回外してから。
+            repeat(2) { round ->
+                repeat(4) { i ->
+                    assertTrue("copies $copies, round $round: retried after $i skips", m.skips(key(), rule, 8000))
+                    m.remember(emptyList(), List(copies) { key() }, rule)
+                }
+                assertTrue("copies $copies, round $round: not retried after 4 skips", !m.skips(key(), rule, 8000))
+                m.remember(listOf(CpuMoveMemory.Tried(key(), 0.0, 0)), emptyList(), rule)
+            }
+            // 試し直して上がれば、もう外さない。
+            repeat(4) { m.remember(emptyList(), listOf(key()), rule) }
+            m.remember(listOf(CpuMoveMemory.Tried(key(), 50.0, 0)), emptyList(), rule)
+            assertTrue(!m.skips(key(), rule, 8000))
+        }
+    }
+
+    @Test
+    fun `the guards of the memory compare with every earlier try`() {
+        val rule = CpuProduct.MEMORY!!
+        // 脅威：試したどのときよりも強い・弱い表側の相手。相手に表側のモンスターがいなければ比べない。
+        val m = CpuMoveMemory()
+        for (t in listOf(1500, 1800, 0)) m.remember(listOf(CpuMoveMemory.Tried(key(), 0.0, 0, threat = t)), emptyList(), rule)
+        for ((threat, skipped) in listOf(1500 to true, 1700 to true, 1800 to true, 1900 to false, 1400 to false, 0 to true)) {
+            assertEquals("threat $threat", skipped, m.skips(key(), rule, 8000, threat))
+        }
+        // とどめ：前に試したときのダメージが、いまのライフに届く。
+        val burn = tried(3, rule, drop = 600)
+        assertTrue(burn.skips(key(), rule, 601))
+        assertTrue(!burn.skips(key(), rule, 600))
+        // 数：どれか1つでも、試したどのときよりも多ければ。
+        val counting = tried(3, rule, counts = intArrayOf(2, 5))
+        assertTrue(counting.skips(key(), rule, 8000, counts = intArrayOf(2, 5)))
+        assertTrue(counting.skips(key(), rule, 8000, counts = intArrayOf(0, 4)))
+        assertTrue(!counting.skips(key(), rule, 8000, counts = intArrayOf(3, 0)))
+    }
+
+    @Test
+    fun `every part of the key makes another move`() {
+        val keys = listOf(
+            key(), key(card = "other"), key(kind = "summon"), key(label = "② の効果"), key(phase = Phase.MAIN2), key(opp = false),
+            key(own = false), key(low = true), key(own = null), key(low = null), key(own = null, low = null)
+        )
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(key(), key())
+    }
+
+    @Test
+    fun `the memory reads the card text for amounts, counters and the number of ways to activate`() {
+        fun def(kind: CardKind, vararg clauses: EffectClause) = CardDef(id = "x", name = "x", kind = kind, effect = EffectText(clauses = clauses.toList()))
+        fun manual(vararg conditions: Condition) = EffectClause(conditions = conditions.toList(), actions = listOf(DamageAction(PlayerRef.OPPONENT, 100)))
+        fun uses(d: CardDef) = CpuCountSense.uses(d)
+        assertEquals(0, uses(CardDef(id = "v", name = "v", kind = CardKind.MONSTER)))
+        assertEquals(1, uses(def(CardKind.SPELL, manual())))
+        assertEquals(2, uses(def(CardKind.MONSTER, manual(), manual())))
+        // 出来事で誘発する効果は、自分から打つ手ではない。
+        assertEquals(1, uses(def(CardKind.MONSTER, manual(), manual(EventCondition(GameEventType.NORMAL_SUMMONED)))))
+        // 永続魔法に番号の効果：カードの発動と、番号の効果。
+        assertEquals(2, uses(def(CardKind.SPELL, EffectClause(mode = ActivationMode.CONTINUOUS), manual())))
+        assertEquals(1, uses(def(CardKind.SPELL, EffectClause(mode = ActivationMode.CONTINUOUS))))
+        assertEquals(1, uses(def(CardKind.MONSTER, EffectClause(mode = ActivationMode.CONTINUOUS), manual())))
+
+        val field = CardScope(who = PlayerRef.SELF, zone = ZoneType.MONSTER_ZONE, selection = SelectionMode.ALL)
+        val sources = CpuCountSense.sources(def(CardKind.SPELL,
+            manual(CounterCondition(field, "k", Cmp.GE, 3), CounterCondition(field, "k", Cmp.LE, 3)),
+            EffectClause(actions = listOf(DamageAction(PlayerRef.OPPONENT, amountValue = CounterValue(field, null, 100)),
+                DamageAction(PlayerRef.OPPONENT, amountValue = CountValue(field, 100))))))
+        assertEquals(listOf("k" to 3, null to Int.MAX_VALUE), sources.filter { it.counters != null }.map { it.counters!!.id to it.cap })
+        assertEquals(1, sources.count { it.counters == null })
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // いまの CPU と同じに打つこと
     // -----------------------------------------------------------------------------------------------------------------
 
@@ -115,7 +228,7 @@ class CpuMoveMemoryTest {
 
     @Test
     fun `the shadow check reads what the full search would choose and changes no game`() {
-        val rule = CpuTuning(memory = CpuMemoryRule.MEASURED)
+        val rule = CpuTuning(memory = MEASURED_MEMORY)
         val plain = digests(seat(rule), 3)
         var records = 0
         val shadowed = SeatFactory { engine, state, seat, _ ->
@@ -217,7 +330,7 @@ class CpuMoveMemoryTest {
         for ((name, play) in cases) {
             val today = play(null)
             assertTrue("$name: today's cpu was expected to make the decisive play ($today)", today.used)
-            val measured = play(CpuMemoryRule.MEASURED)
+            val measured = play(MEASURED_MEMORY)
             if (!measured.used) missed += name
             for ((label, rule) in listOfNotNull("turning point" to turning, CpuProduct.MEMORY?.let { "product" to it })) {
                 val t = play(rule)
