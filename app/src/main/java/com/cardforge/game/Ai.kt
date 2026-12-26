@@ -1145,8 +1145,8 @@ class AiController(
 
     /**
      * 対戦の中の覚えの守りが読む、いまの盤面の攻撃力（永続効果込み。本物のエンジンに尋ねるので、候補の一覧と一緒に作る）：
-     * [threat] は相手の表側のモンスターのいちばん高い攻撃力（いなければ 0）、[reach] は自分の攻撃力の和が相手のライフに届くか
-     * （[CpuMemoryRule.reach]）。
+     * [threat] は相手の表側のモンスターのいちばん高い攻撃力（いなければ 0）、[reach] は自分の攻め手を全部出せば相手のライフに
+     * 届きうるか（[CpuMemoryRule.reach]）。
      */
     private class MemoryBoard(val threat: Int, val reach: Boolean)
 
@@ -1994,7 +1994,7 @@ class AiController(
         val board = tuning.memory?.let { rule ->
             MemoryBoard(
                 threat = if (rule.threat || rule.threatDrop) foes.filter { !it.first.faceDown }.maxOfOrNull { it.second } ?: 0 else 0,
-                reach = rule.reach && state.phase == Phase.MAIN1 && state.turn > 1 && attackSum(turnable, plain) >= opponent.life
+                reach = rule.reach && state.phase == Phase.MAIN1 && state.turn > 1 && attacksReach(turnable, plain, foes)
             )
         }
         return Listed(moves, board)
@@ -2008,12 +2008,15 @@ class AiController(
         if (tuning.memory?.choices == true && textOf(card.card).manyUses) ask { activatableClauses(card, me) }.joinToString(",") else null
 
     /**
-     * このターンに攻撃に出せる自分のモンスターの攻撃力の和（足し算だけ。[CpuMemoryRule.reach]）：攻撃表示でまだ攻撃していないもの、
-     * 攻撃表示にできるもの（[turnable]）、手札から通常召喚できるリリースの要らないもの（[summonable]）のうちいちばん高い1体。
+     * このターンに攻撃に出せる自分のモンスターを全部出せば、相手のライフに届きうるか（[CpuMemoryRule.reach]。足し算だけの上限：
+     * [CpuLethal.damageBound]）。出せるのは、攻撃表示でまだ攻撃していないもの、攻撃表示にできるもの（[turnable]）、手札から通常召喚
+     * できるリリースの要らないもの（[summonable]）のうちいちばん高い1体。[foes] は相手の見えているモンスターとその攻撃力。
      */
-    private fun attackSum(turnable: List<CardInstance>, summonable: List<CardInstance>): Long =
-        me.monsters.filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }.sumOf { ask { atkOf(it) }.toLong() } +
-            turnable.sumOf { ask { atkOf(it) }.toLong() } + (summonable.maxOfOrNull { it.card.atk } ?: 0)
+    private fun attacksReach(turnable: List<CardInstance>, summonable: List<CardInstance>, foes: List<Pair<CardInstance, Int>>): Boolean {
+        val ready = me.monsters.filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }
+        val attackers = (ready + turnable).map { ask { atkOf(it) }.toLong() } + listOfNotNull(summonable.maxOfOrNull { it.card.atk }?.toLong())
+        return CpuLethal.damageBound(attackers, opponent) { m -> foes.firstOrNull { it.first === m }?.second ?: m.atkValue } >= opponent.life
+    }
 
     /** 効果の文から読んだ、いちばん良い効果の値（試す順を決めるだけに使う）。 */
     private fun staticValue(card: CardInstance): Double {

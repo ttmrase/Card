@@ -46,14 +46,14 @@ internal object CpuLethal {
      *   攻撃の決まり（[nextStrike]）は中身の分からない裏側には攻撃しないので、裏側は残り、直接攻撃もできない（f1 の2回目：
      *   この道だけで通る手順は、勝てない「もしも」だった）。
      * - 全部は倒さない：表側攻撃表示の相手との戦闘だけ（1体に1回）で、高々 A の大きいものからその数だけの和。
-     * [attackers] は手順のあとで攻撃に出る自分のモンスターの攻撃力。
+     * [attackers] は手順のあとで攻撃に出る自分のモンスターの攻撃力。[atkOf] は相手の表側のモンスターの攻撃力の読み方。
      */
-    fun damageBound(attackers: List<Long>, opp: PlayerState): Long {
+    fun damageBound(attackers: List<Long>, opp: PlayerState, atkOf: (CardInstance) -> Int = { it.atkValue }): Long {
         val sorted = attackers.sortedDescending()
         val shown = opp.monsters.filter { !it.faceDown && it.position == Position.ATTACK }
         val blockers = opp.monsters.size - shown.size
         val anyFaceDown = opp.monsters.any { it.faceDown }
-        val clear = if (!anyFaceDown && sorted.size >= opp.monsters.size) sorted.sum() - shown.sumOf { it.atkValue.toLong() } - sorted.takeLast(blockers).sum() else Long.MIN_VALUE
+        val clear = if (!anyFaceDown && sorted.size >= opp.monsters.size) sorted.sum() - shown.sumOf { atkOf(it).toLong() } - sorted.takeLast(blockers).sum() else Long.MIN_VALUE
         val partial = sorted.take(shown.size).sum()
         return maxOf(clear, partial)
     }
