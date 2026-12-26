@@ -36,6 +36,7 @@ import java.io.File
  * 固い上限をこの値に。t1 の手順 A は turn=200000）、reading=FAST|NORMAL|BATTLE（設定の「CPU の読み」の段を当てる：ui の applyTo。
  * 段の中身は game/CpuProduct.kt の READING_*）、cand=<F|A|AALL|B|BALL|CHARD|S>[@<1ターンの手間の上限>]（d2 の読みの候補
  * （game/CpuReadingPlans.kt）を当てる。@ で上限を小さくしたもの：CpuReadingPlan.withTurnWork）。
+ * lethal=<上限>|off（このターンに勝てるかの確かめ。off で切る：製品の上なら「product,lethal=off」が確かめの無い製品）。
  * 「,」で左から重ねる。製品の上の候補は「product,cand=B」。
  */
 class FastExperimentTest {
@@ -73,7 +74,7 @@ class FastExperimentTest {
             t = when (k) {
                 "values" -> model(File(v)).tuningFor(lib.library).let { m -> t.copy(weights = m.weights, cards = m.cards) }
                 "mem" -> t.copy(memory = rule(v))
-                "lethal" -> t.copy(lethal = com.cardforge.game.CpuLethalRule(cap = v.toInt()))
+                "lethal" -> t.copy(lethal = if (v == "off") null else com.cardforge.game.CpuLethalRule(cap = v.toInt()))
                 "product" -> com.cardforge.game.CpuProduct.compose(t)
                 "race" -> t.copy(focus = t.focus.copy(deckRace = v.toDouble()))
                 "depth" -> t.copy(depth = when (v) { "BATTLE" -> CpuDepth.BATTLE; "LIGHT" -> CpuDepth.LIGHT; "OFF" -> CpuDepth.OFF; else -> error(v) })
