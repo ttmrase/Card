@@ -183,7 +183,7 @@ class CpuMemoryLatePlayTest {
         assumeTrue("F_POS not set", out != null)
         val file = File(out!!)
         val rules = listOf<Pair<String, CpuMemoryRule?>>(
-            "today" to null, "measured" to CpuMemoryRule.MEASURED, "before" to before, "before+turn4000" to before.copy(turningLife = 4000),
+            "today" to null, "measured" to MEASURED_MEMORY, "before" to before, "before+turn4000" to before.copy(turningLife = 4000),
             "before+count" to before.copy(counts = true), "before+count+drop" to before.copy(counts = true, threatDrop = true), "product" to CpuProduct.MEMORY
         )
         val lateTurns = System.getenv("F_POS_LATE")?.toInt() ?: 6

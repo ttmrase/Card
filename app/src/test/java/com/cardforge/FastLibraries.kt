@@ -11,6 +11,8 @@ import com.cardforge.model.*
  *   「群れの号令」自分の場のモンスターの数だけドロー、を3枚）。号令は場にモンスターがいなければ何も引かない。
  * - control（f1 の独立の確かめのデッキ）：スターターのデッキ2つに、全体破壊「大穴」（お互いのモンスターを全部破壊）を3枚、
  *   手札焼き「嘲りの呪詛」（相手の手札1枚につき 300）を3枚。どちらも、早いうちは打つと損で、見えている数が変わると決め手になる。
+ * - 名前の終わりが 20・30（starter20 など）：そのライブラリのデッキ2つを、前から 20 枚・30 枚に切ったもの。small は、スターターの
+ *   1つめだけを 20 枚に切ったもの。milldeck は、デッキを削って勝つデッキ（[millDeck]）。どれも p2 の独立の確かめのもの。
  * - hostile（同じく）：効果の文が3つ以上のカードを中心に、トークン・反応する罠を混ぜた生成カードのライブラリ（種 9531）。
  */
 internal object FastLibraries {
@@ -21,7 +23,38 @@ internal object FastLibraries {
         "combo" -> combo()
         "control" -> control()
         "hostile" -> hostile()
-        else -> DeepLibraries.byName(name)
+        "small" -> cut(DeepLibraries.byName("starter"), name, 20, null)
+        "milldeck" -> millDeck()
+        else -> Regex("(.+?)(20|30)").matchEntire(name)?.let { m ->
+            cut(byName(m.groupValues[1]), name, m.groupValues[2].toInt(), m.groupValues[2].toInt())
+        } ?: DeepLibraries.byName(name)
+    }
+
+    /** はじめのデッキ2つを、前から [a] 枚・[b] 枚に切る（null は切らない）。20 は組めるデッキのいちばん少ない枚数。 */
+    private fun cut(lib: LearnLibraries.Lib, name: String, a: Int?, b: Int?): LearnLibraries.Lib {
+        val decks = lib.decks.mapIndexed { i, d ->
+            val n = when (i) { 0 -> a; 1 -> b; else -> null }
+            if (n == null) d else d.copy(id = "${d.id}-$name", name = "${d.name}-$n", cardIds = d.cardIds.take(n))
+        }
+        return LearnLibraries.Lib(name, lib.library.copy(decks = decks), decks)
+    }
+
+    /**
+     * 相手のデッキを削って勝つデッキ（26 枚：3枚削る ×3、4枚削る ×3、2枚引く ×3、自分のデッキを2枚削って1体を破壊する ×2、スターターの
+     * 2つめのデッキの初めの 15 枚）と、スターターの1つめのデッキの初めの 30 枚（p2 の独立の確かめのデッキ）。
+     */
+    private fun millDeck(): LearnLibraries.Lib {
+        val wind = spell("p2-wind", "削りの風", MillAction(PlayerRef.OPPONENT, 3))
+        val gale = spell("p2-gale", "削りの嵐", MillAction(PlayerRef.OPPONENT, 4))
+        val greed = spell("p2-greed", "強欲の札", DrawAction(PlayerRef.SELF, 2))
+        val bolt = CardDef(id = "p2-bolt", name = "代償の雷", kind = CardKind.SPELL, effect = EffectText(clauses = listOf(EffectClause(
+            costs = listOf(MillCost(2)), actions = listOf(DestroyAction(CardScope(who = PlayerRef.OPPONENT, zone = ZoneType.MONSTER_ZONE, count = 1)))))))
+        val base = LearnLibraries.byName("starter")
+        val a = listOf(wind to 3, gale to 3, greed to 3, bolt to 2).flatMap { (c, n) -> List(n) { c.id } } + base.decks[1].cardIds.take(15)
+        val b = base.decks[0].cardIds.take(30)
+        val decks = listOf(base.decks[0].copy(id = "p2-milldeck-A", name = "削るデッキ", cardIds = a),
+            base.decks[1].copy(id = "p2-milldeck-B", name = "スターター30", cardIds = b)) + base.decks.drop(2)
+        return LearnLibraries.Lib("milldeck", base.library.copy(cards = base.library.cards + listOf(wind, gale, greed, bolt), decks = decks), decks)
     }
 
     private fun spell(id: String, name: String, vararg actions: Action) =

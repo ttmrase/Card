@@ -108,10 +108,11 @@ class CpuThinkerTest {
         val tunings = listOf(
             "product" to { d: CpuDepth -> CpuProduct.compose(CpuTuning(depth = d)) },
             "all guards" to { d: CpuDepth ->
-                CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3),
+                CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3,
+                    reach = true, choices = true),
                     lethal = CpuLethalRule(cap = 6), focus = CpuFocus(deckRace = 600.0))
             },
-            "measured memory" to { d: CpuDepth -> CpuTuning(depth = d, memory = CpuMemoryRule.MEASURED) }
+            "measured memory" to { d: CpuDepth -> CpuTuning(depth = d, memory = MEASURED_MEMORY) }
         )
         ThinkPool().use { pool ->
             var compared = 0
@@ -139,12 +140,12 @@ class CpuThinkerTest {
 
     /**
      * 製品の CPU のデッキの残りの差（t1・j1：CpuFocus.deckRace）も、別の糸で考えて同じ対戦になる。上の確かめの対戦は短く、デッキが
-     * 減る前に終わる（差の項が手を変えない）ので、デッキ切れの近くまで続く除去のライブラリで打ち、差の項を切った CPU と対戦が違う
-     * 局があること（項が効いていること）も確かめる。
+     * 減る前に終わる（差の項が手を変えない）ので、効果ダメージと除去の多い 20 枚のデッキ（FastLibraries の burn20）で打ち、差の項を
+     * 切った CPU と対戦が違う局があること（項が効いていること）も確かめる。
      */
     @Test
     fun `with the deck race term background thinking plays the same games, and the term changes some of them`() {
-        val lib = DeepLibraries.byName("removal")
+        val lib = FastLibraries.byName("burn20")
         val product = CpuProduct.compose(CpuTuning.NEUTRAL)
         val noRace = product.copy(focus = CpuFocus.OFF)
         val n = System.getenv("CPU_THINK_RACE_GAMES")?.toInt() ?: 12
@@ -153,7 +154,7 @@ class CpuThinkerTest {
             val made = ArrayList<AiController>()
             for (g in 0 until n) {
                 val inline = digest(lib, g, product, CpuThinker.INLINE)
-                assertEquals("removal game $g: background thinking played another game", inline, digest(lib, g, product, pool.thinker, made))
+                assertEquals("burn20 game $g: background thinking played another game", inline, digest(lib, g, product, pool.thinker, made))
                 if (inline != digest(lib, g, noRace, CpuThinker.INLINE)) changed++
             }
             println("CpuThinkerTest (deck race): $n games identical, $changed of them changed by the deck race term, " +
@@ -239,6 +240,32 @@ class CpuThinkerTest {
             assertTrue("no turning point was read", read > 0)
             assertTrue("the hard cap never stopped a read on the worker thread", stopped > 0)
             assertEquals("decisions thought ahead and thrown away", 0, made.sumOf { it.aheadMissed })
+        }
+    }
+
+    /**
+     * 先に考えて捨てた判断は、覚えにも何も残さない：手の間の待ちに先に考えた判断を、いつも捨てて考え直す CPU
+     * （[AiController.discardAhead]）も、同じ対戦になる。考えの中で覚えを書いていれば、捨てた分が二重に数えられて対戦が変わる。
+     */
+    @Test
+    fun `thoughts thrown away leave no trace in the memory`() {
+        val product = CpuProduct.compose(CpuTuning.NEUTRAL)
+        // 捨てた考えが覚えに残れば必ず分かるように、2回で忘れる決まりでも打つ（覚えが早く効き、対戦がよく変わる）。
+        val quick = product.copy(memory = CpuMemoryRule(tries = 2))
+        ThinkPool().use { pool ->
+            val made = ArrayList<AiController>()
+            for (name in listOf("effects", "starter")) for ((label, tuning) in listOf("product" to product, "quick" to quick)) for (g in 0 until 2) {
+                val lib = DeepLibraries.byName(name)
+                val seat = SeatFactory { engine, state, seat, _ ->
+                    SelfPlaySeat(AiController(engine, seat, tuning = tuning, thinker = pool.thinker).also { it.discardAhead = true; made += it },
+                        AiInteraction(state, seat, tuning, pool.thinker))
+                }
+                assertEquals("$name $label game $g: a discarded thought changed the game", digest(lib, g, tuning, CpuThinker.INLINE),
+                    CpuSelfPlay.play(DeepGoldenDigest.duel(lib, SEED + g, g), seat, seat).digest)
+            }
+            println("CpuThinkerTest (discarded thoughts): ${made.sumOf { it.aheadMissed }} thoughts thrown away, ${made.sumOf { it.memorySkipped }} moves skipped")
+            assertTrue("no thought was thrown away", made.sumOf { it.aheadMissed } > 50)
+            assertEquals(0, made.sumOf { it.aheadUsed })
         }
     }
 

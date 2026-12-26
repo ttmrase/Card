@@ -114,7 +114,9 @@ internal object CpuJudge {
         idle: Set<CardInstance> = emptySet(),
         meter: CpuReadMeter? = null,
         /** 重みと学んだカードの値（a1）。既定はいまの定数そのまま。 */
-        tuning: CpuTuning = CpuTuning.NEUTRAL
+        tuning: CpuTuning = CpuTuning.NEUTRAL,
+        /** デッキの残りの差（[deckRace]）を数える盤面か。1つの判断の、判断の前の盤面で決めたもの（[RaceGate]）。 */
+        race: RaceGate? = null
     ): Double {
         val state = engine.state
         // 知ってよいことの段階（a2）が K1 以上なら、見込みの値をこの盤面の数え上げに替える。K0 なら tuning そのもの。
@@ -166,11 +168,25 @@ internal object CpuJudge {
         // 次の相手のターンの見積もりは最後に（盤面を相手のターンに見立てて読み、読み終えたら戻す）。
         val hurt = incoming(engine, me, meter, weight, tuning)
         s -= w.incoming * (if (lethal) 1.0 - LETHAL_CHANCE else 1.0) * hurt
-        // デッキの残りの差（t1 の T1。スイッチが入っているときだけ。数を比べるだけで、エンジンには尋ねない）。
-        val race = tuning.focus.deckRace
-        if (race > 0.0) s += deckRace(state, me, race, open = strikes.withHand > 0 || hurt > 0.0)
+        // デッキの残りの差（t1 の T1。スイッチが入っているときだけ。数を比べるだけで、エンジンには尋ねない）。数えるのは、どちらの
+        // 打点も無い、固まった盤面だけ：判断の前の盤面で1度だけ決め、同じ判断の候補の手は全部それを使う（[RaceGate]）。
+        val raceWeight = tuning.focus.deckRace
+        if (raceWeight > 0.0) {
+            val locked = race?.locked ?: (strikes.withHand <= 0 && hurt <= 0.0).also { race?.locked = it }
+            if (locked) s += deckRace(state, me, raceWeight)
+        }
         return s
     }
+
+    /**
+     * 1つの判断で、デッキの残りの差（[deckRace]）を数えるか。判断の前の盤面の点数が1度だけ決め（[locked]：このターンに自分の
+     * 打点が無く、次の相手のターンに受けそうな損も無い）、同じ判断の候補の手の点数（深い読みなら、読みの終わりの点数も）は全部
+     * それを使う。候補ごとに決め直していたころは、盤面を開く手・閉じる手（表示形式の変更・召喚・攻撃）でこの項が現れたり消えたり
+     * して、デッキを動かさない手の点数が最大 1,300 ほど動いた：負けている側が壁を攻撃表示にし、勝っている側が攻撃しなかった
+     * （p2 の2つの独立の確かめ）。
+     * メインフェイズ2の判断では、このターンの打点はもう無いので、受けそうな損だけで決まる。
+     */
+    class RaceGate(var locked: Boolean? = null)
 
     /** デッキの残りの差の項（[deckRace]）を数える、少ないほうのデッキの枚数の上限（これ以上なら 0）。 */
     const val RACE_HORIZON = 10
@@ -178,20 +194,20 @@ internal object CpuJudge {
     /** [deckRace] の差を数える上限（枚）。 */
     const val RACE_CAP = 3.0
 
-    /** 攻め合いで決まりそうな盤面での [deckRace] の倍率（デッキ切れで決まる見込みが低い）。 */
-    const val RACE_OPEN = 0.3
-
     /**
      * デッキの残りの差の項（t1 の T1）：どちらが先にデッキ切れで負けるか。読むのはデッキの枚数とターンの番だけ（どちらの席も
      * 知ってよい）。自分のターン（引いたあと）なら次に引くのは相手なので、相手の残りが自分の残り以下なら相手が先に尽きる。
      * 相手のターンなら次に引くのは自分。差 lead（1 以上なら自分が先に尽きない）から 0.5 を引いて ±[RACE_CAP] 枚に切り、少ない
-     * ほうのデッキが [RACE_HORIZON] 枚より少ないときだけ、近さ（0〜1）と重さ [weight]（差1枚の値）を掛ける。[open]（このターンに
-     * 打点がある・次の相手のターンに損がありそう：攻め合いで決まりそう）なら [RACE_OPEN] 倍。
+     * ほうのデッキが [RACE_HORIZON] 枚より少ないときだけ、近さ（0〜1）と重さ [weight]（差1枚の値）を掛ける。
      *
-     * どの手でも同じ値になる盤面（デッキが動かない手どうし）では判断を変えない。変わるのは、自分・相手のデッキの枚数を動かす手
-     * （ドロー・サーチ・デッキからの特殊召喚・デッキを削る・デッキに戻す）の値。
+     * 数えるのは、固まった盤面の判断だけ（[RaceGate]）。攻撃で決まりそうな盤面で数えると、1枚を1枚に替えるサーチ・ドローを断って
+     * 弱くなった（p2：20 枚のデッキで −1.3 点）。1つの判断の中では、デッキを動かさない手どうしの比べ方を変えない。変わるのは、
+     * 自分・相手のデッキの枚数を動かす手（ドロー・サーチ・デッキからの特殊召喚・デッキを削る・デッキに戻す）の値だけ。
+     *
+     * 自分のデッキが3枚より少ないときの損（[CpuWeights.lowDeck]）は、この項とは別に、いつも引く（いまの CPU のまま）。固まった
+     * 盤面で負けているときは2つが重なるが、向きは同じ。強さは、2つを一緒に入れたまま測った（p2）。
      */
-    fun deckRace(state: GameState, me: Int, weight: Double, open: Boolean): Double {
+    fun deckRace(state: GameState, me: Int, weight: Double): Double {
         val mine = state.players[me].deck.size
         val theirs = state.players[1 - me].deck.size
         val near = min(mine, theirs)
@@ -199,7 +215,7 @@ internal object CpuJudge {
         val lead = mine - theirs + (if (state.turnPlayerIndex == me) 1 else 0)
         val closeness = (RACE_HORIZON - near).toDouble() / RACE_HORIZON
         val edge = (lead - 0.5).coerceIn(-RACE_CAP, RACE_CAP)
-        return weight * closeness * edge * (if (open) RACE_OPEN else 1.0)
+        return weight * closeness * edge
     }
 
     /**

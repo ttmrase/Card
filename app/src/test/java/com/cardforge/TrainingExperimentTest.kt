@@ -7,14 +7,15 @@ import com.cardforge.learn.CpuSelfPlay
 import com.cardforge.learn.CpuTrainingFile
 import com.cardforge.learn.CpuTrainingSession
 import com.cardforge.learn.CpuTrainingStore
+import com.cardforge.learn.DuelRunner
 import com.cardforge.learn.GameLimits
 import com.cardforge.learn.LearnedCpu
-import com.cardforge.learn.PLAIN_RUNNER
 import com.cardforge.learn.SELF_PLAY_RUNNER
 import com.cardforge.learn.TrainingClock
 import com.cardforge.learn.TrainingCore
 import com.cardforge.learn.TrainingRequest
 import com.cardforge.learn.TrainingSettings
+import com.cardforge.learn.playSpec
 import com.cardforge.learn.tuned
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
@@ -36,6 +37,9 @@ class TrainingExperimentTest {
 
     private val exp: String? = System.getenv("TRAIN_EXP")
 
+    /** 製品の決まりを載せない打ち方（f1 より前の鍛え方。比べるためのもの）。 */
+    private val plainRunner = DuelRunner { library, spec, guard -> playSpec(library, spec, guard) { it } }
+
     private fun out(line: String) {
         println(line)
         System.getenv("TRAIN_OUT")?.let { File(it).appendText(line + "\n") }
@@ -50,7 +54,7 @@ class TrainingExperimentTest {
         assumeTrue(exp == "speed")
         val seconds = (System.getenv("TRAIN_SECONDS") ?: "60").toLong()
         // TRAIN_RUNNERS=product,plain：製品の決まりを載せた打ち方と、載せない打ち方を交互に（f1。同じ JVM で、負荷を揃える）。
-        val runners = list("TRAIN_RUNNERS", "product").map { it to (if (it == "plain") PLAIN_RUNNER else SELF_PLAY_RUNNER) }
+        val runners = list("TRAIN_RUNNERS", "product").map { it to (if (it == "plain") plainRunner else SELF_PLAY_RUNNER) }
         val repeats = (System.getenv("TRAIN_REPEATS") ?: "1").toInt()
         for (name in list("TRAIN_LIBS", "starter,burn")) {
             val lib = LearnLibraries.byName(name)
