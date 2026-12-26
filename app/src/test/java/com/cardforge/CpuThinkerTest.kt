@@ -140,12 +140,12 @@ class CpuThinkerTest {
 
     /**
      * 製品の CPU のデッキの残りの差（t1・j1：CpuFocus.deckRace）も、別の糸で考えて同じ対戦になる。上の確かめの対戦は短く、デッキが
-     * 減る前に終わる（差の項が手を変えない）ので、デッキを削って勝つデッキのライブラリ（FastLibraries の milldeck）で打ち、差の項を
+     * 減る前に終わる（差の項が手を変えない）ので、効果ダメージと除去の多い 20 枚のデッキ（FastLibraries の burn20）で打ち、差の項を
      * 切った CPU と対戦が違う局があること（項が効いていること）も確かめる。
      */
     @Test
     fun `with the deck race term background thinking plays the same games, and the term changes some of them`() {
-        val lib = FastLibraries.byName("milldeck")
+        val lib = FastLibraries.byName("burn20")
         val product = CpuProduct.compose(CpuTuning.NEUTRAL)
         val noRace = product.copy(focus = CpuFocus.OFF)
         val n = System.getenv("CPU_THINK_RACE_GAMES")?.toInt() ?: 12
@@ -154,7 +154,7 @@ class CpuThinkerTest {
             val made = ArrayList<AiController>()
             for (g in 0 until n) {
                 val inline = digest(lib, g, product, CpuThinker.INLINE)
-                assertEquals("milldeck game $g: background thinking played another game", inline, digest(lib, g, product, pool.thinker, made))
+                assertEquals("burn20 game $g: background thinking played another game", inline, digest(lib, g, product, pool.thinker, made))
                 if (inline != digest(lib, g, noRace, CpuThinker.INLINE)) changed++
             }
             println("CpuThinkerTest (deck race): $n games identical, $changed of them changed by the deck race term, " +
