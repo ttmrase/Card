@@ -36,7 +36,7 @@ import java.io.File
  * 固い上限をこの値に。t1 の手順 A は turn=200000）、reading=FAST|NORMAL|BATTLE（設定の「CPU の読み」の段を当てる：ui の applyTo。
  * 段の中身は game/CpuProduct.kt の READING_*）、cand=<F|A|AALL|B|BALL|CHARD|S>[@<1ターンの手間の上限>]（d2 の読みの候補
  * （game/CpuReadingPlans.kt）を当てる。@ で上限を小さくしたもの：CpuReadingPlan.withTurnWork）。
- * lethal=<上限>|off（このターンに勝てるかの確かめ。off で切る：製品の上なら「product,lethal=off」が確かめの無い製品）。
+ * lethal=<上限>|off（このターンに勝てるかの確かめ。[lethalRule]。製品の上で切るなら product,lethal=off）。
  * 「,」で左から重ねる。製品の上の候補は「product,cand=B」。
  */
 class FastExperimentTest {
@@ -74,7 +74,7 @@ class FastExperimentTest {
             t = when (k) {
                 "values" -> model(File(v)).tuningFor(lib.library).let { m -> t.copy(weights = m.weights, cards = m.cards) }
                 "mem" -> t.copy(memory = rule(v))
-                "lethal" -> t.copy(lethal = if (v == "off") null else com.cardforge.game.CpuLethalRule(cap = v.toInt()))
+                "lethal" -> t.copy(lethal = lethalRule(v))
                 "product" -> com.cardforge.game.CpuProduct.compose(t)
                 "race" -> t.copy(focus = t.focus.copy(deckRace = v.toDouble()))
                 "depth" -> t.copy(depth = when (v) { "BATTLE" -> CpuDepth.BATTLE; "LIGHT" -> CpuDepth.LIGHT; "OFF" -> CpuDepth.OFF; else -> error(v) })
@@ -92,6 +92,19 @@ class FastExperimentTest {
     }
 
     companion object {
+        /** このターンに勝てるかの確かめの決まり：「off」「2」「2+w200000+beat」（上限、状態を読む回数の上限、倒せる相手だけの足し算の上限）。 */
+        fun lethalRule(v: String): com.cardforge.game.CpuLethalRule? {
+            if (v == "off") return null
+            val parts = v.split("+")
+            var r = com.cardforge.game.CpuLethalRule(cap = parts[0].toInt())
+            for (p in parts.drop(1)) r = when {
+                p == "beat" -> r.copy(beatable = true)
+                p.startsWith("w") -> r.copy(work = p.removePrefix("w").toLong())
+                else -> error("lethal $p")
+            }
+            return r
+        }
+
         /** 覚えの決まり：「3」「3+fin+own+low+gap4」。 */
         fun rule(v: String): CpuMemoryRule {
             val parts = v.split("+")
@@ -133,6 +146,7 @@ class FastExperimentTest {
         var lethalCut = 0L                // 勝てるかの確かめで、上限のために試さなかった手順が残った判断
         var lethalChecked = 0L            // 勝てるかを確かめた盤面
         var lethalReached = 0L            // そのうち、足し算の見込みが届いた盤面
+        var lethalSpent = 0L              // 状態を読む回数の上限で、手順の途中でやめた判断
         var currentGroup = 0L
         var plans = 0L; var planGames = 0L
         private var lf = 0L; private var lr = 0L; private var gamePlans = 0L
@@ -193,6 +207,7 @@ class FastExperimentTest {
                 lethalCut += it.lethalStats[5]
                 lethalChecked += it.lethalStats[0]
                 lethalReached += it.lethalStats[1]
+                lethalSpent += it.lethalStats[6]
                 lastGamePlans = it.lethalStats[3]
                 plans += it.lethalStats[3]
                 if (it.lethalStats[3] > 0) planGames++
@@ -216,7 +231,7 @@ class FastExperimentTest {
                 " answers=${answer.size} " + dist("answerMs", answer, 1000.0) + " memSkipped=$skipped " +
                 dist("lethalPerTurn", lethal) + " " + dist("lethalReadsPerTurn", lethalReads) + " lethalPlans=$plans planGames=$planGames " +
                 dist("deepReadsPerTurn", deep) + " " + dist("deepMs", deepUs, 1000.0) + " deepDecisions=${deepDec.sum()} decisions=${decs.sum()} deepStopped=$deepStopped " +
-                "lethalChecked=$lethalChecked lethalReached=$lethalReached lethalCut=$lethalCut worst={$worst}"
+                "lethalChecked=$lethalChecked lethalReached=$lethalReached lethalCut=$lethalCut lethalSpent=$lethalSpent worst={$worst}"
         }
     }
 

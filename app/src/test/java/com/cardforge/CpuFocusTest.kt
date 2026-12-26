@@ -60,6 +60,7 @@ class CpuFocusTest {
         assertTrue(!CpuFocus(deckRace = 1.0).off)
         assertTrue(!CpuFocus(turning = CpuTurning()).off)
         assertNull(CpuTuning.NEUTRAL.focus.turning)
+        assertNull(CpuFocus.OFF.turning)
         assertNull(CpuProduct.compose(CpuTuning.NEUTRAL).focus.turning)
     }
 
