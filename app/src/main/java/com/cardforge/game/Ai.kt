@@ -1994,7 +1994,10 @@ class AiController(
         val board = tuning.memory?.let { rule ->
             MemoryBoard(
                 threat = if (rule.threat || rule.threatDrop) foes.filter { !it.first.faceDown }.maxOfOrNull { it.second } ?: 0 else 0,
-                reach = rule.reach && state.phase == Phase.MAIN1 && state.turn > 1 && attacksReach(turnable, plain, foes)
+                // 忘れている攻め手の手が候補に無ければ、読むまでもない（どのみち何も外さない）。
+                reach = rule.reach && state.phase == Phase.MAIN1 && state.turn > 1 &&
+                    MemoryKeys(rule, null).let { keys -> moves.any { it.readiesAttack && moveMemory.isForgotten(keys.of(it), rule) } } &&
+                    attacksReach(turnable, plain, foes)
             )
         }
         return Listed(moves, board)

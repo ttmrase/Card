@@ -108,7 +108,8 @@ class CpuThinkerTest {
         val tunings = listOf(
             "product" to { d: CpuDepth -> CpuProduct.compose(CpuTuning(depth = d)) },
             "all guards" to { d: CpuDepth ->
-                CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3),
+                CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3,
+                    reach = true, choices = true),
                     lethal = CpuLethalRule(cap = 6), focus = CpuFocus(deckRace = 600.0))
             },
             "measured memory" to { d: CpuDepth -> CpuTuning(depth = d, memory = MEASURED_MEMORY) }

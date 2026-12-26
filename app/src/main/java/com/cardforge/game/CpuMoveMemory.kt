@@ -140,6 +140,9 @@ internal class CpuMoveMemory {
     /** 覚えで外した（もう試さないと決めている）手か。 */
     private fun Seen.forgotten(rule: CpuMemoryRule): Boolean = tries >= rule.tries && maxGain <= 0.0
 
+    /** 手 [key] は、もう試さないと決めている手か（守り・試し直しは見ない）。 */
+    fun isForgotten(key: String, rule: CpuMemoryRule): Boolean = seen[key]?.forgotten(rule) == true
+
     /**
      * 手 [key] を、この判断では試さなくてよいか（読むだけ）。[oppLife] は、いまの相手のライフ（とどめの守りに使う）。
      * [threat] は、いまの相手の表側のモンスターのいちばん高い攻撃力（脅威の守りに使う）。[counts] は、その手のカードの数の元の
