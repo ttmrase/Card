@@ -178,7 +178,8 @@ fun SettingsContent(
                 Text(TrainWords.READING_TITLE, style = MaterialTheme.typography.bodyLarge, color = OnSurface)
                 // 約束しない：手強くなるのは、モンスターで殴り合うデッキで少しだけ。
                 EvenText(TrainWords.READING_NOTE, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
-                // 選ぶものは2つだけ。1つずつ 48dp の押す場所を持たせ、見た目の高さは上の「演出の速さ」のチップとそろえる。
+                // 選ぶものは3つ（はやい・ふつう・じっくり）。1つずつ 48dp の押す場所を持たせ、見た目の高さは上の「演出の速さ」の
+                // チップとそろえる。
                 FlowRow(
                     Modifier
                         .padding(top = Space.xs)

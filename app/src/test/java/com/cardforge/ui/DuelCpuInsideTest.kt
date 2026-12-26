@@ -100,12 +100,12 @@ class DuelCpuInsideTest {
     @Test
     fun `the cpu and its answerer inside the screen's controller get the same tuning and the background thinker`() {
         val repo = repository()
-        // 何も鍛えていない：どちらも、いまの値に製品の CPU の決まり（[CpuProduct]）を載せたものと、画面の外の糸。
+        // 何も鍛えていない：どちらも、いまの値に既定の段（ふつう）の読みと製品の CPU の決まり（[CpuProduct]）を載せたものと、画面の外の糸。
         run {
             val c = repo.newDuel(config(repo.library))
             try {
                 val (ai, answers) = inside(c)!!
-                assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), c.tuning)
+                assertEquals(CpuProduct.compose(CpuProduct.READING_NORMAL.applyTo(CpuTuning.NEUTRAL)), c.tuning)
                 assertSame(c.tuning, field(ai, "tuning"))
                 assertSame(c.tuning, field(answers, "tuning"))
                 assertFalse((field(ai, "thinker") as CpuThinker).inline)
@@ -127,7 +127,8 @@ class DuelCpuInsideTest {
                 assertFalse("$reading: the AiInteraction thinks on the drawing thread", (field(answers, "thinker") as CpuThinker).inline)
                 assertSame("$reading: one thinker for both", field(ai, "thinker"), field(answers, "thinker"))
                 assertEquals(CpuKnowledgeLevel.K0, c.tuning.knowledge.level)
-                assertEquals(if (reading == CpuReading.BATTLE) CpuDepth.BATTLE else CpuDepth.OFF, c.tuning.depth)
+                assertEquals("$reading: the level's depth", reading.plan.depth, c.tuning.depth)
+                assertEquals("$reading: the level's turning-point reading", reading.plan.turning, c.tuning.focus.turning)
                 assertEquals("$reading: the product's memory", CpuProduct.MEMORY, c.tuning.memory)
                 assertEquals("$reading: the product's win-this-turn check", CpuProduct.LETHAL, c.tuning.lethal)
             } finally {

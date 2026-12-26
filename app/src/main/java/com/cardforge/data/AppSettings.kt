@@ -41,8 +41,8 @@ data class AppSettings(
     /** 一度見せた案内の名前。同じ案内を何度も出さないために覚えておく。 */
     val seenHints: Set<String> = emptySet(),
     /**
-     * AI 戦の CPU の読み。既定の「ふつう」はいまの CPU。この項目の無い古い設定も、知らない値も「ふつう」で読む。
-     * 調整値への当て方は ui/DuelController.kt の `CpuReading.applyTo`。
+     * AI 戦の CPU の読み。既定は「ふつう」。この項目の無い古い設定も、知らない値も「ふつう」で読む。
+     * 調整値への当て方は ui/DuelController.kt の `CpuReading.applyTo`（段ごとの中身は game/CpuProduct.kt）。
      */
     val cpuReading: CpuReading = CpuReading.NORMAL
 ) {
@@ -125,13 +125,17 @@ enum class FxSpeed(val factor: Float, val label: String) {
 }
 
 /**
- * AI 戦の CPU の読み（[AppSettings.cpuReading]）。[NORMAL] はいまの CPU。[BATTLE] は、攻撃を選ぶときだけ、その先（ターンの
- * 残り）まで写しの盤面で打って比べる CPU（d1 の CpuDepth.BATTLE）。強さは0〜数ポイントしか変わらないので、実験として出す。
+ * AI 戦の CPU の読み（[AppSettings.cpuReading]）。3つの段：[FAST] は深く読まない CPU、[NORMAL]（既定）はターンの山場を先まで
+ * 読む CPU、[BATTLE] はもっと読む CPU。どの段が何を読むかは game/CpuProduct.kt（READING_FAST・READING_NORMAL・READING_DEEP）。
+ *
+ * 保存するのは名前なので、名前は替えない：版 1.2 が書いた "NORMAL" は「ふつう」、"BATTLE"（そのころの「攻撃を先まで読む（実験）」）は
+ * 「じっくり」として読む。[FAST] はこの版で足した名前（版 1.2 はこの名前を知らないので「ふつう」で読む）。並びは設定の画面の並び。
  */
 @Serializable
 enum class CpuReading(val label: String) {
+    FAST("はやい"),
     NORMAL("ふつう"),
-    BATTLE("攻撃を先まで読む（実験）")
+    BATTLE("じっくり")
 }
 
 /** カード一覧の並び順。 */

@@ -27,8 +27,9 @@ import kotlin.coroutines.CoroutineContext
 /**
  * 画面のデュエルの道（DuelController に別の糸で考える CPU を渡す：DuelScreen と同じ）と、考えの打ち切り（p）。
  *
- * - 別の糸で考える CPU が、コントローラの CPU の番を最後まで打つ。設定の「攻撃を先まで読む」（[CpuReading.BATTLE]）を当てると、
- *   本当に BATTLE で打つ（いまの CPU が外す局面で勝つ）。別の糸で考えても、呼んだ糸のまま考えても同じ手。
+ * - 別の糸で考える CPU が、コントローラの CPU の番を最後まで打つ。設定の「CPU の読み」のふつう・じっくり（[CpuReading.NORMAL]・
+ *   [CpuReading.BATTLE]）を当てると、本当に読んで打つ（深く読まない「はやい」が外す局面で勝つ）。別の糸で考えても、呼んだ糸のまま
+ *   考えても同じ手。
  * - 考えの途中の打ち切り：降参・コントローラを閉じる・CPU の番の仕事を止める。どれも、その後は盤面が変わらず（止めた考えは
  *   何も残さない）、スナップショットも残らない。止めたあと、同じ CPU で次の番を打てる。
  */
@@ -107,14 +108,18 @@ class CpuThinkerControllerTest {
     }
 
     @Test
-    fun `with the experimental reading the duel screen's cpu plays BATTLE, on its own thread and inline alike`() {
+    fun `with the normal and the deep level the duel screen's cpu reads ahead, on its own thread and inline alike`() {
         ThinkPool().use { pool ->
             val logs = HashMap<String, List<String>>()
             for ((label, reading, thinker) in listOf(
-                Triple("normal", CpuReading.NORMAL, CpuThinker.INLINE),
-                Triple("battle-inline", CpuReading.BATTLE, CpuThinker.INLINE),
-                Triple("battle-background", CpuReading.BATTLE, pool.thinker)
+                Triple("fast", CpuReading.FAST, CpuThinker.INLINE),
+                Triple("normal-inline", CpuReading.NORMAL, CpuThinker.INLINE),
+                Triple("normal-background", CpuReading.NORMAL, pool.thinker),
+                Triple("deep-inline", CpuReading.BATTLE, CpuThinker.INLINE),
+                Triple("deep-background", CpuReading.BATTLE, pool.thinker)
             )) {
+                // 製品の決まりは載せない：このターンに勝てるかの確かめ（[CpuProduct.LETHAL]）も、この盤面の勝ちを見つける。ここで
+                // 見るのは段の読みだけ。
                 val c = controller(reading.applyTo(), thinker)
                 blocker(c)
                 val from = c.state.log.size
@@ -125,14 +130,15 @@ class CpuThinkerControllerTest {
                 }
                 val you = c.state.players[0]
                 logs[label] = c.state.log.drop(from)
-                if (reading == CpuReading.NORMAL) {
-                    assertTrue("today's cpu was expected to miss the kill: LP ${you.life}\n${logs[label]}", you.life > 0)
+                if (reading == CpuReading.FAST) {
+                    assertTrue("the cpu that does not read ahead was expected to miss the kill: LP ${you.life}\n${logs[label]}", you.life > 0)
                 } else {
-                    assertTrue("$label: the BATTLE cpu was expected to win: LP ${you.life}\n${logs[label]}", you.life <= 0)
+                    assertTrue("$label: the reading cpu was expected to win: LP ${you.life}\n${logs[label]}", you.life <= 0)
                     assertTrue(c.state.finished)
                 }
             }
-            assertEquals("the same moves on another thread", logs["battle-inline"], logs["battle-background"])
+            assertEquals("the same moves on another thread (normal)", logs["normal-inline"], logs["normal-background"])
+            assertEquals("the same moves on another thread (deep)", logs["deep-inline"], logs["deep-background"])
             assertTrue("no thought ran on the thinking thread", pool.dispatched.get() > 0)
         }
     }
