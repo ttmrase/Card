@@ -552,12 +552,18 @@ class CpuFairnessSwapTest {
      */
     private fun planFor(plan: com.cardforge.game.CpuReadingPlan): (Library) -> CpuTuning = { lib -> plan.applyTo(product(lib)) }
 
+    /** 確かめる候補。CPU_SWAP_PLAN_ONLY（候補の名前を「,」で）があれば、その候補だけ（調べるとき用。ふだんの組では全部）。 */
+    private fun plansToCheck(): List<com.cardforge.game.CpuReadingPlan> {
+        val only = System.getenv("CPU_SWAP_PLAN_ONLY")?.split(",")?.map { it.trim() }?.toSet()
+        return com.cardforge.game.CpuReadingPlans.ALL.filter { only == null || it.name in only }
+    }
+
     @org.junit.Test
     fun `at every reading level and candidate the cpu's own decisions still do not depend on the human's hidden cards`() {
         val n = System.getenv("CPU_SWAP_PLAN_N")?.toIntOrNull() ?: 40
         val levels = listOf(com.cardforge.game.CpuProduct.READING_FAST, com.cardforge.game.CpuProduct.READING_NORMAL, com.cardforge.game.CpuProduct.READING_DEEP)
         for (level in levels) assertTrue(level.name, level in com.cardforge.game.CpuReadingPlans.ALL)
-        for (plan in com.cardforge.game.CpuReadingPlans.ALL) {
+        for (plan in plansToCheck()) {
             val before = deepDecisions
             val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = planFor(plan))
             val text = swapText("reading ${plan.name}${if (plan in levels) " (level)" else ""} deepDecisions=${deepDecisions - before}", t)
@@ -572,7 +578,7 @@ class CpuFairnessSwapTest {
     @org.junit.Test
     fun `at every reading level and candidate the cpu's answers in the human's turn still do not depend on the human's hidden cards`() {
         val n = System.getenv("CPU_SWAP_PLAN_N")?.toIntOrNull() ?: 40
-        for (plan in com.cardforge.game.CpuReadingPlans.ALL) {
+        for (plan in plansToCheck()) {
             val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, tuningFor = planFor(plan))
             val text = swapText("reading ${plan.name}", t)
             System.getenv("CPU_SWAP_OUT")?.let { File("$it.plan-${plan.name}.opp").writeText(text) }
