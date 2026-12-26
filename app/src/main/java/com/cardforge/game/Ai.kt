@@ -2015,7 +2015,8 @@ class AiController(
     private fun attacksReach(turnable: List<CardInstance>, summonable: List<CardInstance>, foes: List<Pair<CardInstance, Int>>): Boolean {
         val ready = me.monsters.filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }
         val attackers = (ready + turnable).map { ask { atkOf(it) }.toLong() } + listOfNotNull(summonable.maxOfOrNull { it.card.atk }?.toLong())
-        return CpuLethal.damageBound(attackers, opponent) { m -> foes.firstOrNull { it.first === m }?.second ?: m.atkValue } >= opponent.life
+        val bound = CpuLethal.damageBound(attackers, opponent, attacksFaceDown = true) { m -> foes.firstOrNull { it.first === m }?.second ?: m.atkValue }
+        return bound >= opponent.life
     }
 
     /** 効果の文から読んだ、いちばん良い効果の値（試す順を決めるだけに使う）。 */

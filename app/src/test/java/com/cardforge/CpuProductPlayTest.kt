@@ -189,7 +189,7 @@ class CpuProductPlayTest {
                 val done = firstTurn(c.second, b)
                 val wonToo = b.state.winnerIndex == 1
                 if (done != plain) differs[i]++
-                if (won && !wonToo) { missed[i]++; lines += "MISS ${c.first} $seed" }
+                if (won && !wonToo) { missed[i]++; lines += "MISS ${c.first} $seed\t${plain.joinToString(" / ")}\t${done.joinToString(" / ")}" }
                 if (!won && wonToo) gained[i]++
             }
         }
@@ -320,7 +320,7 @@ class CpuProductPlayTest {
         )
         val cases = listOf(
             Case(98466405, 6500, listOf(600 to 1500, 2000 to 700, 2300 to 2300), listOf(500 to 1200, 2100 to 2000), 7 to 9, 4500,
-                listOf(Triple(400, 400, Position.DEFENSE), Triple(0, 1400, Position.ATTACK))),
+                listOf(Triple(400, 400, Position.FACE_DOWN_DEFENSE), Triple(0, 1400, Position.ATTACK))),
             Case(98466684, 4000, listOf(300 to 1300, 1800 to 1900, 1700 to 1500), listOf(1000 to 1600, 1700 to 1500), 2 to 2, 5500, foeHand = 1),
             Case(98469115, 4000, listOf(1000 to 800, 1200 to 1000, 500 to 1900), listOf(2300 to 1600), 8 to 12, 5000, foeHand = 2),
             Case(98469163, 4000, listOf(1100 to 2200, 2400 to 1700, 700 to 1900), listOf(1500 to 1900), 3 to 1, 5500)
