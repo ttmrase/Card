@@ -167,7 +167,7 @@ class CpuThinkerTest {
      * ターンの山場だけ深く読む CPU（t1 の T3、o1：[CpuFocus.turning]）も、別の糸で考えて同じ対戦になる。印は呼んだ糸で決め
      * （攻撃の印はエンジンの攻撃の見通しから、メインフェイズの印は考えの中の1手先読みの点数から）、読みは考えの糸の中で打つ。
      * 製品の組み立てに t1 の手順 A（迷う攻撃だけ、[CpuDepth.BATTLE]、固い上限 20 万回）と、固い上限がよく掛かる小さな手間で
-     * メインフェイズも読むもの（打ち切りが考えの糸の中で起きる）。
+     * メインフェイズも読むもの（打ち切りが考えの糸の中で起きる）と、それに覚えの守り・確かめ・デッキの残りの差を全部入れたもの。
      */
     @Test
     fun `with turning-point reading background thinking plays the same games as inline thinking`() {
@@ -176,7 +176,15 @@ class CpuThinkerTest {
             "close attacks" to product.copy(focus = product.focus.copy(turning = CpuTurning(setOf(TurningSign.CLOSE),
                 CpuDepth.BATTLE.copy(turnWork = 200_000L, decisionWork = 200_000L)))),
             "tight" to product.copy(focus = product.focus.copy(turning = CpuTurning(setOf(TurningSign.CLOSE),
-                CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0)))
+                CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0))),
+            // スイッチを全部：覚えの守りを全部入れていちばん効きやすくし、このターンに勝てるかの確かめ（上限 6）とデッキの残りの差、
+            // 上の tight の読み。
+            "all switches" to CpuTuning(
+                memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3),
+                lethal = CpuLethalRule(cap = 6),
+                focus = CpuFocus(deckRace = 600.0, turning = CpuTurning(setOf(TurningSign.CLOSE),
+                    CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0))
+            )
         )
         ThinkPool().use { pool ->
             var compared = 0
