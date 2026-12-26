@@ -1389,17 +1389,19 @@ class AiController(
             }
             // 深い読みの中では、「もしも」1つを読みの上限に数える（d1。手間は読み1本が数える：[DeepBudget.spentNow]）。
             if (budget?.take() == false) return MainDecision(null)
-            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning) to opponentLife() }
+            // デッキの残りの差を数える盤面か（[CpuJudge.RaceGate]）は、この何もしない盤面で決め、候補の手は全部それで数える。
+            val race = raceGate()
+            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning, race = race) to opponentLife() }
                 ?: return MainDecision(null).also { it.lethalForks = lethalForks }
             // 対戦の中の覚えに渡す、試した手（覚えを書く、読みの外の CPU だけ）。
             val seen = if (keys != null && budget == null && !memoryShared) ArrayList<CpuMoveMemory.Tried>() else null
             // 深く読むときだけ、試した手を全部覚える（d1）。
             val scored = if (deepOn && tuning.depth.main) ArrayList<Scored>() else null
-            val found = searchMoves(pending, ordered, skipped, played, movesLeft, baseline, unitsAtStart, seen, scored, keys)
+            val found = searchMoves(pending, ordered, skipped, played, movesLeft, baseline, unitsAtStart, seen, scored, keys, race)
                 ?: return MainDecision(null, aborted = true)
             if (skipped.isNotEmpty()) shadowCheck(pending, played, movesLeft, found.best?.let { keys?.of(it) }, found.gain, skipped)
             val oneMove = MainDecision(found.best, found.label, found.tried, found.discovered)
-            val decided = if (scored != null) deepMain(oneMove, scored) else oneMove
+            val decided = if (scored != null) deepMain(oneMove, scored, race) else oneMove
             if (seen != null) decided.seen = seen
             decided.skippedKeys = skippedKeys
             decided.lethalForks = lethalForks
@@ -1408,6 +1410,9 @@ class AiController(
             work.end(sandbox)
         }
     }
+
+    /** デッキの残りの差を数えるかの決め（[CpuJudge.RaceGate]。まだ決めていないもの）。項を使わない CPU では null。 */
+    private fun raceGate(): CpuJudge.RaceGate? = if (tuning.focus.deckRace > 0.0) CpuJudge.RaceGate() else null
 
     /** 対戦の中の覚えの鍵（[CpuMoveMemory.keyOf]）を、1つの判断の盤面で作る（盤面を読むのは、決まりの入れるものだけ）。 */
     private inner class MemoryKeys(rule: CpuMemoryRule) {
@@ -1459,13 +1464,13 @@ class AiController(
     /**
      * [queue0] を前から試して、いちばん点数の上がる手を選ぶ（[decideMainMove] の中身）。[pre] は、試したことにする手（覚えで
      * 外した手。試す数の上限には数えない）。[base] は何もしない盤面の点数と相手のライフ。[seen] があれば、試した手を覚えの形で
-     * 入れる（鍵は [keys]）。[scored] があれば、試した手を全部入れる（深い読み）。画面に順番を譲っている間に自分の番でなく
-     * なったら null。
+     * 入れる（鍵は [keys]）。[scored] があれば、試した手を全部入れる（深い読み）。[race] は [base] を読んだときの決め。画面に順番を
+     * 譲っている間に自分の番でなくなったら null。
      */
     private suspend fun searchMoves(
         pending: List<Move>, queue0: List<Move>, pre: List<String>, played: Map<Any, Int>, movesLeft: Int,
         base: Pair<Double, Int>, unitsAtStart: Long, seen: MutableList<CpuMoveMemory.Tried>?, scored: MutableList<Scored>?,
-        keys: MemoryKeys?
+        keys: MemoryKeys?, race: CpuJudge.RaceGate?
     ): Found? {
         val (baseScore, baseLife) = base
         val tried = ArrayList<String>(pre)
@@ -1493,7 +1498,7 @@ class AiController(
                 { move.act(this, state.players[aiIndex]) }
             ) {
                 val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
-                CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter, tuning) to opponentLife()
+                CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter, tuning, race) to opponentLife()
             }
             if (log != null && log.options.size > 1) {
                 // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。
@@ -1535,8 +1540,9 @@ class AiController(
         val hook = shadow ?: return
         if (budget != null || memoryShared || deepOn) return
         val keys = tuning.memory?.let { MemoryKeys(it) } ?: return
-        val base = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning) to opponentLife() } ?: return
-        val full = searchMoves(pending, pending, emptyList(), played, movesLeft, base, meter.units, null, null, null) ?: return
+        val race = raceGate()
+        val base = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning, race = race) to opponentLife() } ?: return
+        val full = searchMoves(pending, pending, emptyList(), played, movesLeft, base, meter.units, null, null, null, race) ?: return
         val fullKey = full.best?.let { keys.of(it) }
         hook(MemoryShadow(
             state.phase, state.turn, opponent.life, me.life, memKey, if (memKey == null) 0.0 else memGain, fullKey,
@@ -1699,7 +1705,7 @@ class AiController(
      * 罠（自分のメインフェイズに使う上がり幅 [CpuWeights.trapHold] に届かないもの）。ほかの手は、上がり幅が [CpuWeights.minGain]
      * に届かなくても読む（次の手の支度になる手）。
      */
-    private suspend fun deepMain(oneMove: MainDecision, scored: List<Scored>): MainDecision {
+    private suspend fun deepMain(oneMove: MainDecision, scored: List<Scored>, race: CpuJudge.RaceGate?): MainDecision {
         val d = tuning.depth
         val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
         val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
@@ -1716,7 +1722,7 @@ class AiController(
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
-            val stop = rollout(budget) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+            val stop = rollout(budget, race) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
                 ?: return fallBack(oneMove, budget)
             var bestScore = stop
             var bestPick: Scored? = null
@@ -1725,7 +1731,7 @@ class AiController(
                 if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
                 val forced = s.move.card?.let { c -> s.label?.let { ForcedEffect(c, it) } }
                 val played = HashMap(turnPlayed).also { m -> val k = repeatKey(s.move); m[k] = (m[k] ?: 0) + 1 }
-                val value = rollout(budget, forced) { inner, end ->
+                val value = rollout(budget, race, forced) { inner, end ->
                     s.move.act(this, state.players[aiIndex])
                     inner.finishTurn(played, skip = false, endTurn = end)
                 } ?: return fallBack(oneMove, budget)
@@ -1782,9 +1788,12 @@ class AiController(
      * 相手の手札の代わりのカード1枚を、出しそうなモンスター（[CpuStandIns.guessedMonster]：攻撃力 1500、効果なし）とみなす
      * （[CpuJudge.incoming] の見込みと同じ）。読めなかった（例外・答え手が待った）なら null。読みの途中で手間か「もしも」の上限に
      * 届いた（[DeepBudget.hasRoom]：読みの中の CPU はそこで打つのをやめる）ときも null。
+     *
+     * [race] は、読む前の盤面で決めた、デッキの残りの差を数えるか（どの読みの終わりの点数にも同じものを使う）。
      */
     private fun rollout(
         budget: DeepBudget,
+        race: CpuJudge.RaceGate?,
         forced: ForcedEffect? = null,
         first: suspend GameEngine.(inner: AiController, endTurn: Boolean) -> Unit
     ): Double? {
@@ -1831,7 +1840,7 @@ class AiController(
                 // 手間の上限に届いて途中でやめた読みは、点数を読まない（使わない）。
                 if (budget.exhausted) null else {
                     onDeep?.let { it("    leaf: " + state.log.drop(logFrom).takeLast(14).joinToString(" | ")) }
-                    CpuJudge.score(this, aiIndex, tuning = tuning)
+                    CpuJudge.score(this, aiIndex, tuning = tuning, race = race)
                 }
             }
         } finally {
@@ -2080,7 +2089,13 @@ class AiController(
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return null
-            val stop = rollout(budget) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+            // デッキの残りの差を数えるかは、読む前の盤面で決める（デッキの残りが多ければ、どのみち数えないので読まない）。
+            val race = raceGate()
+            if (race != null) {
+                if (state.players.minOf { it.deck.size } >= CpuJudge.RACE_HORIZON) race.locked = false
+                else sandbox.read { CpuJudge.score(this, aiIndex, tuning = tuning, race = race) }
+            }
+            val stop = rollout(budget, race) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
                 ?: return StrikePick(fallBackStrike(oneMove, budget))
             var bestScore = stop
             var bestPick: Strike? = null
@@ -2090,7 +2105,7 @@ class AiController(
             for (s in pool) {
                 if (!breatheBeforeRollout()) return null
                 val zone = s.target?.let { t -> opponent.monsterZones.indexOfFirst { it === t } }
-                val value = rollout(budget) { inner, end ->
+                val value = rollout(budget, race) { inner, end ->
                     val target = zone?.let { z -> if (z >= 0) state.players[opp].monsterZones[z] else s.target }
                     declareAttack(s.attacker, target)
                     inner.finishTurn(HashMap(turnPlayed), skip = false, endTurn = end)
