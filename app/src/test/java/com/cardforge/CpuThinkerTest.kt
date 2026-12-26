@@ -137,6 +137,32 @@ class CpuThinkerTest {
         }
     }
 
+    /**
+     * 製品の CPU のデッキの残りの差（t1・j1：CpuFocus.deckRace）も、別の糸で考えて同じ対戦になる。上の確かめの対戦は短く、デッキが
+     * 減る前に終わる（差の項が手を変えない）ので、デッキ切れの近くまで続く除去のライブラリで打ち、差の項を切った CPU と対戦が違う
+     * 局があること（項が効いていること）も確かめる。
+     */
+    @Test
+    fun `with the deck race term background thinking plays the same games, and the term changes some of them`() {
+        val lib = DeepLibraries.byName("removal")
+        val product = CpuProduct.compose(CpuTuning.NEUTRAL)
+        val noRace = product.copy(focus = CpuFocus.OFF)
+        val n = System.getenv("CPU_THINK_RACE_GAMES")?.toInt() ?: 12
+        ThinkPool().use { pool ->
+            var changed = 0
+            val made = ArrayList<AiController>()
+            for (g in 0 until n) {
+                val inline = digest(lib, g, product, CpuThinker.INLINE)
+                assertEquals("removal game $g: background thinking played another game", inline, digest(lib, g, product, pool.thinker, made))
+                if (inline != digest(lib, g, noRace, CpuThinker.INLINE)) changed++
+            }
+            println("CpuThinkerTest (deck race): $n games identical, $changed of them changed by the deck race term, " +
+                "${made.sumOf { it.aheadUsed }} decisions thought during the pause, ${made.sumOf { it.aheadMissed }} thrown away")
+            assertEquals("decisions thought ahead and thrown away", 0, made.sumOf { it.aheadMissed })
+            assertTrue("the deck race term changed no game", changed > 0)
+        }
+    }
+
     /** cf31ac7 の CPU の対戦の要約（a2 が書き出した 32 局）を、別の糸で考える CPU が同じに打つ。 */
     @Test
     fun `background thinking plays the base commit's games`() {

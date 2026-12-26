@@ -100,9 +100,11 @@ class DuelCpuWiringTest {
         val repo = repository(home)
         assertEquals(CpuReading.NORMAL, repo.settings.cpuReading)
         val cpu = repo.duelCpu()
-        // いまの値（重み・カードの値なし・深く読まない・K0）に、製品の CPU の決まり（対戦の中の覚え・このターンに勝てるかの確かめ）だけ。
+        // いまの値（重み・カードの値なし・深く読まない・K0）に、製品の CPU の決まり（対戦の中の覚え・このターンに勝てるかの確かめ・
+        // デッキの残りの差）だけ。
         assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), cpu.tuning)
-        assertEquals(CpuTuning.NEUTRAL, cpu.tuning.copy(memory = null, lethal = null))
+        assertEquals(CpuProduct.DECK_RACE, cpu.tuning.focus.deckRace, 0.0)
+        assertEquals(CpuTuning.NEUTRAL, cpu.tuning.copy(memory = null, lethal = null, focus = com.cardforge.game.CpuFocus.OFF))
         assertFalse(cpu.trained)
         assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), duelTuning(repo))
         assertSame(CpuTuning.NEUTRAL, duelTuning(repo, versusAi = false))
