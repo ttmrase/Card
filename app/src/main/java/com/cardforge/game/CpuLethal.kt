@@ -19,8 +19,17 @@ import com.cardforge.model.Position
 // 3. 勝てる手順があれば、本物の盤面でその手順を打ち、メインフェイズ1を終えて、同じ攻撃の決まりで攻撃する。相手の応答で手順が
 //    崩れたら（打つはずの手が打てない・打った手が思ったとおりにならない）、その盤面でもう一度確かめる。
 //
-// 1ターンに使う「もしも」は [CpuLethalRule.cap] まで（重い盤面でも CPU の番を長くしない）。確かめ直すのは、攻撃に関わる盤面
-// （自分のモンスター・手札のモンスター・通常召喚・相手のモンスターの見えていること・相手のライフ・表側の魔法と罠）が変わったときだけ。
+// 1ターンに使う「もしも」は [CpuLethalRule.cap] まで。1つの手順の重さは盤面で大きく違う（盤面の状態を読む回数で、2 万回から 200 万
+// 回を超えるものまで）ので、状態を読む回数にも1ターンの固い上限 [CpuLethalRule.work] を付けられる：届いたら、手順の途中でもその場で
+// やめて、いつもの手にする。確かめ直すのは、攻撃に関わる盤面（自分のモンスター・手札のモンスター・通常召喚・相手のモンスターの
+// 見えていること・相手のライフ・表側の魔法と罠）が変わったときだけ。
+//
+// 攻撃そのものができないとき（[CpuLethalRule.lock]）：「攻撃できない」効果が出ていれば、どの手順も勝てない。写しの盤面で分かる
+// もの（見えているカード）なら、手順を試すだけ無駄になる。相手の手札で働くもの（写しでは中身の無いカードになる）なら、確かめは
+// 毎ターン「勝てる」と間違え、メインフェイズ1を切り上げて、攻撃を1度も宣言できない（o1 の独立の確かめで、18 ターン続いた対戦が
+// あった）。そこで、攻撃表示でまだ攻撃していない自分のモンスターがいるのに、どれも攻撃を始められなかったら（写しの盤面でも、本物の
+// バトルフェイズでも）、本物の自分のバトルフェイズで1体でも攻撃を始められると分かるまで、確かめない。読むのは、CPU が自分で
+// 見た「攻撃を始められたか」だけ。
 //
 // 公平さ：読むのは、自分のカード、相手のライフ、相手の場の見えていること（表側のモンスターの攻撃力、裏側・守備表示のモンスターの
 // 数）、それと CPU のいつもの「もしも」の盤面だけ。相手の見えないカード（手札・伏せ・裏側の中身）は使わない。応答が無いとして
@@ -29,10 +38,20 @@ import com.cardforge.model.Position
 // 既定（[CpuTuning.lethal] が null）では何もしない：いまの CPU とまったく同じに打つ。
 // ===========================================================================
 
-/** このターンに勝てるかの確かめの決まり。[cap] は、1ターンに確かめに使ってよい「もしも」の数。 */
-data class CpuLethalRule(val cap: Int = 4) {
+/**
+ * このターンに勝てるかの確かめの決まり。
+ *
+ * - [cap]：1ターンに確かめに使ってよい「もしも」の数。
+ * - [work]：1ターンに、その「もしも」の中で盤面の状態を読んでよい回数（固い上限。[DeepBudget.hard] と同じ数え方・止め方）。既定は
+ *   上限なし。
+ * - [beatable]：true なら、足し算の上限に [CpuLethal.beatableBound] も使う（倒す相手ごとに、それより強い自分のモンスターが1体ずつ
+ *   要る）。試す手順が減る代わりに、効果で相手のモンスターをどかす・攻撃力を上げて勝つ手順は、ほとんど見落とす。
+ * - [lock]：true なら、自分のモンスターが攻撃そのものをできないと分かっている間は確かめない（上の「攻撃そのものができないとき」）。
+ */
+data class CpuLethalRule(val cap: Int = 4, val work: Long = Long.MAX_VALUE, val beatable: Boolean = false, val lock: Boolean = false) {
     init {
         require(cap >= 1) { "cap $cap" }
+        require(work >= 1L) { "work $work" }
     }
 }
 
@@ -61,6 +80,57 @@ internal object CpuLethal {
     }
 
     /**
+     * [damageBound] より狭い足し算の上限：モンスターとの戦闘は、相手より攻撃力の高い（表側守備表示の相手なら、守備力より攻撃力の
+     * 高い）自分のモンスターでしか行わず（攻撃の決まり [nextStrike] は、残って倒せる相手だけを攻撃する）、1体のモンスターは1度しか
+     * 攻撃しない。だから：
+     * - 全部倒してから直接攻撃する道は、相手のモンスターの1体ずつに、それより強い別々の自分のモンスターがいるときだけ。ダメージは
+     *   高々、A の和 − 表側攻撃表示の相手の攻撃力の和 − 表側守備表示の相手を倒すのに使う攻撃力の和（倒せるうちでいちばん弱いもの）。
+     * - 全部は倒さない道は、表側攻撃表示の相手との攻撃力の差の和（強い自分のモンスターから、弱い相手へ）。
+     * [attackers] は手順のあとで攻撃に出る自分のモンスターの攻撃力、[atkOf]・[defOf] は相手の表側のモンスターの攻撃力・守備力。
+     * 足し算だけなので、相手がいても直接攻撃できる効果や、手順の途中の効果（モンスターを破壊する・攻撃力を上げる）は数えない。
+     */
+    fun beatableBound(attackers: List<Long>, opp: PlayerState, atkOf: (CardInstance) -> Int = { it.atkValue }, defOf: (CardInstance) -> Int = { it.defValue }): Long {
+        val mine = attackers.sortedDescending()
+        val shown = ArrayList<Long>()
+        val walls = ArrayList<Long>()
+        var closed = false
+        for (m in opp.monsters) when {
+            m.faceDown -> closed = true
+            m.position == Position.ATTACK -> shown += atkOf(m).toLong()
+            else -> walls += defOf(m).toLong()
+        }
+        shown.sort()
+        walls.sort()
+        var clear = Long.MIN_VALUE
+        val need = (shown + walls).sortedDescending()
+        if (!closed && mine.size >= need.size && need.indices.all { mine[it] > need[it] }) {
+            // 壁を倒すのに使うもの：弱い壁から、それに勝てるいちばん弱いもの（表側攻撃表示の相手の分は考えない：上限なので、少なめでよい）。
+            val rest = ArrayList(mine.asReversed())
+            var spent = 0L
+            for (w in walls) spent += rest.removeAt(rest.indexOfFirst { it > w })
+            clear = mine.sum() - shown.sum() - spent
+        }
+        var partial = 0L
+        var sum = 0L
+        for (i in 0 until minOf(mine.size, shown.size)) {
+            sum += mine[i] - shown[i]
+            partial = maxOf(partial, sum)
+        }
+        return maxOf(clear, partial)
+    }
+
+    /**
+     * [seat] のモンスターが、攻撃そのものをできないか：攻撃表示でまだ攻撃していないモンスターがいるのに、どれも攻撃を始められない
+     * （[GameEngine.canStartAttack]）。自分のバトルフェイズで尋ねる。攻撃表示のモンスターがいなければ、分からないので false。
+     */
+    fun attackLocked(engine: GameEngine, seat: Int, asked: () -> Unit = {}): Boolean {
+        val st = engine.state
+        if (st.finished || st.phase != Phase.BATTLE || st.turnPlayerIndex != seat) return false
+        val ready = st.players[seat].monsters.filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }
+        return ready.isNotEmpty() && ready.none { asked(); engine.canStartAttack(it) }
+    }
+
+    /**
      * 攻撃の決まり：直接攻撃できるモンスターがいれば、その中で攻撃力のいちばん高いもので直接攻撃。いなければ、見えている相手の
      * モンスターのうち、こちらが残って倒せる相手（攻撃の見通しで分かるもの。裏側で中身の分からない相手は選ばない）を、与える
      * ダメージの大きい順（同じなら攻撃力の低いこちらのモンスターで）。どれも無ければ null（もう攻撃しない）。見通しは [seat] から
@@ -69,14 +139,19 @@ internal object CpuLethal {
     fun nextStrike(engine: GameEngine, seat: Int, skip: Set<CardInstance> = emptySet(), asked: () -> Unit = {}): Pair<CardInstance, CardInstance?>? {
         val st = engine.state
         if (st.phase != Phase.BATTLE || st.turnPlayerIndex != seat) return null
-        val me = st.players[seat]
-        val attackers = me.monsters.filter { it !in skip && run { asked(); engine.canStartAttack(it) } }
-        if (attackers.isEmpty()) return null
-        val direct = attackers.filter {
-            asked(); asked()
-            engine.canAttackDirectlyWith(it) && engine.previewAttack(it, null, viewer = seat) !is AttackPreview.CannotAttack
+        // 攻撃力の高い順（同じなら場の順）に尋ね、直接攻撃できるものが見つかれば、残りは尋ねない（全部に尋ねてから選ぶのと同じ答え）。
+        val able = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CardInstance, Boolean>())
+        for (a in st.players[seat].monsters.filter { it !in skip }.sortedByDescending { it.atkValue }) {
+            asked()
+            if (!engine.canStartAttack(a)) continue
+            able += a
+            asked()
+            if (!engine.canAttackDirectlyWith(a)) continue
+            asked()
+            if (engine.previewAttack(a, null, viewer = seat) !is AttackPreview.CannotAttack) return a to null
         }
-        direct.maxByOrNull { it.atkValue }?.let { return it to null }
+        if (able.isEmpty()) return null
+        val attackers = st.players[seat].monsters.filter { it in able }
         var best: Triple<CardInstance, CardInstance, Int>? = null
         asked()
         for (t in engine.attackTargets()) for (a in attackers) {
