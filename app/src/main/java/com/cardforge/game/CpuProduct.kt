@@ -10,6 +10,9 @@ package com.cardforge.game
 // 対戦の中の覚え（[CpuProduct.MEMORY]）、このターンに勝てるかの確かめ（[CpuProduct.LETHAL]）、盤面の点数のデッキの残りの差
 // （[CpuProduct.DECK_RACE]）。どの決まりも CPU の中のことで、対戦の前には何も測らず、何も保存しない。既定の調整値
 // （[CpuTuning.NEUTRAL]）そのものは、いまの CPU のまま。
+//
+// 設定の「CPU の読み」の3つの段（はやい・ふつう・じっくり）が載せる読みも、ここで決める（[CpuProduct.READING_FAST]・
+// [CpuProduct.READING_NORMAL]・[CpuProduct.READING_DEEP]。d2）。段の中身を替えるときは、その1行だけを替える。
 // ===========================================================================
 
 object CpuProduct {
@@ -52,6 +55,26 @@ object CpuProduct {
      * 重ねた値は j1 で測った（f1 の覚え書きの「製品の CPU」）。
      */
     const val DECK_RACE: Double = 600.0
+
+    // ---- 設定の「CPU の読み」の3つの段（d2）。どれも読みの組み立て（CpuReadingPlans.kt の候補）の1つ。 ----------------------
+
+    /**
+     * 「はやい」：深く読まない（候補 F）。d2 の前の「ふつう」と同じ CPU（製品の決まりだけ）。
+     */
+    val READING_FAST: CpuReadingPlan = CpuReadingPlans.F
+
+    /**
+     * 「ふつう」（既定）：ターンの山場を読む。仮に候補 B（迷うメインフェイズの判断と攻撃を [CpuDepth.LIGHT] で、1ターン 80 万回の
+     * 固い上限）。d2 の覚え書きの選び方（候補 A・A-all・B・B-all のうち、既定の時間の上限の中でいちばん強いもの）で測ってから決める。
+     */
+    val READING_NORMAL: CpuReadingPlan = CpuReadingPlans.B
+
+    /**
+     * 「じっくり」：もっと読む。仮に候補 C-hard（どの判断も [CpuDepth.LIGHT] で、1ターン 600 万回の固い上限）。d2 の覚え書きの
+     * 選び方（候補 C-hard・S と、「ふつう」に選ばれなかった B か B-all のうち、「ふつう」より強いと出て、時間の上限の中のもの。
+     * 無ければ「ふつう」と同じ）で測ってから決める。
+     */
+    val READING_DEEP: CpuReadingPlan = CpuReadingPlans.C_HARD
 
     /**
      * [tuning]（鍛えた値・読みの深さ）に、製品の決まり（覚え・確かめ・デッキの残りの差）を載せる。替えるのはその3つだけで、

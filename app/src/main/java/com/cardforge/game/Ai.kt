@@ -1797,9 +1797,11 @@ class AiController(
 
     /**
      * メインフェイズの判断の山場の印（[TurningSign]）を1手先読みの点数（[scored]）から読み、[t] の印が出ていれば、その判断を
-     * [CpuTurning.depth] で固い上限のもとに深く読む（[deepMain]）。出ていなければ1手先読みの手のまま。
+     * [CpuTurning.depth] で固い上限のもとに深く読む（[deepMain]）。出ていなければ1手先読みの手のまま。[TurningSign.EVERY_MAIN] なら
+     * いつも読む（いつも読む CPU の [deepMain] と同じ呼び方で、上限だけが固い）。
      */
     private suspend fun turningMain(oneMove: MainDecision, scored: List<Scored>, t: CpuTurning): MainDecision {
+        if (TurningSign.EVERY_MAIN in t.signs) return deepMain(oneMove, scored, t.depth, hard = true)
         // いちばん良い手と次の手（「やめる」は 0）。上がる見込みのある手（上がり幅が 0 より大きく、要る幅が有限）だけを並べる。
         val values = scored.filter { it.gain > 0.0 && it.need.isFinite() }.map { it.gain }.sortedDescending()
         val close = values.isNotEmpty() && values[0] - (values.getOrNull(1) ?: 0.0) <= t.closeMargin
@@ -1809,10 +1811,12 @@ class AiController(
 
     /**
      * 攻撃の判断の山場の印を、直前の [chooseStrike] が並べた攻撃の値から読み、[t] の印が出ていれば、その判断を [CpuTurning.depth] で
-     * 固い上限のもとに深く読む（[deepStrike]）。出ていなければ1手先読みの攻撃のまま。画面に順番を譲っている間に自分の番で
-     * なくなったら null。
+     * 固い上限のもとに深く読む（[deepStrike]）。出ていなければ1手先読みの攻撃のまま。[TurningSign.EVERY_ATTACK] ならいつも読む
+     * （いつも読む CPU の [deepStrike] と同じ呼び方で、上限だけが固い。相手のライフを0にできる攻撃は [deepStrike] が読まずに打つ）。
+     * 画面に順番を譲っている間に自分の番でなくなったら null。
      */
     private suspend fun turningStrike(one: Strike?, heldBack: Set<CardInstance>, t: CpuTurning): StrikePick? {
+        if (TurningSign.EVERY_ATTACK in t.signs) return deepStrike(one, heldBack, t.depth, hard = true)
         // いちばん良い攻撃と次の攻撃（「もう攻撃しない」は 0）の差。相手のライフを0にできる攻撃があれば迷わない。
         val values = listOf(strikeBest, strikeSecond, 0.0).sortedDescending()
         val close = strikeCount > 0 && values[0] - values[1] <= t.closeMargin && strikeBest < CpuJudge.WIN
