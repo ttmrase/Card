@@ -805,8 +805,9 @@ data class DuelCpu(val tuning: CpuTuning, val trained: Boolean, val reading: Cpu
 
 /**
  * いまの設定とファイルで、AI 戦の CPU を決める：鍛えた CPU があって使う設定ならその調整値、無ければいまの CPU
- * （[CpuTuning.NEUTRAL]）。その上に設定の「CPU の読み」の段の読みを [applyTo] で載せ、製品の CPU の決まり（[CpuProduct]：対戦の中の
- * 覚え・このターンに勝てるかの確かめ・デッキの残りの差）を載せる。
+ * （[CpuTuning.NEUTRAL]）。その上に設定の「CPU の読み」の段の読みを [applyTo] で載せ、製品の CPU の決まり（[CpuProduct.compose]：対戦の
+ * 中の覚え・このターンに勝てるかの確かめ・固まった盤面でのデッキの残りの差）を載せる。どちらを使うかも、切るときも、[CpuProduct] で
+ * 決める。
  */
 fun LibraryRepository.duelCpu(): DuelCpu {
     val trained = training.duelTuning(library)

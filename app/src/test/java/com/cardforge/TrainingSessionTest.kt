@@ -2,6 +2,7 @@ package com.cardforge
 
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.game.CpuDepth
+import com.cardforge.game.CpuProduct
 import com.cardforge.game.CpuTuning
 import com.cardforge.learn.CheckVerdict
 import com.cardforge.learn.CpuSelfPlay
@@ -12,6 +13,7 @@ import com.cardforge.learn.CpuTrainingStore
 import com.cardforge.learn.DuelRunner
 import com.cardforge.learn.GameLimits
 import com.cardforge.learn.GameOutcome
+import com.cardforge.learn.GameSpec
 import com.cardforge.learn.SELF_PLAY_RUNNER
 import com.cardforge.learn.SelfPlayDuel
 import com.cardforge.learn.TrainerSnapshot
@@ -23,6 +25,7 @@ import com.cardforge.learn.TrainingProgress
 import com.cardforge.learn.TrainingRequest
 import com.cardforge.learn.TrainingSettings
 import com.cardforge.learn.TrainingTexts
+import com.cardforge.learn.tuned
 import com.cardforge.model.Deck
 import com.cardforge.model.Library
 import kotlinx.coroutines.CoroutineScope
@@ -88,6 +91,28 @@ class TrainingSessionTest {
         assertEquals(a.gate, b.gate)
         assertEquals(a.accepted, b.accepted)
         assertEquals(a.rejected, b.rejected)
+    }
+
+    /**
+     * 鍛える対戦の打ち方（[SELF_PLAY_RUNNER]）は、両方の席に製品の決まり（[CpuProduct]）を載せる：製品の決まりを載せた CPU どうしの
+     * 同じ対戦と、問い合わせとターンの数（見張りの呼ばれる数）が同じで、載せない CPU どうしとは違う局がある。
+     */
+    @Test
+    fun `the self-play games are played by two product cpus`() {
+        val lib = DeepLibraries.byName("removal")
+        val (a, b) = lib.trainDecks[0] to lib.trainDecks[1]
+        fun calls(play: (() -> Unit) -> Unit): Int { var n = 0; play { n++ }; return n }
+        var differs = 0
+        for (g in 0 until 6) {
+            val spec = GameSpec(a, b, 9_710_001L + g, g % 2, SelfPlayDuel.DEFAULT_MAX_TURNS, CpuTuning.NEUTRAL, CpuTuning.NEUTRAL)
+            fun direct(t: CpuTuning) = calls { guard ->
+                CpuSelfPlay.play(SelfPlayDuel(lib.library, a, b, spec.seed, spec.first, spec.maxTurns), CpuSelfPlay.tuned(t), CpuSelfPlay.tuned(t), null, guard)
+            }
+            val runner = calls { guard -> SELF_PLAY_RUNNER.play(lib.library, spec, guard) }
+            assertEquals("game $g", direct(CpuProduct.compose(CpuTuning.NEUTRAL)), runner)
+            if (runner != direct(CpuTuning.NEUTRAL)) differs++
+        }
+        assertTrue("the product's rules changed no game", differs > 0)
     }
 
     @Test

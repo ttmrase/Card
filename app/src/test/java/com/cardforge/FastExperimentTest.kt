@@ -102,9 +102,10 @@ class FastExperimentTest {
                 p.startsWith("gap") -> r.copy(retryGap = p.removePrefix("gap").toInt())
                 p == "threat" -> r.copy(threat = true)
                 p.startsWith("turn") -> r.copy(turningLife = p.removePrefix("turn").toInt())
-                p.startsWith("stage") -> r.copy(stage = p.removePrefix("stage").toInt())
                 p == "count" -> r.copy(counts = true)
                 p == "drop" -> r.copy(threatDrop = true)
+                p == "reach" -> r.copy(reach = true)
+                p == "choice" -> r.copy(choices = true)
                 else -> error("rule $p")
             }
             return r

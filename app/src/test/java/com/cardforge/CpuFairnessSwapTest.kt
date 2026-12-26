@@ -458,14 +458,15 @@ class CpuFairnessSwapTest {
 
     /**
      * 対戦の中の覚え（CpuMoveMemory.kt）の守りを全部入れ、いちばん効きやすくした CPU（1回試して上がらなかった手は試さない。
-     * 勝負どころの守りは相手のライフ 3000 から、試し直しは2回ごと、数の守りあり）と、このターンに勝てるかの確かめ（上限 6）と、
+     * 勝負どころの守りは相手のライフ 3000 から、試し直しは2回ごと、ほかの守りも全部）と、このターンに勝てるかの確かめ（上限 6）と、
      * 学んだ値（[learned]）と、デッキの残りの差（t1：[com.cardforge.game.CpuFocus]）。覚えるのは CPU 自身の「もしも」の上がり幅と、
-     * 相手のライフ・表側のモンスターの攻撃力・領域の枚数（見えている）だけ。確かめが
+     * 相手のライフ・表側のモンスターの攻撃力・領域の枚数・知ってよいカードの上のカウンターだけ。確かめが
      * 読むのは自分のカード・相手のライフ・相手の場の見えていることと、いつもの「もしも」だけ。デッキの残りの差が読むのはデッキの
-     * 枚数とターンの番だけ。見えないカードを入れ替えても、判断は変わらない。
+     * 枚数とターンの番と、盤面の点数の打点の見積もりだけ。見えないカードを入れ替えても、判断は変わらない。
      */
     private fun fast(lib: Library): CpuTuning = learned(lib).copy(
-        memory = com.cardforge.game.CpuMemoryRule(tries = 1, finisher = true, ownMonsters = true, lowLife = true, threat = true, turningLife = 3000, retryGap = 2, counts = true),
+        memory = com.cardforge.game.CpuMemoryRule(tries = 1, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true,
+            turningLife = 3000, retryGap = 2, counts = true, reach = true, choices = true),
         lethal = com.cardforge.game.CpuLethalRule(cap = 6),
         focus = com.cardforge.game.CpuFocus(deckRace = 600.0)
     )
