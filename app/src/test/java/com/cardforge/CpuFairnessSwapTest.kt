@@ -543,6 +543,44 @@ class CpuFairnessSwapTest {
         }
     }
 
+    // ---- 設定の「CPU の読み」の段と読みの候補（d2）-------------------------------------------------------------------------
+
+    /**
+     * 読みの候補の全部（game/CpuReadingPlans.kt：深く読まない F、A・A-all・B・B-all・C-hard・S。設定の3つの段はこのどれか）を、
+     * 製品の組み立て（[product]：覚え・確かめ・デッキの残りの差・学んだ値）に載せた CPU。局面の数は CPU_SWAP_PLAN_N（既定 40）。
+     */
+    private fun planFor(plan: com.cardforge.game.CpuReadingPlan): (Library) -> CpuTuning = { lib -> plan.applyTo(product(lib)) }
+
+    @org.junit.Test
+    fun `at every reading level and candidate the cpu's own decisions still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_PLAN_N")?.toIntOrNull() ?: 40
+        val levels = listOf(com.cardforge.game.CpuProduct.READING_FAST, com.cardforge.game.CpuProduct.READING_NORMAL, com.cardforge.game.CpuProduct.READING_DEEP)
+        for (level in levels) assertTrue(level.name, level in com.cardforge.game.CpuReadingPlans.ALL)
+        for (plan in com.cardforge.game.CpuReadingPlans.ALL) {
+            val before = deepDecisions
+            val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = planFor(plan))
+            val text = swapText("reading ${plan.name}${if (plan in levels) " (level)" else ""} deepDecisions=${deepDecisions - before}", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.plan-${plan.name}").writeText(text) }
+            println(text.lineSequence().first())
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+            if (plan.turning != null) assertTrue("${plan.name}: the reading read no decision: $text", deepDecisions - before > 0)
+        }
+    }
+
+    @org.junit.Test
+    fun `at every reading level and candidate the cpu's answers in the human's turn still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_PLAN_N")?.toIntOrNull() ?: 40
+        for (plan in com.cardforge.game.CpuReadingPlans.ALL) {
+            val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, tuningFor = planFor(plan))
+            val text = swapText("reading ${plan.name}", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.plan-${plan.name}.opp").writeText(text) }
+            println(text.lineSequence().first())
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+        }
+    }
+
     // ---- 知ってよいことの段階（a2） ----------------------------------------------------------------------------------
 
     private fun swapText(label: String, t: Tally) = "$label: positions=${t.compared} same=${t.same} differences: engine-or-human=${t.engineDiff} " +

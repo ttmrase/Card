@@ -354,4 +354,100 @@ class CpuThinkerControllerTest {
             assertTrue("the game did not go on", state.turn > 5 || state.finished)
         }
     }
+
+    /**
+     * 読みの段と候補（d2）：山場の深い読みの途中で止めた考えも、何も残さない。読みのある候補ごとに（段のふつう・じっくりは候補の
+     * どれか）、beatdown の対戦（S は effects）をふつうに打ち、深い読み1本の中（考えの糸の積み上げに AiController の rollout がある「もしも」）で
+     * 考えを止め、CPU の番の仕事を取り消す。読みの中の CPU が「もしも」を試す候補（S：[CpuDepth.STRONG] の読みの中の CPU は1つの
+     * 判断で2手まで試す）では、読み1本の中の、さらに内側の「もしも」で止める。盤面は考え始める直前のまま、スナップショットは
+     * 残らず、止めたあとに新しく終わった「もしも」は無い（止めた「もしも」を包む写しが片付くときの数だけ：包む写しの数 − 1 まで）。
+     * 同じ CPU で対戦の終わりまで打てる。
+     */
+    @Test
+    fun `a thought stopped inside a deep reading leaves no trace at every reading candidate`() {
+        val rows = ArrayList<String>()
+        for (plan in CpuReadingPlans.ALL.filter { it.turning != null }) {
+            val m = MidThought()
+            var frames = 0
+            // 読みの中の CPU が「もしも」を試すなら、その内側（写しが2段以上）で止める。
+            val inner = if (plan.turning!!.depth.policySims > 0) 2 else 1
+            ThinkPool().use { pool ->
+                // 内側の「もしも」は、手札の効果の多いライブラリのほうが読み1本の中に出る。
+                val lib = DeepLibraries.byName(if (inner > 1) "effects" else "beatdown")
+                val duel = DeepGoldenDigest.duel(lib, 97_400_001L, 0)
+                val state = GameSetup.build(
+                    duel.library, duel.deck0, "A", duel.deck1, "B", firstPlayer = duel.first,
+                    random = kotlin.random.Random(duel.seed),
+                    newUid = run { var k = 0; { "c" + (k++).toString().padStart(3, '0') } }
+                )
+                val tuning = CpuProduct.compose(plan.applyTo(CpuTuning.NEUTRAL))
+                val engine = GameEngine(state, CpuSeats(state), kotlin.random.Random(duel.seed * 31 + 7))
+                val cpus = Array(2) { AiController(engine, it, tuning = tuning, thinker = pool.thinker) }
+                val listener = object : GameStateListener {}
+                state.listener = listener
+                runBlocking { while (state.turn < 3 && !state.finished) cpus[state.turnPlayerIndex].playTurn() }
+                // 深い読み1本の中の「もしも」で止める（考えの糸で、積み上げに rollout がある）。
+                CpuThought.onStart = { st ->
+                    if (m.armed && !m.blocked) {
+                        m.before = fingerprint(st)
+                        m.openBefore = openSnapshots()
+                    }
+                }
+                CpuSandbox.onWork = { _, _ ->
+                    if (Thread.currentThread() === pool.thread) {
+                        if (m.armed && !m.blocked) {
+                            val stack = Thread.currentThread().stackTrace
+                            val nested = stack.count { it.className.endsWith("CpuSandbox") && it.methodName == "sandboxed" }
+                            if (nested >= inner && stack.any { it.className.endsWith("AiController") && it.methodName.startsWith("rollout") }) {
+                                frames = nested
+                                m.blocked = true
+                                m.entered.countDown()
+                                m.release.await(30, TimeUnit.SECONDS)
+                            }
+                        } else if (m.blocked && m.armed) {
+                            m.afterRelease.incrementAndGet()
+                        }
+                    }
+                }
+                var stopped = false
+                var stopTurn = -1
+                try {
+                    runBlocking {
+                        m.armed = true
+                        var guard = 0
+                        while (!stopped && !state.finished && guard++ < 60) {
+                            val player = state.turnPlayerIndex
+                            val turn = launch { cpus[player].playTurn() }
+                            while (m.entered.count > 0L && turn.isActive) { yield(); Thread.sleep(1) }
+                            if (m.entered.count == 0L) {
+                                stopTurn = state.turn
+                                turn.cancel()
+                                m.release.countDown()
+                                turn.join()
+                                stopped = true
+                            } else turn.join()
+                        }
+                    }
+                } finally {
+                    CpuThought.onStart = null
+                    CpuSandbox.onWork = null
+                }
+                assertTrue("${plan.name}: no deep reading was stopped in the middle", stopped)
+                assertEquals("${plan.name}: the stopped thought changed the duel", m.before, fingerprint(state))
+                assertEquals("${plan.name}: a snapshot was left open", m.openBefore, openSnapshots())
+                assertTrue("${plan.name}: what-ifs finished after the stop: ${m.afterRelease.get()} (enclosing what-ifs ${frames - 1})",
+                    m.afterRelease.get() <= frames - 1)
+                assertTrue(state.listener === listener)
+                // 同じ CPU で、対戦の終わりまで打てる。
+                val thoughts = pool.dispatched.get()
+                runBlocking {
+                    var guard = 0
+                    while (!state.finished && state.turn <= 60 && guard++ < 200) cpus[state.turnPlayerIndex].playTurn()
+                }
+                assertTrue("${plan.name}: no thought ran after the stop", pool.dispatched.get() > thoughts)
+                rows += "${plan.name} (${lib.name}): stopped inside a deep reading at turn $stopTurn (what-if nesting $frames), ${m.afterRelease.get()} enclosing what-ifs closed after"
+            }
+        }
+        println("CpuThinkerControllerTest (deep readings stopped in the middle):\n  " + rows.joinToString("\n  "))
+    }
 }

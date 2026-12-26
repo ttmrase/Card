@@ -242,6 +242,49 @@ class CpuThinkerTest {
         }
     }
 
+    /**
+     * 設定の「CPU の読み」の3つの段と、読みの候補の全部（d2：game/CpuReadingPlans.kt。段は候補のどれか）も、製品の組み立ての上で、
+     * 別の糸で考えて同じ対戦になる。局の数は CPU_THINK_PLAN_GAMES（既定 1。重い候補は1局が長い）、ライブラリは既定の4つと beatdown。
+     * 候補の深い読みが考えの糸で読まれ、どれかの読みが固い上限で止まり、先に考えて捨てた判断が無いことも確かめる。
+     */
+    @Test
+    fun `at every reading level and with every reading candidate background thinking plays the same games`() {
+        val levels = listOf(CpuProduct.READING_FAST, CpuProduct.READING_NORMAL, CpuProduct.READING_DEEP)
+        for (level in levels) assertTrue(level.name, level in CpuReadingPlans.ALL)
+        val n = System.getenv("CPU_THINK_PLAN_GAMES")?.toInt() ?: 1
+        ThinkPool().use { pool ->
+            var compared = 0
+            val rows = ArrayList<String>()
+            var stoppedAll = 0L
+            var missed = 0
+            for (plan in CpuReadingPlans.ALL) {
+                val tuning = CpuProduct.compose(plan.applyTo(CpuTuning.NEUTRAL))
+                val made = ArrayList<AiController>()
+                val t0 = System.nanoTime()
+                for (name in libs + "beatdown") {
+                    val lib = DeepLibraries.byName(name)
+                    for (g in 0 until n) {
+                        val inline = digest(lib, g, tuning, CpuThinker.INLINE)
+                        val background = digest(lib, g, tuning, pool.thinker, made)
+                        assertEquals("${plan.name} $name game $g: background thinking played another game", inline, background)
+                        compared++
+                    }
+                }
+                val read = made.sumOf { it.deepStats.decisions }
+                val stopped = made.sumOf { it.deepStats.exhausted }
+                stoppedAll += stopped
+                missed += made.sumOf { it.aheadMissed }
+                rows += "${plan.name}${if (plan in levels) " (level)" else ""}: $read decisions read on the worker thread, $stopped stopped by a limit, " +
+                    "${made.sumOf { it.aheadUsed }} thought during the pause, ${"%.1f".format((System.nanoTime() - t0) / 1e9)} s"
+                if (plan.turning != null) assertTrue("${plan.name}: nothing was read on the worker thread", read > 0)
+                else assertEquals("${plan.name}: a plan without reading read", 0L, read)
+            }
+            println("CpuThinkerTest (reading levels and candidates): $compared games identical\n  " + rows.joinToString("\n  "))
+            assertEquals("decisions thought ahead and thrown away", 0, missed)
+            assertTrue("no reading was stopped by a limit on the worker thread", stoppedAll > 0)
+        }
+    }
+
     /** cf31ac7 の CPU の対戦の要約（a2 が書き出した 32 局）を、別の糸で考える CPU が同じに打つ。 */
     @Test
     fun `background thinking plays the base commit's games`() {
