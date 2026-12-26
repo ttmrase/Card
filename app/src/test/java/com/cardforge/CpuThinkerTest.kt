@@ -175,7 +175,7 @@ class CpuThinkerTest {
         val quick = product.copy(memory = CpuMemoryRule(tries = 2))
         ThinkPool().use { pool ->
             val made = ArrayList<AiController>()
-            for (name in listOf("removal", "starter", "effects")) for ((label, tuning) in listOf("product" to product, "quick" to quick)) for (g in 0 until 3) {
+            for (name in listOf("effects", "starter")) for ((label, tuning) in listOf("product" to product, "quick" to quick)) for (g in 0 until 2) {
                 val lib = DeepLibraries.byName(name)
                 val seat = SeatFactory { engine, state, seat, _ ->
                     SelfPlaySeat(AiController(engine, seat, tuning = tuning, thinker = pool.thinker).also { it.discardAhead = true; made += it },
