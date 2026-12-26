@@ -1,21 +1,35 @@
 package com.cardforge
 
 import com.cardforge.data.DefaultData
+import com.cardforge.game.AiController
+import com.cardforge.game.AiInteraction
 import com.cardforge.game.CardInstance
+import com.cardforge.game.CpuDepth
 import com.cardforge.game.CpuFocus
 import com.cardforge.game.CpuJudge
+import com.cardforge.game.CpuProduct
 import com.cardforge.game.CpuTuning
+import com.cardforge.game.CpuTurning
 import com.cardforge.game.GameState
 import com.cardforge.game.PlayerState
+import com.cardforge.game.TurningSign
+import com.cardforge.learn.CpuSelfPlay
+import com.cardforge.learn.SeatFactory
+import com.cardforge.learn.SelfPlayDuel
+import com.cardforge.learn.SelfPlayObserver
+import com.cardforge.learn.SelfPlaySeat
 import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * 時間を延ばさない強さ（t1）のスイッチ（[CpuFocus]）。
  * - デッキの残りの差（T1）：どちらが先にデッキ切れになるかを、デッキの枚数とターンの番だけで数える。
+ * - ターンの山場だけ深く読む（T3、o1）：印の出た判断だけを読み、1ターンの読みの手間は固い上限を超えない。印が出なければ、
+ *   スイッチを入れても製品の CPU と同じ対戦。いつも深く読む CPU では使わない。
  * - 既定は切ってある。
  */
 class CpuFocusTest {
@@ -38,6 +52,9 @@ class CpuFocusTest {
         assertTrue(CpuTuning.NEUTRAL.focus.off)
         assertTrue(CpuFocus.OFF.off)
         assertTrue(!CpuFocus(deckRace = 1.0).off)
+        assertTrue(!CpuFocus(turning = CpuTurning()).off)
+        assertNull(CpuTuning.NEUTRAL.focus.turning)
+        assertNull(CpuProduct.compose(CpuTuning.NEUTRAL).focus.turning)
     }
 
     @Test
@@ -60,5 +77,106 @@ class CpuFocusTest {
             CpuJudge.deckRace(board(5, 0, turnOf = me), me, 600.0, open = false), 1e-9)
         // どちらのデッキも残りが多ければ数えない。
         assertEquals(0.0, CpuJudge.deckRace(board(CpuJudge.RACE_HORIZON, 20, turnOf = me), me, 600.0, open = false), 0.0)
+    }
+
+    // ---- ターンの山場だけ深く読む（t1 の T3、o1） -----------------------------------------------------------------------
+
+    /** 製品の組み立てに、ターンの山場の読み [turning] を載せたもの（null なら製品の CPU そのもの）。 */
+    private fun withTurning(turning: CpuTurning?, depth: CpuDepth = CpuDepth.OFF): CpuTuning =
+        CpuProduct.compose(CpuTuning.NEUTRAL).let { t -> t.copy(depth = depth, focus = t.focus.copy(turning = turning)) }
+
+    /** t1 の手順 A：迷う攻撃だけを [CpuDepth.BATTLE] で読む、1つの判断・1ターンの固い上限 [budget]。 */
+    private fun closeAttacks(budget: Long = 200_000L) =
+        CpuTurning(setOf(TurningSign.CLOSE), CpuDepth.BATTLE.copy(turnWork = budget, decisionWork = budget))
+
+    /** 席 0 の CPU、自分のターンごとの深い読みの手間、局ごとのログの要約、席 0 の攻撃の判断の数。 */
+    private class Played(val made: List<AiController>, val perTurn: List<Long>, val digests: List<Long>, val strikes: Int)
+
+    /** 席 0 を [t]、席 1 を製品の CPU にした [games] 局（[libName] のライブラリ、種 [seedBase] から）。 */
+    private fun play(t: CpuTuning, games: Int, libName: String, seedBase: Long): Played {
+        val lib = DeepLibraries.byName(libName)
+        val made = ArrayList<AiController>()
+        val perTurn = ArrayList<Long>()
+        val digests = ArrayList<Long>()
+        var strikes = 0
+        val other = CpuProduct.compose(CpuTuning.NEUTRAL)
+        for (g in 0 until games) {
+            var c0: AiController? = null
+            var before = 0L
+            val f0 = SeatFactory { engine, state, seat, _ ->
+                val c = AiController(engine, seat, tuning = t).also { c0 = it; made += it }
+                c.onDecision = { what, _ -> if (what.startsWith("strike")) strikes++ }
+                SelfPlaySeat(c, AiInteraction(state, seat, t))
+            }
+            val f1 = SeatFactory { engine, state, seat, _ -> SelfPlaySeat(AiController(engine, seat, tuning = other), AiInteraction(state, seat, other)) }
+            val obs = object : SelfPlayObserver {
+                override fun turnEnded(state: GameState, turn: Int, player: Int) {
+                    val c = c0 ?: return
+                    if (player == 0) perTurn += c.deepStats.work - before
+                    before = c.deepStats.work
+                }
+            }
+            val duel = SelfPlayDuel(lib.library, lib.trainDecks[g % 2], lib.trainDecks[(g / 2) % 2], seedBase + g, g % 2)
+            digests += CpuSelfPlay.play(duel, f0, f1, obs).digest
+        }
+        return Played(made, perTurn, digests, strikes)
+    }
+
+    /** 印が1度も出ない山場の読み（差の幅が負）を入れても、製品の CPU と同じ対戦になる：スイッチは印の出た判断のほか何も変えない。 */
+    @Test
+    fun `a turning-point reading whose sign never fires plays the product cpu's games`() {
+        for ((name, seed) in listOf("beatdown" to 96_700_001L, "summon" to 96_700_101L)) {
+            val never = play(withTurning(closeAttacks().copy(closeMargin = -1.0)), 4, name, seed)
+            val product = play(withTurning(null), 4, name, seed)
+            assertEquals("$name: a reading that never fires changed a game", product.digests, never.digests)
+            assertEquals(0L, never.made.sumOf { it.deepStats.decisions })
+        }
+    }
+
+    /** いつも深く読む CPU（[CpuTuning.depth] が深い）は、山場の読みを使わない：同じ深さのいつもの読みと同じ対戦。 */
+    @Test
+    fun `a cpu that always reads deeply ignores the turning-point switch`() {
+        val with = play(withTurning(closeAttacks(), CpuDepth.BATTLE), 2, "beatdown", 96_700_201L)
+        val without = play(withTurning(null, CpuDepth.BATTLE), 2, "beatdown", 96_700_201L)
+        assertEquals(without.digests, with.digests)
+    }
+
+    /**
+     * 迷う攻撃だけを読む（t1 の手順 A）：印が出た攻撃の判断だけを読み（読まない判断もある）、1ターンの読みの手間は固い上限を
+     * 超えない（超えるのは、上限に届いた判断ごとに状態の読みが数回まで：[SLACK]）。
+     */
+    @Test
+    fun `the close-attack reading reads only where the sign fires and stays within its per-turn budget`() {
+        val budget = 200_000L
+        val p = play(withTurning(closeAttacks(budget)), 4, "beatdown", 96_700_301L)
+        val read = p.made.sumOf { it.deepStats.decisions }
+        assertTrue("some attack decisions were read: $read of ${p.strikes}", read in 1 until p.strikes)
+        val max = p.perTurn.maxOrNull() ?: 0L
+        assertTrue("deep reads per own turn stay within the budget: max $max of $budget", max <= budget + SLACK)
+    }
+
+    /**
+     * 固い上限は、効果の多い盤面でも守られる（t1 のレビューの T1-R3：柔らかい上限では、summon で上限 20 万回に1ターン 113 万回、
+     * traps で 115 万回）。summon と traps を 32 局ずつ、上限 10 万回で、メインフェイズと攻撃の両方を読む。
+     */
+    @Test
+    fun `on effect-heavy pools the per-turn work cap is hard`() {
+        val budget = 100_000L
+        val tight = CpuTurning(setOf(TurningSign.CLOSE), CpuDepth.LIGHT.copy(turnWork = budget, decisionWork = budget))
+        for ((name, seed) in listOf("summon" to 96_710_001L, "traps" to 96_711_001L)) {
+            val p = play(withTurning(tight), 32, name, seed)
+            val read = p.made.sumOf { it.deepStats.decisions }
+            val spent = p.made.sumOf { it.deepStats.exhausted }
+            val max = p.perTurn.maxOrNull() ?: 0L
+            println("CpuFocusTest: $name ${p.perTurn.size} own turns, deep reads per turn max $max of $budget, $read read, $spent stopped at the cap")
+            assertTrue("$name: some turning points were read: $read", read > 0)
+            assertTrue("$name: the cap was reached at least once, so the test means something: $spent", spent > 0)
+            assertTrue("$name: deep reads per own turn stay within the budget: max $max of $budget", max <= budget + SLACK)
+        }
+    }
+
+    private companion object {
+        /** 固い上限で、1ターンに上限を超えてよい読みの数（上限に届いた判断ごとに数回。1ターンの判断の数より多くとる）。 */
+        const val SLACK = 64L
     }
 }

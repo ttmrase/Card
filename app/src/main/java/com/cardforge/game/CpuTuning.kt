@@ -111,8 +111,8 @@ data class CpuTuning(
      */
     val lethal: CpuLethalRule? = null,
     /**
-     * 時間を延ばさない強さのスイッチ（t1。[CpuFocus]：デッキの残りの差）。既定は切ってある（いまの CPU そのもの）。製品の組み立て
-     * （[CpuProduct.compose]）と実験が入れるもので、画面からは選べない。
+     * 時間を延ばさない強さのスイッチ（t1。[CpuFocus]：デッキの残りの差・ターンの山場だけ深く読む）。既定は切ってある（いまの CPU
+     * そのもの）。製品の組み立て（[CpuProduct.compose]）と実験が入れるもので、画面から直に選ぶものではない。
      */
     val focus: CpuFocus = CpuFocus.OFF
 ) {
