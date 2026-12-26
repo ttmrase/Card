@@ -497,6 +497,50 @@ class CpuFairnessSwapTest {
         }
     }
 
+    // ---- ターンの山場だけ深く読む（t1 の T3、o1）------------------------------------------------------------------------
+
+    /**
+     * 製品の組み立て（[product]：覚え・デッキの残りの差・学んだ値）に、ターンの山場の読み（[com.cardforge.game.CpuFocus.turning]）を
+     * 載せた CPU。[name] が "attacks" なら t1 の手順 A（迷う攻撃だけを [CpuDepth.BATTLE] で読む、固い上限 20 万回）、"tight" なら
+     * メインフェイズと攻撃の両方を [CpuDepth.LIGHT] で、固い上限がよく掛かる小さな手間（5 万回）と広い差（400：よく出る）で読む。
+     * 印は CPU 自身の1手先読みの点数だけから決め、読みは写しの盤面（人の見えないカードは中身の無い代わりのカード）だけで打つので、
+     * 見えないカードを入れ替えても、CPU の判断は変わらない（打ち切った読みは使わない）。
+     */
+    private fun turningFor(name: String): (Library) -> CpuTuning = { lib ->
+        val turning = when (name) {
+            "attacks" -> com.cardforge.game.CpuTurning(setOf(com.cardforge.game.TurningSign.CLOSE), CpuDepth.BATTLE.copy(turnWork = 200_000L, decisionWork = 200_000L))
+            else -> com.cardforge.game.CpuTurning(setOf(com.cardforge.game.TurningSign.CLOSE), CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0)
+        }
+        product(lib).let { t -> t.copy(focus = t.focus.copy(turning = turning)) }
+    }
+
+    @org.junit.Test
+    fun `with turning-point reading the cpu's own decisions still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_DEEP_N")?.toIntOrNull() ?: 60
+        for (name in listOf("attacks", "tight")) {
+            val before = deepDecisions
+            val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = turningFor(name))
+            val text = swapText("turning $name deepDecisions=${deepDecisions - before}", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.turning-$name").writeText(text) }
+            println(text.lineSequence().first())
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+            assertTrue("$name: the turning-point reading read no decision: $text", deepDecisions - before > 0)
+        }
+    }
+
+    @org.junit.Test
+    fun `with turning-point reading the cpu's answers in the human's turn still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_DEEP_N")?.toIntOrNull() ?: 60
+        for (name in listOf("attacks", "tight")) {
+            val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, tuningFor = turningFor(name))
+            val text = swapText("turning $name", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.turning-$name.opp").writeText(text) }
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+        }
+    }
+
     // ---- 知ってよいことの段階（a2） ----------------------------------------------------------------------------------
 
     private fun swapText(label: String, t: Tally) = "$label: positions=${t.compared} same=${t.same} differences: engine-or-human=${t.engineDiff} " +

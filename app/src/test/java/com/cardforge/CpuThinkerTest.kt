@@ -163,6 +163,43 @@ class CpuThinkerTest {
         }
     }
 
+    /**
+     * ターンの山場だけ深く読む CPU（t1 の T3、o1：[CpuFocus.turning]）も、別の糸で考えて同じ対戦になる。印は呼んだ糸で決め
+     * （攻撃の印はエンジンの攻撃の見通しから、メインフェイズの印は考えの中の1手先読みの点数から）、読みは考えの糸の中で打つ。
+     * 製品の組み立てに t1 の手順 A（迷う攻撃だけ、[CpuDepth.BATTLE]、固い上限 20 万回）と、固い上限がよく掛かる小さな手間で
+     * メインフェイズも読むもの（打ち切りが考えの糸の中で起きる）。
+     */
+    @Test
+    fun `with turning-point reading background thinking plays the same games as inline thinking`() {
+        val product = CpuProduct.compose(CpuTuning.NEUTRAL)
+        val tunings = listOf(
+            "close attacks" to product.copy(focus = product.focus.copy(turning = CpuTurning(setOf(TurningSign.CLOSE),
+                CpuDepth.BATTLE.copy(turnWork = 200_000L, decisionWork = 200_000L)))),
+            "tight" to product.copy(focus = product.focus.copy(turning = CpuTurning(setOf(TurningSign.CLOSE),
+                CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0)))
+        )
+        ThinkPool().use { pool ->
+            var compared = 0
+            val made = ArrayList<AiController>()
+            for (name in libs + "beatdown") {
+                val lib = DeepLibraries.byName(name)
+                for ((what, tuning) in tunings) for (g in 0 until games) {
+                    val inline = digest(lib, g, tuning, CpuThinker.INLINE)
+                    val background = digest(lib, g, tuning, pool.thinker, made)
+                    assertEquals("$name $what game $g: background thinking with turning-point reading played another game", inline, background)
+                    compared++
+                }
+            }
+            val read = made.sumOf { it.deepStats.decisions }
+            val stopped = made.sumOf { it.deepStats.exhausted }
+            println("CpuThinkerTest (turning points): $compared games identical, $read turning points read on the worker thread, " +
+                "$stopped stopped at the cap, ${made.sumOf { it.aheadUsed }} decisions thought during the pause, ${made.sumOf { it.aheadMissed }} thrown away")
+            assertTrue("no turning point was read", read > 0)
+            assertTrue("the hard cap never stopped a read on the worker thread", stopped > 0)
+            assertEquals("decisions thought ahead and thrown away", 0, made.sumOf { it.aheadMissed })
+        }
+    }
+
     /** cf31ac7 の CPU の対戦の要約（a2 が書き出した 32 局）を、別の糸で考える CPU が同じに打つ。 */
     @Test
     fun `background thinking plays the base commit's games`() {
