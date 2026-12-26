@@ -7,6 +7,7 @@ import com.cardforge.learn.CpuSelfPlay
 import com.cardforge.learn.CpuTrainingFile
 import com.cardforge.learn.CpuTrainingSession
 import com.cardforge.learn.CpuTrainingStore
+import com.cardforge.learn.DuelRunner
 import com.cardforge.learn.GameLimits
 import com.cardforge.learn.LearnedCpu
 import com.cardforge.learn.SELF_PLAY_RUNNER
@@ -14,6 +15,7 @@ import com.cardforge.learn.TrainingClock
 import com.cardforge.learn.TrainingCore
 import com.cardforge.learn.TrainingRequest
 import com.cardforge.learn.TrainingSettings
+import com.cardforge.learn.playSpec
 import com.cardforge.learn.tuned
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
@@ -35,6 +37,9 @@ class TrainingExperimentTest {
 
     private val exp: String? = System.getenv("TRAIN_EXP")
 
+    /** 製品の決まりを載せない打ち方（f1 より前の鍛え方。比べるためのもの）。 */
+    private val plainRunner = DuelRunner { library, spec, guard -> playSpec(library, spec, guard) { it } }
+
     private fun out(line: String) {
         println(line)
         System.getenv("TRAIN_OUT")?.let { File(it).appendText(line + "\n") }
@@ -48,19 +53,23 @@ class TrainingExperimentTest {
     fun speed() {
         assumeTrue(exp == "speed")
         val seconds = (System.getenv("TRAIN_SECONDS") ?: "60").toLong()
+        // TRAIN_RUNNERS=product,plain：製品の決まりを載せた打ち方と、載せない打ち方を交互に（f1。同じ JVM で、負荷を揃える）。
+        val runners = list("TRAIN_RUNNERS", "product").map { it to (if (it == "plain") plainRunner else SELF_PLAY_RUNNER) }
+        val repeats = (System.getenv("TRAIN_REPEATS") ?: "1").toInt()
         for (name in list("TRAIN_LIBS", "starter,burn")) {
             val lib = LearnLibraries.byName(name)
             val library = lib.library.copy(decks = lib.trainDecks)
-            for (w in list("TRAIN_WORKERS", "1,3").map { it.toInt() }) {
+            for (w in list("TRAIN_WORKERS", "1,3").map { it.toInt() }) for (rep in 0 until repeats) for ((rname, runner) in runners) {
                 val store = CpuTrainingStore(Files.createTempDirectory("speed").toFile())
                 val s = CpuTrainingSession(library, store, TrainingRequest(seconds * 1000, CpuDepth.OFF, check = false), w,
-                    TrainingSettings.PRODUCT, SELF_PLAY_RUNNER, TrainingClock.SYSTEM, GameLimits())
+                    TrainingSettings.PRODUCT, runner, TrainingClock.SYSTEM, GameLimits())
                 val before = load()
                 val p = runBlocking { s.run() }
                 val perMin = p.trainingGames * 60_000.0 / p.elapsedMillis
-                out("speed lib=$name workers=$w seconds=$seconds training=${p.trainingGames} void=${p.voidGames} perMinute=${"%.1f".format(perMin)} " +
+                out("speed lib=$name runner=$rname rep=$rep workers=$w seconds=$seconds training=${p.trainingGames} void=${p.voidGames} perMinute=${"%.1f".format(perMin)} " +
                     "rounds=${p.rounds} accepted=${p.accepted} phase=${p.phase} load=[$before]->[${load()}] bytes=${store.sizeBytes}")
             }
+            if (System.getenv("TRAIN_NO_CHECK") == "1") continue
             // 確かめの速さ（王者に値を入れたファイルで、確かめだけ）。
             for (depth in listOf(CpuDepth.OFF, CpuDepth.BATTLE)) {
                 val w = list("TRAIN_WORKERS", "1,3").map { it.toInt() }.max()

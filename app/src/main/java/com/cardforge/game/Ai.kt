@@ -1,5 +1,6 @@
 package com.cardforge.game
 
+import com.cardforge.model.CardDef
 import com.cardforge.model.CardKind
 import com.cardforge.model.Phase
 import com.cardforge.model.PlayerRef
@@ -7,6 +8,7 @@ import com.cardforge.model.Position
 import com.cardforge.model.RestrictionKind
 import com.cardforge.model.SpecialSummonAction
 import com.cardforge.model.ToHandAction
+import com.cardforge.model.ZoneType
 import com.cardforge.model.hasWork
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -810,6 +812,9 @@ class AiController(
     internal var aheadUsed = 0
     internal var aheadMissed = 0
 
+    /** テスト用（既定 false）：先に考えた判断を、いつも捨てて考え直す。捨てた考えが何も残さないこと（覚えなど）を確かめる。 */
+    internal var discardAhead = false
+
     /**
      * 本物のエンジンに尋ねて手の候補を作るのに使った時間（打てる手の一覧・攻撃の見通し。計測用で、判断には使わない）。
      * これは別の糸で考えるときも、デュエルを動かす糸に残る（[ask]）。[queryNanos] は合計、[slowestQueryNanos] はいちばん長い1回。
@@ -829,6 +834,19 @@ class AiController(
         }
     }
 
+    /** 手の候補の一覧（[mainMoves]）を本物のエンジンに尋ねて作るのに使った時間（計測用。[queryNanos] にも入る）。 */
+    internal var listNanos = 0L
+
+    /** 手の候補の一覧を、本物のエンジンに尋ねて作る（時間は [queryNanos] と [listNanos] に足す）。 */
+    private fun listMoves(spent: Set<String>): Listed {
+        val t0 = System.nanoTime()
+        try {
+            return timedQuery { mainMoves(spent) }
+        } finally {
+            listNanos += System.nanoTime() - t0
+        }
+    }
+
     /** このターンに同じ効果を打った回数（[playTurn] の数え。深い読みの写しに渡す）。 */
     private var turnPlayed: MutableMap<Any, Int> = HashMap()
 
@@ -845,6 +863,50 @@ class AiController(
 
     /** 深い読み（d1）の中身を受け取る口（テストと調べもの用。判断には使わない）：候補ごとの読みの点数。 */
     internal var onDeep: ((String) -> Unit)? = null
+
+    /**
+     * 対戦の中の覚え（CpuMoveMemory.kt。[CpuTuning.memory] が null なら読みも書きもしない）。この CPU（1つの対戦・1つの席）
+     * だけのもの。書くのは、読みの外の CPU（[budget] が無い）が判断を本物で使うときだけ。深い読みの中の自分の CPU は、外の CPU の
+     * 覚えを読むだけ（[memoryShared]）。
+     */
+    private var moveMemory = CpuMoveMemory()
+    private var memoryShared = false
+
+    /** 覚えで「もしも」を試さずに済ませた手の数（計測用。判断には使わない）。 */
+    internal var memorySkipped = 0L
+
+    /**
+     * このターンに勝てるかの確かめ（CpuLethal.kt。[CpuTuning.lethal] が null なら何もしない）。見つけた手順・確かめた盤面の印・
+     * このターンに使った「もしも」の数。どれも、デュエルを動かす糸で、判断を本物で使うときにだけ書く。
+     */
+    private var lethalPlan: LethalPlan? = null
+    private var lethalSig = ""
+    private var lethalUsedThisTurn = 0
+
+    /**
+     * 確かめの記録（計測用。判断には使わない）。順に：確かめた盤面の数・足し算の見込みが届いた数・「もしも」の数・見つけた手順の
+     * 数・打った手順の手の数・上限で打ち切った数。
+     */
+    internal val lethalStats = LongArray(6)
+
+    /** 確かめの「もしも」の中で盤面の状態を読んだ数（計測用。[CpuSandbox.countReads] のときだけ数える）。 */
+    internal var lethalReads = 0L
+
+    /**
+     * 調べもの用の口（覚えの影の確かめ。判断には使わない。null なら何もしない）：覚えが手を外した判断ごとに、外さずに全部を
+     * 試したら何を選んだかも読み（そのための「もしも」は判断の後に、判断の上限とは別に試す）、両方を渡す。
+     */
+    internal var shadow: ((MemoryShadow) -> Unit)? = null
+
+    /**
+     * 覚えの影の確かめの1件：フェイズ・ターン・相手のライフ、覚えが選んだ手（鍵と上がり幅。打たないなら null と 0）、全部を
+     * 試したときに選ぶ手、全部を試したときの手が覚えで外した手だったか、外した手の数。
+     */
+    internal class MemoryShadow(
+        val phase: Phase, val turn: Int, val oppLife: Int, val myLife: Int,
+        val memKey: String?, val memGain: Double, val fullKey: String?, val fullGain: Double,
+        val fullWasSkipped: Boolean, val skipped: Int, val fullCardName: String?
+    )
 
     /** 深く読むか（d1）。読みの中の CPU（[budget] がある）は深く読まない。 */
     private val deepOn: Boolean get() = tuning.depth.plies > 0 && budget == null
@@ -910,6 +972,9 @@ class AiController(
         turnPlayed = played
         deepUsedThisTurn = 0
         deepWorkThisTurn = 0L
+        lethalPlan = null
+        lethalSig = ""
+        lethalUsedThisTurn = 0
 
         // メインフェイズ1。ターンの帯とドローは、この手番が回ってきたときに出ている。まずそれを見届ける。
         if (state.phase == Phase.DRAW) engine.advancePhase()
@@ -1026,6 +1091,9 @@ class AiController(
 
         /** この手のカード（発動するカード・召喚するモンスター・表示形式を変えるモンスター）。 */
         val subject: CardInstance? get() = card ?: summons ?: turns
+
+        /** 攻め手を1体増やす手か（表で出す通常召喚と、メインフェイズ1の表示形式の変更：攻撃表示にするものだけが候補になる）。 */
+        val readiesAttack: Boolean get() = turns != null || (summons != null && key.startsWith("summon:"))
     }
 
     /**
@@ -1041,14 +1109,54 @@ class AiController(
         val aborted: Boolean = false,
         /** 深い読み（d1）が、このメインフェイズではもう打たないほうがよいと読んだ。 */
         val stop: Boolean = false
-    )
+    ) {
+        /** 対戦の中の覚えのために、この判断で試した手（鍵・上がり幅・相手のライフが減った量）と、覚えで外した手の鍵。 */
+        var seen: List<CpuMoveMemory.Tried> = emptyList()
+        var skippedKeys: List<String> = emptyList()
 
-    /** 次のメインフェイズの判断に渡すもの：試す手の候補、残りの手数、このターンに打った手の数え（写し）。 */
-    private class NextInputs(val pending: List<Move>, val left: Int, val played: Map<Any, Int>) {
-        /** ループの頭で作ったものと同じか（候補は同じ手の物が同じ順、残りの手数と数えも同じ）。 */
-        fun same(pending: List<Move>, left: Int, played: Map<Any, Int>): Boolean =
+        /** このターンに勝てるかの確かめ（[CpuTuning.lethal]）に、この判断で使った「もしも」の数と、見つけた手順（無ければ null）。 */
+        var lethalForks: Int = 0
+        var lethalPlan: List<LethalStep>? = null
+    }
+
+    /** このターンに勝てるかの確かめの手順の1手：通常召喚（表側攻撃表示）か、表示形式の変更（攻撃表示へ）。 */
+    private class LethalStep(val summon: Boolean, val card: CardInstance)
+
+    /** 見つけた手順（ターン [turn] の、まだ打っていない手）。[last] は最後に打った手（思ったとおりになったかを次に確かめる）。 */
+    private class LethalPlan(val turn: Int, val steps: ArrayDeque<LethalStep>, var last: LethalStep?)
+
+    /**
+     * 確かめに渡すもの（デュエルを動かす糸で、本物のエンジンに尋ねて作る）：攻撃に関わる盤面の印（[sig]）、試す手順（少ない
+     * 順。足し算の上限が相手のライフに届くものだけ）、このターンに残っている「もしも」の数。
+     */
+    private class LethalInputs(val sig: String, val plans: List<List<LethalStep>>, val capLeft: Int) {
+        fun same(o: LethalInputs?): Boolean =
+            o != null && o.sig == sig && o.capLeft == capLeft && o.plans.size == plans.size &&
+                plans.indices.all { i -> plans[i].size == o.plans[i].size && plans[i].indices.all { j -> plans[i][j].summon == o.plans[i][j].summon && plans[i][j].card === o.plans[i][j].card } }
+    }
+
+    /** 手を順に試した結果（[searchMoves]）：選んだ手・その選択肢・上がり幅・試した手・分かった選択肢ごとの手。 */
+    private class Found(val best: Move?, val label: String?, val gain: Double, val tried: List<String>, val discovered: List<Move>)
+
+    /**
+     * 対戦の中の覚えの守りが読む、いまの盤面の攻撃力（永続効果込み。本物のエンジンに尋ねるので、候補の一覧と一緒に作る）：
+     * [threat] は相手の表側のモンスターのいちばん高い攻撃力（いなければ 0）、[reach] は自分の攻め手を全部出せば相手のライフに
+     * 届きうるか（[CpuMemoryRule.reach]）。
+     */
+    private class MemoryBoard(val threat: Int, val reach: Boolean)
+
+    /** 手の候補の一覧と、それを作った盤面の [MemoryBoard]（覚えの決まりが読まなければ null）。盤面が変わるまで同じものを使う。 */
+    private class Listed(val moves: MutableList<Move>, val board: MemoryBoard?)
+
+    /** 次のメインフェイズの判断に渡すもの：試す手の候補、残りの手数、このターンに打った手の数え（写し）、[board]（候補と同じ盤面のもの）。 */
+    private class NextInputs(
+        val pending: List<Move>, val left: Int, val played: Map<Any, Int>, val lethal: LethalInputs?, val board: MemoryBoard?
+    ) {
+        /** ループの頭で作ったものと同じか（候補は同じ手の物が同じ順、残りの手数と数えも同じ。このターンに勝てるかの確かめも同じ）。 */
+        fun same(pending: List<Move>, left: Int, played: Map<Any, Int>, lethal: LethalInputs?): Boolean =
             left == this.left && played == this.played && pending.size == this.pending.size &&
-                pending.indices.all { pending[it] === this.pending[it] }
+                pending.indices.all { pending[it] === this.pending[it] } &&
+                (if (lethal == null) this.lethal == null else lethal.same(this.lethal))
     }
 
     /** 手の間の待ちと重ねて先に考えた判断（別の糸で考えるときだけ）。 */
@@ -1084,7 +1192,7 @@ class AiController(
         val phase = state.phase
         val spent = HashSet<String>()
         val tried = HashSet<String>()
-        var candidates: MutableList<Move>? = null
+        var candidates: Listed? = null
         var moves = 0
         var decisions = 0
         // 別の糸で考えるときに、手の間の待ちと重ねて先に考えておいた、次の判断（[Ahead]）。
@@ -1097,42 +1205,67 @@ class AiController(
         suspend fun nextInputs(): NextInputs? {
             if (!(stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions < MAX_MAIN_DECISIONS)) return null
             if (budget != null) return null
-            val all = candidates ?: timedQuery { mainMoves(spent) }.toMutableList().also { candidates = it }
-            val pending = all.filter { it.key !in spent && it.key !in tried }
+            // 勝てる手順を打っている途中なら、次の手は手順で決まっている（考えない）。
+            if (lethalPlan?.let { it.turn == state.turn && phase == Phase.MAIN1 } == true) return null
+            val all = candidates ?: listMoves(spent).also { candidates = it }
+            val pending = all.moves.filter { it.key !in spent && it.key !in tried }
             if (pending.isEmpty()) return null
             val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
             CpuSight.observe(state, aiIndex)
-            return NextInputs(pending, MAX_MAIN_MOVES - moves + later, HashMap(played))
+            return NextInputs(pending, MAX_MAIN_MOVES - moves + later, HashMap(played), lethalInputs(null), all.board)
         }
 
         while (stillMine() && state.phase == phase && moves < MAX_MAIN_MOVES && decisions++ < MAX_MAIN_DECISIONS) {
             // 深い読みの中で、読みの「もしも」か手間を使い切った（d1）。残りの手は打たない（その読みは使われない）。
             if (budget?.hasRoom() == false) break
-            val all = candidates ?: timedQuery { mainMoves(spent) }.toMutableList().also { candidates = it }
-            val pending = all.filter { it.key !in spent && it.key !in tried }
-            if (pending.isEmpty()) break
-            // このターンの残りの手数：メインフェイズ1なら、このあとのメインフェイズ2の分も。
-            val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
-            CpuSight.observe(state, aiIndex)
-            val left = MAX_MAIN_MOVES - moves + later
-            // 先に考えておいた判断は、同じ候補・同じ残りの手数・同じ数えのときだけ使う（手の間の待ちの間に盤面は変わらないので、
-            // いつも同じになる。違えば捨てて考え直す：[aheadMissed] が数える）。
-            val early = ahead
-            ahead = null
-            val decision = if (early != null && early.inputs.same(pending, left, played)) {
-                aheadUsed++
-                early.decision
+            // このターンに勝てる手順（[CpuTuning.lethal]）を打っている途中なら、手順の次の手（考えない）。手順を打ち終えたら、
+            // メインフェイズ1を終えて攻撃する。手順が崩れたら（打つはずの手が打てない）、この盤面でもう一度確かめる（下へ）。
+            val planned = lethalNext()
+            val decision: MainDecision
+            if (planned != null) {
+                ahead = null
+                val step = planned.move
+                if (step == null) {
+                    onDecision?.invoke("main stop", emptyList())
+                    break
+                }
+                decision = MainDecision(step)
             } else {
-                if (early != null) aheadMissed++
-                decideMainMove(pending, played, left)
+                val all = candidates ?: listMoves(spent).also { candidates = it }
+                val pending = all.moves.filter { it.key !in spent && it.key !in tried }
+                if (pending.isEmpty()) break
+                // このターンの残りの手数：メインフェイズ1なら、このあとのメインフェイズ2の分も。
+                val later = if (phase == Phase.MAIN1 && state.turn > 1) MAX_MAIN_MOVES else 0
+                CpuSight.observe(state, aiIndex)
+                val left = MAX_MAIN_MOVES - moves + later
+                // 先に考えておいた判断は、同じ候補・同じ残りの手数・同じ数えのときだけ使う（手の間の待ちの間に盤面は変わらないので、
+                // いつも同じになる。違えば捨てて考え直す：[aheadMissed] が数える）。
+                val early = ahead
+                ahead = null
+                val lethal = lethalInputs(early?.inputs?.lethal)
+                decision = if (early != null && !discardAhead && early.inputs.same(pending, left, played, lethal)) {
+                    aheadUsed++
+                    early.decision
+                } else {
+                    if (early != null) aheadMissed++
+                    decideMainMove(pending, played, left, lethal, all.board)
+                }
+                if (decision.aborted) return
+                // このターンに勝てるかの確かめ：確かめた盤面の印と使った「もしも」を、本物で使う判断のときだけ書く。
+                if (lethal != null) useLethal(lethal, decision)
+                // 対戦の中の覚え：本物で使う判断の「もしも」だけを覚える（先に考えて捨てた判断は覚えない）。
+                tuning.memory?.let { rule ->
+                    if (!memoryShared && budget == null && (decision.seen.isNotEmpty() || decision.skippedKeys.isNotEmpty())) {
+                        moveMemory.remember(decision.seen, decision.skippedKeys, rule)
+                    }
+                }
+                if (decision.stop) {
+                    onDecision?.invoke("main stop", emptyList())
+                    break
+                }
+                // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
+                for (found in decision.discovered) if (all.moves.none { it.key == found.key }) all.moves += found
             }
-            if (decision.aborted) return
-            if (decision.stop) {
-                onDecision?.invoke("main stop", emptyList())
-                break
-            }
-            // 試した発動で分かった選択肢ごとの手は、同じ盤面の次の判断でも試す。
-            for (found in decision.discovered) if (all.none { it.key == found.key }) all += found
             val move = decision.move
             onDecision?.invoke(
                 "main " + (move?.let { it.key.substringBefore(':') + (decision.label?.let { label -> " @$label" } ?: "") } ?: "none"),
@@ -1174,7 +1307,7 @@ class AiController(
                 ahead = coroutineScope {
                     val next = nextInputs()
                     val thought = next?.let { inputs ->
-                        async(start = CoroutineStart.UNDISPATCHED) { decideMainMove(inputs.pending, inputs.played, inputs.left) }
+                        async(start = CoroutineStart.UNDISPATCHED) { decideMainMove(inputs.pending, inputs.played, inputs.left, inputs.lethal, inputs.board) }
                     }
                     waits()
                     if (next != null && thought != null) Ahead(next, thought.await()) else null
@@ -1198,13 +1331,18 @@ class AiController(
      *
      * 画面で打つとき（間を置くとき）は、「もしも」を1回試すごとに画面へ順番を譲る。CPU の番の間も画面が固まらない。
      */
-    private suspend fun decideMainMove(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int): MainDecision =
+    private suspend fun decideMainMove(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int, lethal: LethalInputs?, board: MemoryBoard?): MainDecision =
         // 考えは [thinker] の糸で（既定は、この糸のまま）。別の糸では、合間の `yield` は中断せずにすぐ戻り、盤面は考え始めたときの
         // まま（降参などは、考えの打ち切りで伝わる：CpuThinker.kt）。
-        thinker.think(state) { decideMainMoveNow(pending, played, movesLeft) }
+        thinker.think(state) { decideMainMoveNow(pending, played, movesLeft, lethal, board) }
 
-    /** [decideMainMove] の中身（考え）。本物の盤面は変えず、本物のエンジンにも尋ねない（候補 [pending] は呼ぶ側が作る）。 */
-    private suspend fun decideMainMoveNow(pending: List<Move>, played: Map<Any, Int>, movesLeft: Int): MainDecision {
+    /**
+     * [decideMainMove] の中身（考え）。本物の盤面は変えず、本物のエンジンにも尋ねない（候補 [pending]、このターンに勝てるかの
+     * 確かめに渡すもの [lethal]、覚えの守りが読む盤面の攻撃力 [board] は、呼ぶ側が作る）。
+     */
+    private suspend fun decideMainMoveNow(
+        pending: List<Move>, played: Map<Any, Int>, movesLeft: Int, lethal: LethalInputs?, board: MemoryBoard?
+    ): MainDecision {
         work.begin(sandbox, meter)
         try {
             // 候補の一覧（エンジンの発動できるカードの見積もり）と、何もしない盤面の点数を、別の仕事にする（レビュー b7 の RF-1）。
@@ -1212,71 +1350,391 @@ class AiController(
                 yield()
                 if (!stillMine()) return MainDecision(null, aborted = true)
             }
-            val unitsAtStart = meter.units
-            // 深い読みの中では、「もしも」1つを読みの上限に数える（d1。手間は読み1本が数える：[DeepBudget.spentNow]）。
-            if (budget?.take() == false) return MainDecision(null)
-            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning) to opponentLife() } ?: return MainDecision(null)
-            val (baseScore, baseLife) = baseline
-            val tried = ArrayList<String>()
-            val discovered = ArrayList<Move>()
-            val queue = ArrayDeque(pending)
-            var best: Move? = null
-            var bestLabel: String? = null
-            var bestGain = 0.0
-            // 深く読むときだけ、試した手を全部覚える（d1）。
-            val scored = if (deepOn && tuning.depth.main) ArrayList<Scored>() else null
-            val workAtStart = sandbox.work
-            while (queue.isNotEmpty()) {
-                if (tried.size >= tuning.lookAhead || sandbox.work - workAtStart >= whatIfWorkPerDecision * tuning.workScale ||
-                    meter.units - unitsAtStart >= scoreWorkPerDecision * tuning.workScale
-                ) break
-                if (budget?.take() == false) break
-                val move = queue.removeFirst()
-                if (pauseMillis > 0) {
-                    yield()
-                    if (!stillMine()) return MainDecision(null, aborted = true)
-                }
-                tried += move.key
-                val log = move.card?.takeIf { move.label == null }?.let { EffectChoiceLog(it) }
-                val toAttack = move.turns?.takeIf { state.phase == Phase.MAIN1 }
-                val result = sandbox.look(
-                    { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log, tuning = tuning) },
-                    { move.act(this, state.players[aiIndex]) }
-                ) {
-                    val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
-                    CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter, tuning) to opponentLife()
-                }
-                if (log != null && log.options.size > 1) {
-                    // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。
-                    val others = log.options.filter { it != log.picked }.map { move.choosing(it) }
-                        .filter { found -> pending.none { it.key == found.key } && discovered.none { it.key == found.key } }
-                    discovered += others
-                    others.asReversed().forEach { queue.addFirst(it) }
-                }
-                if (result == null) continue
-                val label = move.label ?: log?.picked
-                val gain = result.first - baseScore
-                val drop = baseLife - result.second
-                var need = move.minGain
-                val times = played[repeatKey(move)] ?: 0
-                if (times >= REPEAT_FREE) {
-                    val finishes = drop > 0 && ceil(baseLife.toDouble() / drop) <= movesLeft
-                    if (!finishes) need = if (times >= REPEAT_MAX) Double.POSITIVE_INFINITY else max(need, REPEAT_GAIN)
-                }
-                scored?.add(Scored(move, label, gain, need))
-                if (gain < need) continue
-                val better = best == null || gain > bestGain + TIE ||
-                    (gain >= bestGain - TIE && move.winsTies && !best.winsTies)
-                if (better) {
-                    best = move
-                    bestLabel = label
-                    bestGain = gain
+            // このターンに勝てるかの確かめ（CpuLethal.kt）：手順を少ない順に「もしも」で打ち、勝てる手順があれば、その最初の手
+            // （手順が「何もしない」なら、このメインフェイズはここでやめて攻撃する）。
+            var lethalForks = 0
+            if (lethal != null) {
+                for (plan in lethal.plans) {
+                    if (lethalForks >= lethal.capLeft) break
+                    if (pauseMillis > 0) {
+                        yield()
+                        if (!stillMine()) return MainDecision(null, aborted = true)
+                    }
+                    lethalForks++
+                    val readsBefore = sandbox.stateReads
+                    val wins = sandbox.look({ st -> AiInteraction(st, aiIndex, nested = true, forced = null, tuning = tuning) }, { playLethal(plan) }) {
+                        state.finished && state.winnerIndex == aiIndex
+                    } == true
+                    lethalReads += sandbox.stateReads - readsBefore
+                    if (wins) {
+                        return MainDecision(plan.firstOrNull()?.let { lethalMove(it) }, stop = plan.isEmpty()).also {
+                            it.lethalForks = lethalForks
+                            it.lethalPlan = plan
+                        }
+                    }
                 }
             }
-            val oneMove = MainDecision(best, bestLabel, tried, discovered)
-            return if (scored != null) deepMain(oneMove, scored) else oneMove
+            val unitsAtStart = meter.units
+            // 対戦の中の覚え（CpuMoveMemory.kt）：この対戦で何度試しても点数の上がらなかった手は、試さない（決まりが無ければ、
+            // いまのまま。盤面を読むのも決まりがあるときだけ：深い読みの手間は盤面を読んだ回数で数えるので、既定では1回も増やさない）。
+            val rule = tuning.memory
+            val keys = rule?.let { MemoryKeys(it, board) }
+            val skipped = ArrayList<String>()
+            val skippedKeys = ArrayList<String>()
+            var ordered: List<Move> = pending
+            if (rule != null && keys != null) {
+                // 勝負どころ（どちらかのライフが [CpuMemoryRule.turningLife] 以下）では、覚えで手を外さない。
+                val turning = rule.turningLife > 0 && (opponent.life <= rule.turningLife || me.life <= rule.turningLife)
+                if (!moveMemory.isEmpty && !turning) {
+                    val oppLife = if (rule.finisher) opponent.life else 0
+                    ordered = pending.filter { m ->
+                        // 勝ちに届く守り（[CpuMemoryRule.reach]）。
+                        if (board?.reach == true && m.readiesAttack) return@filter true
+                        val k = keys.of(m)
+                        val dead = moveMemory.skips(k, rule, oppLife, keys.threat, keys.counts(m))
+                        if (dead) {
+                            skipped += m.key
+                            skippedKeys += k
+                        }
+                        !dead
+                    }
+                }
+                memorySkipped += skipped.size
+                // 試す手が1つも残らない：何もしない盤面を読むまでもなく、この判断では打たない（外した手は「試した」に数える）。
+                if (ordered.isEmpty()) {
+                    shadowCheck(pending, played, movesLeft, null, 0.0, skipped, board)
+                    return MainDecision(null, tried = skipped).also { it.skippedKeys = skippedKeys; it.lethalForks = lethalForks }
+                }
+            }
+            // 深い読みの中では、「もしも」1つを読みの上限に数える（d1。手間は読み1本が数える：[DeepBudget.spentNow]）。
+            if (budget?.take() == false) return MainDecision(null)
+            // デッキの残りの差を数える盤面か（[CpuJudge.RaceGate]）は、この何もしない盤面で決め、候補の手は全部それで数える。
+            val race = raceGate()
+            val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning, race = race) to opponentLife() }
+                ?: return MainDecision(null).also { it.lethalForks = lethalForks }
+            // 対戦の中の覚えに渡す、試した手（覚えを書く、読みの外の CPU だけ）。
+            val seen = if (keys != null && budget == null && !memoryShared) ArrayList<CpuMoveMemory.Tried>() else null
+            // 深く読むときだけ、試した手を全部覚える（d1）。
+            val scored = if (deepOn && tuning.depth.main) ArrayList<Scored>() else null
+            val found = searchMoves(pending, ordered, skipped, played, movesLeft, baseline, unitsAtStart, seen, scored, keys, race)
+                ?: return MainDecision(null, aborted = true)
+            if (skipped.isNotEmpty()) shadowCheck(pending, played, movesLeft, found.best?.let { keys?.of(it) }, found.gain, skipped, board)
+            val oneMove = MainDecision(found.best, found.label, found.tried, found.discovered)
+            val decided = if (scored != null) deepMain(oneMove, scored, race) else oneMove
+            if (seen != null) decided.seen = seen
+            decided.skippedKeys = skippedKeys
+            decided.lethalForks = lethalForks
+            return decided
         } finally {
             work.end(sandbox)
+        }
+    }
+
+    /** デッキの残りの差を数えるかの決め（[CpuJudge.RaceGate]。まだ決めていないもの）。項を使わない CPU では null。 */
+    private fun raceGate(): CpuJudge.RaceGate? = if (tuning.focus.deckRace > 0.0) CpuJudge.RaceGate() else null
+
+    /** 対戦の中の覚えの鍵（[CpuMoveMemory.keyOf]）を、1つの判断の盤面で作る（盤面を読むのは、決まりの入れるものだけ）。 */
+    private inner class MemoryKeys(rule: CpuMemoryRule, board: MemoryBoard?) {
+        private val phase = state.phase
+        private val oppMonsters = opponent.hasMonsters
+        private val ownMonsters = if (rule.ownMonsters) me.hasMonsters else null
+        private val lowLife = if (rule.lowLife) me.life <= LOW_LIFE else null
+
+        /** 相手の場の表側のモンスターのいちばん高い攻撃力（永続効果込み。脅威の守り。決まりが使うときだけ読む：[mainMoves]）。 */
+        val threat: Int = board?.threat ?: 0
+
+        fun of(move: Move): String = keyWith(move, move.label ?: undecided(move))
+
+        /**
+         * 選択肢を決めた手 [move] の元の、選択肢を決めていない発動の鍵（選び方の守り：[CpuMemoryRule.choices]）。元の手を試すまで
+         * 選択肢は分からないので、選択肢のどれかが上がれば、元の手も上がったと覚える。元が無ければ null。
+         */
+        fun parentOf(move: Move): String? = if (move.label == null) null else undecided(move)?.let { keyWith(move, it) }
+
+        private val choicesOn = rule.choices
+
+        /**
+         * 選択肢を決めていない発動の、鍵の選択肢の欄（選び方の守り）：することが2つ以上ありうるカードなら、そのカードのある領域
+         * （手札で発動する効果と、場で発動する効果を分ける）。ほかは null。
+         */
+        private fun undecided(move: Move): String? {
+            val card = move.card ?: return null
+            if (!choicesOn || !textOf(card.card).manyUses) return null
+            return "?" + (state.locationOf(card)?.zone?.name ?: "")
+        }
+
+        private fun keyWith(move: Move, label: String?): String =
+            CpuMoveMemory.keyOf(move.subject?.card?.id ?: "-", move.key.substringBefore(':'), label, phase, oppMonsters, ownMonsters, lowLife)
+
+        private val countsOn = rule.counts
+
+        /**
+         * 数の守り（[CpuMemoryRule.counts]）：手のカード（自分のカード）の効果の文の数の元ごとの、いまの数（領域の枚数はどちらの
+         * 席にも見えている。カウンターは、CPU が知ってよいカードの上のものだけ）。決まりが使わないとき・元が無いときは null。
+         */
+        fun counts(move: Move): IntArray? {
+            if (!countsOn) return null
+            // 発動の手だけ（召喚・セット・表示形式の変更は、カードの効果をいま処理しない）。
+            val sources = textOf(move.card?.card ?: return null).sources
+            if (sources.isEmpty()) return null
+            return IntArray(sources.size) { i ->
+                val src = sources[i]
+                val p = if (src.self) me else opponent
+                val kind = src.counters
+                minOf(src.cap, src.zones.sumOf { z ->
+                    val cards = zoneCards(p, z)
+                    if (kind == null) cards.size else cards.sumOf { c -> if (CpuSight.knows(state, c, aiIndex)) kind.countOn(c) else 0 }
+                })
+            }
+        }
+    }
+
+    /** 覚えの守りが読む、自分のカードの文（カードの定義ごと。この CPU、つまり1つの対戦の間だけ）。 */
+    private val memoryTexts = java.util.IdentityHashMap<CardDef, CpuMemoryText>()
+
+    private fun textOf(def: CardDef): CpuMemoryText = synchronized(memoryTexts) { memoryTexts.getOrPut(def) { CpuMemoryText(def) } }
+
+    private fun zoneCards(p: PlayerState, zone: ZoneType): List<CardInstance> = when (zone) {
+        ZoneType.MONSTER_ZONE -> p.monsterZones.filterNotNull()
+        ZoneType.SPELL_TRAP_ZONE -> p.spellTrapZones.filterNotNull()
+        ZoneType.FIELD -> p.monsterZones.filterNotNull() + p.spellTrapZones.filterNotNull()
+        ZoneType.HAND -> p.hand
+        ZoneType.DECK -> p.deck
+        ZoneType.GRAVEYARD -> p.graveyard
+        ZoneType.BANISHED -> p.banished
+    }
+
+    /**
+     * [queue0] を前から試して、いちばん点数の上がる手を選ぶ（[decideMainMove] の中身）。[pre] は、試したことにする手（覚えで
+     * 外した手。試す数の上限には数えない）。[base] は何もしない盤面の点数と相手のライフ。[seen] があれば、試した手を覚えの形で
+     * 入れる（鍵は [keys]）。[scored] があれば、試した手を全部入れる（深い読み）。[race] は [base] を読んだときの決め。画面に順番を
+     * 譲っている間に自分の番でなくなったら null。
+     */
+    private suspend fun searchMoves(
+        pending: List<Move>, queue0: List<Move>, pre: List<String>, played: Map<Any, Int>, movesLeft: Int,
+        base: Pair<Double, Int>, unitsAtStart: Long, seen: MutableList<CpuMoveMemory.Tried>?, scored: MutableList<Scored>?,
+        keys: MemoryKeys?, race: CpuJudge.RaceGate?
+    ): Found? {
+        val (baseScore, baseLife) = base
+        val tried = ArrayList<String>(pre)
+        val discovered = ArrayList<Move>()
+        val queue = ArrayDeque(queue0)
+        var best: Move? = null
+        var bestLabel: String? = null
+        var bestGain = 0.0
+        val workAtStart = sandbox.work
+        while (queue.isNotEmpty()) {
+            if (tried.size - pre.size >= tuning.lookAhead || sandbox.work - workAtStart >= whatIfWorkPerDecision * tuning.workScale ||
+                meter.units - unitsAtStart >= scoreWorkPerDecision * tuning.workScale
+            ) break
+            if (budget?.take() == false) break
+            val move = queue.removeFirst()
+            if (pauseMillis > 0) {
+                yield()
+                if (!stillMine()) return null
+            }
+            tried += move.key
+            val log = move.card?.takeIf { move.label == null }?.let { EffectChoiceLog(it) }
+            val toAttack = move.turns?.takeIf { state.phase == Phase.MAIN1 }
+            val result = sandbox.look(
+                { st -> AiInteraction(st, aiIndex, nested = true, forced = move.card?.let { c -> move.label?.let { ForcedEffect(c, it) } }, choices = log, tuning = tuning) },
+                { move.act(this, state.players[aiIndex]) }
+            ) {
+                val idle = toAttack?.takeIf { !it.faceDown && it.position == Position.ATTACK && !hasProfitableStrike(it) }
+                CpuJudge.score(this, aiIndex, sandbox.flow, idle?.let { setOf(it) } ?: emptySet(), meter, tuning, race) to opponentLife()
+            }
+            if (log != null && log.options.size > 1) {
+                // ほかの選択肢を選ぶ手。この判断の残りで、すぐ次に試す。
+                val others = log.options.filter { it != log.picked }.map { move.choosing(it) }
+                    .filter { found -> pending.none { it.key == found.key } && discovered.none { it.key == found.key } }
+                discovered += others
+                others.asReversed().forEach { queue.addFirst(it) }
+            }
+            if (result == null) continue
+            val label = move.label ?: log?.picked
+            val gain = result.first - baseScore
+            val drop = baseLife - result.second
+            var need = move.minGain
+            val times = played[repeatKey(move)] ?: 0
+            if (times >= REPEAT_FREE) {
+                val finishes = drop > 0 && ceil(baseLife.toDouble() / drop) <= movesLeft
+                if (!finishes) need = if (times >= REPEAT_MAX) Double.POSITIVE_INFINITY else max(need, REPEAT_GAIN)
+            }
+            if (seen != null && keys != null) for (key in listOfNotNull(keys.of(move), keys.parentOf(move))) {
+                seen += CpuMoveMemory.Tried(key, gain, drop, keys.threat, keys.counts(move))
+            }
+            scored?.add(Scored(move, label, gain, need))
+            if (gain < need) continue
+            val better = best == null || gain > bestGain + TIE ||
+                (gain >= bestGain - TIE && move.winsTies && !best.winsTies)
+            if (better) {
+                best = move
+                bestLabel = label
+                bestGain = gain
+            }
+        }
+        return Found(best, bestLabel, bestGain, tried, discovered)
+    }
+
+    /**
+     * 覚えの影の確かめ（[shadow] があるときだけ。調べもの用）：覚えが手を外した判断で、外さずに全部を試したら何を選ぶかを読み、
+     * 覚えの選んだ手（[memKey]・[memGain]）と一緒に渡す。判断はもう決まっているので、ここで試す「もしも」は判断を変えない
+     * （判断の上限は判断ごとに数え直す）。読みの中の CPU と、深い読みの判断では読まない。
+     */
+    private suspend fun shadowCheck(
+        pending: List<Move>, played: Map<Any, Int>, movesLeft: Int, memKey: String?, memGain: Double, skipped: List<String>, board: MemoryBoard?
+    ) {
+        val hook = shadow ?: return
+        if (budget != null || memoryShared || deepOn) return
+        val keys = tuning.memory?.let { MemoryKeys(it, board) } ?: return
+        val race = raceGate()
+        val base = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning, race = race) to opponentLife() } ?: return
+        val full = searchMoves(pending, pending, emptyList(), played, movesLeft, base, meter.units, null, null, null, race) ?: return
+        val fullKey = full.best?.let { keys.of(it) }
+        hook(MemoryShadow(
+            state.phase, state.turn, opponent.life, me.life, memKey, if (memKey == null) 0.0 else memGain, fullKey,
+            if (fullKey == null) 0.0 else full.gain, full.best != null && full.best.key in skipped, skipped.size,
+            full.best?.subject?.card?.name
+        ))
+    }
+
+    // -----------------------------------------------------------------------
+    // このターンに勝てるかの確かめ（CpuLethal.kt）
+    // -----------------------------------------------------------------------
+
+    /**
+     * 攻撃だけの決着に関わる盤面の印：自分のモンスター（表示・攻撃力・攻撃したか・表示を変えたか）、手札のモンスター、通常召喚を
+     * 使ったか、相手のモンスター（ゾーンごとの表示・裏側か。表側なら、どのカードかと攻撃力）、相手のライフ、両方の表側の魔法・罠。
+     * 伏せたカードと、相手の裏側のカードが何かは入れない（相手は応答しないとして確かめるので、伏せが増えても答えは変わらない。
+     * 裏側の中身は CPU は知らない）。
+     */
+    private fun lethalSignature(): String {
+        fun mon(c: CardInstance) = c.uid + c.position + c.faceDown + c.atkValue + c.hasAttacked + c.positionChangedThisTurn
+        val opp = opponent
+        return listOf(
+            me.monsters.joinToString(",") { mon(it) },
+            me.hand.filter { it.card.kind == CardKind.MONSTER }.joinToString(",") { it.uid },
+            me.normalSummonUsed.toString(),
+            opp.monsterZones.indices.joinToString(",") { z ->
+                val c = opp.monsterZones[z] ?: return@joinToString "-"
+                "$z" + c.position + c.faceDown + (if (c.faceDown) "" else c.uid + c.atkValue)
+            },
+            opp.life.toString(),
+            state.players.joinToString(";") { p -> p.spellsAndTraps.filter { !it.faceDown }.joinToString(",") { it.uid } },
+            "${state.turn}/${state.phase}"
+        ).joinToString("|")
+    }
+
+    /**
+     * 確かめに渡すもの（デュエルを動かす糸で作る。本物のエンジンに、表示を変えられるか・通常召喚できるかを尋ねる）。確かめない
+     * とき（決まりが無い・メインフェイズ1でない・最初のターン・読みの中・確かめた盤面のまま）は null。[reuse] が同じ盤面の印なら
+     * それを使う（手の間の待ちに先に作ったもの。待ちの間に盤面は変わらない）。
+     */
+    private fun lethalInputs(reuse: LethalInputs?): LethalInputs? {
+        val rule = tuning.lethal ?: return null
+        if (budget != null || state.phase != Phase.MAIN1 || state.turn <= 1) return null
+        val sig = lethalSignature()
+        if (sig == lethalSig) return null
+        val capLeft = rule.cap - lethalUsedThisTurn
+        if (reuse != null && reuse.sig == sig && reuse.capLeft == capLeft) return reuse
+        val t0 = System.nanoTime()
+        try {
+            val my = me
+            val opp = opponent
+            val ready = my.monsters.filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }
+            val turnable = my.monsters.filter { (it.faceDown || it.position != Position.ATTACK) && ask { canChangePosition(it, my) } }
+            val summonable = if (my.normalSummonUsed) emptyList() else
+                my.hand.filter { it.card.kind == CardKind.MONSTER && ask { canNormalSummon(it, my, false) } }.sortedByDescending { it.card.atk }
+            // 1：足し算だけの見込み。届かなければ「もしも」は使わない。
+            val bound = ready.sumOf { it.atkValue.toLong() } + turnable.sumOf { it.atkValue.toLong() } + (summonable.firstOrNull()?.card?.atk?.toLong() ?: 0L)
+            if (bound < opp.life || capLeft <= 0) return LethalInputs(sig, emptyList(), capLeft)
+            // 2：手順を少ない順に。守りを崩さない順：何もしない → 通常召喚1回（攻撃力の高い順） → 表示の変更 → 召喚と表示の変更。
+            val turns = turnable.map { LethalStep(false, it) }
+            val plans = ArrayList<List<LethalStep>>()
+            plans += emptyList<LethalStep>()
+            for (m in summonable) plans += listOf(LethalStep(true, m))
+            if (turns.isNotEmpty()) plans += turns
+            if (turns.isNotEmpty()) for (m in summonable) plans += listOf(LethalStep(true, m)) + turns
+            val life = opp.life.toLong()
+            val reach = plans.filter { plan ->
+                val atk = ArrayList<Long>()
+                ready.forEach { atk += it.atkValue.toLong() }
+                for (st in plan) atk += if (st.summon) st.card.card.atk.toLong() else st.card.atkValue.toLong()
+                CpuLethal.damageBound(atk, opp) >= life
+            }
+            return LethalInputs(sig, reach, capLeft)
+        } finally {
+            val d = System.nanoTime() - t0
+            listNanos += d
+            queryNanos += d
+        }
+    }
+
+    /** 確かめの結果を本物の判断で使う（デュエルを動かす糸で）：確かめた盤面の印・使った「もしも」・見つけた手順を書く。 */
+    private fun useLethal(lethal: LethalInputs, decision: MainDecision) {
+        lethalSig = lethal.sig
+        lethalUsedThisTurn += decision.lethalForks
+        lethalStats[0]++
+        if (lethal.plans.isNotEmpty()) lethalStats[1]++
+        lethalStats[2] += decision.lethalForks.toLong()
+        if (decision.lethalPlan == null && lethal.plans.size > decision.lethalForks) lethalStats[5]++
+        val plan = decision.lethalPlan ?: return
+        lethalStats[3]++
+        lethalPlan = LethalPlan(state.turn, ArrayDeque(plan.drop(1)), plan.firstOrNull())
+    }
+
+    /** 手順の次の手（[move] が null なら、手順を打ち終えた：メインフェイズ1を終える）。 */
+    private class LethalNext(val move: Move?)
+
+    /**
+     * 勝てる手順を打っている途中なら、その次の手。手順が無い・このターンのメインフェイズ1でないなら null。前に打った手が思った
+     * とおりにならなかった（相手の応答など）か、次の手が打てないなら、手順を捨てて null（この盤面でもう一度確かめる）。
+     */
+    private fun lethalNext(): LethalNext? {
+        val p = lethalPlan ?: return null
+        if (p.turn != state.turn || state.phase != Phase.MAIN1 || budget != null) return null
+        val last = p.last
+        val my = me
+        fun attacking(c: CardInstance) = my.monsters.any { it === c } && !c.faceDown && c.position == Position.ATTACK
+        if (last != null && !attacking(last.card)) return lethalBroken()
+        val step = p.steps.removeFirstOrNull() ?: return LethalNext(null)
+        val legal = if (step.summon) !my.normalSummonUsed && my.hand.any { it === step.card } && ask { canNormalSummon(step.card, my, false) }
+        else my.monsters.any { it === step.card } && ask { canChangePosition(step.card, my) }
+        if (!legal) return lethalBroken()
+        p.last = step
+        lethalStats[4]++
+        return LethalNext(lethalMove(step))
+    }
+
+    private fun lethalBroken(): LethalNext? {
+        lethalPlan = null
+        lethalSig = ""
+        return null
+    }
+
+    /** 手順の1手を、メインフェイズの手にする（候補の一覧の手と同じ打ち方）。 */
+    private fun lethalMove(step: LethalStep): Move = if (step.summon) {
+        Move("summon:${step.card.uid}", AiStep.SUMMON, tuning.weights.minGain, summons = step.card) { p -> normalSummon(step.card, p, false) }
+    } else {
+        Move("position:${step.card.uid}", AiStep.SUMMON, tuning.weights.minGain, turns = step.card) { p -> changePosition(step.card, p) }
+    }
+
+    /** 写しの盤面（[this]）で、手順 [plan] を打ち、バトルフェイズに進んで、決まった攻撃の決まりで攻撃する。 */
+    private suspend fun GameEngine.playLethal(plan: List<LethalStep>) {
+        val p = state.players[aiIndex]
+        for (step in plan) {
+            if (step.summon) normalSummon(step.card, p, false) else changePosition(step.card, p)
+            if (state.finished || state.turnPlayerIndex != aiIndex) return
+        }
+        var guard = 0
+        while (!state.finished && state.turnPlayerIndex == aiIndex && state.phase != Phase.BATTLE && guard++ < 4) {
+            if (state.phase == Phase.MAIN2 || state.phase == Phase.END) return
+            advancePhase()
+        }
+        guard = 0
+        while (!state.finished && state.phase == Phase.BATTLE && state.turnPlayerIndex == aiIndex && guard++ < 12) {
+            val (a, t) = CpuLethal.nextStrike(this, aiIndex) ?: break
+            declareAttack(a, t)
         }
     }
 
@@ -1294,7 +1752,7 @@ class AiController(
      * 罠（自分のメインフェイズに使う上がり幅 [CpuWeights.trapHold] に届かないもの）。ほかの手は、上がり幅が [CpuWeights.minGain]
      * に届かなくても読む（次の手の支度になる手）。
      */
-    private suspend fun deepMain(oneMove: MainDecision, scored: List<Scored>): MainDecision {
+    private suspend fun deepMain(oneMove: MainDecision, scored: List<Scored>, race: CpuJudge.RaceGate?): MainDecision {
         val d = tuning.depth
         val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
         val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
@@ -1311,7 +1769,7 @@ class AiController(
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
-            val stop = rollout(budget) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+            val stop = rollout(budget, race) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
                 ?: return fallBack(oneMove, budget)
             var bestScore = stop
             var bestPick: Scored? = null
@@ -1320,7 +1778,7 @@ class AiController(
                 if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
                 val forced = s.move.card?.let { c -> s.label?.let { ForcedEffect(c, it) } }
                 val played = HashMap(turnPlayed).also { m -> val k = repeatKey(s.move); m[k] = (m[k] ?: 0) + 1 }
-                val value = rollout(budget, forced) { inner, end ->
+                val value = rollout(budget, race, forced) { inner, end ->
                     s.move.act(this, state.players[aiIndex])
                     inner.finishTurn(played, skip = false, endTurn = end)
                 } ?: return fallBack(oneMove, budget)
@@ -1377,9 +1835,12 @@ class AiController(
      * 相手の手札の代わりのカード1枚を、出しそうなモンスター（[CpuStandIns.guessedMonster]：攻撃力 1500、効果なし）とみなす
      * （[CpuJudge.incoming] の見込みと同じ）。読めなかった（例外・答え手が待った）なら null。読みの途中で手間か「もしも」の上限に
      * 届いた（[DeepBudget.hasRoom]：読みの中の CPU はそこで打つのをやめる）ときも null。
+     *
+     * [race] は、読む前の盤面で決めた、デッキの残りの差を数えるか（どの読みの終わりの点数にも同じものを使う）。
      */
     private fun rollout(
         budget: DeepBudget,
+        race: CpuJudge.RaceGate?,
         forced: ForcedEffect? = null,
         first: suspend GameEngine.(inner: AiController, endTurn: Boolean) -> Unit
     ): Double? {
@@ -1399,7 +1860,12 @@ class AiController(
                 { st -> AiInteraction(st, aiIndex, false, forced, null, shallow) },
                 {
                     logFrom = state.log.size
-                    val inner = AiController(this, aiIndex, tuning = shallow).also { it.budget = budget }
+                    val inner = AiController(this, aiIndex, tuning = shallow).also {
+                        it.budget = budget
+                        // 対戦の中の覚え：読みの中の自分の CPU は、外の CPU の覚えを読むだけ（書かない）。
+                        it.moveMemory = this@AiController.moveMemory
+                        it.memoryShared = true
+                    }
                     first(inner, replies)
                     if (replies && !state.finished && state.turnPlayerIndex != aiIndex && budget.hasRoom()) {
                         val opp = state.players[1 - aiIndex]
@@ -1421,7 +1887,7 @@ class AiController(
                 // 手間の上限に届いて途中でやめた読みは、点数を読まない（使わない）。
                 if (budget.exhausted) null else {
                     onDeep?.let { it("    leaf: " + state.log.drop(logFrom).takeLast(14).joinToString(" | ")) }
-                    CpuJudge.score(this, aiIndex, tuning = tuning)
+                    CpuJudge.score(this, aiIndex, tuning = tuning, race = race)
                 }
             }
         } finally {
@@ -1471,8 +1937,10 @@ class AiController(
      * 4. 罠：自分のメインフェイズに使うのは、よほど得なときだけ（[TRAP_HOLD]）。1枚まで。
      *
      * 表示形式の変更は、点数が上がるかを試して決める（候補にするだけ）。
+     *
+     * 対戦の中の覚えを使う CPU なら、覚えの守りが読む盤面の攻撃力（[MemoryBoard]）も一緒に読む。
      */
-    private fun mainMoves(spent: Set<String>): List<Move> {
+    private fun mainMoves(spent: Set<String>): Listed {
         val moves = ArrayList<Move>()
         fun add(move: Move) {
             if (move.key !in spent && moves.none { it.key == move.key }) moves += move
@@ -1484,7 +1952,8 @@ class AiController(
         }
 
         // 相手の表のモンスターのいちばん高い攻撃力。守備表示でも、次のターンに攻撃表示にして攻めてくる（レビュー b7 の C）。
-        val threat = opponent.monsters.filter { !CpuSight.blindFaceDown(state, it, aiIndex) }.maxOfOrNull { ask { atkOf(it) } }
+        val foes = opponent.monsters.filter { !CpuSight.blindFaceDown(state, it, aiIndex) }.map { it to ask { atkOf(it) } }
+        val threat = foes.maxOfOrNull { it.second }
         val monsters = me.hand.filter { it.card.kind == CardKind.MONSTER }
             .filter { it.card.tributesRequired == 0 || tributeWorthIt(it) }
         val faceUp = monsters.filter { ask { canNormalSummon(it, me, false) } }
@@ -1506,6 +1975,7 @@ class AiController(
                 })
             }
 
+        val turnable = ArrayList<CardInstance>()
         for (monster in me.monsters) {
             val faceUpAttack = !monster.faceDown && monster.position == Position.ATTACK
             val useful = when (state.phase) {
@@ -1516,6 +1986,7 @@ class AiController(
             }
             if (useful && ask { canChangePosition(monster, me) }) {
                 // 表示形式の変更（裏側からは反転召喚）。見せ方は召喚と同じ種類の手。
+                turnable += monster
                 add(Move("position:${monster.uid}", AiStep.SUMMON, tuning.weights.minGain, turns = monster) { p -> changePosition(monster, p) })
             }
         }
@@ -1524,7 +1995,28 @@ class AiController(
         traps.maxByOrNull { staticValue(it) }?.let { card ->
             add(Move("activate:${card.uid}", AiStep.ACTIVATE, tuning.weights.trapHold, card = card) { p -> activateCard(card, p) })
         }
-        return moves
+        val board = tuning.memory?.let { rule ->
+            MemoryBoard(
+                threat = if (rule.threat || rule.threatDrop) foes.filter { !it.first.faceDown }.maxOfOrNull { it.second } ?: 0 else 0,
+                // 忘れている攻め手の手が候補に無ければ、読むまでもない（どのみち何も外さない）。
+                reach = rule.reach && state.phase == Phase.MAIN1 && state.turn > 1 &&
+                    MemoryKeys(rule, null).let { keys -> moves.any { it.readiesAttack && moveMemory.isForgotten(keys.of(it), rule) } } &&
+                    attacksReach(turnable, plain, foes)
+            )
+        }
+        return Listed(moves, board)
+    }
+
+    /**
+     * このターンに攻撃に出せる自分のモンスターを全部出せば、相手のライフに届きうるか（[CpuMemoryRule.reach]。足し算だけの上限：
+     * [CpuLethal.damageBound]）。出せるのは、攻撃表示でまだ攻撃していないもの、攻撃表示にできるもの（[turnable]）、手札から通常召喚
+     * できるリリースの要らないもの（[summonable]）のうちいちばん高い1体。[foes] は相手の見えているモンスターとその攻撃力。
+     */
+    private fun attacksReach(turnable: List<CardInstance>, summonable: List<CardInstance>, foes: List<Pair<CardInstance, Int>>): Boolean {
+        val ready = me.monsters.filter { !it.faceDown && it.position == Position.ATTACK && !it.hasAttacked }
+        val attackers = (ready + turnable).map { ask { atkOf(it) }.toLong() } + listOfNotNull(summonable.maxOfOrNull { it.card.atk }?.toLong())
+        val bound = CpuLethal.damageBound(attackers, opponent, attacksFaceDown = true) { m -> foes.firstOrNull { it.first === m }?.second ?: m.atkValue }
+        return bound >= opponent.life
     }
 
     /** 効果の文から読んだ、いちばん良い効果の値（試す順を決めるだけに使う）。 */
@@ -1582,8 +2074,13 @@ class AiController(
             CpuSight.observe(state, aiIndex)
             work.begin(sandbox)
             val chosen = try {
-                val one = timedQuery { chooseStrike(heldBack) }
-                if (deepOn && tuning.depth.battle) (deepStrike(one, heldBack) ?: return).strike else one
+                if (lethalPlan?.turn == state.turn && budget == null) {
+                    // このターンに勝てる手順を打っている：攻撃も手順と同じ決まりで（CpuLethal.kt）。
+                    timedQuery { CpuLethal.nextStrike(engine, aiIndex, heldBack) { work.query() } }?.let { (a, t) -> Strike(a, t, 0.0) }
+                } else {
+                    val one = timedQuery { chooseStrike(heldBack) }
+                    if (deepOn && tuning.depth.battle) (deepStrike(one, heldBack) ?: return).strike else one
+                }
             } finally {
                 work.end(sandbox)
             }
@@ -1665,7 +2162,13 @@ class AiController(
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return null
-            val stop = rollout(budget) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+            // デッキの残りの差を数えるかは、読む前の盤面で決める（デッキの残りが多ければ、どのみち数えないので読まない）。
+            val race = raceGate()
+            if (race != null) {
+                if (state.players.minOf { it.deck.size } >= CpuJudge.RACE_HORIZON) race.locked = false
+                else sandbox.read { CpuJudge.score(this, aiIndex, tuning = tuning, race = race) }
+            }
+            val stop = rollout(budget, race) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
                 ?: return StrikePick(fallBackStrike(oneMove, budget))
             var bestScore = stop
             var bestPick: Strike? = null
@@ -1675,7 +2178,7 @@ class AiController(
             for (s in pool) {
                 if (!breatheBeforeRollout()) return null
                 val zone = s.target?.let { t -> opponent.monsterZones.indexOfFirst { it === t } }
-                val value = rollout(budget) { inner, end ->
+                val value = rollout(budget, race) { inner, end ->
                     val target = zone?.let { z -> if (z >= 0) state.players[opp].monsterZones[z] else s.target }
                     declareAttack(s.attacker, target)
                     inner.finishTurn(HashMap(turnPlayed), skip = false, endTurn = end)
@@ -1798,6 +2301,9 @@ class AiController(
 
         /** 点数が同じとみなす差。 */
         const val TIE = 1e-6
+
+        /** 対戦の中の覚え（[CpuMemoryRule.lowLife]）で、ライフが少ないとみなす値（点数はこれより下のライフを重く見る）。 */
+        const val LOW_LIFE = 4000
 
         /** 試す発動（罠以外）の数の上限。 */
         const val MAX_ACTIVATION_SIMS = 5

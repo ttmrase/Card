@@ -61,8 +61,9 @@ class CpuTrainingHolder internal constructor(
             try {
                 s.run()
             } finally {
-                busy.value = false
+                // 合図は、動いている印を下ろす前に進める（「動いていない」を見た画面・テストが、すぐ読み直せば新しい説明になる）。
                 changes.value++
+                busy.value = false
             }
         }
         s

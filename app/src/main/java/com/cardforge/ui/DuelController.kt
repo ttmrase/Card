@@ -798,12 +798,13 @@ data class DuelCpu(val tuning: CpuTuning, val trained: Boolean, val reading: Cpu
 
 /**
  * いまの設定とファイルで、AI 戦の CPU を決める：鍛えた CPU があって使う設定ならその調整値、無ければいまの CPU
- * （[CpuTuning.NEUTRAL]）。その上に設定の読みの深さを [applyTo] で載せる。何も鍛えず設定も既定なら、いまの CPU そのもの。
+ * （[CpuTuning.NEUTRAL]）。その上に設定の読みの深さを [applyTo] で載せ、製品の CPU の決まり（[CpuProduct.compose]：いまは対戦の
+ * 中の覚えと、固まった盤面でのデッキの残りの差）を載せる。どちらを使うかも、切るときも、[CpuProduct] で決める。
  */
 fun LibraryRepository.duelCpu(): DuelCpu {
     val trained = training.duelTuning(library)
     val reading = settings.cpuReading
-    return DuelCpu(reading.applyTo(trained ?: CpuTuning.NEUTRAL), trained != null, reading)
+    return DuelCpu(CpuProduct.compose(reading.applyTo(trained ?: CpuTuning.NEUTRAL)), trained != null, reading)
 }
 
 /** 画面のデュエルを作る。AI 戦なら [duelCpu] の調整値で、CPU は画面の外の糸で考える。2人で遊ぶなら調整値はいまのまま。 */

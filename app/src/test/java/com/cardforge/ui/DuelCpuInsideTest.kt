@@ -7,6 +7,7 @@ import com.cardforge.game.AiController
 import com.cardforge.game.AiInteraction
 import com.cardforge.game.CpuDepth
 import com.cardforge.game.CpuKnowledgeLevel
+import com.cardforge.game.CpuProduct
 import com.cardforge.game.CpuThinker
 import com.cardforge.game.CpuTuning
 import com.cardforge.learn.CheckVerdict
@@ -99,13 +100,14 @@ class DuelCpuInsideTest {
     @Test
     fun `the cpu and its answerer inside the screen's controller get the same tuning and the background thinker`() {
         val repo = repository()
-        // 何も鍛えていない：どちらも、いまの CPU（NEUTRAL）と、画面の外の糸。
+        // 何も鍛えていない：どちらも、いまの値に製品の CPU の決まり（[CpuProduct]）を載せたものと、画面の外の糸。
         run {
             val c = repo.newDuel(config(repo.library))
             try {
                 val (ai, answers) = inside(c)!!
-                assertSame(CpuTuning.NEUTRAL, field(ai, "tuning"))
-                assertSame(CpuTuning.NEUTRAL, field(answers, "tuning"))
+                assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), c.tuning)
+                assertSame(c.tuning, field(ai, "tuning"))
+                assertSame(c.tuning, field(answers, "tuning"))
                 assertFalse((field(ai, "thinker") as CpuThinker).inline)
                 assertFalse((field(answers, "thinker") as CpuThinker).inline)
             } finally {
@@ -126,6 +128,8 @@ class DuelCpuInsideTest {
                 assertSame("$reading: one thinker for both", field(ai, "thinker"), field(answers, "thinker"))
                 assertEquals(CpuKnowledgeLevel.K0, c.tuning.knowledge.level)
                 assertEquals(if (reading == CpuReading.BATTLE) CpuDepth.BATTLE else CpuDepth.OFF, c.tuning.depth)
+                assertEquals("$reading: the product's memory", CpuProduct.MEMORY, c.tuning.memory)
+                assertEquals("$reading: the product's win-this-turn check", CpuProduct.LETHAL, c.tuning.lethal)
             } finally {
                 c.close()
             }
