@@ -25,6 +25,9 @@ import java.io.File
  * 「cpu …」の行として記録する。食い違いをエンジンの側と数えるのは、両方の世界の最初の食い違う行がどちらもエンジンの行の
  * ときだけ（レビュー b7 の RF-2：見えないカードを読んで攻撃を見送る CPU は、攻撃した世界の「log ATTACK」と、見送った世界の
  * 「legal MAIN2」で食い違い、片方の行だけでエンジンの違いと数えていた）。そのずるを入れた対照（control）がテストにある。
+ * CPU の名前のログの行が CPU の行なのは、すぐ前の行が「cpu …」（決めたこと）のときだけ。「answer …」やエンジンの行のあとの
+ * ログの行は、CPU が同じに決めたことをエンジンが実行した結果なので、エンジンの行（レビュー d2 の R8-3：効果が動かした人の
+ * 見えないカード、戦闘の結果で片方の世界でだけ誘発した効果を、CPU の違いと数えていた）。
  *
  * 相手（人）のターンも確かめる（レビュー b7 の r-cpu-play-3 の R5SwapTest を移したもの）：人の見えている攻撃表示のモンスターが
  * CPU のモンスター（いなければ CPU）を攻撃し、CPU は応答・問い合わせに答える。
@@ -312,15 +315,23 @@ class CpuFairnessSwapTest {
         peek: Boolean = false,
         /** CPU が知ってよいことの段階と、2つ目の世界の作り方（a2）。 */
         level: CpuKnowledgeLevel = CpuKnowledgeLevel.K0,
-        exchange: Exchange? = null
+        exchange: Exchange? = null,
+        /**
+         * この種の局面だけを打つ（null なら全部）。山札の組は全部を打つときと同じ作り方（最初の種と、何番目の局面か）なので、
+         * 大きく回したときに見つかった局面を、そのまま打ち直せる。CPU_SWAP_ONLY_SEEDS（種を「,」で）でも指定できる。
+         */
+        only: Set<Long>? = System.getenv("CPU_SWAP_ONLY_SEEDS")?.split(",")?.mapNotNull { it.trim().toLongOrNull() }?.toSet()
     ): Tally {
         val base = RgCardGen.base()
         var same = 0; var engineDiff = 0; var aiDiff = 0; var mixed = 0; var truncated = 0; var compared = 0; var leaks = 0
         val reports = ArrayList<String>()
         var poolSet = -1L
         var pool: Pair<Library, List<CardDef>>? = null
+        // CPU_SWAP_DEBUG（種を「,」で）：その種の局面の、両方の世界の記録を全部書き出す。
+        val debugSeeds = System.getenv("CPU_SWAP_DEBUG")?.split(",")?.mapNotNull { it.trim().toLongOrNull() }?.toSet().orEmpty()
         for (i in 0 until n) {
             val seed = firstSeed + i
+            if (only != null && seed !in only) continue
             val set = i / 50L
             if (set != poolSet) { pool = RgDecks.pool(firstSeed * 10 + set, base, 40); poolSet = set }
             val (lib, made) = pool!!
@@ -353,8 +364,8 @@ class CpuFairnessSwapTest {
             val hiddenB = exchange?.let { exchanged(hiddenA, it, kotlin.random.Random(seed * 3 + 2)) } ?: hiddenSet(kotlin.random.Random(seed * 3 + 2))
             val a = play(lib, lay, hiddenA, seed, oppTurn, cheat, tuning, peek = peek, level = level)
             val b = play(lib, lay, hiddenB, seed, oppTurn, cheat, tuning, peek = peek, level = level)
-            if (System.getenv("CPU_SWAP_DEBUG")?.toLongOrNull() == seed) {
-                println("A:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
+            if (seed in debugSeeds) {
+                println("SEED $seed\nA:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
             }
             compared++
             if (a.leaks > 0 || b.leaks > 0) {
@@ -369,12 +380,17 @@ class CpuFairnessSwapTest {
             if (firstDiff == null) { same++; continue }
             val atA = a.trace.getOrNull(firstDiff).orEmpty()
             val atB = b.trace.getOrNull(firstDiff).orEmpty()
-            // エンジンか人の側から来る食い違い：打てる手・問い合わせの候補・人の攻撃。CPU のログの行は、自分のターンなら CPU の手
-            // （メインフェイズの手は問い合わせを通らず、ログの行で見える）なので CPU の側。人のターンの CPU は問い合わせに答える
-            // だけなので、そこまでの答えが同じならログの違いはエンジン（戦闘の結果など）か人の側。「cpu …」（決めたこと）と
-            // 「answer …」は CPU の側。
+            // エンジンか人の側から来る食い違い：打てる手・問い合わせの候補・人の攻撃。「cpu …」（決めたこと）と「answer …」は
+            // CPU の側。CPU の名前のログの行は、自分のターンなら、すぐ前の行（両方の世界で同じ）が「cpu …」のときだけ CPU の側：
+            // 決めたことの記録（手の種類とカード）に手の細部（表か裏か、など）は全部は入っておらず、細部の違いはその手の最初の
+            // ログの行で見える。すぐ前が「answer …」（答えは選んだものを全部書いている）かエンジンの行なら、CPU の判断はそこまで
+            // 同じで、ログの行の違いは、同じ判断をエンジンが見えないカードの違う世界で実行した結果（効果が人の見えないカードを
+            // 動かす、戦闘の結果で誘発する効果が片方の世界でだけ発動する、置いたカードの違いでエンジンが書き添えを残す、など。
+            // レビュー d2 の R8-3）。人のターンの CPU は問い合わせに答えるだけなので、そこまでの答えが同じならログの違いは
+            // エンジン（戦闘の結果など）か人の側。
+            val before = if (firstDiff > 0) a.trace[firstDiff - 1] else ""
             fun engineSide(line: String) = line.startsWith("legal") || line.startsWith("offer") || line.startsWith("human") ||
-                (oppTurn && line.startsWith("log"))
+                (line.startsWith("log") && (oppTurn || !before.startsWith("cpu ")))
             // エンジンの側と数えるのは、両方の行がエンジンの行のときだけ（片方の記録が終わっていれば、続くほうの行で決める）。
             // 片方だけで決めると、見えないカードを読んで打つのをやめた CPU の世界ではエンジンの行が先に来て、ずるを見逃す（RF-2）。
             val engineA = atA.isEmpty() || engineSide(atA)
@@ -586,6 +602,32 @@ class CpuFairnessSwapTest {
             assertEquals(text, 0, t.aiDiff)
             assertEquals(text, 0, t.leaks)
         }
+    }
+
+    /**
+     * 食い違いの数え方の確かめ（レビュー d2 の R8-3）。1,000 局面で回したときに、はやい・ふつう・S のどれでも「CPU の違い」と
+     * 数えられていた局面（最初の種 94,610,001）。どれも CPU の判断（「cpu …」と「answer …」の行）は両方の世界で同じで、最初に
+     * 食い違うのは、エンジンが CPU の名前で書いたログの行：CPU の効果が人の見えない手札のどれを動かしたか（94,610,566）、戦闘の
+     * 結果で CPU のカードの効果が片方の世界でだけ発動したか（94,610,958・94,610,975）。いまの数え方では、エンジンの側。山札の組も
+     * 大きく回したときと同じ作り方で打ち直す。
+     */
+    @org.junit.Test
+    fun `log lines the engine writes under the cpu's name after the same decisions count as the engine's`() {
+        val first = 94_610_001L
+        val cases = setOf(94_610_566L, 94_610_958L, 94_610_975L)
+        val texts = ArrayList<String>()
+        var differing = 0
+        for (plan in listOf(com.cardforge.game.CpuReadingPlans.F, com.cardforge.game.CpuReadingPlans.B, com.cardforge.game.CpuReadingPlans.S)) {
+            val t = runSwap((cases.max() - first + 1).toInt(), first, tuningFor = planFor(plan), only = cases)
+            val text = swapText("engine lines ${plan.name}", t)
+            texts += text
+            assertEquals(text, cases.size, t.compared)
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+            differing += t.engineDiff
+        }
+        // 意味のある確かめか：局面は本当に食い違う（どれも同じになったら、この確かめは数え方を見ていない）。
+        assertTrue(texts.joinToString("\n"), differing >= 3)
     }
 
     // ---- 知ってよいことの段階（a2） ----------------------------------------------------------------------------------
