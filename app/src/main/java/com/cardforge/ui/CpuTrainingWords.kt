@@ -251,8 +251,10 @@ fun trainStatus(
     if (check != null && check.tally.groups > 0 && !gone) {
         val checkedAt = readingOf(check.depth)
         // 段ではなく、段が組み立てる CPU（読みの組み立て）で比べる：2つの段が同じ CPU なら、確かめは、いまの段の CPU で打ったもの。
+        // 言うのは確かめた CPU の読みで、そのときの設定ではない：版 1.2・1.3 の「ふつう」の確かめ（"OFF"）は、いまの「はやい」の読み
+        // だが、そのプレイヤーは「はやい」を選んでいない。
         if (checkedAt != null && checkedAt.plan != reading.plan) {
-            notes += "この結果は、CPU の読みが「${checkedAt.shortLabel}」のときのものです。" +
+            notes += "この結果は、「${checkedAt.shortLabel}」の読みの CPU で確かめたものです。" +
                 "いまの「${reading.shortLabel}」でも同じになるとは限りません。"
         } else if (checkedAt == null && check.depth.isNotBlank()) {
             // いまのどの段の読みでもない名前（[readingOf]）：何で確かめたかを段の名前では言えないので、前の版のもの、とだけ言う。
