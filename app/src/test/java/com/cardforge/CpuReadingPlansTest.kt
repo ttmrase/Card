@@ -77,8 +77,9 @@ class CpuReadingPlansTest {
         assertEquals(2_000_000L, c3.turning!!.depth.decisionWork)
         assertEquals(3_000_000L, c3.turning!!.depth.turnWork)
         for (id in listOf("F", "A", "AALL", "B", "BALL", "CHARD", "S")) assertTrue(id, CpuReadingPlans.byId(id) in p.ALL)
-        // 設定の3つの段は、候補のどれか。
+        // 設定の3つの段は、候補のどれか：はやい F、ふつう B、じっくり S（d2 のあとの持ち主の決め）。
         for (level in listOf(CpuProduct.READING_FAST, CpuProduct.READING_NORMAL, CpuProduct.READING_DEEP)) assertTrue(level.name, level in p.ALL)
+        assertEquals(listOf(p.F, p.B, p.S), listOf(CpuProduct.READING_FAST, CpuProduct.READING_NORMAL, CpuProduct.READING_DEEP))
     }
 
     // ---- いつも読む印は、いつも読む CPU と同じ読み ----------------------------------------------------------------------

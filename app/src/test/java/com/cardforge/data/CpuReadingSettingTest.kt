@@ -32,8 +32,9 @@ class CpuReadingSettingTest {
     }
 
     /**
-     * 段ごとの読みは game/CpuProduct.kt の3つの値（1段に1行）で、applyTo はそれに振り分けるだけ。はやいは深く読まない（d2 の前の
-     * ふつうと同じ CPU）、ふつうはターンの山場を読む、じっくりは読みがあり、どの段もいつも読む深さ（d1）は使わない。
+     * 段ごとの読みは game/CpuProduct.kt の3つの値（1段に1行）で、applyTo はそれに振り分けるだけ。はやいは深く読まない（候補 F：d2 の
+     * 前のふつうと同じ CPU）、ふつうはターンの山場を読む（候補 B）、じっくりは同じ山場をもっと深く読む（候補 S）。3つとも違う CPU で、
+     * どの段もいつも読む深さ（d1）は使わない。
      */
     @Test
     fun `each level composes its value in the product and only the levels read`() {
@@ -41,10 +42,18 @@ class CpuReadingSettingTest {
         assertSame(CpuProduct.READING_NORMAL, CpuReading.NORMAL.plan)
         assertSame(CpuProduct.READING_DEEP, CpuReading.BATTLE.plan)
         assertSame(CpuReadingPlans.F, CpuProduct.READING_FAST)
+        assertSame(CpuReadingPlans.B, CpuProduct.READING_NORMAL)
+        assertSame(CpuReadingPlans.S, CpuProduct.READING_DEEP)
         assertNull(CpuProduct.READING_FAST.turning)
         assertEquals(CpuDepth.OFF, CpuProduct.READING_FAST.depth)
         assertNotNull(CpuProduct.READING_NORMAL.turning)
         assertNotNull(CpuProduct.READING_DEEP.turning)
+        // じっくりは、ふつうと同じところ（同じ印・同じ差の幅）を、違う深さで読む：3つの段は、3つの違う CPU。
+        assertEquals(CpuProduct.READING_NORMAL.turning!!.signs, CpuProduct.READING_DEEP.turning!!.signs)
+        assertEquals(CpuProduct.READING_NORMAL.turning!!.closeMargin, CpuProduct.READING_DEEP.turning!!.closeMargin, 0.0)
+        assertEquals(CpuDepth.STRONG, CpuProduct.READING_DEEP.turning!!.depth)
+        assertEquals(3, CpuReading.entries.map { it.applyTo() }.toSet().size)
+        assertEquals(listOf("OFF", "B-800K", "S-6M"), CpuReading.entries.map { it.plan.name })
         for (r in CpuReading.entries) {
             assertEquals(r.name, CpuDepth.OFF, r.plan.depth)
             assertTrue(r.name, r.plan in CpuReadingPlans.ALL)
@@ -93,9 +102,11 @@ class CpuReadingSettingTest {
             assertEquals(CardSort.NAME, s.cardSort)
             assertEquals(setOf("duel-first"), s.seenHints)
         }
-        // NORMAL はいまのふつう（山場の読み）、BATTLE はじっくりの読み。
+        // NORMAL はいまのふつう（山場の読み）、BATTLE はじっくりの読み（同じ山場を、もっと深く。ふつうとは違う CPU）。
         assertEquals(CpuProduct.READING_NORMAL.turning, decodeSettings(v12("NORMAL")).cpuReading.applyTo().focus.turning)
         assertEquals(CpuProduct.READING_DEEP.turning, decodeSettings(v12("BATTLE")).cpuReading.applyTo().focus.turning)
+        assertEquals(CpuReadingPlans.S.turning, decodeSettings(v12("BATTLE")).cpuReading.applyTo().focus.turning)
+        assertTrue(decodeSettings(v12("BATTLE")).cpuReading.applyTo() != decodeSettings(v12("NORMAL")).cpuReading.applyTo())
         assertEquals(CpuProduct.READING_NORMAL.turning, decodeSettings(v12(null)).cpuReading.applyTo().focus.turning)
     }
 

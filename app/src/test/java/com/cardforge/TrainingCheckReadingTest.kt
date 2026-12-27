@@ -91,6 +91,8 @@ class TrainingCheckReadingTest {
             assertEquals("$level: the check is recorded under the reading's name", plan.name, play.depth)
         }
         assertEquals(DepthNames.OFF, CpuReading.FAST.plan.name)
+        // 3つの段は、3つの違う名前で記録される（はやい・ふつう・じっくり。じっくりの確かめを、ふつうのものと言わない）。
+        assertEquals(listOf(DepthNames.OFF, CpuReadingPlans.B.name, CpuReadingPlans.S.name), CpuReading.entries.map { it.plan.name })
     }
 
     @Test

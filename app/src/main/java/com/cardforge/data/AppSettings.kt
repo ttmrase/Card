@@ -126,8 +126,8 @@ enum class FxSpeed(val factor: Float, val label: String) {
 
 /**
  * AI 戦の CPU の読み（[AppSettings.cpuReading]）。3つの段：[FAST] は深く読まない CPU、[NORMAL]（既定）はターンの山場を先まで
- * 読む CPU、[BATTLE] はもっと読むための段（いまは [NORMAL] と同じ CPU：測った候補のどれも決まりを満たさなかった）。どの段が
- * 何を読むかは game/CpuProduct.kt（READING_FAST・READING_NORMAL・READING_DEEP）。
+ * 読む CPU、[BATTLE]（じっくり）は同じ山場を、読みの中でも手を試しながらもっと深く読む CPU。どの段が何を読むかは
+ * game/CpuProduct.kt（READING_FAST・READING_NORMAL・READING_DEEP）。
  *
  * 保存するのは名前なので、名前は替えない：版 1.2 が書いた "NORMAL" は「ふつう」、"BATTLE"（そのころの「攻撃を先まで読む（実験）」）は
  * 「じっくり」として読む。[FAST] はこの版で足した名前（版 1.2 はこの名前を知らないので「ふつう」で読む）。並びは設定の画面の並び。

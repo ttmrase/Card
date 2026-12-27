@@ -1,5 +1,6 @@
 package com.cardforge
 
+import com.cardforge.data.CpuReading
 import com.cardforge.data.DefaultData
 import com.cardforge.game.*
 import com.cardforge.learn.CpuSelfPlay
@@ -8,6 +9,7 @@ import com.cardforge.learn.SelfPlayDuel
 import com.cardforge.learn.SelfPlayObserver
 import com.cardforge.learn.SelfPlaySeat
 import com.cardforge.model.*
+import com.cardforge.ui.applyTo
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,15 +103,19 @@ class CpuLethalTest {
         assertTrue(ai.lethalStats[2] in 1L..4L)
     }
 
-    /** 対戦で使う CPU（製品の組み立て）は、設定の「CPU の読み」のどちらでも、この盤面をこのターンに勝つ。「もしも」は決まりの上限まで。 */
+    /**
+     * 対戦で使う CPU（製品の組み立て）は、設定の「CPU の読み」のどの段（はやい・ふつう・じっくり）でも、この盤面をこのターンに勝つ。
+     * 版 1.3 までの「攻撃を先まで読む」（いつも読む [CpuDepth.BATTLE]）でも。「もしも」は決まりの上限まで。
+     */
     @Test
-    fun `the product cpu wins the two-hit board this turn, at either reading`() {
-        for (depth in listOf(CpuDepth.OFF, CpuDepth.BATTLE)) {
+    fun `the product cpu wins the two-hit board this turn, at every reading level`() {
+        val seats = CpuReading.entries.map { it.name to CpuProduct.compose(it.applyTo()) } +
+            listOf("always BATTLE" to CpuProduct.compose(CpuTuning(depth = CpuDepth.BATTLE)))
+        for ((name, tuning) in seats) {
             val p = twoHits()
-            val tuning = CpuProduct.compose(CpuTuning(depth = depth))
             val ai = p.play(tuning)
-            assertTrue("depth $depth: LP=${p.you.life}\n  " + p.state.log.takeLast(20).joinToString("\n  "), p.state.finished && p.state.winnerIndex == 1)
-            assertTrue(ai.lethalStats[2] in 1L..tuning.lethal!!.cap.toLong())
+            assertTrue("$name: LP=${p.you.life}\n  " + p.state.log.takeLast(20).joinToString("\n  "), p.state.finished && p.state.winnerIndex == 1)
+            assertTrue(name, ai.lethalStats[2] in 1L..tuning.lethal!!.cap.toLong())
         }
     }
 

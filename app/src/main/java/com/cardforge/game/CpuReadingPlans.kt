@@ -56,7 +56,7 @@ data class CpuReadingPlan(val name: String, val depth: CpuDepth = CpuDepth.OFF, 
  * （[CpuDepth.decisionWork]・[CpuDepth.turnWork]）で、固い。
  */
 object CpuReadingPlans {
-    /** F：深く読まない（はやい。d2 の前の「ふつう」）。名前は、深く読まない確かめの前からの名前（learn の DepthNames.OFF）。 */
+    /** F：深く読まない（設定の「はやい」。d2 の前の「ふつう」）。名前は、深く読まない確かめの前からの名前（learn の DepthNames.OFF）。 */
     val F = CpuReadingPlan("OFF")
 
     /** A：迷う攻撃だけを [CpuDepth.BATTLE] で読む。1つの判断・1ターンの上限 20 万回（t1 の手順 A、o1 で持ってきたもの）。 */
@@ -65,7 +65,7 @@ object CpuReadingPlans {
     /** A-all：攻撃の判断をいつも、決めた設定 [CpuDepth.BATTLE] と同じに読む。上限は A と同じ 20 万回で、固い。 */
     val A_ALL = CpuReadingPlan("AALL-200K", turning = CpuTurning(setOf(TurningSign.EVERY_ATTACK), CpuDepth.BATTLE.capped(200_000L)))
 
-    /** B：迷うメインフェイズの判断と攻撃を [CpuDepth.LIGHT] で読む。上限 80 万回（t1 の手順 B）。 */
+    /** B：迷うメインフェイズの判断と攻撃を [CpuDepth.LIGHT] で読む。上限 80 万回（t1 の手順 B）。設定の「ふつう」（既定）。 */
     val B = CpuReadingPlan("B-800K", turning = CpuTurning(setOf(TurningSign.CLOSE), CpuDepth.LIGHT.capped(800_000L)))
 
     /** B-all：攻撃の判断はいつも、メインフェイズは迷うときだけ、[CpuDepth.LIGHT] で読む。上限は B と同じ 80 万回。 */
@@ -80,8 +80,9 @@ object CpuReadingPlans {
         turning = CpuTurning(setOf(TurningSign.EVERY_MAIN, TurningSign.EVERY_ATTACK), CpuDepth.LIGHT))
 
     /**
-     * S：山場をもっと深く読む：迷うメインフェイズの判断と攻撃を [CpuDepth.STRONG]（読みの中の CPU も1つの判断で2手まで試す）で読む。
-     * 上限は [CpuDepth.STRONG] のもの（1つの判断 200 万回・1ターン 600 万回）で、固い。
+     * S：山場をもっと深く読む：迷うメインフェイズの判断と攻撃（B と同じ印）を [CpuDepth.STRONG]（読みの中の CPU も1つの判断で2手まで
+     * 試す）で読む。上限は [CpuDepth.STRONG] のもの（1つの判断 200 万回・1ターン 600 万回）で、固い。設定の「じっくり」（d2 のあとの
+     * 持ち主の決め。測った値と、決まりを替えたことは [CpuProduct.READING_DEEP]）。
      */
     val S = CpuReadingPlan("S-6M", turning = CpuTurning(setOf(TurningSign.CLOSE), CpuDepth.STRONG))
 

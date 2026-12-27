@@ -238,14 +238,17 @@ data class CpuDepth(
 
         /**
          * 攻撃だけの軽い読み：[LIGHT] の読みを、バトルフェイズの攻撃だけに使う（メインフェイズの手はいまの CPU のまま）。
-         * 深い CPU を出すなら、これ（d1：[LIGHT] と強さは変わらず、考える時間は半分ほど）。
+         * d1 の勧めは、深い CPU を出すならこれ（[LIGHT] と強さは変わらず、考える時間は半分ほど）で、版 1.2・1.3 の設定
+         * 「攻撃を先まで読む」の中身だった。d2 からの設定の3つの段は、どれもこれを使わない（[CpuProduct.READING_FAST] など）。
          */
         val BATTLE = LIGHT.copy(main = false)
 
         /**
          * 重い読み：自分のターンの終わりまで、最初の手のあともいまの CPU のやり方（1つの判断で2手まで試す）で打って読む。
-         * 1つの判断で「もしも」40、1ターンで 160 まで。手間は [LIGHT] と同じ上限。試しのためのもの：[LIGHT] より強くなく、
-         * 重い（d1）。プレイヤーには出さない。
+         * 1つの判断で「もしも」40、1ターンで 160 まで。手間は [LIGHT] と同じ上限。いつも読む深さ（[CpuTuning.depth]）としては、
+         * [LIGHT] より強くなく、重かった（d1）ので、そのままでは出さない（この値の上限は柔らかいまま）。設定の「じっくり」は、
+         * この深さを山場の読み（[CpuFocus.turning]）として、迷う判断だけに、固い上限で使う（d2：CpuReadingPlans.S、
+         * [CpuProduct.READING_DEEP]）。
          */
         val STRONG = CpuDepth(plies = 1, policySims = 2, decisionSims = 40, turnSims = 160,
             decisionWork = PRESET_DECISION_WORK, turnWork = PRESET_TURN_WORK)

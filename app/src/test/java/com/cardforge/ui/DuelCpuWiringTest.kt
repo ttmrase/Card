@@ -116,6 +116,9 @@ class DuelCpuWiringTest {
         // 読みだけを変えれば、学んだことの無い CPU に、その段の読みだけが載る。はやいは製品の決まりだけ（d2 の前のふつう）。
         repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) }
         assertEquals(CpuProduct.compose(CpuProduct.READING_DEEP.applyTo(CpuTuning.NEUTRAL)), duelTuning(repo))
+        // じっくりは、ふつうとは違う読み（同じ山場を、もっと深く：候補 S）。
+        assertEquals(com.cardforge.game.CpuReadingPlans.S.turning, duelTuning(repo).focus.turning)
+        assertTrue(duelTuning(repo).focus.turning != CpuProduct.READING_NORMAL.turning)
         assertFalse(repo.duelCpu().trained)
         assertSame(CpuTuning.NEUTRAL, duelTuning(repo, versusAi = false))
         repo.updateSettings { it.copy(cpuReading = CpuReading.FAST) }
@@ -146,10 +149,11 @@ class DuelCpuWiringTest {
         // 2人で遊ぶなら、鍛えた CPU は関係ない。
         assertSame(CpuTuning.NEUTRAL, duelTuning(repo, versusAi = false))
 
-        // 「じっくり」：鍛えた値はそのまま、読みだけがじっくりの段のもの。
+        // 「じっくり」：鍛えた値はそのまま、読みだけがじっくりの段のもの（ふつうの読みとは違う）。
         repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) }
         val deep = duelTuning(repo)
         assertEquals(CpuProduct.READING_DEEP.turning, deep.focus.turning)
+        assertTrue(deep != normal.tuning)
         assertEquals(trained.cards, deep.cards)
         assertEquals(trained.weights, deep.weights)
         assertEquals(CpuProduct.compose(CpuProduct.READING_DEEP.applyTo(trained)), deep)
