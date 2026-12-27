@@ -25,6 +25,9 @@ import java.io.File
  * 「cpu …」の行として記録する。食い違いをエンジンの側と数えるのは、両方の世界の最初の食い違う行がどちらもエンジンの行の
  * ときだけ（レビュー b7 の RF-2：見えないカードを読んで攻撃を見送る CPU は、攻撃した世界の「log ATTACK」と、見送った世界の
  * 「legal MAIN2」で食い違い、片方の行だけでエンジンの違いと数えていた）。そのずるを入れた対照（control）がテストにある。
+ * CPU の名前のログの行が CPU の行なのは、すぐ前の行が「cpu …」（決めたこと）のときだけ。「answer …」やエンジンの行のあとの
+ * ログの行は、CPU が同じに決めたことをエンジンが実行した結果なので、エンジンの行（レビュー d2 の R8-3：効果が動かした人の
+ * 見えないカード、戦闘の結果で片方の世界でだけ誘発した効果を、CPU の違いと数えていた）。
  *
  * 相手（人）のターンも確かめる（レビュー b7 の r-cpu-play-3 の R5SwapTest を移したもの）：人の見えている攻撃表示のモンスターが
  * CPU のモンスター（いなければ CPU）を攻撃し、CPU は応答・問い合わせに答える。
@@ -312,15 +315,23 @@ class CpuFairnessSwapTest {
         peek: Boolean = false,
         /** CPU が知ってよいことの段階と、2つ目の世界の作り方（a2）。 */
         level: CpuKnowledgeLevel = CpuKnowledgeLevel.K0,
-        exchange: Exchange? = null
+        exchange: Exchange? = null,
+        /**
+         * この種の局面だけを打つ（null なら全部）。山札の組は全部を打つときと同じ作り方（最初の種と、何番目の局面か）なので、
+         * 大きく回したときに見つかった局面を、そのまま打ち直せる。CPU_SWAP_ONLY_SEEDS（種を「,」で）でも指定できる。
+         */
+        only: Set<Long>? = System.getenv("CPU_SWAP_ONLY_SEEDS")?.split(",")?.mapNotNull { it.trim().toLongOrNull() }?.toSet()
     ): Tally {
         val base = RgCardGen.base()
         var same = 0; var engineDiff = 0; var aiDiff = 0; var mixed = 0; var truncated = 0; var compared = 0; var leaks = 0
         val reports = ArrayList<String>()
         var poolSet = -1L
         var pool: Pair<Library, List<CardDef>>? = null
+        // CPU_SWAP_DEBUG（種を「,」で）：その種の局面の、両方の世界の記録を全部書き出す。
+        val debugSeeds = System.getenv("CPU_SWAP_DEBUG")?.split(",")?.mapNotNull { it.trim().toLongOrNull() }?.toSet().orEmpty()
         for (i in 0 until n) {
             val seed = firstSeed + i
+            if (only != null && seed !in only) continue
             val set = i / 50L
             if (set != poolSet) { pool = RgDecks.pool(firstSeed * 10 + set, base, 40); poolSet = set }
             val (lib, made) = pool!!
@@ -353,8 +364,8 @@ class CpuFairnessSwapTest {
             val hiddenB = exchange?.let { exchanged(hiddenA, it, kotlin.random.Random(seed * 3 + 2)) } ?: hiddenSet(kotlin.random.Random(seed * 3 + 2))
             val a = play(lib, lay, hiddenA, seed, oppTurn, cheat, tuning, peek = peek, level = level)
             val b = play(lib, lay, hiddenB, seed, oppTurn, cheat, tuning, peek = peek, level = level)
-            if (System.getenv("CPU_SWAP_DEBUG")?.toLongOrNull() == seed) {
-                println("A:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
+            if (seed in debugSeeds) {
+                println("SEED $seed\nA:\n  " + a.trace.joinToString("\n  ") + "\nB:\n  " + b.trace.joinToString("\n  "))
             }
             compared++
             if (a.leaks > 0 || b.leaks > 0) {
@@ -369,12 +380,17 @@ class CpuFairnessSwapTest {
             if (firstDiff == null) { same++; continue }
             val atA = a.trace.getOrNull(firstDiff).orEmpty()
             val atB = b.trace.getOrNull(firstDiff).orEmpty()
-            // エンジンか人の側から来る食い違い：打てる手・問い合わせの候補・人の攻撃。CPU のログの行は、自分のターンなら CPU の手
-            // （メインフェイズの手は問い合わせを通らず、ログの行で見える）なので CPU の側。人のターンの CPU は問い合わせに答える
-            // だけなので、そこまでの答えが同じならログの違いはエンジン（戦闘の結果など）か人の側。「cpu …」（決めたこと）と
-            // 「answer …」は CPU の側。
+            // エンジンか人の側から来る食い違い：打てる手・問い合わせの候補・人の攻撃。「cpu …」（決めたこと）と「answer …」は
+            // CPU の側。CPU の名前のログの行は、自分のターンなら、すぐ前の行（両方の世界で同じ）が「cpu …」のときだけ CPU の側：
+            // 決めたことの記録（手の種類とカード）に手の細部（表か裏か、など）は全部は入っておらず、細部の違いはその手の最初の
+            // ログの行で見える。すぐ前が「answer …」（答えは選んだものを全部書いている）かエンジンの行なら、CPU の判断はそこまで
+            // 同じで、ログの行の違いは、同じ判断をエンジンが見えないカードの違う世界で実行した結果（効果が人の見えないカードを
+            // 動かす、戦闘の結果で誘発する効果が片方の世界でだけ発動する、置いたカードの違いでエンジンが書き添えを残す、など。
+            // レビュー d2 の R8-3）。人のターンの CPU は問い合わせに答えるだけなので、そこまでの答えが同じならログの違いは
+            // エンジン（戦闘の結果など）か人の側。
+            val before = if (firstDiff > 0) a.trace[firstDiff - 1] else ""
             fun engineSide(line: String) = line.startsWith("legal") || line.startsWith("offer") || line.startsWith("human") ||
-                (oppTurn && line.startsWith("log"))
+                (line.startsWith("log") && (oppTurn || !before.startsWith("cpu ")))
             // エンジンの側と数えるのは、両方の行がエンジンの行のときだけ（片方の記録が終わっていれば、続くほうの行で決める）。
             // 片方だけで決めると、見えないカードを読んで打つのをやめた CPU の世界ではエンジンの行が先に来て、ずるを見逃す（RF-2）。
             val engineA = atA.isEmpty() || engineSide(atA)
@@ -458,8 +474,8 @@ class CpuFairnessSwapTest {
 
     /**
      * 対戦の中の覚え（CpuMoveMemory.kt）の守りを全部入れ、いちばん効きやすくした CPU（1回試して上がらなかった手は試さない。
-     * 勝負どころの守りは相手のライフ 3000 から、試し直しは2回ごと、ほかの守りも全部）と、このターンに勝てるかの確かめ（上限 6）と、
-     * 学んだ値（[learned]）と、デッキの残りの差（t1：[com.cardforge.game.CpuFocus]）。覚えるのは CPU 自身の「もしも」の上がり幅と、
+     * 勝負どころの守りは相手のライフ 3000 から、試し直しは2回ごと、ほかの守りも全部）と、このターンに勝てるかの確かめ（上限 6、よく掛かる
+     * 小さな手間の固い上限 6 万回）と、学んだ値（[learned]）と、デッキの残りの差（t1：[com.cardforge.game.CpuFocus]）。覚えるのは CPU 自身の「もしも」の上がり幅と、
      * 相手のライフ・表側のモンスターの攻撃力・領域の枚数・知ってよいカードの上のカウンターだけ。確かめが
      * 読むのは自分のカード・相手のライフ・相手の場の見えていることと、いつもの「もしも」だけ。デッキの残りの差が読むのはデッキの
      * 枚数とターンの番と、盤面の点数の打点の見積もりだけ。見えないカードを入れ替えても、判断は変わらない。
@@ -467,7 +483,7 @@ class CpuFairnessSwapTest {
     private fun fast(lib: Library): CpuTuning = learned(lib).copy(
         memory = com.cardforge.game.CpuMemoryRule(tries = 1, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true,
             turningLife = 3000, retryGap = 2, counts = true, reach = true, choices = true),
-        lethal = com.cardforge.game.CpuLethalRule(cap = 6),
+        lethal = com.cardforge.game.CpuLethalRule(cap = 6, work = 60_000L),
         focus = com.cardforge.game.CpuFocus(deckRace = 600.0)
     )
 
@@ -496,6 +512,122 @@ class CpuFairnessSwapTest {
             assertEquals(text, 0, t.aiDiff)
             assertEquals(text, 0, t.leaks)
         }
+    }
+
+    // ---- ターンの山場だけ深く読む（t1 の T3、o1）------------------------------------------------------------------------
+
+    /**
+     * 製品の組み立て（[product]：覚え・デッキの残りの差・学んだ値）に、ターンの山場の読み（[com.cardforge.game.CpuFocus.turning]）を
+     * 載せた CPU。[name] が "attacks" なら t1 の手順 A（迷う攻撃だけを [CpuDepth.BATTLE] で読む、固い上限 20 万回）、"tight" なら
+     * メインフェイズと攻撃の両方を [CpuDepth.LIGHT] で、固い上限がよく掛かる小さな手間（5 万回）と広い差（400：よく出る）で読む。
+     * "all" は、スイッチを全部入れた CPU：覚えの守りを全部入れていちばん効きやすくし、このターンに勝てるかの確かめと
+     * デッキの残りの差と学んだ値を入れた [fast] に、"tight" の読み。
+     * 印は CPU 自身の1手先読みの点数だけから決め、読みは写しの盤面（人の見えないカードは中身の無い代わりのカード）だけで打つので、
+     * 見えないカードを入れ替えても、CPU の判断は変わらない（打ち切った読みは使わない）。
+     */
+    private fun turningFor(name: String): (Library) -> CpuTuning = { lib ->
+        val turning = when (name) {
+            "attacks" -> com.cardforge.game.CpuTurning(setOf(com.cardforge.game.TurningSign.CLOSE), CpuDepth.BATTLE.copy(turnWork = 200_000L, decisionWork = 200_000L))
+            else -> com.cardforge.game.CpuTurning(setOf(com.cardforge.game.TurningSign.CLOSE), CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0)
+        }
+        (if (name == "all") fast(lib) else product(lib)).let { t -> t.copy(focus = t.focus.copy(turning = turning)) }
+    }
+
+    @org.junit.Test
+    fun `with turning-point reading the cpu's own decisions still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_DEEP_N")?.toIntOrNull() ?: 60
+        for (name in listOf("attacks", "tight", "all")) {
+            val before = deepDecisions
+            val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = turningFor(name))
+            val text = swapText("turning $name deepDecisions=${deepDecisions - before}", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.turning-$name").writeText(text) }
+            println(text.lineSequence().first())
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+            assertTrue("$name: the turning-point reading read no decision: $text", deepDecisions - before > 0)
+        }
+    }
+
+    @org.junit.Test
+    fun `with turning-point reading the cpu's answers in the human's turn still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_DEEP_N")?.toIntOrNull() ?: 60
+        for (name in listOf("attacks", "tight", "all")) {
+            val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, tuningFor = turningFor(name))
+            val text = swapText("turning $name", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.turning-$name.opp").writeText(text) }
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+        }
+    }
+
+    // ---- 設定の「CPU の読み」の段と読みの候補（d2）-------------------------------------------------------------------------
+
+    /**
+     * 読みの候補の全部（game/CpuReadingPlans.kt：深く読まない F、A・A-all・B・B-all・C-hard・S。設定の3つの段はこのどれか）を、
+     * 製品の組み立て（[product]：覚え・確かめ・デッキの残りの差・学んだ値）に載せた CPU。局面の数は CPU_SWAP_PLAN_N（既定 40）。
+     */
+    private fun planFor(plan: com.cardforge.game.CpuReadingPlan): (Library) -> CpuTuning = { lib -> plan.applyTo(product(lib)) }
+
+    /** 確かめる候補。CPU_SWAP_PLAN_ONLY（候補の名前を「,」で）があれば、その候補だけ（調べるとき用。ふだんの組では全部）。 */
+    private fun plansToCheck(): List<com.cardforge.game.CpuReadingPlan> {
+        val only = System.getenv("CPU_SWAP_PLAN_ONLY")?.split(",")?.map { it.trim() }?.toSet()
+        return com.cardforge.game.CpuReadingPlans.ALL.filter { only == null || it.name in only }
+    }
+
+    @org.junit.Test
+    fun `at every reading level and candidate the cpu's own decisions still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_PLAN_N")?.toIntOrNull() ?: 40
+        val levels = listOf(com.cardforge.game.CpuProduct.READING_FAST, com.cardforge.game.CpuProduct.READING_NORMAL, com.cardforge.game.CpuProduct.READING_DEEP)
+        for (level in levels) assertTrue(level.name, level in com.cardforge.game.CpuReadingPlans.ALL)
+        for (plan in plansToCheck()) {
+            val before = deepDecisions
+            val t = runSwap(n, System.getenv("CPU_SWAP_OWN_FIRST")?.toLongOrNull() ?: 300001L, tuningFor = planFor(plan))
+            val text = swapText("reading ${plan.name}${if (plan in levels) " (level)" else ""} deepDecisions=${deepDecisions - before}", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.plan-${plan.name}").writeText(text) }
+            println(text.lineSequence().first())
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+            if (plan.turning != null) assertTrue("${plan.name}: the reading read no decision: $text", deepDecisions - before > 0)
+        }
+    }
+
+    @org.junit.Test
+    fun `at every reading level and candidate the cpu's answers in the human's turn still do not depend on the human's hidden cards`() {
+        val n = System.getenv("CPU_SWAP_PLAN_N")?.toIntOrNull() ?: 40
+        for (plan in plansToCheck()) {
+            val t = runSwap(n, System.getenv("CPU_SWAP_OPP_FIRST")?.toLongOrNull() ?: 600001L, oppTurn = true, tuningFor = planFor(plan))
+            val text = swapText("reading ${plan.name}", t)
+            System.getenv("CPU_SWAP_OUT")?.let { File("$it.plan-${plan.name}.opp").writeText(text) }
+            println(text.lineSequence().first())
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+        }
+    }
+
+    /**
+     * 食い違いの数え方の確かめ（レビュー d2 の R8-3）。1,000 局面で回したときに、はやい・ふつう・S のどれでも「CPU の違い」と
+     * 数えられていた局面（最初の種 94,610,001）。どれも CPU の判断（「cpu …」と「answer …」の行）は両方の世界で同じで、最初に
+     * 食い違うのは、エンジンが CPU の名前で書いたログの行：CPU の効果が人の見えない手札のどれを動かしたか（94,610,566）、戦闘の
+     * 結果で CPU のカードの効果が片方の世界でだけ発動したか（94,610,958・94,610,975）。いまの数え方では、エンジンの側。山札の組も
+     * 大きく回したときと同じ作り方で打ち直す。
+     */
+    @org.junit.Test
+    fun `log lines the engine writes under the cpu's name after the same decisions count as the engine's`() {
+        val first = 94_610_001L
+        val cases = setOf(94_610_566L, 94_610_958L, 94_610_975L)
+        val texts = ArrayList<String>()
+        var differing = 0
+        for (plan in listOf(com.cardforge.game.CpuReadingPlans.F, com.cardforge.game.CpuReadingPlans.B, com.cardforge.game.CpuReadingPlans.S)) {
+            val t = runSwap((cases.max() - first + 1).toInt(), first, tuningFor = planFor(plan), only = cases)
+            val text = swapText("engine lines ${plan.name}", t)
+            texts += text
+            assertEquals(text, cases.size, t.compared)
+            assertEquals(text, 0, t.aiDiff)
+            assertEquals(text, 0, t.leaks)
+            differing += t.engineDiff
+        }
+        // 意味のある確かめか：局面は本当に食い違う（どれも同じになったら、この確かめは数え方を見ていない）。
+        assertTrue(texts.joinToString("\n"), differing >= 3)
     }
 
     // ---- 知ってよいことの段階（a2） ----------------------------------------------------------------------------------

@@ -159,8 +159,13 @@ internal class CpuWork {
  * 進める前に [hasRoom] で確かめ、手間が上限に届いていれば、そこで打つのをやめる。だから読み1本も1つの判断も、上限を超えても、
  * エンジンの1つの処理（攻撃1回・発動1回と、その連鎖。「もしも」1回）の分しか超えない（レビュー d1 の D1-R2：数だけを数えて
  * いたので、重い盤面では読み1本が数秒になっていた）。
+ *
+ * [hard] なら（ターンの山場の読み：[CpuTurning]）、エンジンの1つの処理の途中でも止める：状態の読みが上限を1回でも超えたら、
+ * その場で [DeepBudgetSpent] を投げて読み1本ごと打ち切る（[AiController] の rollout が受け止め、その写しを捨てて、その判断は
+ * いまの CPU の手にする）。重い盤面では、1つの処理が上限の何倍もの読みになっていた（t1 のレビューの T1-R3：上限 20 万回で
+ * 1ターン 113 万回）。決めた設定の深い読み（[CpuDepth.LIGHT]・[CpuDepth.BATTLE] など）は、いままでどおり柔らかい上限。
  */
-internal class DeepBudget(val limit: Int, val workLimit: Long = Long.MAX_VALUE) {
+internal class DeepBudget(val limit: Int, val workLimit: Long = Long.MAX_VALUE, val hard: Boolean = false) {
     var used = 0
         private set
     var exhausted = false
@@ -178,9 +183,13 @@ internal class DeepBudget(val limit: Int, val workLimit: Long = Long.MAX_VALUE) 
         live = 0L
     }
 
-    /** 読みの中で、状態を1回読んだ（写しのスナップショットの読みの見張りが呼ぶ）。 */
+    /** 読みの中で、状態を1回読んだ（写しのスナップショットの読みの見張りが呼ぶ）。[hard] なら、上限を超えたところで打ち切る。 */
     fun read() {
         live++
+        if (hard && work + live > workLimit) {
+            exhausted = true
+            throw DeepBudgetSpent
+        }
     }
 
     /** 読み1本を終える（その読みの手間を足す）。その読みの手間を返す。 */
@@ -211,6 +220,13 @@ internal class DeepBudget(val limit: Int, val workLimit: Long = Long.MAX_VALUE) 
         return !exhausted
     }
 }
+
+/**
+ * 固い上限の読み（[DeepBudget.hard]）が上限に届いた知らせ。読み1本（[AiController] の rollout）の中でだけ投げ、そこで受け止める。
+ * Error にしてあるのは、写しの中の「例外ならその手は試せなかった」（CpuSandbox：Exception を受け止めて続ける）に掛からず、
+ * 読み1本の外の写しまで、どの段の写しも片付けながら（finally）戻るため。中身は無い（積み上げの記録も作らない）。
+ */
+internal object DeepBudgetSpent : Error("deep reading budget spent", null, false, false)
 
 /** 深い読み（d1）の記録：深く読んだ判断、読みの本数、1手先読みと違う手にした数、読みが使えなかった数（上限・例外）、時間。 */
 internal class CpuDeepStats {
@@ -877,17 +893,19 @@ class AiController(
 
     /**
      * このターンに勝てるかの確かめ（CpuLethal.kt。[CpuTuning.lethal] が null なら何もしない）。見つけた手順・確かめた盤面の印・
-     * このターンに使った「もしも」の数。どれも、デュエルを動かす糸で、判断を本物で使うときにだけ書く。
+     * このターンに使った「もしも」の数と、その中で盤面の状態を読んだ数（[CpuLethalRule.work] があるときだけ数える）。どれも、
+     * デュエルを動かす糸で、判断を本物で使うときにだけ書く。
      */
     private var lethalPlan: LethalPlan? = null
     private var lethalSig = ""
     private var lethalUsedThisTurn = 0
+    private var lethalWorkThisTurn = 0L
 
     /**
      * 確かめの記録（計測用。判断には使わない）。順に：確かめた盤面の数・足し算の見込みが届いた数・「もしも」の数・見つけた手順の
-     * 数・打った手順の手の数・上限で打ち切った数。
+     * 数・打った手順の手の数・上限で打ち切った数・そのうち状態を読む回数の上限（[CpuLethalRule.work]）で打ち切った数。
      */
-    internal val lethalStats = LongArray(6)
+    internal val lethalStats = LongArray(7)
 
     /** 確かめの「もしも」の中で盤面の状態を読んだ数（計測用。[CpuSandbox.countReads] のときだけ数える）。 */
     internal var lethalReads = 0L
@@ -910,6 +928,11 @@ class AiController(
 
     /** 深く読むか（d1）。読みの中の CPU（[budget] がある）は深く読まない。 */
     private val deepOn: Boolean get() = tuning.depth.plies > 0 && budget == null
+
+    /**
+     * ターンの山場だけ深く読む設定（[CpuFocus.turning]）。いつも深く読む CPU（[deepOn]）と、読みの中の CPU は使わない（null）。
+     */
+    private val turning: CpuTurning? get() = tuning.focus.turning?.takeIf { budget == null && !deepOn }
 
     /**
      * まだ自分のターンの続きか。
@@ -975,6 +998,7 @@ class AiController(
         lethalPlan = null
         lethalSig = ""
         lethalUsedThisTurn = 0
+        lethalWorkThisTurn = 0L
 
         // メインフェイズ1。ターンの帯とドローは、この手番が回ってきたときに出ている。まずそれを見届ける。
         if (state.phase == Phase.DRAW) engine.advancePhase()
@@ -1114,9 +1138,19 @@ class AiController(
         var seen: List<CpuMoveMemory.Tried> = emptyList()
         var skippedKeys: List<String> = emptyList()
 
-        /** このターンに勝てるかの確かめ（[CpuTuning.lethal]）に、この判断で使った「もしも」の数と、見つけた手順（無ければ null）。 */
-        var lethalForks: Int = 0
-        var lethalPlan: List<LethalStep>? = null
+        /** このターンに勝てるかの確かめ（[CpuTuning.lethal]）の結果（確かめなければ null）。 */
+        var lethal: LethalLook? = null
+    }
+
+    /**
+     * このターンに勝てるかの確かめを1つの判断でした結果：使った「もしも」の数 [forks]、その中で盤面の状態を読んだ数 [work]（上限
+     * [CpuLethalRule.work] があるときだけ）、上限で手順の途中でやめたか [spent]、見つけた手順 [plan]（無ければ null）。
+     */
+    private class LethalLook {
+        var forks = 0
+        var work = 0L
+        var spent = false
+        var plan: List<LethalStep>? = null
     }
 
     /** このターンに勝てるかの確かめの手順の1手：通常召喚（表側攻撃表示）か、表示形式の変更（攻撃表示へ）。 */
@@ -1127,11 +1161,11 @@ class AiController(
 
     /**
      * 確かめに渡すもの（デュエルを動かす糸で、本物のエンジンに尋ねて作る）：攻撃に関わる盤面の印（[sig]）、試す手順（少ない
-     * 順。足し算の上限が相手のライフに届くものだけ）、このターンに残っている「もしも」の数。
+     * 順。足し算の上限が相手のライフに届くものだけ）、このターンに残っている「もしも」の数と、状態を読む回数。
      */
-    private class LethalInputs(val sig: String, val plans: List<List<LethalStep>>, val capLeft: Int) {
+    private class LethalInputs(val sig: String, val plans: List<List<LethalStep>>, val capLeft: Int, val workLeft: Long) {
         fun same(o: LethalInputs?): Boolean =
-            o != null && o.sig == sig && o.capLeft == capLeft && o.plans.size == plans.size &&
+            o != null && o.sig == sig && o.capLeft == capLeft && o.workLeft == workLeft && o.plans.size == plans.size &&
                 plans.indices.all { i -> plans[i].size == o.plans[i].size && plans[i].indices.all { j -> plans[i][j].summon == o.plans[i][j].summon && plans[i][j].card === o.plans[i][j].card } }
     }
 
@@ -1352,26 +1386,28 @@ class AiController(
             }
             // このターンに勝てるかの確かめ（CpuLethal.kt）：手順を少ない順に「もしも」で打ち、勝てる手順があれば、その最初の手
             // （手順が「何もしない」なら、このメインフェイズはここでやめて攻撃する）。
-            var lethalForks = 0
-            if (lethal != null) {
+            val look = lethal?.let { LethalLook() }
+            if (lethal != null && look != null) {
+                // 状態を読む回数の固い上限（[CpuLethalRule.work]）。上限が無ければ数えない。
+                val cost = if (lethal.workLeft == Long.MAX_VALUE) null else DeepBudget(Int.MAX_VALUE, lethal.workLeft, hard = true)
                 for (plan in lethal.plans) {
-                    if (lethalForks >= lethal.capLeft) break
+                    if (look.forks >= lethal.capLeft || cost?.take() == false) break
                     if (pauseMillis > 0) {
                         yield()
                         if (!stillMine()) return MainDecision(null, aborted = true)
                     }
-                    lethalForks++
+                    look.forks++
                     val readsBefore = sandbox.stateReads
-                    val wins = sandbox.look({ st -> AiInteraction(st, aiIndex, nested = true, forced = null, tuning = tuning) }, { playLethal(plan) }) {
-                        state.finished && state.winnerIndex == aiIndex
-                    } == true
+                    val wins = tryLethal(plan, cost)
                     lethalReads += sandbox.stateReads - readsBefore
+                    look.work = cost?.work ?: 0L
                     if (wins) {
-                        return MainDecision(plan.firstOrNull()?.let { lethalMove(it) }, stop = plan.isEmpty()).also {
-                            it.lethalForks = lethalForks
-                            it.lethalPlan = plan
-                        }
+                        look.plan = plan
+                        return MainDecision(plan.firstOrNull()?.let { lethalMove(it) }, stop = plan.isEmpty()).also { it.lethal = look }
                     }
+                    look.spent = cost?.exhausted == true
+                    // 上限に届いたら、残りの手順は試さない。
+                    if (look.spent) break
                 }
             }
             val unitsAtStart = meter.units
@@ -1403,7 +1439,7 @@ class AiController(
                 // 試す手が1つも残らない：何もしない盤面を読むまでもなく、この判断では打たない（外した手は「試した」に数える）。
                 if (ordered.isEmpty()) {
                     shadowCheck(pending, played, movesLeft, null, 0.0, skipped, board)
-                    return MainDecision(null, tried = skipped).also { it.skippedKeys = skippedKeys; it.lethalForks = lethalForks }
+                    return MainDecision(null, tried = skipped).also { it.skippedKeys = skippedKeys; it.lethal = look }
                 }
             }
             // 深い読みの中では、「もしも」1つを読みの上限に数える（d1。手間は読み1本が数える：[DeepBudget.spentNow]）。
@@ -1411,19 +1447,25 @@ class AiController(
             // デッキの残りの差を数える盤面か（[CpuJudge.RaceGate]）は、この何もしない盤面で決め、候補の手は全部それで数える。
             val race = raceGate()
             val baseline = sandbox.read { CpuJudge.score(this, aiIndex, meter = meter, tuning = tuning, race = race) to opponentLife() }
-                ?: return MainDecision(null).also { it.lethalForks = lethalForks }
+                ?: return MainDecision(null).also { it.lethal = look }
             // 対戦の中の覚えに渡す、試した手（覚えを書く、読みの外の CPU だけ）。
             val seen = if (keys != null && budget == null && !memoryShared) ArrayList<CpuMoveMemory.Tried>() else null
-            // 深く読むときだけ、試した手を全部覚える（d1）。
-            val scored = if (deepOn && tuning.depth.main) ArrayList<Scored>() else null
+            // 深く読むときだけ、試した手を全部覚える（d1。ターンの山場の読みがメインフェイズも読むときも。覚えるのは点数だけで、
+            // 「もしも」は増えない）。
+            val turningMain = turning?.takeIf { it.depth.main }
+            val scored = if ((deepOn && tuning.depth.main) || turningMain != null) ArrayList<Scored>() else null
             val found = searchMoves(pending, ordered, skipped, played, movesLeft, baseline, unitsAtStart, seen, scored, keys, race)
                 ?: return MainDecision(null, aborted = true)
             if (skipped.isNotEmpty()) shadowCheck(pending, played, movesLeft, found.best?.let { keys?.of(it) }, found.gain, skipped, board)
             val oneMove = MainDecision(found.best, found.label, found.tried, found.discovered)
-            val decided = if (scored != null) deepMain(oneMove, scored, race) else oneMove
+            val decided = when {
+                scored == null -> oneMove
+                turningMain != null -> turningMain(oneMove, scored, turningMain, race)
+                else -> deepMain(oneMove, scored, race)
+            }
             if (seen != null) decided.seen = seen
             decided.skippedKeys = skippedKeys
-            decided.lethalForks = lethalForks
+            decided.lethal = look
             return decided
         } finally {
             work.end(sandbox)
@@ -1636,7 +1678,8 @@ class AiController(
         val sig = lethalSignature()
         if (sig == lethalSig) return null
         val capLeft = rule.cap - lethalUsedThisTurn
-        if (reuse != null && reuse.sig == sig && reuse.capLeft == capLeft) return reuse
+        val workLeft = if (rule.work == Long.MAX_VALUE) Long.MAX_VALUE else rule.work - lethalWorkThisTurn
+        if (reuse != null && reuse.sig == sig && reuse.capLeft == capLeft && reuse.workLeft == workLeft) return reuse
         val t0 = System.nanoTime()
         try {
             val my = me
@@ -1647,7 +1690,7 @@ class AiController(
                 my.hand.filter { it.card.kind == CardKind.MONSTER && ask { canNormalSummon(it, my, false) } }.sortedByDescending { it.card.atk }
             // 1：足し算だけの見込み。届かなければ「もしも」は使わない。
             val bound = ready.sumOf { it.atkValue.toLong() } + turnable.sumOf { it.atkValue.toLong() } + (summonable.firstOrNull()?.card?.atk?.toLong() ?: 0L)
-            if (bound < opp.life || capLeft <= 0) return LethalInputs(sig, emptyList(), capLeft)
+            if (bound < opp.life || capLeft <= 0 || workLeft <= 0L) return LethalInputs(sig, emptyList(), capLeft, workLeft)
             // 2：手順を少ない順に。守りを崩さない順：何もしない → 通常召喚1回（攻撃力の高い順） → 表示の変更 → 召喚と表示の変更。
             val turns = turnable.map { LethalStep(false, it) }
             val plans = ArrayList<List<LethalStep>>()
@@ -1656,13 +1699,21 @@ class AiController(
             if (turns.isNotEmpty()) plans += turns
             if (turns.isNotEmpty()) for (m in summonable) plans += listOf(LethalStep(true, m)) + turns
             val life = opp.life.toLong()
-            val reach = plans.filter { plan ->
-                val atk = ArrayList<Long>()
-                ready.forEach { atk += it.atkValue.toLong() }
-                for (st in plan) atk += if (st.summon) st.card.card.atk.toLong() else st.card.atkValue.toLong()
-                CpuLethal.damageBound(atk, opp) >= life
+            // 永続効果込みの攻撃力・守備力（[CpuLethalRule.beatable] の上限は、書かれている値と効果込みの値の大きいほうで比べる）。
+            val atkNow = java.util.IdentityHashMap<CardInstance, Int>()
+            val defNow = java.util.IdentityHashMap<CardInstance, Int>()
+            if (rule.beatable) {
+                for (m in ready + turnable) atkNow[m] = ask { atkOf(m) }
+                for (m in opp.monsters) if (!m.faceDown) if (m.position == Position.ATTACK) atkNow[m] = ask { atkOf(m) } else defNow[m] = ask { defOf(m) }
             }
-            return LethalInputs(sig, reach, capLeft)
+            val reach = plans.filter { plan ->
+                fun attackers(atkOf: (CardInstance) -> Int): List<Long> =
+                    ready.map { atkOf(it).toLong() } + plan.map { st -> if (st.summon) st.card.card.atk.toLong() else atkOf(st.card).toLong() }
+                CpuLethal.damageBound(attackers { it.atkValue }, opp) >= life && (!rule.beatable ||
+                    CpuLethal.beatableBound(attackers { it.atkValue }, opp) >= life ||
+                    CpuLethal.beatableBound(attackers { atkNow[it] ?: it.atkValue }, opp, { atkNow[it] ?: it.atkValue }, { defNow[it] ?: it.defValue }) >= life)
+            }
+            return LethalInputs(sig, reach, capLeft, workLeft)
         } finally {
             val d = System.nanoTime() - t0
             listNanos += d
@@ -1670,15 +1721,34 @@ class AiController(
         }
     }
 
-    /** 確かめの結果を本物の判断で使う（デュエルを動かす糸で）：確かめた盤面の印・使った「もしも」・見つけた手順を書く。 */
+    /** 写しの盤面で手順 [plan] を打ち、勝てるか。[cost] があれば、状態の読みを数え、上限に届いたらその場でやめる（勝てないとする）。 */
+    private fun tryLethal(plan: List<LethalStep>, cost: DeepBudget?): Boolean {
+        cost?.begin()
+        try {
+            return sandbox.look(
+                { st -> AiInteraction(st, aiIndex, nested = true, forced = null, tuning = tuning) },
+                { playLethal(plan) },
+                reads = cost?.let { c -> { _: Any -> c.read() } }
+            ) { state.finished && state.winnerIndex == aiIndex } == true
+        } catch (e: DeepBudgetSpent) {
+            return false
+        } finally {
+            cost?.end()
+        }
+    }
+
+    /** 確かめの結果を本物の判断で使う（デュエルを動かす糸で）：確かめた盤面の印・使った「もしも」と手間・見つけた手順を書く。 */
     private fun useLethal(lethal: LethalInputs, decision: MainDecision) {
+        val look = decision.lethal ?: LethalLook()
         lethalSig = lethal.sig
-        lethalUsedThisTurn += decision.lethalForks
+        lethalUsedThisTurn += look.forks
+        lethalWorkThisTurn += look.work
         lethalStats[0]++
         if (lethal.plans.isNotEmpty()) lethalStats[1]++
-        lethalStats[2] += decision.lethalForks.toLong()
-        if (decision.lethalPlan == null && lethal.plans.size > decision.lethalForks) lethalStats[5]++
-        val plan = decision.lethalPlan ?: return
+        lethalStats[2] += look.forks.toLong()
+        if (look.plan == null && (look.spent || lethal.plans.size > look.forks)) lethalStats[5]++
+        if (look.spent) lethalStats[6]++
+        val plan = look.plan ?: return
         lethalStats[3]++
         lethalPlan = LethalPlan(state.turn, ArrayDeque(plan.drop(1)), plan.firstOrNull())
     }
@@ -1752,8 +1822,11 @@ class AiController(
      * 罠（自分のメインフェイズに使う上がり幅 [CpuWeights.trapHold] に届かないもの）。ほかの手は、上がり幅が [CpuWeights.minGain]
      * に届かなくても読む（次の手の支度になる手）。
      */
-    private suspend fun deepMain(oneMove: MainDecision, scored: List<Scored>, race: CpuJudge.RaceGate?): MainDecision {
-        val d = tuning.depth
+    private suspend fun deepMain(
+        oneMove: MainDecision, scored: List<Scored>, race: CpuJudge.RaceGate?,
+        /** 読みの深さ（既定は [CpuTuning.depth]。ターンの山場の読みでは [CpuTurning.depth]）と、手間の上限が固いか（[DeepBudget.hard]）。 */
+        d: CpuDepth = tuning.depth, hard: Boolean = false
+    ): MainDecision {
         val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
         val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
         if (left <= 0 || workLeft <= 0) return oneMove
@@ -1765,11 +1838,11 @@ class AiController(
         // 1手先読みに打つ手が無く、読む手も無い：読まない。
         if (pool.isEmpty()) return oneMove
         deepStats.decisions++
-        val budget = DeepBudget(left, workLeft)
+        val budget = DeepBudget(left, workLeft, hard)
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
-            val stop = rollout(budget, race) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+            val stop = rollout(budget, race, d = d) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
                 ?: return fallBack(oneMove, budget)
             var bestScore = stop
             var bestPick: Scored? = null
@@ -1778,7 +1851,7 @@ class AiController(
                 if (!breatheBeforeRollout()) return MainDecision(null, aborted = true)
                 val forced = s.move.card?.let { c -> s.label?.let { ForcedEffect(c, it) } }
                 val played = HashMap(turnPlayed).also { m -> val k = repeatKey(s.move); m[k] = (m[k] ?: 0) + 1 }
-                val value = rollout(budget, race, forced) { inner, end ->
+                val value = rollout(budget, race, forced, d) { inner, end ->
                     s.move.act(this, state.players[aiIndex])
                     inner.finishTurn(played, skip = false, endTurn = end)
                 } ?: return fallBack(oneMove, budget)
@@ -1814,6 +1887,39 @@ class AiController(
         }
     }
 
+    // -----------------------------------------------------------------------
+    // ターンの山場だけ深く読む（t1 の T3：[CpuFocus.turning]）
+    // -----------------------------------------------------------------------
+
+    /**
+     * メインフェイズの判断の山場の印（[TurningSign]）を1手先読みの点数（[scored]）から読み、[t] の印が出ていれば、その判断を
+     * [CpuTurning.depth] で固い上限のもとに深く読む（[deepMain]）。出ていなければ1手先読みの手のまま。[TurningSign.EVERY_MAIN] なら
+     * いつも読む（いつも読む CPU の [deepMain] と同じ呼び方で、上限だけが固い）。
+     */
+    private suspend fun turningMain(oneMove: MainDecision, scored: List<Scored>, t: CpuTurning, race: CpuJudge.RaceGate?): MainDecision {
+        if (TurningSign.EVERY_MAIN in t.signs) return deepMain(oneMove, scored, race, t.depth, hard = true)
+        // いちばん良い手と次の手（「やめる」は 0）。上がる見込みのある手（上がり幅が 0 より大きく、要る幅が有限）だけを並べる。
+        val values = scored.filter { it.gain > 0.0 && it.need.isFinite() }.map { it.gain }.sortedDescending()
+        val close = values.isNotEmpty() && values[0] - (values.getOrNull(1) ?: 0.0) <= t.closeMargin
+        if (!(close && TurningSign.CLOSE in t.signs)) return oneMove
+        return deepMain(oneMove, scored, race, t.depth, hard = true)
+    }
+
+    /**
+     * 攻撃の判断の山場の印を、直前の [chooseStrike] が並べた攻撃の値から読み、[t] の印が出ていれば、その判断を [CpuTurning.depth] で
+     * 固い上限のもとに深く読む（[deepStrike]）。出ていなければ1手先読みの攻撃のまま。[TurningSign.EVERY_ATTACK] ならいつも読む
+     * （いつも読む CPU の [deepStrike] と同じ呼び方で、上限だけが固い。相手のライフを0にできる攻撃は [deepStrike] が読まずに打つ）。
+     * 画面に順番を譲っている間に自分の番でなくなったら null。
+     */
+    private suspend fun turningStrike(one: Strike?, heldBack: Set<CardInstance>, t: CpuTurning): StrikePick? {
+        if (TurningSign.EVERY_ATTACK in t.signs) return deepStrike(one, heldBack, t.depth, hard = true)
+        // いちばん良い攻撃と次の攻撃（「もう攻撃しない」は 0）の差。相手のライフを0にできる攻撃があれば迷わない。
+        val values = listOf(strikeBest, strikeSecond, 0.0).sortedDescending()
+        val close = strikeCount > 0 && values[0] - values[1] <= t.closeMargin && strikeBest < CpuJudge.WIN
+        if (!(close && TurningSign.CLOSE in t.signs)) return StrikePick(one)
+        return deepStrike(one, heldBack, t.depth, hard = true)
+    }
+
     /** 深い読みを使わず、1手先読みの手のままにする（読みが使えなかった）。 */
     private fun fallBack(oneMove: MainDecision, budget: DeepBudget): MainDecision {
         if (budget.exhausted) deepStats.exhausted++ else deepStats.failed++
@@ -1834,7 +1940,8 @@ class AiController(
      * 写しの中の相手の席は、いまの CPU のやり方で答え、打つ（相手の見えないカードは中身の無い代わりのカード）。相手の次のターンには、
      * 相手の手札の代わりのカード1枚を、出しそうなモンスター（[CpuStandIns.guessedMonster]：攻撃力 1500、効果なし）とみなす
      * （[CpuJudge.incoming] の見込みと同じ）。読めなかった（例外・答え手が待った）なら null。読みの途中で手間か「もしも」の上限に
-     * 届いた（[DeepBudget.hasRoom]：読みの中の CPU はそこで打つのをやめる）ときも null。
+     * 届いた（[DeepBudget.hasRoom]：読みの中の CPU はそこで打つのをやめる）とき、固い上限（[DeepBudget.hard]）に読みの途中で
+     * 届いたときも null。
      *
      * [race] は、読む前の盤面で決めた、デッキの残りの差を数えるか（どの読みの終わりの点数にも同じものを使う）。
      */
@@ -1842,10 +1949,12 @@ class AiController(
         budget: DeepBudget,
         race: CpuJudge.RaceGate?,
         forced: ForcedEffect? = null,
+        /** 読みの深さ（既定は [CpuTuning.depth]。ターンの山場の読みでは [CpuTurning.depth]）。 */
+        d: CpuDepth = tuning.depth,
         first: suspend GameEngine.(inner: AiController, endTurn: Boolean) -> Unit
     ): Double? {
-        val d = tuning.depth
-        val shallow = tuning.shallow()
+        // 読みの中で残りの手を打つ CPU（深く読まない）。いつも深く読む CPU では [CpuTuning.shallow] そのもの。
+        val shallow = if (d === tuning.depth) tuning.shallow() else tuning.copy(lookAhead = d.policySims, depth = CpuDepth.OFF)
         val reply = CpuTuning(lookAhead = d.replySims)
         val replies = d.plies >= 2
         if (!budget.take()) return null
@@ -1890,6 +1999,9 @@ class AiController(
                     CpuJudge.score(this, aiIndex, tuning = tuning, race = race)
                 }
             }
+        } catch (e: DeepBudgetSpent) {
+            // 固い上限（[DeepBudget.hard]）に、エンジンの処理の途中で届いた。写しはどの段も片付いている（CpuSandbox の finally）。
+            null
         } finally {
             // 読み1本の手間の全部（読みの中の CPU の「もしも」の中の読みも、見張りが数えている）。
             rolloutWork = budget.end()
@@ -2079,7 +2191,9 @@ class AiController(
                     timedQuery { CpuLethal.nextStrike(engine, aiIndex, heldBack) { work.query() } }?.let { (a, t) -> Strike(a, t, 0.0) }
                 } else {
                     val one = timedQuery { chooseStrike(heldBack) }
-                    if (deepOn && tuning.depth.battle) (deepStrike(one, heldBack) ?: return).strike else one
+                    val t = turning?.takeIf { it.depth.battle }
+                    if (deepOn && tuning.depth.battle) (deepStrike(one, heldBack) ?: return).strike
+                    else if (t != null) (turningStrike(one, heldBack, t) ?: return).strike else one
                 }
             } finally {
                 work.end(sandbox)
@@ -2098,6 +2212,7 @@ class AiController(
      * 得になる攻撃が無ければ null（残りは攻撃を見送る）。
      */
     private fun chooseStrike(heldBack: Set<CardInstance>): Strike? {
+        strikeBest = -Double.MAX_VALUE; strikeSecond = -Double.MAX_VALUE; strikeCount = 0
         val attackers = me.monsters.filter { it !in heldBack && ask { canStartAttack(it) } }
         if (attackers.isEmpty()) return null
         val targets = ask { attackTargets() }
@@ -2109,11 +2224,19 @@ class AiController(
             }
             for (target in options) {
                 val value = strikeValue(attacker, target) ?: continue
+                // ターンの山場の印（[turningStrike]）のための数え（判断は変えない）。
+                strikeCount++
+                if (value > strikeBest) { strikeSecond = strikeBest; strikeBest = value } else if (value > strikeSecond) strikeSecond = value
                 if (best == null || value > best.value) best = Strike(attacker, target, value)
             }
         }
         return best?.takeIf { it.value > 0.0 }
     }
+
+    /** 直前の [chooseStrike] で読んだ攻撃の値のいちばん大きいもの・次のもの・読んだ数（ターンの山場の印：[turningStrike]）。 */
+    private var strikeBest = -Double.MAX_VALUE
+    private var strikeSecond = -Double.MAX_VALUE
+    private var strikeCount = 0
 
     /** 深い読み（d1）で決めた攻撃（null なら、もう攻撃しない）。 */
     private class StrikePick(val strike: Strike?)
@@ -2140,9 +2263,12 @@ class AiController(
      * しない」）より [CpuDepth.margin] 以上良ければ、それにする。相手のライフを0にできる攻撃はそのまま打つ。読みが使えなければ
      * 1手先読みのまま。画面に順番を譲っている間に自分の番でなくなったら null。
      */
-    private suspend fun deepStrike(oneMove: Strike?, heldBack: Set<CardInstance>): StrikePick? {
+    private suspend fun deepStrike(
+        oneMove: Strike?, heldBack: Set<CardInstance>,
+        /** 読みの深さ（既定は [CpuTuning.depth]。ターンの山場の読みでは [CpuTurning.depth]）と、手間の上限が固いか（[DeepBudget.hard]）。 */
+        d: CpuDepth = tuning.depth, hard: Boolean = false
+    ): StrikePick? {
         if (oneMove != null && oneMove.value >= CpuJudge.WIN) return StrikePick(oneMove)
-        val d = tuning.depth
         val left = minOf(d.decisionSims, d.turnSims - deepUsedThisTurn)
         val workLeft = minOf(d.decisionWork, d.turnWork - deepWorkThisTurn)
         if (left <= 0 || workLeft <= 0) return StrikePick(oneMove)
@@ -2151,14 +2277,13 @@ class AiController(
         val pool = all.sortedByDescending { it.value }.take(d.width).toMutableList()
         if (oneMove != null && pool.none { it.attacker === oneMove.attacker && it.target === oneMove.target }) pool += oneMove
         if (pool.isEmpty()) return StrikePick(oneMove)
-        return thinker.think(state) { deepStrikeNow(oneMove, pool, left, workLeft) }
+        return thinker.think(state) { deepStrikeNow(oneMove, pool, left, workLeft, d, hard) }
     }
 
     /** [deepStrike] の読み（考え）：候補 [pool] を写しの盤面で打って比べる。本物の盤面は変えず、本物のエンジンにも尋ねない。 */
-    private suspend fun deepStrikeNow(oneMove: Strike?, pool: List<Strike>, left: Int, workLeft: Long): StrikePick? {
-        val d = tuning.depth
+    private suspend fun deepStrikeNow(oneMove: Strike?, pool: List<Strike>, left: Int, workLeft: Long, d: CpuDepth, hard: Boolean): StrikePick? {
         deepStats.decisions++
-        val budget = DeepBudget(left, workLeft)
+        val budget = DeepBudget(left, workLeft, hard)
         val startedAt = System.nanoTime()
         try {
             if (!breatheBeforeRollout()) return null
@@ -2168,7 +2293,7 @@ class AiController(
                 if (state.players.minOf { it.deck.size } >= CpuJudge.RACE_HORIZON) race.locked = false
                 else sandbox.read { CpuJudge.score(this, aiIndex, tuning = tuning, race = race) }
             }
-            val stop = rollout(budget, race) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
+            val stop = rollout(budget, race, d = d) { inner, end -> inner.finishTurn(HashMap(turnPlayed), skip = true, endTurn = end) }
                 ?: return StrikePick(fallBackStrike(oneMove, budget))
             var bestScore = stop
             var bestPick: Strike? = null
@@ -2178,7 +2303,7 @@ class AiController(
             for (s in pool) {
                 if (!breatheBeforeRollout()) return null
                 val zone = s.target?.let { t -> opponent.monsterZones.indexOfFirst { it === t } }
-                val value = rollout(budget, race) { inner, end ->
+                val value = rollout(budget, race, d = d) { inner, end ->
                     val target = zone?.let { z -> if (z >= 0) state.players[opp].monsterZones[z] else s.target }
                     declareAttack(s.attacker, target)
                     inner.finishTurn(HashMap(turnPlayed), skip = false, endTurn = end)

@@ -110,7 +110,7 @@ class CpuThinkerTest {
             "all guards" to { d: CpuDepth ->
                 CpuTuning(depth = d, memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3,
                     reach = true, choices = true),
-                    lethal = CpuLethalRule(cap = 6), focus = CpuFocus(deckRace = 600.0))
+                    lethal = CpuLethalRule(cap = 6, work = 60_000L), focus = CpuFocus(deckRace = 600.0))
             },
             "measured memory" to { d: CpuDepth -> CpuTuning(depth = d, memory = MEASURED_MEMORY) }
         )
@@ -130,11 +130,13 @@ class CpuThinkerTest {
             val used = made.sumOf { it.aheadUsed }
             val missed = made.sumOf { it.aheadMissed }
             println("CpuThinkerTest (memory, check): $compared games identical, $used decisions thought during the pause, $missed thrown away, " +
-                "${made.sumOf { it.memorySkipped }} moves skipped by the memory, ${made.sumOf { it.lethalStats[2] }} win-this-turn what-ifs")
+                "${made.sumOf { it.memorySkipped }} moves skipped by the memory, ${made.sumOf { it.lethalStats[2] }} win-this-turn what-ifs, " +
+                "${made.sumOf { it.lethalStats[6] }} of them stopped at the work cap")
             assertEquals("decisions thought ahead and thrown away", 0, missed)
             assertTrue(used > 0)
             assertTrue("the memory never skipped a move", made.sumOf { it.memorySkipped } > 0)
             assertTrue("the win-this-turn check never read a what-if", made.sumOf { it.lethalStats[2] } > 0)
+            assertTrue("the check's hard work cap never stopped a what-if on the worker thread", made.sumOf { it.lethalStats[6] } > 0)
         }
     }
 
@@ -161,6 +163,128 @@ class CpuThinkerTest {
                 "${made.sumOf { it.aheadUsed }} decisions thought during the pause, ${made.sumOf { it.aheadMissed }} thrown away")
             assertEquals("decisions thought ahead and thrown away", 0, made.sumOf { it.aheadMissed })
             assertTrue("the deck race term changed no game", changed > 0)
+        }
+    }
+
+    /**
+     * 製品の CPU のこのターンに勝てるかの確かめ（[CpuProduct.LETHAL]、o1 で入れた）も、別の糸で考えて同じ対戦になる：設定の
+     * 「CPU の読み」のどちらでも（深さ OFF・BATTLE）。確かめが勝つ手順を見つけた局があること、確かめを切った製品の CPU と対戦が
+     * 違う局があること（確かめが手を変えていること）も確かめる。
+     */
+    @Test
+    fun `with the product's win-this-turn check background thinking plays the same games, and the check changes some of them`() {
+        val rule = CpuProduct.LETHAL
+        org.junit.Assume.assumeTrue("the product cpu does not use the check", rule != null)
+        ThinkPool().use { pool ->
+            var compared = 0
+            var changed = 0
+            val made = ArrayList<AiController>()
+            for (name in listOf("starter", "tokens", "removal", "traps")) {
+                val lib = DeepLibraries.byName(name)
+                for ((label, depth) in depths) for (g in 0 until games) {
+                    val product = CpuProduct.compose(CpuTuning(depth = depth))
+                    assertEquals(rule, product.lethal)
+                    val inline = digest(lib, g, product, CpuThinker.INLINE)
+                    assertEquals("$name $label game $g: background thinking played another game", inline, digest(lib, g, product, pool.thinker, made))
+                    if (inline != digest(lib, g, product.copy(lethal = null), CpuThinker.INLINE)) changed++
+                    compared++
+                }
+            }
+            val plans = made.sumOf { it.lethalStats[3] }
+            println("CpuThinkerTest (the product's win-this-turn check): $compared games identical, $changed of them changed by the check, " +
+                "${made.sumOf { it.lethalStats[2] }} win-this-turn what-ifs, $plans winning plans, ${made.sumOf { it.aheadUsed }} decisions thought " +
+                "during the pause, ${made.sumOf { it.aheadMissed }} thrown away")
+            assertEquals("decisions thought ahead and thrown away", 0, made.sumOf { it.aheadMissed })
+            assertTrue("the check found no winning plan", plans > 0)
+            assertTrue("the check changed no game", changed > 0)
+        }
+    }
+
+    /**
+     * ターンの山場だけ深く読む CPU（t1 の T3、o1：[CpuFocus.turning]）も、別の糸で考えて同じ対戦になる。印は呼んだ糸で決め
+     * （攻撃の印はエンジンの攻撃の見通しから、メインフェイズの印は考えの中の1手先読みの点数から）、読みは考えの糸の中で打つ。
+     * 製品の組み立てに t1 の手順 A（迷う攻撃だけ、[CpuDepth.BATTLE]、固い上限 20 万回）と、固い上限がよく掛かる小さな手間で
+     * メインフェイズも読むもの（打ち切りが考えの糸の中で起きる）と、それに覚えの守り・確かめ・デッキの残りの差を全部入れたもの。
+     */
+    @Test
+    fun `with turning-point reading background thinking plays the same games as inline thinking`() {
+        val product = CpuProduct.compose(CpuTuning.NEUTRAL)
+        val tunings = listOf(
+            "close attacks" to product.copy(focus = product.focus.copy(turning = CpuTurning(setOf(TurningSign.CLOSE),
+                CpuDepth.BATTLE.copy(turnWork = 200_000L, decisionWork = 200_000L)))),
+            "tight" to product.copy(focus = product.focus.copy(turning = CpuTurning(setOf(TurningSign.CLOSE),
+                CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0))),
+            // スイッチを全部：覚えの守りを全部入れていちばん効きやすくし、このターンに勝てるかの確かめ（上限 6、固い手間の上限 6 万回）とデッキの残りの差、
+            // 上の tight の読み。
+            "all switches" to CpuTuning(
+                memory = CpuMemoryRule(tries = 2, finisher = true, ownMonsters = true, lowLife = true, threat = true, threatDrop = true, counts = true, turningLife = 3000, retryGap = 3),
+                lethal = CpuLethalRule(cap = 6, work = 60_000L),
+                focus = CpuFocus(deckRace = 600.0, turning = CpuTurning(setOf(TurningSign.CLOSE),
+                    CpuDepth.LIGHT.copy(turnWork = 50_000L, decisionWork = 50_000L), closeMargin = 400.0))
+            )
+        )
+        ThinkPool().use { pool ->
+            var compared = 0
+            val made = ArrayList<AiController>()
+            for (name in libs + "beatdown") {
+                val lib = DeepLibraries.byName(name)
+                for ((what, tuning) in tunings) for (g in 0 until games) {
+                    val inline = digest(lib, g, tuning, CpuThinker.INLINE)
+                    val background = digest(lib, g, tuning, pool.thinker, made)
+                    assertEquals("$name $what game $g: background thinking with turning-point reading played another game", inline, background)
+                    compared++
+                }
+            }
+            val read = made.sumOf { it.deepStats.decisions }
+            val stopped = made.sumOf { it.deepStats.exhausted }
+            println("CpuThinkerTest (turning points): $compared games identical, $read turning points read on the worker thread, " +
+                "$stopped stopped at the cap, ${made.sumOf { it.aheadUsed }} decisions thought during the pause, ${made.sumOf { it.aheadMissed }} thrown away")
+            assertTrue("no turning point was read", read > 0)
+            assertTrue("the hard cap never stopped a read on the worker thread", stopped > 0)
+            assertEquals("decisions thought ahead and thrown away", 0, made.sumOf { it.aheadMissed })
+        }
+    }
+
+    /**
+     * 設定の「CPU の読み」の3つの段と、読みの候補の全部（d2：game/CpuReadingPlans.kt。段は候補のどれか）も、製品の組み立ての上で、
+     * 別の糸で考えて同じ対戦になる。局の数は CPU_THINK_PLAN_GAMES（既定 1。重い候補は1局が長い）、ライブラリは既定の4つと beatdown。
+     * 候補の深い読みが考えの糸で読まれ、どれかの読みが固い上限で止まり、先に考えて捨てた判断が無いことも確かめる。
+     */
+    @Test
+    fun `at every reading level and with every reading candidate background thinking plays the same games`() {
+        val levels = listOf(CpuProduct.READING_FAST, CpuProduct.READING_NORMAL, CpuProduct.READING_DEEP)
+        for (level in levels) assertTrue(level.name, level in CpuReadingPlans.ALL)
+        val n = System.getenv("CPU_THINK_PLAN_GAMES")?.toInt() ?: 1
+        ThinkPool().use { pool ->
+            var compared = 0
+            val rows = ArrayList<String>()
+            var stoppedAll = 0L
+            var missed = 0
+            for (plan in CpuReadingPlans.ALL) {
+                val tuning = CpuProduct.compose(plan.applyTo(CpuTuning.NEUTRAL))
+                val made = ArrayList<AiController>()
+                val t0 = System.nanoTime()
+                for (name in libs + "beatdown") {
+                    val lib = DeepLibraries.byName(name)
+                    for (g in 0 until n) {
+                        val inline = digest(lib, g, tuning, CpuThinker.INLINE)
+                        val background = digest(lib, g, tuning, pool.thinker, made)
+                        assertEquals("${plan.name} $name game $g: background thinking played another game", inline, background)
+                        compared++
+                    }
+                }
+                val read = made.sumOf { it.deepStats.decisions }
+                val stopped = made.sumOf { it.deepStats.exhausted }
+                stoppedAll += stopped
+                missed += made.sumOf { it.aheadMissed }
+                rows += "${plan.name}${if (plan in levels) " (level)" else ""}: $read decisions read on the worker thread, $stopped stopped by a limit, " +
+                    "${made.sumOf { it.aheadUsed }} thought during the pause, ${"%.1f".format((System.nanoTime() - t0) / 1e9)} s"
+                if (plan.turning != null) assertTrue("${plan.name}: nothing was read on the worker thread", read > 0)
+                else assertEquals("${plan.name}: a plan without reading read", 0L, read)
+            }
+            println("CpuThinkerTest (reading levels and candidates): $compared games identical\n  " + rows.joinToString("\n  "))
+            assertEquals("decisions thought ahead and thrown away", 0, missed)
+            assertTrue("no reading was stopped by a limit on the worker thread", stoppedAll > 0)
         }
     }
 

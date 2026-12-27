@@ -3,6 +3,8 @@ package com.cardforge.learn
 import com.cardforge.data.duelReadyDecks
 import com.cardforge.game.CpuDepth
 import com.cardforge.game.CpuProduct
+import com.cardforge.game.CpuReadingPlan
+import com.cardforge.game.CpuReadingPlans
 import com.cardforge.game.CpuTuning
 import com.cardforge.model.Library
 import kotlinx.coroutines.CancellationException
@@ -40,8 +42,12 @@ import java.util.concurrent.atomic.AtomicReference
 class TrainingRequest internal constructor(
     /** 鍛える時間（ミリ秒。確かめも含む）。 */
     val budgetMillis: Long,
-    /** 最後の確かめを打つ読みの深さ（対戦で使う深さ。OFF か BATTLE）。 */
-    val checkDepth: CpuDepth = CpuDepth.OFF,
+    /**
+     * 最後の確かめを打つ読み：プレイヤーが対戦で会う CPU の読み（設定の「CPU の読み」の段の組み立て。game/CpuProduct.kt）。
+     * 確かめの両方の席（鍛えた CPU と学ぶ前の CPU）に載せる。記録には、この組み立ての名前（[CpuReadingPlan.name]）で残す。
+     * 鍛える対戦そのものは、いつも深く読まずに打つ（学ぶ値は読みに依らない。p-cpu-train の §6.4）。
+     */
+    val checkReading: CpuReadingPlan = CpuReadingPlans.F,
     /** テスト用：鍛える局の数の上限（時間より先に届けば、確かめへ進む）。 */
     internal val maxTrainingGames: Int? = null,
     /** テスト用：確かめの組の数の上限。 */
@@ -49,16 +55,23 @@ class TrainingRequest internal constructor(
     /** テスト用：確かめをしない。 */
     internal val check: Boolean = true
 ) {
+    /**
+     * 確かめを、いつも読む深さ [checkDepth]（d1 の [CpuDepth]、山場の読みなし）で打つ頼み（d2 の前の頼み方。テストと実験が使う）。
+     * 記録の名前は、いままでの深さの名前（[DepthNames]）。
+     */
+    internal constructor(budgetMillis: Long, checkDepth: CpuDepth, maxTrainingGames: Int? = null, maxCheckGroups: Int? = null, check: Boolean = true) :
+        this(budgetMillis, CpuReadingPlan(DepthNames.of(checkDepth), depth = checkDepth), maxTrainingGames, maxCheckGroups, check)
+
     val minutes: Int get() = ((budgetMillis + 59_999) / 60_000).toInt()
 
     companion object {
         /** 画面が出す時間（分）。 */
         val OFFERED_MINUTES = listOf(5, 15, 30, 60)
 
-        /** [minutes] 分（1〜240）、確かめは読みの深さ [checkDepth] で。 */
-        fun ofMinutes(minutes: Int, checkDepth: CpuDepth = CpuDepth.OFF): TrainingRequest {
+        /** [minutes] 分（1〜240）、確かめは読み [checkReading]（設定の段の組み立て）で。 */
+        fun ofMinutes(minutes: Int, checkReading: CpuReadingPlan = CpuReadingPlans.F): TrainingRequest {
             require(minutes in 1..240) { "minutes" }
-            return TrainingRequest(minutes * 60_000L, checkDepth)
+            return TrainingRequest(minutes * 60_000L, checkReading)
         }
     }
 }
@@ -137,7 +150,7 @@ internal fun interface DuelRunner {
 }
 
 /**
- * ふつうの打ち方（[CpuSelfPlay.play]）。両方の席に、対戦で使う CPU と同じ製品の決まり（[CpuProduct]：いまは対戦の中の覚えと、固まった盤面でのデッキの残りの差）を
+ * ふつうの打ち方（[CpuSelfPlay.play]）。両方の席に、対戦で使う CPU と同じ製品の決まり（[CpuProduct]：いまは対戦の中の覚え・このターンに勝てるかの確かめ・固まった盤面でのデッキの残りの差）を
  * 載せる：鍛える対戦も確かめの対戦も、プレイヤーが対戦で会う CPU どうしで打つ（f1）。
  */
 internal val SELF_PLAY_RUNNER = DuelRunner { library, spec, guard -> playSpec(library, spec, guard, CpuProduct::compose) }
@@ -543,9 +556,11 @@ class CpuTrainingSession internal constructor(
      * 取り消された確かめは捨てる（判定もせず、池にも足さない。打ち始めた組の種は使ったものとして、二度は使わない）。
      */
     private suspend fun check(core: TrainingCore, pool: GamePool, until: Long, champion: TrainedModel): Stop {
-        val depth = request.checkDepth
-        val trained = champion.tuningFor(library).first.copy(depth = depth)
-        val untrained = if (depth == CpuDepth.OFF) CpuTuning.NEUTRAL else CpuTuning(depth = depth)
+        // 両方の席に、確かめる読み（プレイヤーの設定の段の組み立て）を載せる。製品の決まりは、打ち方（[SELF_PLAY_RUNNER]）が載せる。
+        // 深く読まない読みなら、学ぶ前の CPU は [CpuTuning.NEUTRAL] そのもの（いままでと同じ）。
+        val reading = request.checkReading
+        val trained = reading.applyTo(champion.tuningFor(library).first)
+        val untrained = reading.applyTo(CpuTuning.NEUTRAL)
         val firstGroup = store.load().let { (it as? TrainingLoad.Ok)?.file?.nextCheckGroup } ?: 0L
         var submitted = 0
         var recorded = false
@@ -625,7 +640,7 @@ class CpuTrainingSession internal constructor(
      * （[nextGroup] まで）だけを残す：使う CPU も、池も、判定の数も変えない。
      */
     private fun recordCheck(core: TrainingCore, champion: TrainedModel, nextGroup: Long, judge: Boolean) {
-        val depthName = DepthNames.of(request.checkDepth)
+        val depthName = request.checkReading.name
         val now = wallClock()
         val r = store.update(generation) { f ->
             val used = f.copy(nextCheckGroup = maxOf(f.nextCheckGroup, nextGroup), trainer = core.snapshot, totals = totals(f, final = false))
@@ -673,9 +688,9 @@ class CpuTrainingSession internal constructor(
         publish(phase) { it.copy(reason = reason ?: it.reason?.takeIf { r -> r == TrainingTexts.ONE_DECK }) }
     }
 
-    /** 王者の、確かめる深さの池（無ければ null）。 */
+    /** 王者の、確かめる読みの池（無ければ null）。 */
     private fun priorTally(load: TrainingLoad, champion: TrainedModel): CheckTally? =
-        (load as? TrainingLoad.Ok)?.file?.poolOf(champion, DepthNames.of(request.checkDepth))
+        (load as? TrainingLoad.Ok)?.file?.poolOf(champion, request.checkReading.name)
 
     companion object {
         /** 時間のうち、最後の確かめに取っておく割合。 */

@@ -82,7 +82,8 @@ class CpuTrainingWordsTest {
         games = 1600
     )
 
-    private fun checked(t: CheckTally, m: TrainedModel = model(), depth: String = DepthNames.OFF): CheckedModel =
+    /** 確かめの済んだ CPU。読みの名前は、既定では既定の段（ふつう）の読みの組み立ての名前（その段で確かめたもの）。 */
+    private fun checked(t: CheckTally, m: TrainedModel = model(), depth: String = CpuReading.NORMAL.plan.name): CheckedModel =
         CheckedModel(m, depth, t, t.verdict(), trainedAt)
 
     private fun file(
@@ -224,12 +225,33 @@ class CpuTrainingWordsTest {
         assertTrue(st.notes.toString(), st.notes.any { "直す前のカードで確かめた" in it })
         assertEquals("強くなった", st.headline)
 
-        // 確かめたときの読みが、いまの設定と違う。
-        val atNormal = summary(file(checked(strongerTally)))
+        // 確かめたときの読みが、いまの設定と違う。深く読まない確かめ（"OFF"：版 1.2 のふつうも同じ）は、いまの「はやい」の読み。
+        val atFast = summary(file(checked(strongerTally, depth = DepthNames.OFF)))
+        assertTrue(status(atFast, CpuReading.FAST).notes.isEmpty())
+        for (r in listOf(CpuReading.NORMAL, CpuReading.BATTLE)) {
+            val other = status(atFast, r).notes
+            assertTrue(other.toString(), other.any { "CPU の読みが「はやい」のとき" in it && "いまの「${r.shortLabel}」でも同じになるとは限りません" in it })
+        }
+        // ふつうの段の読みで確かめたもの（記録の名前は、その段の読みの組み立ての名前）。
+        val atNormal = summary(file(checked(strongerTally, depth = CpuReading.NORMAL.plan.name)))
         assertTrue(status(atNormal, CpuReading.NORMAL).notes.isEmpty())
-        val other = status(atNormal, CpuReading.BATTLE).notes
-        assertTrue(other.toString(), other.any { "CPU の読みが「ふつう」のとき" in it && "いまの「攻撃を先まで読む」でも同じになるとは限りません" in it })
-        assertEquals(CpuReading.BATTLE, readingOf(DepthNames.BATTLE))
+        assertTrue(status(atNormal, CpuReading.FAST).notes.any { "CPU の読みが「ふつう」のとき" in it && "いまの「はやい」でも同じになるとは限りません" in it })
+        // 2つの段が同じ CPU なら（じっくりがふつうと同じ組み立てのとき）、一方で確かめたものは、もう一方の CPU で打ったもの：
+        // 「同じになるとは限りません」とは言わない（レビュー d2 の R8-4）。違う CPU なら言う。
+        val atDeep = summary(file(checked(strongerTally, depth = CpuReading.BATTLE.plan.name)))
+        if (CpuReading.BATTLE.plan == CpuReading.NORMAL.plan) {
+            assertTrue(status(atNormal, CpuReading.BATTLE).notes.toString(), status(atNormal, CpuReading.BATTLE).notes.isEmpty())
+            assertTrue(status(atDeep, CpuReading.NORMAL).notes.toString(), status(atDeep, CpuReading.NORMAL).notes.isEmpty())
+        } else {
+            assertTrue(status(atNormal, CpuReading.BATTLE).notes.any { "CPU の読みが「ふつう」のとき" in it && "いまの「じっくり」でも同じになるとは限りません" in it })
+            assertTrue(status(atDeep, CpuReading.NORMAL).notes.any { "CPU の読みが「じっくり」のとき" in it && "いまの「ふつう」でも同じになるとは限りません" in it })
+        }
+        assertTrue(status(atDeep, CpuReading.BATTLE).notes.isEmpty())
+        assertEquals(CpuReading.FAST, readingOf(DepthNames.OFF))
+        assertEquals(CpuReading.NORMAL, readingOf(CpuReading.NORMAL.plan.name))
+        if (CpuReading.BATTLE.plan != CpuReading.NORMAL.plan) assertEquals(CpuReading.BATTLE, readingOf(CpuReading.BATTLE.plan.name))
+        // 版 1.2 の「攻撃を先まで読む」（いつも読む BATTLE）で確かめたものは、いまのどの段の読みでもない。
+        assertNull(readingOf(DepthNames.BATTLE))
         assertNull(readingOf(DepthNames.STRONG))
     }
 
@@ -423,7 +445,7 @@ class CpuTrainingWordsTest {
         val first = start.withCheck(m, DepthNames.OFF, few, 1)
         assertEquals("AI との対戦では、学ぶ前の CPU を使います。", trainOutcome(finished(first.checkedOf(m), checkGames = 64), summary(first)).lines.last())
         // 画面全体の状態にも伝わる。
-        val after = strong.withCheck(m, DepthNames.BATTLE, few, 2)
+        val after = strong.withCheck(m, CpuReading.BATTLE.plan.name, few, 2)
         val shown = trainScreenModel(summary(after), CpuReading.BATTLE, finished(after.checkedOf(m)), false, true, false, false, null, 15, now, zone, usedBefore = true)
         assertTrue(shown.outcome!!.lines.toString(), back in shown.outcome!!.lines.last())
     }
@@ -908,14 +930,15 @@ class CpuTrainingWordsTest {
         fun line(trained: Boolean, reading: CpuReading, ever: Boolean) = duelCpuLine(DuelCpu(CpuTuning.NEUTRAL, trained, reading), ever)
         // 設定を替えたことも鍛えたことも無い人には、何も言わない。
         assertNull(line(trained = false, CpuReading.NORMAL, ever = false))
-        assertEquals("相手の AI：攻撃を先まで読む", line(trained = false, CpuReading.BATTLE, ever = false))
+        assertEquals("相手の AI：じっくり", line(trained = false, CpuReading.BATTLE, ever = false))
+        assertEquals("相手の AI：はやい", line(trained = false, CpuReading.FAST, ever = false))
         assertEquals("相手の AI：鍛えた CPU", line(trained = true, CpuReading.NORMAL, ever = true))
-        assertEquals("相手の AI：鍛えた CPU・攻撃を先まで読む", line(trained = true, CpuReading.BATTLE, ever = true))
+        assertEquals("相手の AI：鍛えた CPU・じっくり", line(trained = true, CpuReading.BATTLE, ever = true))
         // 鍛えたことはあるが使っていないときは、使っていないと分かるように言う。
         assertEquals("相手の AI：学ぶ前の CPU", line(trained = false, CpuReading.NORMAL, ever = true))
-        assertEquals("相手の AI：学ぶ前の CPU・攻撃を先まで読む", line(trained = false, CpuReading.BATTLE, ever = true))
-        // 短い言い方は、設定の選択肢の名前から「（実験）」を除いたもの。
-        for (r in CpuReading.entries) assertEquals(r.label.removeSuffix("（実験）"), r.shortLabel)
+        assertEquals("相手の AI：学ぶ前の CPU・じっくり", line(trained = false, CpuReading.BATTLE, ever = true))
+        // 短い言い方は、設定の選択肢の名前と同じ（どの段にも「（実験）」は付かない）。
+        for (r in CpuReading.entries) assertEquals(r.label, r.shortLabel)
 
         // 何も鍛えていない端末では、いまの設定のとおりに言い、鍛えた記録のフォルダーも作らない。
         val home = dir()
@@ -923,7 +946,7 @@ class CpuTrainingWordsTest {
         fun line() = duelCpuLine(repo.duelCpu(), repo.training.summary().trained)
         assertNull(line())
         repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) }
-        assertEquals("相手の AI：攻撃を先まで読む", line())
+        assertEquals("相手の AI：じっくり", line())
         assertFalse(File(home, "cpu-training").exists())
     }
 

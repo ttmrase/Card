@@ -267,7 +267,7 @@ fun CpuTrainingScreen(
             usedBefore = summary.inUse
             fileTrouble = null
             // 確かめは、いまの「CPU の読み」で打つ（プレイヤーが実際に対戦する CPU について確かめる）。
-            holder.start(TrainingRequest.ofMinutes(model.minutes, repository.settings.cpuReading.applyTo().depth))
+            holder.start(TrainingRequest.ofMinutes(model.minutes, repository.settings.cpuReading.plan))
         },
         onStop = { if (progress?.phase == TrainingPhase.CHECKING) askStop = true else holder.stop() },
         onUse = { on ->

@@ -5,7 +5,6 @@ import com.cardforge.learn.CheckTally
 import com.cardforge.learn.CheckVerdict
 import com.cardforge.learn.CheckedModel
 import com.cardforge.learn.CpuTrainingSummary
-import com.cardforge.learn.DepthNames
 import com.cardforge.learn.TrainingPhase
 import com.cardforge.learn.TrainingProgress
 import com.cardforge.learn.TrainingRequest
@@ -116,11 +115,12 @@ object TrainWords {
         "ほかのデッキではほとんど変わりません。次に始める AI との対戦から変わります。"
 }
 
-/** 設定の「CPU の読み」の、短い言い方（「（実験）」を付けない。デュエルの準備の1行などに使う）。 */
+/** 設定の「CPU の読み」の、短い言い方（デュエルの準備の1行などに使う。いまは、どの段も設定の選択肢の名前と同じ）。 */
 val CpuReading.shortLabel: String
     get() = when (this) {
+        CpuReading.FAST -> "はやい"
         CpuReading.NORMAL -> "ふつう"
-        CpuReading.BATTLE -> "攻撃を先まで読む"
+        CpuReading.BATTLE -> "じっくり"
     }
 
 /**
@@ -243,7 +243,8 @@ fun trainStatus(
     }
     if (check != null && check.tally.groups > 0 && !gone) {
         val checkedAt = readingOf(check.depth)
-        if (checkedAt != null && checkedAt != reading) {
+        // 段ではなく、段が組み立てる CPU（読みの組み立て）で比べる：2つの段が同じ CPU なら、確かめは、いまの段の CPU で打ったもの。
+        if (checkedAt != null && checkedAt.plan != reading.plan) {
             notes += "この結果は、CPU の読みが「${checkedAt.shortLabel}」のときのものです。" +
                 "いまの「${reading.shortLabel}」でも同じになるとは限りません。"
         }
@@ -281,12 +282,12 @@ private fun newerLine(newer: CheckedModel, inUse: Boolean): String {
     return result + if (inUse) "強くなったと出るまでは、${TrainWords.KEPT} を使います。" else "上の結果と下のスイッチは、${TrainWords.KEPT} のものです。"
 }
 
-/** 確かめた読みの深さの名前（保存の名前）を、設定の選択肢に。設定に無い深さなら null。 */
-internal fun readingOf(depthName: String): CpuReading? = when (depthName) {
-    DepthNames.OFF -> CpuReading.NORMAL
-    DepthNames.BATTLE -> CpuReading.BATTLE
-    else -> null
-}
+/**
+ * 確かめた読みの名前（保存の名前：段の読みの組み立ての名前。[plan]）を、設定の段に。いまのどの段の読みでもない名前（版 1.2 の
+ * 「攻撃を先まで読む」で確かめた "BATTLE"、中身を替える前の組み立ての名前など）なら null。深く読まない確かめの名前 "OFF" は
+ * 「はやい」（版 1.2 の「ふつう」と同じく、深く読まない）。
+ */
+internal fun readingOf(depthName: String): CpuReading? = CpuReading.entries.firstOrNull { it.plan.name == depthName }
 
 /** 「12月25日 14:30」。今年でなければ年も付ける。 */
 internal fun dayAndTime(millis: Long, now: Long, zone: ZoneId): String {

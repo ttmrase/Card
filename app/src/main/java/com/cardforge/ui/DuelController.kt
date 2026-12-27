@@ -780,15 +780,22 @@ class DuelController(
 data class DuelToast(val id: Long, val text: String, val playerIndex: Int? = null)
 
 /**
- * 設定の「CPU の読み」（[CpuReading]）を、調整値 [tuning] に当てる。重み・カードの値・知ってよいことの段階は [tuning] のまま、
- * 読みの深さだけを決める：[CpuReading.NORMAL] はいまの CPU（深く読まない：[CpuDepth.OFF]）、[CpuReading.BATTLE] は攻撃を
- * 先まで読む CPU（[CpuDepth.BATTLE]。d1 で試したもの：強さは0〜数ポイントしか変わらない、実験の設定）。
- * 盤面にも設定にも触らない、ただの関数。
+ * 設定の「CPU の読み」の段が載せる読みの組み立て（game/CpuProduct.kt の3つ：[CpuProduct.READING_FAST]・
+ * [CpuProduct.READING_NORMAL]・[CpuProduct.READING_DEEP]）。段を組み立てに振り分けるだけで、中身はそちらで決める。
  */
-fun CpuReading.applyTo(tuning: CpuTuning = CpuTuning.NEUTRAL): CpuTuning = when (this) {
-    CpuReading.NORMAL -> if (tuning.depth == CpuDepth.OFF) tuning else tuning.copy(depth = CpuDepth.OFF)
-    CpuReading.BATTLE -> tuning.copy(depth = CpuDepth.BATTLE)
-}
+val CpuReading.plan: CpuReadingPlan
+    get() = when (this) {
+        CpuReading.FAST -> CpuProduct.READING_FAST
+        CpuReading.NORMAL -> CpuProduct.READING_NORMAL
+        CpuReading.BATTLE -> CpuProduct.READING_DEEP
+    }
+
+/**
+ * 設定の「CPU の読み」（[CpuReading]）を、調整値 [tuning] に当てる。重み・カードの値・知ってよいことの段階・製品の決まりは
+ * [tuning] のまま、読み（いつも読む深さと、ターンの山場の読み）だけを段の組み立て（[plan]）にする。盤面にも設定にも触らない、
+ * ただの関数。
+ */
+fun CpuReading.applyTo(tuning: CpuTuning = CpuTuning.NEUTRAL): CpuTuning = plan.applyTo(tuning)
 
 /**
  * AI 戦で打つ CPU。[tuning] は [DuelController] に渡す調整値、[trained] は鍛えた CPU（「CPUを鍛える」）を使うか、
@@ -798,8 +805,9 @@ data class DuelCpu(val tuning: CpuTuning, val trained: Boolean, val reading: Cpu
 
 /**
  * いまの設定とファイルで、AI 戦の CPU を決める：鍛えた CPU があって使う設定ならその調整値、無ければいまの CPU
- * （[CpuTuning.NEUTRAL]）。その上に設定の読みの深さを [applyTo] で載せ、製品の CPU の決まり（[CpuProduct.compose]：いまは対戦の
- * 中の覚えと、固まった盤面でのデッキの残りの差）を載せる。どちらを使うかも、切るときも、[CpuProduct] で決める。
+ * （[CpuTuning.NEUTRAL]）。その上に設定の「CPU の読み」の段の読みを [applyTo] で載せ、製品の CPU の決まり（[CpuProduct.compose]：対戦の
+ * 中の覚え・このターンに勝てるかの確かめ・固まった盤面でのデッキの残りの差）を載せる。どちらを使うかも、切るときも、[CpuProduct] で
+ * 決める。
  */
 fun LibraryRepository.duelCpu(): DuelCpu {
     val trained = training.duelTuning(library)

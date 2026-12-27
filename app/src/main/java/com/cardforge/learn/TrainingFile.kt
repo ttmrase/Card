@@ -290,7 +290,11 @@ data class CpuTrainingFile(
     }
 }
 
-/** 読みの深さの保存の名前。 */
+/**
+ * 読みの深さの保存の名前（確かめの記録の [CheckedModel.depth]・[CheckedModel.otherDepths] の鍵）。d2 からは、確かめを打った読みの
+ * 組み立ての名前（game/CpuReadingPlans.kt の [com.cardforge.game.CpuReadingPlan.name]）も入る。深く読まない読みは、どちらでも [OFF]。
+ * 名前は 16 文字まで（[TrainingFileCheck]）。
+ */
 object DepthNames {
     const val OFF = "OFF"
     const val BATTLE = "BATTLE"

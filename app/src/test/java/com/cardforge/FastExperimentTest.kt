@@ -13,6 +13,7 @@ import com.cardforge.learn.SeatFactory
 import com.cardforge.learn.SelfPlayDuel
 import com.cardforge.learn.SelfPlayObserver
 import com.cardforge.learn.SelfPlaySeat
+import com.cardforge.ui.applyTo
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
@@ -29,8 +30,14 @@ import java.io.File
  *
  * F_WARMUP=<n>（既定 1）：測る前に数えない対戦を n 局（JIT の温まりを、最初の局の A の席だけに負わせない）。
  *
- * 席：plain（いまの CPU）、mem=3（c1 で測った覚え）、mem=3+fin+own+low+gap4（決まりの守り。[rule]）、depth=BATTLE、
- * values=<学んだ値のファイル>、product（製品の決まり）、race=<重さ>（デッキの残りの差。t1。0 で切る）。「,」で左から重ねる。
+ * 席：plain（いまの CPU）、mem=3（c1 で測った覚え）、mem=3+fin+own+low+gap4（決まりの守り。[rule]。数の守りは count）、depth=BATTLE、
+ * values=<学んだ値のファイル>、product（製品の決まり）、race=<重さ>（デッキの残りの差。t1。0 で切る）、
+ * turn=<1ターンの読みの手間>（ターンの山場の攻撃だけを読む：CLOSE の印、CpuDepth.BATTLE の読み、1つの判断と1ターンの手間の
+ * 固い上限をこの値に。t1 の手順 A は turn=200000）、reading=FAST|NORMAL|BATTLE（設定の「CPU の読み」の段を当てる：ui の applyTo。
+ * 段の中身は game/CpuProduct.kt の READING_*）、cand=<F|A|AALL|B|BALL|CHARD|S>[@<1ターンの手間の上限>]（d2 の読みの候補
+ * （game/CpuReadingPlans.kt）を当てる。@ で上限を小さくしたもの：CpuReadingPlan.withTurnWork）。
+ * lethal=<上限>|off（このターンに勝てるかの確かめ。[lethalRule]。製品の上で切るなら product,lethal=off）。
+ * 「,」で左から重ねる。製品の上の候補は「product,cand=B」。
  */
 class FastExperimentTest {
     private fun env(name: String) = System.getenv(name)
@@ -67,10 +74,17 @@ class FastExperimentTest {
             t = when (k) {
                 "values" -> model(File(v)).tuningFor(lib.library).let { m -> t.copy(weights = m.weights, cards = m.cards) }
                 "mem" -> t.copy(memory = rule(v))
-                "lethal" -> t.copy(lethal = com.cardforge.game.CpuLethalRule(cap = v.toInt()))
+                "lethal" -> t.copy(lethal = lethalRule(v))
                 "product" -> com.cardforge.game.CpuProduct.compose(t)
                 "race" -> t.copy(focus = t.focus.copy(deckRace = v.toDouble()))
                 "depth" -> t.copy(depth = when (v) { "BATTLE" -> CpuDepth.BATTLE; "LIGHT" -> CpuDepth.LIGHT; "OFF" -> CpuDepth.OFF; else -> error(v) })
+                "turn" -> t.copy(focus = t.focus.copy(turning = com.cardforge.game.CpuTurning(setOf(com.cardforge.game.TurningSign.CLOSE),
+                    CpuDepth.BATTLE.copy(turnWork = v.toLong(), decisionWork = v.toLong()))))
+                "reading" -> com.cardforge.data.CpuReading.valueOf(v).applyTo(t)
+                "cand" -> {
+                    val plan = com.cardforge.game.CpuReadingPlans.byId(v.substringBefore('@'))
+                    (if ('@' in v) plan.withTurnWork(v.substringAfter('@').toLong()) else plan).applyTo(t)
+                }
                 else -> error("seat $k")
             }
         }
@@ -78,6 +92,19 @@ class FastExperimentTest {
     }
 
     companion object {
+        /** このターンに勝てるかの確かめの決まり：「off」「2」「2+w200000+beat」（上限、状態を読む回数の上限、倒せる相手だけの足し算の上限）。 */
+        fun lethalRule(v: String): com.cardforge.game.CpuLethalRule? {
+            if (v == "off") return null
+            val parts = v.split("+")
+            var r = com.cardforge.game.CpuLethalRule(cap = parts[0].toInt())
+            for (p in parts.drop(1)) r = when {
+                p == "beat" -> r.copy(beatable = true)
+                p.startsWith("w") -> r.copy(work = p.removePrefix("w").toLong())
+                else -> error("lethal $p")
+            }
+            return r
+        }
+
         /** 覚えの決まり：「3」「3+fin+own+low+gap4」。 */
         fun rule(v: String): CpuMemoryRule {
             val parts = v.split("+")
@@ -111,6 +138,15 @@ class FastExperimentTest {
         val lethal = ArrayList<Long>()    // 自分のターンの、このターンに勝てるかの確かめの「もしも」の数
         val lethalReads = ArrayList<Long>() // その「もしも」の中で盤面の状態を読んだ数
         val group = ArrayList<Long>()     // 自分のターンの、16 局の組の番号（組ごとの区間・組を引き直す p99 の幅のため）
+        val deep = ArrayList<Long>()      // 自分のターンの、深い読み（d1 の読み・ターンの山場の読み）の手間（盤面の状態を読んだ数。reads にも入っている）
+        val deepUs = ArrayList<Long>()    // 自分のターンの、深い読みの時間（µs。think にも入っている）
+        val deepDec = ArrayList<Long>()   // 自分のターンの、深く読んだ判断の数
+        val decs = ArrayList<Long>()      // 自分のターンの、CPU の判断の数（メインフェイズの手と攻撃。深く読んだ判断の割合のため）
+        var deepStopped = 0L              // 手間の上限で使えなかった深い読み（判断の数）
+        var lethalCut = 0L                // 勝てるかの確かめで、上限のために試さなかった手順が残った判断
+        var lethalChecked = 0L            // 勝てるかを確かめた盤面
+        var lethalReached = 0L            // そのうち、足し算の見込みが届いた盤面
+        var lethalSpent = 0L              // 状態を読む回数の上限で、手順の途中でやめた判断
         var currentGroup = 0L
         var plans = 0L; var planGames = 0L
         private var lf = 0L; private var lr = 0L; private var gamePlans = 0L
@@ -121,9 +157,11 @@ class FastExperimentTest {
         var a: AiInteraction? = null
         private var cDec = 0; private var aDec = 0; private var runs = 0L; private var rd = 0L; private var q = 0L; private var ln = 0L; private var qn = 0L; private var t0 = 0L
         private var cSkip = 0L
+        private var dw = 0L; private var dn = 0L; private var dd = 0L
 
         fun begin(c: AiController, a: AiInteraction) {
             this.c = c; this.a = a; cDec = 0; aDec = 0; runs = 0L; rd = 0L; q = 0L; ln = 0L; qn = 0L; lf = 0L; lr = 0L; t0 = System.nanoTime()
+            dw = 0L; dn = 0L; dd = 0L
         }
 
         fun turn(own: Boolean, tag: String) {
@@ -147,11 +185,16 @@ class FastExperimentTest {
                 lethal += c.lethalStats[2] - lf
                 lethalReads += c.lethalReads - lr
                 group += currentGroup
+                deep += c.deepStats.work - dw
+                deepUs += (c.deepStats.nanos - dn) / 1000
+                deepDec += c.deepStats.decisions - dd
+                decs += cNew.size.toLong()
                 if (th > worstUs) { worstUs = th; worst = "$tag thinkMs=${th / 1000}" }
             } else {
                 for (d in aNew) answer += d.micros
             }
             cDec = c.work.perDecision.size; aDec = a.work.perDecision.size; runs = r; rd = sr; q = qq; ln = c.listNanos; lf = c.lethalStats[2]; lr = c.lethalReads; t0 = now
+            dw = c.deepStats.work; dn = c.deepStats.nanos; dd = c.deepStats.decisions
         }
 
         /** 終わった対戦で、このターンに勝てる手順を見つけたか。 */
@@ -160,6 +203,11 @@ class FastExperimentTest {
         fun end() {
             c?.let {
                 skipped += it.memorySkipped
+                deepStopped += it.deepStats.exhausted
+                lethalCut += it.lethalStats[5]
+                lethalChecked += it.lethalStats[0]
+                lethalReached += it.lethalStats[1]
+                lethalSpent += it.lethalStats[6]
                 lastGamePlans = it.lethalStats[3]
                 plans += it.lethalStats[3]
                 if (it.lethalStats[3] > 0) planGames++
@@ -181,7 +229,9 @@ class FastExperimentTest {
                 dist("thinkMs", think, 1000.0) + " thinkSum=${"%.1f".format(think.sum() / 1e6)}s " + dist("listMs", list, 1000.0) +
                 " listSum=${"%.1f".format(list.sum() / 1e6)}s " + dist("wallMs", wall, 1000.0) +
                 " answers=${answer.size} " + dist("answerMs", answer, 1000.0) + " memSkipped=$skipped " +
-                dist("lethalPerTurn", lethal) + " " + dist("lethalReadsPerTurn", lethalReads) + " lethalPlans=$plans planGames=$planGames worst={$worst}"
+                dist("lethalPerTurn", lethal) + " " + dist("lethalReadsPerTurn", lethalReads) + " lethalPlans=$plans planGames=$planGames " +
+                dist("deepReadsPerTurn", deep) + " " + dist("deepMs", deepUs, 1000.0) + " deepDecisions=${deepDec.sum()} decisions=${decs.sum()} deepStopped=$deepStopped " +
+                "lethalChecked=$lethalChecked lethalReached=$lethalReached lethalCut=$lethalCut lethalSpent=$lethalSpent worst={$worst}"
         }
     }
 
@@ -313,6 +363,10 @@ class FastExperimentTest {
             tl.append("$label $who lethal ${p.lethal.joinToString(",")}\n")
             tl.append("$label $who lethalReads ${p.lethalReads.joinToString(",")}\n")
             tl.append("$label $who group ${p.group.joinToString(",")}\n")
+            tl.append("$label $who deep ${p.deep.joinToString(",")}\n")
+            tl.append("$label $who deepUs ${p.deepUs.joinToString(",")}\n")
+            tl.append("$label $who deepDec ${p.deepDec.joinToString(",")}\n")
+            tl.append("$label $who decisions ${p.decs.joinToString(",")}\n")
         }
         File(out.path + ".times").appendText(tl.toString())
     }
