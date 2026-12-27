@@ -41,6 +41,7 @@ import com.cardforge.ui.AppRoot
 import com.cardforge.ui.CpuTrainingContent
 import com.cardforge.ui.CpuTrainingScreen
 import com.cardforge.ui.DuelSetupScreen
+import com.cardforge.ui.HelpCpu
 import com.cardforge.ui.HelpScreen
 import com.cardforge.ui.HelpTopic
 import com.cardforge.ui.SettingsSheet
@@ -95,8 +96,8 @@ object TrainScenes {
         games = 1600
     )
 
-    private fun checked(library: Library, t: CheckTally, cards: Int = 12): CheckedModel =
-        CheckedModel(model(library, cards), DepthNames.OFF, t, t.verdict(), trainedAt)
+    private fun checked(library: Library, t: CheckTally, cards: Int = 12, depth: String = DepthNames.OFF): CheckedModel =
+        CheckedModel(model(library, cards), depth, t, t.verdict(), trainedAt)
 
     private fun file(play: CheckedModel?, candidate: CheckedModel? = null, games: Int = 1600, sessions: Int = 3) = CpuTrainingFile(
         play = play, candidate = candidate,
@@ -135,6 +136,21 @@ object TrainScenes {
     /** 1つを選ぶチップ（時間・読み）の、指で押せる場所の高さ（dp）。見た目は 36〜40dp でも、押せる場所は 48dp ある。 */
     private fun Scene.chipTouchHeights(vararg labels: String): List<Int> =
         labels.map { (node(it).fetchSemanticsNode().touchBoundsInRoot.height / density).toInt() }
+
+    /**
+     * チップ [labels] が、どれも画面の幅の中に全部見えていて（左右の余白 [inset] dp の内側）、互いに重ならず、文字が切れていないか
+     * （チップの中の文字の幅が、文字の本来の幅と同じ）。違えば、どのチップがどこにあるかを返す。
+     */
+    private fun Scene.chipsInside(labels: List<String>, inset: Float = 16f): String {
+        val boxes = labels.map { node(it).fetchSemanticsNode().boundsInWindow }
+        val px = density
+        val inside = boxes.all { it.left >= inset * px - 0.5f && it.right <= (wDp - inset) * px + 0.5f && it.top >= 0f && it.bottom <= hDp * px + 0.5f }
+        val apart = boxes.indices.all { i -> boxes.indices.all { j -> i == j || !boxes[i].overlaps(boxes[j]) } }
+        val whole = labels.all { node(it).fetchSemanticsNode().let { n -> n.boundsInWindow.width >= n.size.width - 0.5f } }
+        val rows = boxes.map { (it.top / px).toInt() }.distinct().size
+        val where = boxes.joinToString(" ") { "[%.0f..%.0f x %.0f..%.0f]".format(it.left / px, it.right / px, it.top / px, it.bottom / px) }
+        return "${inside && apart && whole} (rows $rows) $where"
+    }
 
     /** 見えている文字の位置（送ったかどうかを比べるため）。 */
     private fun Scene.dumpPlaces(): String = buildString {
@@ -205,8 +221,9 @@ object TrainScenes {
         }
         val holder = CpuTrainingHolder(File(filesDirOf(), "cpu-training"), { repo.library }) { l, store, request ->
             requests += request
-            val quick = onlyCheckGroups?.let { TrainingRequest(600_000, request.checkDepth, 0, it, true) }
-                ?: TrainingRequest(quickMillis, request.checkDepth)
+            // 確かめは、頼まれた読み（設定の段の組み立て）のまま（d2 で、頼みが深さから読みの組み立てに替わった）。
+            val quick = onlyCheckGroups?.let { TrainingRequest(600_000, request.checkReading, 0, it, true) }
+                ?: TrainingRequest(quickMillis, request.checkReading)
             CpuTrainingSession(l, store, quick, 2, quickSettings, runner, TrainingClock.SYSTEM, GameLimits())
         }
         LibraryRepository::class.java.getDeclaredField("training\$delegate").apply { isAccessible = true }.set(repo, lazyOf(holder))
@@ -296,7 +313,9 @@ object TrainScenes {
                 run.copy(phase = TrainingPhase.FAILED, reason = TrainingTexts.tooManyVoids(60, 14), games = 60, trainingGames = 60)
             ),
             "24-slow-cards" to sm(f(null, games = 40, sessions = 1, speed = 3.2), null, minutes = 60),
-            "25-short-time" to sm(f(null, games = 100, sessions = 1, speed = 20.0), null, minutes = 5)
+            "25-short-time" to sm(f(null, games = 100, sessions = 1, speed = 20.0), null, minutes = 5),
+            // 版 1.2 の「攻撃を先まで読む」（"BATTLE"）で確かめた記録：いまのどの段の読みでもない。
+            "26-old-reading" to sm(f(checked(lib, stronger, depth = DepthNames.BATTLE)), null)
         )
     }
 
@@ -486,30 +505,49 @@ object TrainScenes {
             }
         },
 
-        // 設定の「CPU の読み」。選ぶと保存され、説明は約束しない言い方。
+        // 設定の「CPU の読み」：3つの段のチップ（はやい・ふつう・じっくり）。選ぶと保存され、説明は段ごとに何を読むかだけ。
+        // 文字 2.0 倍でも見る（チップが1行に入りきらなければ、折り返して下の行へ。切れないこと）。
         "train-settings" to {
-            for (size in sizes) {
+            for (size in sizes + Size("360x640-2.0", 360, 640, 2f)) {
                 val repo = freshRepository()
                 sceneAt("train-settings-${size.key}", size.w, size.h, size.fs, content = {
                     SoundScenes.WithFeedback(repo) { SettingsSheet(repo) {} }
                 }) {
+                    val key = "train-settings-${size.key}"
+                    val labels = CpuReading.entries.map { it.label }
                     advance(600)
-                    // 「CPU の読み」の行と説明が画面に入るまで、一覧を送る。
-                    repeat(6) {
-                        if (!onScreen("ほかのデッキではほとんど変わりません")) {
-                            swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.5f, ms = 500)
+                    // 3つのチップが画面に入るまで、一覧を少しずつ送る（チップは下から入ってくるので、入ったところでは、その上の説明も
+                    // 入っている：入りきらないのは、文字 2.0 倍の小さな画面だけ）。
+                    repeat(12) {
+                        if (!labels.all { onScreen(it) }) {
+                            swipe(wDp / 2f, hDp * 0.7f, wDp / 2f, hDp * 0.55f, ms = 500)
                             advance(1200)
                         }
                     }
                     shot("0-row")
-                    note("train-settings-${size.key} default is normal: ${repo.settings.cpuReading == CpuReading.NORMAL}")
+                    val together = onScreen(TrainWords.READING_NOTE)
+                    note("$key default is normal: ${repo.settings.cpuReading == CpuReading.NORMAL}")
                     dumpClickables("row")
-                    note("train-settings-${size.key} each reading chip can be pressed over 48dp: ${chipTouchHeights(CpuReading.NORMAL.label, CpuReading.BATTLE.label)}")
+                    note("$key three reading chips in the settings' order: ${labels == listOf("はやい", "ふつう", "じっくり") && labels.all { exists(it) }}")
+                    note("$key each of the three reading chips can be pressed over 48dp: ${chipTouchHeights(*labels.toTypedArray()).let { h -> h.all { it >= 48 } to h }}")
+                    note("$key the three chips fit across the sheet without clipping: ${chipsInside(labels)}")
                     tapNow(CpuReading.BATTLE.label); advance(300)
                     shot("1-battle")
-                    note("train-settings-${size.key} choosing stores the setting: ${repo.settings.cpuReading == CpuReading.BATTLE}")
+                    note("$key choosing stores the setting: ${repo.settings.cpuReading == CpuReading.BATTLE}")
+                    tapNow(CpuReading.FAST.label); advance(300)
+                    shot("2-fast")
+                    note("$key the fast level can be chosen: ${repo.settings.cpuReading == CpuReading.FAST}")
                     tapNow(CpuReading.NORMAL.label); advance(300)
-                    note("train-settings-${size.key} and back: ${repo.settings.cpuReading == CpuReading.NORMAL}")
+                    note("$key and back: ${repo.settings.cpuReading == CpuReading.NORMAL}")
+                    // 題の下の説明は、切れずに全部読める（チップと一度に入らないときは、説明だけを画面に入れて見る）。
+                    repeat(6) {
+                        if (!onScreen(TrainWords.READING_NOTE)) {
+                            swipe(wDp / 2f, hDp * 0.45f, wDp / 2f, hDp * 0.6f, ms = 500)
+                            advance(1200)
+                        }
+                    }
+                    note("$key the note under the title can be read whole: ${onScreen(TrainWords.READING_NOTE)} (on one screen with the chips: $together)")
+                    if (!together) shot("3-note")
                 }
             }
         },
@@ -528,17 +566,21 @@ object TrainScenes {
                     ui { repo.updateSettings { it.copy(cpuReading = CpuReading.BATTLE) } }
                     advance(300)
                     shot("1-battle")
-                    note("train-setup-${size.key} the reading alone: ${exists("相手の AI：攻撃を先まで読む")} no trained CPU named: ${dumpTexts().none { "鍛えた CPU" in it }}")
+                    note("train-setup-${size.key} the reading alone: ${exists("相手の AI：読み「じっくり」")} no trained CPU named: ${dumpTexts().none { "鍛えた CPU" in it }}")
                     ui {
                         repo.training.store.update { file(checked(repo.library, stronger)) }
                         repo.training.clearUseChoice()
                     }
                     advance(300)
                     shot("2-battle-trained")
-                    note("train-setup-${size.key} reading and trained CPU: ${exists("相手の AI：鍛えた CPU・攻撃を先まで読む")} tuning cards ${repo.duelCpu().tuning.cards.size}")
+                    note("train-setup-${size.key} reading and trained CPU: ${exists("相手の AI：鍛えた CPU・読み「じっくり」")} tuning cards ${repo.duelCpu().tuning.cards.size}")
                     ui { repo.training.setUse(false) }
                     advance(300)
-                    note("train-setup-${size.key} switched off: ${exists("相手の AI：学ぶ前の CPU・攻撃を先まで読む")}")
+                    note("train-setup-${size.key} switched off: ${exists("相手の AI：学ぶ前の CPU・読み「じっくり」")}")
+                    ui { repo.updateSettings { it.copy(cpuReading = CpuReading.FAST) } }
+                    advance(300)
+                    shot("2-fast-untrained")
+                    note("train-setup-${size.key} the fast level, switched off: ${exists("相手の AI：学ぶ前の CPU・読み「はやい」")} line whole on the screen ${onScreen("相手の AI：学ぶ前の CPU・読み「はやい」")}")
                     tap("2人で交代（同じ端末）"); advance(300)
                     shot("3-two-players")
                     note("train-setup-${size.key} no line for two players: ${!exists("相手の AI：")}")
@@ -570,8 +612,20 @@ object TrainScenes {
                     }
                     advance(1500)
                     shot("0-cpu-block")
-                    swipe(wDp / 2f, hDp * 0.4f, wDp / 2f, hDp * 0.75f, ms = 500); advance(1200)
-                    shot("1-cpu-block-up")
+                    // 「CPU と対戦する」の「CPU の読み」の文が、どれも出ている（太字の印「**」は、画面では印にならない）。
+                    val reading = listOf(
+                        HelpCpu.READING_WHERE, HelpCpu.READING_FAST, HelpCpu.READING_NORMAL, HelpCpu.READING_DEEP,
+                        HelpCpu.READING_EFFECT, HelpCpu.READING_LIMIT, HelpCpu.WIN_NOW
+                    ).map { it.replace("**", "") }
+                    note("train-help-${size.key} every reading sentence of the CPU block is shown: ${reading.all { exists(it) }} ${reading.filter { !exists(it) }.map { it.take(16) }}")
+                    // 項目の頭（「CPU と対戦する」）が見えるまで、上へ少しずつ戻しながら撮る（項目の全部の文を、どこかの絵で読めるように）。
+                    var up = 1
+                    while (up <= 8 && !onScreen("CPU と対戦する")) {
+                        swipe(wDp / 2f, hDp * 0.4f, wDp / 2f, hDp * 0.75f, ms = 500); advance(1200)
+                        shot("$up-cpu-block-up")
+                        up++
+                    }
+                    note("train-help-${size.key} the head of the CPU block is reached going up: ${onScreen("CPU と対戦する")} after ${up - 1} pictures")
                 }
             }
         },
