@@ -136,7 +136,8 @@ val CpuReading.shortLabel: String
  */
 fun duelCpuLine(cpu: DuelCpu, everTrained: Boolean): String? {
     val parts = ArrayList<String>()
-    // 短いほうを先に：狭い画面で2行になるとき、「・」のところで折れる。
+    // 短いほうを先に：狭い画面（幅 360dp）で2行になるとき、文字の大きさ 1.3 倍までは「・」のところで折れる。2.0 倍では
+    // 「鍛えた」と「CPU」の間（「学ぶ前の」と「CPU」の間）で折れるが、行は切れずに全部読める（描画の確かめ r14）。
     if (cpu.trained) parts += "鍛えた CPU" else if (everTrained) parts += "学ぶ前の CPU"
     if (cpu.reading != CpuReading.NORMAL) parts += "読み「${cpu.reading.shortLabel}」"
     return if (parts.isEmpty()) null else "相手の AI：" + parts.joinToString("・")
