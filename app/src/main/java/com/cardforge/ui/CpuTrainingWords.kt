@@ -111,8 +111,15 @@ object TrainWords {
 
     /** 設定の「CPU の読み」の下に出す文。 */
     const val READING_TITLE = "CPU の読み"
-    const val READING_NOTE = "「攻撃を先まで読む」にすると、CPU が攻撃の順番を先まで読みます。モンスターで殴り合うデッキでは少し手強くなり、" +
-        "ほかのデッキではほとんど変わりません。次に始める AI との対戦から変わります。"
+    const val READING_NOTE = "CPU が手を決める前に、どこまで先を読むかです。「はやい」は読みません。「ふつう」は、手に迷うところだけ、" +
+        "そのターンの終わりまで読みます。「じっくり」は、同じところをさらに細かく読みます（CPU の番が長くなることがあります）。" +
+        "次に始める AI との対戦から変わります。"
+
+    /**
+     * 確かめた読みが、いまのどの段のものでもないとき（前の版の「攻撃を先まで読む」で確かめた、など）に結果へ添える文。
+     * [now] は、いまの段の名前。
+     */
+    fun checkedAtOldReading(now: String) = "この結果は、前の版の CPU の読みで確かめたものです。いまの「$now」でも同じになるとは限りません。"
 }
 
 /** 設定の「CPU の読み」の、短い言い方（デュエルの準備の1行などに使う。いまは、どの段も設定の選択肢の名前と同じ）。 */
@@ -131,7 +138,7 @@ fun duelCpuLine(cpu: DuelCpu, everTrained: Boolean): String? {
     val parts = ArrayList<String>()
     // 短いほうを先に：狭い画面で2行になるとき、「・」のところで折れる。
     if (cpu.trained) parts += "鍛えた CPU" else if (everTrained) parts += "学ぶ前の CPU"
-    if (cpu.reading != CpuReading.NORMAL) parts += cpu.reading.shortLabel
+    if (cpu.reading != CpuReading.NORMAL) parts += "読み「${cpu.reading.shortLabel}」"
     return if (parts.isEmpty()) null else "相手の AI：" + parts.joinToString("・")
 }
 
@@ -247,6 +254,9 @@ fun trainStatus(
         if (checkedAt != null && checkedAt.plan != reading.plan) {
             notes += "この結果は、CPU の読みが「${checkedAt.shortLabel}」のときのものです。" +
                 "いまの「${reading.shortLabel}」でも同じになるとは限りません。"
+        } else if (checkedAt == null && check.depth.isNotBlank()) {
+            // いまのどの段の読みでもない名前（[readingOf]）：何で確かめたかを段の名前では言えないので、前の版のもの、とだけ言う。
+            notes += TrainWords.checkedAtOldReading(reading.shortLabel)
         }
     }
     return TrainStatus(

@@ -1012,8 +1012,12 @@ private val HelpRulesBlocks = listOf(
     HelpBlock("CPU と対戦する", chip = HelpCpu.CHIP) {
         HelpSubhead(TrainWords.READING_TITLE)
         HelpPoint(HelpCpu.READING_WHERE)
-        HelpPoint(HelpCpu.READING_BATTLE)
+        HelpPoint(HelpCpu.READING_FAST)
+        HelpPoint(HelpCpu.READING_NORMAL)
+        HelpPoint(HelpCpu.READING_DEEP)
         HelpPoint(HelpCpu.READING_EFFECT)
+        HelpPoint(HelpCpu.READING_LIMIT)
+        HelpPoint(HelpCpu.WIN_NOW)
         HelpSubhead(TrainWords.TITLE)
         HelpPoint(HelpCpu.TRAIN_WHAT)
         HelpPoint(HelpCpu.TRAIN_TIME)
@@ -1033,14 +1037,34 @@ internal object HelpCpu {
     /** 上の「項目の並び」の札の名前。「CPUを鍛える」の画面は、この項目を開く。 */
     const val CHIP = "CPU"
 
-    val READING_WHERE = "設定の**「${TrainWords.READING_TITLE}」**で、「${CpuReading.NORMAL.shortLabel}」か" +
-        "「${CpuReading.BATTLE.shortLabel}」を選ぶ。次に始める AI との対戦から変わる。"
+    val READING_WHERE = "設定の**「${TrainWords.READING_TITLE}」**で、「${CpuReading.FAST.shortLabel}」「${CpuReading.NORMAL.shortLabel}」" +
+        "「${CpuReading.BATTLE.shortLabel}」から選ぶ（はじめは「${CpuReading.NORMAL.shortLabel}」）。次に始める AI との対戦から変わる。"
 
-    /** 攻撃を選ぶときだけ、自分のターンの終わりまで先を読む（game/CpuTuning.kt の CpuDepth.BATTLE）。 */
-    val READING_BATTLE = "「${CpuReading.BATTLE.shortLabel}」にすると、CPU は**攻撃を選ぶときだけ**、そのターンの終わりまで先を読んでから決める。" +
-        "カードを出す・発動するときの決め方は「${CpuReading.NORMAL.shortLabel}」と同じ。"
+    /** 深く読まない（game/CpuProduct.kt の READING_FAST）。 */
+    val READING_FAST = "「${CpuReading.FAST.shortLabel}」の CPU は、先を読まずに、どの手もすぐに決める。CPU の番がいちばん短い。"
 
-    const val READING_EFFECT = "モンスターで殴り合うデッキでは少し手強くなる。ほかのデッキでは、ほとんど変わらない。"
+    /**
+     * 迷うところ（いちばん良い手と次の手の点が近い判断）だけ、自分のターンの終わりまで先を読む。メインフェイズの手も攻撃も
+     * （game/CpuProduct.kt の READING_NORMAL）。
+     */
+    val READING_NORMAL = "「${CpuReading.NORMAL.shortLabel}」の CPU は、ふだんの手はすぐに決め、**どの手がよいか迷うところ（山場）だけ**、" +
+        "そのターンの終わりまで先を読んでから決める。カードを出す・発動する・攻撃する、のどれでも同じ。"
+
+    /** 同じ山場を、最初の手のあとの手も試しながら読む（game/CpuProduct.kt の READING_DEEP）。 */
+    val READING_DEEP = "「${CpuReading.BATTLE.shortLabel}」の CPU は、同じ山場を、そのあとに出すカードや発動まで試しながら読む。" +
+        "「${CpuReading.NORMAL.shortLabel}」より少しだけ手強く、CPU の番が長くなることがある。"
+
+    /** 測った強さの差（d2 の覚え書き）。約束しすぎない：差が出ないデッキもある。 */
+    val READING_EFFECT = "「${CpuReading.NORMAL.shortLabel}」は「${CpuReading.FAST.shortLabel}」より手強い。差がいちばん大きいのは、" +
+        "モンスターで殴り合うデッキ。バーンや除去が中心のデッキでは、ほとんど変わらない。"
+
+    /** 読みの手間には上限がある（届いたら、読まずに決めた手を打つ）。どの段も、プレイヤーの伏せカードと手札の中身は見ない。 */
+    const val READING_LIMIT = "読む量には上限があり、届いたときは、読まずに決めた手を打つ。" +
+        "どの読みでも、CPU はあなたの伏せカードや手札の中身を見ていない。"
+
+    /** このターンに勝てるかの確かめ（game/CpuProduct.kt の LETHAL）。どの段でも同じ。 */
+    const val WIN_NOW = "CPU は、自分の番のはじめに、モンスターを1体出すか表示形式を変えて攻撃すれば勝てる手順を探し、" +
+        "見つけたら、そうする（見つけられないこともある）。あなたの伏せカードで止められることもある。"
 
     val TRAIN_WHAT = "ホームの**「${TrainWords.TITLE}」**では、あなたのデッキで CPU どうしを何度も対戦させ、" +
         "あなたのカードのどれが大事かを CPU に覚えさせる。"
