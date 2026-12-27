@@ -15,6 +15,7 @@ import com.cardforge.model.EffectClause
 import com.cardforge.model.EffectText
 import com.cardforge.model.Phase
 import com.cardforge.model.PlayerRef
+import com.cardforge.model.Position
 import com.cardforge.model.newId
 import com.cardforge.model.ActivateCardAction
 import com.cardforge.model.CardScope
@@ -449,6 +450,7 @@ class HelpExamplesTest {
      * 「読む量には上限があり、届いたときは、読まずに決めた手を打つ。どの読みでも、CPU はあなたの伏せカードや手札の中身を見ていない」：
      * 読む段には、1つの判断と1ターンの、状態の読みの数と「もしも」の数の上限がある（固いことは CpuReadingPlansTest が重い盤面で
      * 確かめる）。読みがすぐ上限に届くようにすると（1ターンに状態の読み1回）、読みはどれも打ち切られ、はやいと同じ対戦になる。
+     * 何本かを読み終えてから上限に届く読みは、次の試し（[aReadingThatReachesItsLimitAfterSomeLinesStillPlaysTheMoveDecidedWithoutReading]）。
      * どの段でも、知ってよいことは K0（相手の伏せたカード・手札は中身の無い代わり。CpuFairnessSwapTest がどの段でも確かめる）。
      */
     @Test
@@ -473,6 +475,72 @@ class HelpExamplesTest {
                 assertEquals("$pool $r: a reading stopped at the limit changed a game", fast.digests, played.digests)
             }
         }
+    }
+
+    /**
+     * 同じ文の、読みの途中で上限に届くとき（上の試しは、どの読みも最初の1本で打ち切る：読み終えた分が無い）。何本かを読み終えてから
+     * 上限に届いた判断も、読み終えた分を使わず、読まずに決めた手（はやいの手）を打つ。盤面は迷う攻撃で、ふつうもじっくりも読み、
+     * 読めば勝つ（[wallDuel]）。勝つ読みは最後の読みではないので、勝つ読みを読み終えてから上限に届く上限がある。1つの判断の
+     * 「もしも」の上限を、読み切るのに要る数より少ないどの数にしても、はやいと同じ対戦になる。
+     * メインフェイズの判断が途中で上限に届くときは、CpuDepthTest の「an exhausted budget falls back to today's move」が確かめる。
+     */
+    @Test
+    fun aReadingThatReachesItsLimitAfterSomeLinesStillPlaysTheMoveDecidedWithoutReading() {
+        val today = wallDuel()
+        today.cpuTurn(CpuReading.FAST.applyTo())
+        assertTrue("the cpu that does not read was expected to miss the kill\n${today.log()}", today.state.players[0].life > 0)
+        for (r in listOf(CpuReading.NORMAL, CpuReading.BATTLE)) {
+            val full = wallDuel()
+            val read = full.cpuTurn(r.applyTo()).deepStats
+            assertTrue("$r: the reading cpu was expected to win\n${full.log()}", full.state.players[0].life <= 0)
+            // 最初に読んだ判断（最初の攻撃）が読み切るのに使った「もしも」の数：読まずに終える線・3つの攻撃の線と、読みの中の CPU の分。
+            val needed = read.simsPerDecision.first()
+            assertTrue("$r: the first reading used $needed what-ifs", needed >= 4)
+            val t = r.plan.turning!!
+            for (cap in 1 until needed) {
+                val cut = r.plan.copy(turning = t.copy(depth = t.depth.copy(decisionSims = cap)))
+                val p = wallDuel()
+                val stats = p.cpuTurn(cut.applyTo(CpuTuning.NEUTRAL)).deepStats
+                assertEquals("$r cap $cap: the first reading reached its cap", cap, stats.simsPerDecision.first())
+                assertEquals("$r cap $cap: a reading stopped at its cap changed the game\n${p.log()}", today.state.log.toList(), p.state.log.toList())
+            }
+        }
+    }
+
+    private class WallDuel(val state: GameState, val engine: GameEngine) {
+        fun cpuTurn(t: CpuTuning): AiController = AiController(engine, 1, tuning = t).also { runBlocking { it.playTurn() } }
+        fun log(): String = state.log.takeLast(20).joinToString("\n  ")
+    }
+
+    /**
+     * 迷う攻撃の盤面（CpuDepthTest の「2回の攻撃で勝つには、先に弱いほうで壁を倒す」に、壁を倒せない3体目を足したもの）。相手（人）の
+     * ライフ 2600、守備表示の壁（守備 1000）。CPU は攻撃力 1600・1100・1000。1100 で壁を倒せば、1600 と 1000 の直接攻撃で勝つ。
+     * 読まない CPU は、壁を倒す2つの攻撃の値が同じなので先に並んだ 1600 で倒し、1100 と 1000 では 500 残す。1000 の攻撃は壁を倒せない
+     * （値がいちばん低い）ので、読みの最後に読まれる。製品の決まりは載せずに打つ（このターンに勝てるかの確かめも、この勝ちを見つける）。
+     * カードの id は毎回同じ（CPU は id の順にカードを読む）。
+     */
+    private fun wallDuel(): WallDuel {
+        var n = 0
+        fun monster(name: String, atk: Int, def: Int, owner: Int) =
+            CardInstance("wall-${n++}", CardDef(id = "wall-def-${n++}", name = name, kind = CardKind.MONSTER, level = 4, atk = atk, def = def))
+                .also { it.ownerIndex = owner }
+        val state = GameState(listOf(PlayerState(0, "あなた"), PlayerState(1, "CPU")), library.master)
+        state.turnPlayerIndex = 1; state.turn = 4; state.phase = Phase.DRAW
+        val engine = GameEngine(state, CpuSeats(state), kotlin.random.Random(1))
+        state.players.forEach { p -> repeat(6) { p.deck += monster("山札${p.index}-$it", 100, 100, p.index) } }
+        fun put(owner: PlayerState, m: CardInstance, position: Position) {
+            owner.monsterZones[owner.monsterZones.indexOfFirst { it == null }] = m
+            engine.applyPosition(m, position)
+            m.summonedOnTurn = 2
+        }
+        val you = state.players[0]
+        val cpu = state.players[1]
+        you.life = 2600
+        put(you, monster("壁", 0, 1000, 0), Position.DEFENSE)
+        put(cpu, monster("強い剣士", 1600, 1000, 1), Position.ATTACK)
+        put(cpu, monster("弱い剣士", 1100, 1000, 1), Position.ATTACK)
+        put(cpu, monster("見習い", 1000, 1000, 1), Position.ATTACK)
+        return WallDuel(state, engine)
     }
 
     private class Played(val digests: List<Long>, val read: Long, val stopped: Long)
