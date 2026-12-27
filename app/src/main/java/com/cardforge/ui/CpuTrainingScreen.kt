@@ -266,7 +266,12 @@ fun CpuTrainingScreen(
             open = true
             usedBefore = summary.inUse
             fileTrouble = null
-            // 確かめは、いまの「CPU の読み」で打つ（プレイヤーが実際に対戦する CPU について確かめる）。
+            // 確かめは、いまの「CPU の読み」で打つ（プレイヤーが実際に対戦する CPU について確かめる）。両方の席がその読みなので、
+            // 読む段ほど確かめの対戦が少ない。測った値（この机の上、人手 3、スターターのデッキ、16 局の組の数。スマホは測っていない）：
+            // 確かめの 270 秒（15 分の回）で はやい 422・ふつう 253・じっくり 66 組（レビュー r9）、90 秒（5 分の回）で 107・69・24 組
+            // （r14）。バーンのデッキでは 270 秒で 26・23・21 組。判定には 8 組が要る（TrainingStats.MIN_GROUPS）。スマホが 5〜10 倍
+            // 遅いと仮に置くと、じっくりの 15 分の回は 6〜13 組、5 分の回は 2〜4 組。じっくりでも ふつう の読み（CpuProduct.READING_NORMAL）で
+            // 確かめれば組は増えるが、確かめるのは対戦で会う CPU ではなくなる。どちらにするかは持ち主の決め（r14 では替えていない）。
             holder.start(TrainingRequest.ofMinutes(model.minutes, repository.settings.cpuReading.plan))
         },
         onStop = { if (progress?.phase == TrainingPhase.CHECKING) askStop = true else holder.stop() },
