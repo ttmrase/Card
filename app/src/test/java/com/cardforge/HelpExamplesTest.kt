@@ -575,7 +575,8 @@ class HelpExamplesTest {
     @Test
     fun theWinThisTurnCheckIsOnAtEveryLevel() {
         assertTrue(HelpCpu.WIN_NOW.contains("自分の番のはじめに"))
-        assertTrue(HelpCpu.WIN_NOW.contains("勝てる手順を探し、見つけたら、そうする（見つけられないこともある）"))
+        assertTrue(HelpCpu.WIN_NOW.contains("どの読みでも（「${CpuReading.FAST.shortLabel}」でも）"))
+        assertTrue(HelpCpu.WIN_NOW.contains("勝てる手順だけは探し、見つけたら、そうする（見つけられないこともある）"))
         assertTrue(HelpCpu.WIN_NOW.contains("あなたの伏せカードで止められることもある"))
         val rule = CpuProduct.LETHAL
         assertNotNull("the check is on in the product", rule)
