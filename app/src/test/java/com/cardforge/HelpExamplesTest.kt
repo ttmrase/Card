@@ -28,7 +28,19 @@ import com.cardforge.model.SpecialSummonAction
 import com.cardforge.model.ZoneType
 import com.cardforge.game.PromptPurpose
 import com.cardforge.text.EffectTextRenderer
+import com.cardforge.data.AppSettings
 import com.cardforge.data.CpuReading
+import com.cardforge.game.AiController
+import com.cardforge.game.AiInteraction
+import com.cardforge.game.CpuKnowledgeLevel
+import com.cardforge.game.CpuProduct
+import com.cardforge.game.CpuTuning
+import com.cardforge.game.TurningSign
+import com.cardforge.learn.CpuSelfPlay
+import com.cardforge.learn.SeatFactory
+import com.cardforge.learn.SelfPlayDuel
+import com.cardforge.learn.SelfPlaySeat
+import com.cardforge.ui.plan
 import com.cardforge.game.CpuCardPrint
 import com.cardforge.learn.CheckVerdict
 import com.cardforge.learn.CheckedModel
@@ -49,6 +61,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -373,27 +386,133 @@ class HelpExamplesTest {
     }
 
     /**
-     * 遊び方の「CPU の読み」の文（[HelpCpu.READING_WHERE]・[HelpCpu.READING_BATTLE]・[HelpCpu.READING_EFFECT]）は、段が2つで
-     * 「攻撃を先まで読む」が攻撃だけを読んだころのもので、3つの段（d2）ではもう正しくない（「はやい」が無く、じっくりは攻撃のほかも
-     * 読む）。書き直すのは画面の係（d2 の覚え書きの uiNotes に、どの文が何と違うかを書いた）。書き直したら、この確かめを新しい文に
-     * 合わせて戻す。
+     * 遊び方の「CPU の読み」の文（[HelpCpu.READING_WHERE]・[HelpCpu.READING_FAST]・[HelpCpu.READING_NORMAL]・[HelpCpu.READING_DEEP]）
+     * は、段の読みの組み立て（game/CpuProduct.kt の READING_FAST・READING_NORMAL・READING_DEEP）がすることのとおり。手強さの文
+     * （[HelpCpu.READING_EFFECT] と、じっくりの「少しだけ手強く」）は測った値（d2 の覚え書き）なので、ここでは約束しすぎない言い方だけを見る。
      */
-    @org.junit.Ignore("the help text of the reading setting predates the three levels; its rewrite is listed in note d2 (uiNotes)")
     @Test
-    fun theReadingSettingReadsAheadOnlyWhenChoosingAttacks() {
-        // 「攻撃を選ぶときだけ、そのターンの終わりまで先を読む。出す・発動するときは、ふつうと同じ」。
-        assertTrue(HelpCpu.READING_BATTLE.contains("攻撃を選ぶときだけ"))
-        assertTrue(HelpCpu.READING_BATTLE.contains("そのターンの終わりまで"))
-        val normal = CpuReading.NORMAL.applyTo().depth
-        val battle = CpuReading.BATTLE.applyTo().depth
-        assertEquals("ふつうは先を読まない", 0, normal.plies)
-        assertEquals("自分のターンの終わりまで", 1, battle.plies)
-        assertTrue("攻撃は先を読む", battle.battle)
-        assertFalse("メインフェイズの手は、いまの CPU のまま", battle.main)
-        // 選ぶものの名前は、設定の選択肢と同じ。
-        for (r in CpuReading.entries) assertTrue(HelpCpu.READING_WHERE.contains("「${r.shortLabel}」") && r.label.startsWith(r.shortLabel))
-        // 強くなるとは約束しない。
-        assertTrue(HelpCpu.READING_EFFECT.contains("少し手強くなる") && HelpCpu.READING_EFFECT.contains("ほとんど変わらない"))
+    fun theReadingSentencesSayWhatEachLevelReads() {
+        // 「設定の「CPU の読み」で、「はやい」「ふつう」「じっくり」から選ぶ（はじめは「ふつう」）。次に始める AI との対戦から変わる」。
+        val where = HelpCpu.READING_WHERE
+        val at = CpuReading.entries.map { where.indexOf("「${it.shortLabel}」") }
+        assertTrue("every level, in the settings' order: $where", at.all { it >= 0 } && at == at.sorted())
+        for (r in CpuReading.entries) assertEquals(r.label, r.shortLabel)
+        assertTrue(where, where.contains("はじめは「${AppSettings().cpuReading.shortLabel}」"))
+        assertEquals(CpuReading.NORMAL, AppSettings().cpuReading)
+        assertTrue(where, where.contains("次に始める AI との対戦から変わる"))
+
+        // 「「はやい」の CPU は、先を読まずに、どの手もすぐに決める」：山場の読みも、いつも読む深さも無い（製品の CPU そのもの）。
+        val fast = CpuReading.FAST.plan
+        assertTrue(HelpCpu.READING_FAST, HelpCpu.READING_FAST.contains("「${CpuReading.FAST.shortLabel}」の CPU は、先を読まずに"))
+        assertNull(fast.turning)
+        assertEquals(0, fast.depth.plies)
+        assertEquals(CpuProduct.compose(CpuTuning.NEUTRAL), CpuProduct.compose(CpuReading.FAST.applyTo()))
+
+        // 「「ふつう」の CPU は、ふだんの手はすぐに決め、どの手がよいか迷うところ（山場）だけ、そのターンの終わりまで先を読んでから
+        // 決める。カードを出す・発動する・攻撃する、のどれでも同じ」。
+        val normal = CpuReading.NORMAL.plan
+        val n = normal.turning!!
+        assertTrue(HelpCpu.READING_NORMAL.contains("「${CpuReading.NORMAL.shortLabel}」の CPU は、ふだんの手はすぐに決め"))
+        assertTrue(HelpCpu.READING_NORMAL.contains("迷うところ（山場）だけ"))
+        assertTrue(HelpCpu.READING_NORMAL.contains("そのターンの終わりまで先を読んでから決める"))
+        assertTrue(HelpCpu.READING_NORMAL.contains("カードを出す・発動する・攻撃する、のどれでも同じ"))
+        assertEquals("only the close decisions (no always-read sign)", setOf(TurningSign.CLOSE), n.signs)
+        assertEquals("to the end of the own turn", 1, n.depth.plies)
+        assertTrue("main-phase moves (play, set, activate) are read", n.depth.main)
+        assertTrue("attacks are read", n.depth.battle)
+        assertEquals("no always-on reading", 0, normal.depth.plies)
+
+        // 「「じっくり」の CPU は、同じ山場を、そのあとに出すカードや発動まで試しながら読む。「ふつう」より少しだけ手強く、CPU の番が
+        // 長くなることがある」：同じ印・同じ差の幅で、読みの中の CPU が最初の手のあとの判断でも手を試す（ふつうの読みは試さない：
+        // 最初の手のあとは攻撃と伏せだけ）。上限は、ふつうより大きい。
+        val deep = CpuReading.BATTLE.plan
+        val d = deep.turning!!
+        assertTrue(HelpCpu.READING_DEEP.contains("「${CpuReading.BATTLE.shortLabel}」の CPU は、同じ山場を、そのあとに出すカードや発動まで試しながら読む"))
+        assertEquals("the same turning points", n.signs, d.signs)
+        assertEquals("the same turning points", n.closeMargin, d.closeMargin, 0.0)
+        assertEquals("to the end of the own turn", 1, d.depth.plies)
+        assertTrue(d.depth.main && d.depth.battle)
+        assertEquals("the normal reading tries no main-phase move after the first one", 0, n.depth.policySims)
+        assertTrue("the deep reading tries moves after the first one", d.depth.policySims >= 2)
+        assertEquals("no always-on reading", 0, deep.depth.plies)
+        assertTrue(HelpCpu.READING_DEEP.contains("CPU の番が長くなることがある"))
+        assertTrue("the deep level may read more", d.depth.decisionWork > n.depth.decisionWork && d.depth.turnWork > n.depth.turnWork)
+        assertTrue("the deep level may read more", d.depth.decisionSims > n.depth.decisionSims && d.depth.turnSims > n.depth.turnSims)
+
+        // 強くなるとは約束しすぎない：じっくりは「少しだけ」、ふつうとはやいの差がほとんど出ないデッキもある、と言う。
+        assertTrue(HelpCpu.READING_DEEP.contains("少しだけ手強く"))
+        assertTrue(HelpCpu.READING_EFFECT.contains("「${CpuReading.NORMAL.shortLabel}」は「${CpuReading.FAST.shortLabel}」より手強い"))
+        assertTrue(HelpCpu.READING_EFFECT.contains("ほとんど変わらない"))
+    }
+
+    /**
+     * 「読む量には上限があり、届いたときは、読まずに決めた手を打つ。どの読みでも、CPU はあなたの伏せカードや手札の中身を見ていない」：
+     * 読む段には、1つの判断と1ターンの、状態の読みの数と「もしも」の数の上限がある（固いことは CpuReadingPlansTest が重い盤面で
+     * 確かめる）。読みがすぐ上限に届くようにすると（1ターンに状態の読み1回）、読みはどれも打ち切られ、はやいと同じ対戦になる。
+     * どの段でも、知ってよいことは K0（相手の伏せたカード・手札は中身の無い代わり。CpuFairnessSwapTest がどの段でも確かめる）。
+     */
+    @Test
+    fun aReadingThatReachesItsLimitPlaysTheMoveDecidedWithoutReading() {
+        assertTrue(HelpCpu.READING_LIMIT.contains("読む量には上限があり、届いたときは、読まずに決めた手を打つ"))
+        assertTrue(HelpCpu.READING_LIMIT.contains("どの読みでも、CPU はあなたの伏せカードや手札の中身を見ていない"))
+        for (r in CpuReading.entries) {
+            val composed = CpuProduct.compose(r.applyTo())
+            assertEquals(r.name, CpuKnowledgeLevel.K0, composed.knowledge.level)
+            val t = r.plan.turning ?: continue
+            assertTrue(r.name, t.depth.decisionWork < Long.MAX_VALUE && t.depth.turnWork < Long.MAX_VALUE)
+            assertTrue(r.name, t.depth.decisionSims < Int.MAX_VALUE && t.depth.turnSims < Int.MAX_VALUE)
+        }
+        val games = 2
+        for ((pool, seed) in listOf("beatdown" to 93_100_001L, "starter" to 93_100_101L)) {
+            val fast = selfPlay(CpuProduct.compose(CpuReading.FAST.applyTo()), games, pool, seed)
+            for (r in listOf(CpuReading.NORMAL, CpuReading.BATTLE)) {
+                val cut = r.plan.withTurnWork(1L)
+                val played = selfPlay(CpuProduct.compose(cut.applyTo(CpuTuning.NEUTRAL)), games, pool, seed)
+                assertTrue("$pool $r: some turning points were read", played.read > 0)
+                assertEquals("$pool $r: every reading stopped at the limit", played.read, played.stopped)
+                assertEquals("$pool $r: a reading stopped at the limit changed a game", fast.digests, played.digests)
+            }
+        }
+    }
+
+    private class Played(val digests: List<Long>, val read: Long, val stopped: Long)
+
+    /** 席 0 を [t]、席 1 を製品の CPU（はやい）にした [games] 局（[pool]、種 [seedBase] から）のログの要約と、席 0 の読み。 */
+    private fun selfPlay(t: CpuTuning, games: Int, pool: String, seedBase: Long): Played {
+        val lib = DeepLibraries.byName(pool)
+        val other = CpuProduct.compose(CpuTuning.NEUTRAL)
+        val digests = ArrayList<Long>()
+        var read = 0L
+        var stopped = 0L
+        for (g in 0 until games) {
+            var made: AiController? = null
+            val f0 = SeatFactory { engine, state, seat, _ ->
+                val c = AiController(engine, seat, tuning = t).also { made = it }
+                SelfPlaySeat(c, AiInteraction(state, seat, t))
+            }
+            val f1 = SeatFactory { engine, state, seat, _ -> SelfPlaySeat(AiController(engine, seat, tuning = other), AiInteraction(state, seat, other)) }
+            val duel = SelfPlayDuel(lib.library, lib.trainDecks[g % 2], lib.trainDecks[(g / 2) % 2], seedBase + g, g % 2)
+            digests += CpuSelfPlay.play(duel, f0, f1, null).digest
+            read += made?.deepStats?.decisions ?: 0L
+            stopped += made?.deepStats?.exhausted ?: 0L
+        }
+        return Played(digests, read, stopped)
+    }
+
+    /**
+     * 「CPU は、自分の番のはじめに、…勝てる手順を探し、見つけたら、そうする（見つけられないこともある）。あなたの伏せカードで止め
+     * られることもある」：このターンに勝てるかの確かめ（[CpuProduct.LETHAL]）は、どの段の CPU にも載り、1ターンに試す手順の数と
+     * 手間に上限がある。盤面で本当にそうすることは、CpuLethalTest の「two-hit board」がどの段でも確かめる。
+     */
+    @Test
+    fun theWinThisTurnCheckIsOnAtEveryLevel() {
+        assertTrue(HelpCpu.WIN_NOW.contains("自分の番のはじめに"))
+        assertTrue(HelpCpu.WIN_NOW.contains("勝てる手順を探し、見つけたら、そうする（見つけられないこともある）"))
+        assertTrue(HelpCpu.WIN_NOW.contains("あなたの伏せカードで止められることもある"))
+        val rule = CpuProduct.LETHAL
+        assertNotNull("the check is on in the product", rule)
+        assertTrue(rule!!.cap >= 1 && rule.work < Long.MAX_VALUE)
+        for (r in CpuReading.entries) assertEquals(r.name, rule, CpuProduct.compose(r.applyTo()).lethal)
     }
 
     @Test
